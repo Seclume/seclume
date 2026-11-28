@@ -74,8 +74,17 @@ class ChangedLineEdgesTest {
     /** Milliseconds left round up; the saturation point is exact. */
     @Test
     void deadlinesRoundUpAndSaturateExactly() {
-        long left = Deadlines.remainingMillis(System.nanoTime() + 1_500_000);
-        assertTrue(left >= 1 && left <= 2, "1.5 ms left was " + left + " ms");
+        // A paused thread may use up some of the 1.5 ms before the call: what
+        // was left then lies between 1.5 ms less the time measured and 1.5 ms,
+        // and rounds up - to 2 ms whenever less than half a millisecond went.
+        long before = System.nanoTime();
+        long left = Deadlines.remainingMillis(before + 1_500_000);
+        long took = System.nanoTime() - before;
+        long least = Math.max(0, (1_500_000 - took + 999_999) / 1_000_000);
+        assertTrue(left >= least && left <= 2, "1.5 ms left was " + left + " ms, " + took + " ns gone");
+        if (took < 500_000) {
+            assertEquals(2, left, "1.5 ms was not rounded up");
+        }
         long last = Deadlines.FOREVER_NANOS / 1_000_000;
         assertEquals(last * 1_000_000, Deadlines.toNanos(last), "the last exact value");
         assertEquals(Deadlines.FOREVER_NANOS, Deadlines.toNanos(last + 1));

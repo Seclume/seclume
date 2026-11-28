@@ -37,6 +37,21 @@ import org.junit.jupiter.api.parallel.Isolated;
 @Isolated
 class NativeAllocationFailureTest {
 
+    /**
+     * A refusing arena is asked for locked pages only: secret pages come
+     * from the kernel, not from the arena. Where they are in use, they are
+     * off for these tests.
+     */
+    @org.junit.jupiter.api.BeforeEach
+    void lockedPages() {
+        space.seclume.internal.SecretMemoryAccess.off(true);
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void secretPagesAgain() {
+        space.seclume.internal.SecretMemoryAccess.off(false);
+    }
+
     /** An arena that refuses its {@code n}-th allocation, as malloc would. */
     private static final class Refusing implements Arena {
         private final Arena real = Arena.ofShared();
