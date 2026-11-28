@@ -312,8 +312,10 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         return closed;
     }
 
+    /** Refused once closed, as JDBC says and pgjdbc and mssql-jdbc do. */
     @Override
-    public final boolean wasNull() {
+    public final boolean wasNull() throws SQLException {
+        checkOpen();
         return lastWasNull;
     }
 

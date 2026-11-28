@@ -5,6 +5,11 @@ All notable changes to seclume are recorded here. Versions follow
 
 ## [Unreleased]
 
+### Fixed
+
+- **`ResultSet.wasNull()` on a closed result set throws `SQLException`**, as JDBC says and
+  pgjdbc and mssql-jdbc do. It answered from the last value read.
+
 ## [0.15.0] - 2026-11-28
 
 ### Upgrading: what changes behaviour
