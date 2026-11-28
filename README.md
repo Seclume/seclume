@@ -178,7 +178,7 @@ package root are the same, `space.seclume`.
 **Coming from HikariCP, pgjdbc, Connector/J, mssql-jdbc or ojdbc?**
 `java -jar seclume-verify.jar --migrate application.properties` translates your configuration,
 and **[MIGRATING.md](MIGRATING.md)** lists the errors that stop happening, each with the test
-that shows it.
+that shows it, and every way a result can differ from the vendor driver's.
 
 **Where the secret comes from** is a provider, never a value. A secret is never a setting,
 and `password=` is refused. The providers are `file`, `env-file`, `process`, `unix-socket`,

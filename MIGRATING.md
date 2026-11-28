@@ -51,6 +51,118 @@ These produced no error at all, which is worse than any of the above.
 | `Connection is not available, request timed out after 30000ms` | Still a timeout, but the message names the three connections out the longest, and with leak detection on it says where they were borrowed | `PoolTest` |
 | Running transactions cut off by SIGTERM | Closing the pool lets borrowed connections finish for up to `shutdown-timeout` (10 s) | `ShutdownDrainTest` |
 
+## Results that differ from the vendor driver
+
+You replace pgjdbc, MySQL Connector/J, mssql-jdbc or ojdbc with seclume. Does a `SELECT`
+still return what it returned before?
+
+For the values themselves, yes, with the exceptions listed below. Every exception is known,
+has a reason, and is listed here. For metadata (column types, sizes, class names) there are
+more differences. They matter to code that inspects result sets, not to code that reads
+values with typed getters.
+
+### How this is checked
+
+The module `seclume-diff` runs seclume and the vendor driver against **the same server** and
+treats the vendor driver as the oracle: every disagreement is a failure, unless it is allowed
+by name, with a reason, in the test. This page lists every allowed difference. A test,
+[`test_migrating_doc.py`](.github/scripts/test_migrating_doc.py), fails when a difference is
+allowed in a test and missing from this page.
+
+- **Writes and reads, crossed.** Each value is written through one driver and read through
+  the other, and each through itself. This catches a codec that only agrees with itself.
+- **Compared for every column of every row:** `getString`, the typed getter, `getObject`,
+  `wasNull`, and the `ResultSetMetaData` (type, type name, precision, scale, nullability,
+  class name). The catalogue (`DatabaseMetaData.getColumns`) is compared as well.
+- **Hand-picked values and generated ones.** Each database has a hand-written corpus and a
+  property test that draws values around the boundaries of each type, with a printed seed.
+- **Where:** PostgreSQL 18, MySQL 8.4, SQL Server 2022 and Oracle Database Free 23ai, every
+  night and on every pull request that changes a driver.
+
+### What your code may notice
+
+Most applications notice nothing. Read values with typed getters (`getTimestamp`,
+`getObject(i, LocalDateTime.class)`, `getBigDecimal`) and you are on the safe side
+everywhere. The differences that reach application code:
+
+| Where | What changes | What to do |
+|---|---|---|
+| Oracle `timestamp` | `getObject(i)` returns `java.sql.Timestamp`, not `oracle.sql.TIMESTAMP` | `getTimestamp(i)` or `getObject(i, LocalDateTime.class)`; ojdbc does the same with `oracle.jdbc.J2EE13Compliant=true` |
+| SQL Server `datetime` | `getString` prints three fractional digits (`12:34:56.100`), mssql-jdbc trims them (`12:34:56.1`) | compare instants, not strings |
+| PostgreSQL `real`, `double precision` | `getString` always gives Java's rendering (`3.4028235E38`); pgjdbc gives that through a `PreparedStatement` and the server's (`3.4028235e+38`) through a `Statement` | `getFloat`, `getDouble` |
+| Oracle `binary_double`, `binary_float` | `getColumnType` says `Types.DOUBLE` and `Types.REAL`, ojdbc `101` and `100` (`OracleTypes`) | match the `java.sql.Types` values |
+
+The remaining differences are in sizes and conventions of the metadata, listed per database
+below. Hibernate and Flyway read the catalogue, not these, and validate a schema the same
+way with either driver.
+
+### Every allowed difference
+
+The key names a column of the test table and what was compared on it
+(`c_datetime.getObject`: the value of a `datetime` column, read with `getObject`). A key
+without a column applies to every column.
+
+#### PostgreSQL
+
+| Key | Difference |
+|---|---|
+| `isNullable` | seclume: `columnNullableUnknown`. pgjdbc: `columnNullable`, found with a catalogue query per result set. PostgreSQL does not send nullability with a result, and seclume does not make that extra round trip. The catalogue (`getColumns`), which Hibernate and Flyway read, answers the same in both. |
+| `c_text.precision` | An unbounded `text`: seclume 0 (not specified), pgjdbc `Integer.MAX_VALUE`. |
+| `c_bytea.precision` | The same, for `bytea`. |
+| `c_text.getColumns.COLUMN_SIZE` | The same, in the catalogue. |
+| `c_bytea.getColumns.COLUMN_SIZE` | The same, for `bytea`. |
+| `c_real.scale` | seclume 0, pgjdbc 8: JDBC returns 0 where a scale does not apply, as for binary floating point. Precision is the same in both. |
+| `c_double.scale` | The same, for `double precision` (pgjdbc 17). |
+| `c_real.getColumns.DECIMAL_DIGITS` | The same, in the catalogue. |
+| `c_double.getColumns.DECIMAL_DIGITS` | The same, in the catalogue. |
+| `c_real.getString` | seclume: Java's rendering (`3.4028235E38`) always. pgjdbc: Java's through a `PreparedStatement`, the server's (`3.4028235e+38`) through a `Statement`. |
+| `c_double.getString` | The same, for `double precision`. |
+
+#### MySQL
+
+| Key | Difference |
+|---|---|
+| `c_datetime6.scale` | seclume 6, Connector/J 0. JDBC defines the scale of a timestamp as its fractional seconds. |
+| `getColumns.DECIMAL_DIGITS` | seclume 0 for a type without fractional digits, Connector/J `null`. |
+| `c_longtext.precision` | seclume 1073741823 (4294967295 bytes / 4 in utf8mb4), Connector/J 536870911. |
+
+#### SQL Server
+
+| Key | Difference |
+|---|---|
+| `getColumns.DECIMAL_DIGITS` | seclume 0 for a type without fractional digits, mssql-jdbc `null`. |
+| `c_datetime.getString` | seclume prints the three fractional digits a `datetime` has, as SQL Server itself does (`12:34:56.100`). mssql-jdbc prints `Timestamp.toString`, which trims trailing zeros (`12:34:56.1`). The instant is the same. |
+
+#### Oracle
+
+| Key | Difference |
+|---|---|
+| `c_date.precision` | seclume 19, the printed width. ojdbc 7, the internal byte length of an Oracle `DATE`. |
+| `c_ts.precision` | seclume 26, ojdbc 0, for `timestamp(6)`. |
+| `c_ts.columnClassName` | seclume: `java.sql.Timestamp`, which `getObject` returns. ojdbc: `oracle.sql.TIMESTAMP`, its own class, which would not be on the class path without ojdbc. |
+| `c_double.columnType` | seclume `Types.DOUBLE`, ojdbc 101 (`OracleTypes.BINARY_DOUBLE`). |
+| `c_float.columnType` | seclume `Types.REAL`, ojdbc 100 (`OracleTypes.BINARY_FLOAT`). |
+| `c_double.getColumns.DATA_TYPE` | The same, in the catalogue. |
+| `c_float.getColumns.DATA_TYPE` | The same, in the catalogue. |
+
+### What is not compared yet
+
+So that "the same" does not promise more than was checked:
+
+- **One server version each.** Other versions (PostgreSQL 14 to 17, MySQL 8.0 and 9,
+  MariaDB, SQL Server 2019 and 2025, Oracle 19c and 21c) and Azure SQL are not in the
+  comparison. seclume is tested against several of them, but not against the vendor driver.
+- **The vendor drivers' defaults only.** Options that change results, such as Connector/J's
+  `serverTimezone` and `zeroDateTimeBehavior`, pgjdbc's `stringtype`, mssql-jdbc's
+  `sendTimeAsDatetime` or ojdbc's `oracle.jdbc.J2EE13Compliant`, are compared at their
+  defaults only.
+- **Oracle types:** `timestamp with (local) time zone`, `interval`, `number` without a
+  precision, `float(n)`, `rowid`, `xmltype`, and 23ai's `json`, `boolean` and `vector`.
+  LOBs have a test of their own, outside this comparison.
+
+Found a difference that is not on this page? It is a bug. Please
+[open an issue](https://github.com/Seclume/seclume/issues).
+
 ## Coming from Spring Boot 3.x
 
 `seclume-spring-boot-starter` is built for Spring Boot 4.x and Spring Framework 7. There is

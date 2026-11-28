@@ -106,7 +106,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       # A module after the core needs the core installed first, so that PIT
       # runs in that module alone and not over the core's tests as well.
       - name: What the module needs

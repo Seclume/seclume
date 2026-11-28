@@ -49,7 +49,7 @@ final class TdsDatabaseMetaData implements DatabaseMetaData {
      */
     private static final String SQL_TYPE_CASE = """
             case c.data_type
-                 when 'bit' then 16
+                 when 'bit' then -7          -- BIT, as ResultSetMetaData and mssql-jdbc say
                  when 'tinyint' then -6
                  when 'smallint' then 5
                  when 'int' then 4
@@ -386,7 +386,7 @@ final class TdsDatabaseMetaData implements DatabaseMetaData {
                        [UNSIGNED_ATTRIBUTE], [FIXED_PREC_SCALE], [AUTO_INCREMENT],
                        [MINIMUM_SCALE], [MAXIMUM_SCALE], [NUM_PREC_RADIX]
                 from (values
-                    ('bit', 16, 1, 1, 2, 1, 0, 0, 0, 0, 10),
+                    ('bit', -7, 1, 1, 2, 1, 0, 0, 0, 0, 10),
                     ('tinyint', -6, 3, 1, 2, 1, 0, 1, 0, 0, 10),
                     ('smallint', 5, 5, 1, 2, 0, 0, 1, 0, 0, 10),
                     ('int', 4, 10, 1, 2, 0, 0, 1, 0, 0, 10),
