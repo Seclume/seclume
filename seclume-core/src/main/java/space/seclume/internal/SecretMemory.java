@@ -408,6 +408,29 @@ public final class SecretMemory {
     private static Object[] saved;
 
     /**
+     * Tests only: the decision taken again, as at a process's first secret -
+     * from an empty pool, with the kernel's own pages. {@link #useForTests}
+     * with null puts the process's pool back; release what was mapped here
+     * first ({@link #releaseIdle}), as that drops it from the pool unmapped.
+     */
+    static void decideAgainForTests() {
+        synchronized (LOCK) {
+            useForTests(length -> -38);
+            mapForTests = null;
+            decided = false;
+        }
+        decide();
+    }
+
+    /** Tests only: secret pages refused for {@code why}, until {@link #useForTests} with null. */
+    static void refuseForTests(String why) {
+        synchronized (LOCK) {
+            useForTests(length -> -38);
+            unavailable = why;
+        }
+    }
+
+    /**
      * Tests only: an empty pool, its pages from {@code mapper}; null puts the
      * process's own pool back as it was - where the kernel's secret pages are
      * in use, blocks lent from them outside the test come back to it later.
@@ -474,7 +497,7 @@ public final class SecretMemory {
         try (Arena call = Arena.ofConfined()) {
             MemorySegment state = call.allocate(ERRNO_SIZE);
             long fd = (long) SYSCALL.invokeExact(state, SYS_MEMFD_SECRET, 0L);
-            if (fd < 0) {
+            if (fd < 0) { // mutation-equivalent: descriptor 0 is stdin, never a new one
                 failedAt = "memfd_secret";
                 return -errno(state);
             }

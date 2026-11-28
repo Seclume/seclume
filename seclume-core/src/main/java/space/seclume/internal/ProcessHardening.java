@@ -84,7 +84,7 @@ public final class ProcessHardening {
     private static MethodHandle prctl() {
         Linker linker = Linker.nativeLinker();
         // int prctl(int option, unsigned long arg2, ...);
-        return linker.downcallHandle(linker.defaultLookup().find("prctl").orElseThrow(),
+        return linker.downcallHandle(linker.defaultLookup().find("prctl").orElseThrow(), // mutation-equivalent: a null handle is a Throwable caught as "not dumpable: no"; the answer that counts is the child JVM's, in SecretMemoryTest
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                         ValueLayout.JAVA_LONG), Linker.Option.firstVariadicArg(1));
     }

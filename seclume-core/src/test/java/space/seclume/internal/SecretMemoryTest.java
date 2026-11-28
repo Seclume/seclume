@@ -416,6 +416,66 @@ class SecretMemoryTest {
                 "a finite memlock limit leaves room for any length, or an unlimited one does not");
     }
 
+    /**
+     * Decided as at a process's first secret: one chunk mapped then and kept,
+     * the decision not taken twice, and the chunk unmapped when released.
+     */
+    @Test
+    void theFirstSecretDecidesOnceWithOneChunkMapped() throws IOException {
+        Assumptions.assumeTrue(SecretMemory.inUse(), "no secret pages here");
+        long before = secretMappings();
+        SecretMemory.decideAgainForTests();
+        try {
+            assertNull(SecretMemory.unavailableBecause());
+            assertEquals(1, SecretMemory.chunks(), "the chunk mapped when deciding is not in the pool");
+            assertTrue(SecretMemory.inUse());
+            assertEquals(1, SecretMemory.chunks(), "decided again, and another chunk mapped");
+            assertEquals(before + 1, secretMappings(), "the chunk is not a secret mapping");
+            assertEquals(1, SecretMemory.releaseIdle());
+            assertEquals(before, secretMappings(), "a released chunk stayed mapped");
+        } finally {
+            SecretMemory.useForTests(null);
+        }
+    }
+
+    /** Refused: not in use, the reason said as given, and nothing lent - locked pages instead. */
+    @Test
+    void whereTheyAreRefusedTheReasonIsSaidAndNothingLent() {
+        Assumptions.assumeTrue(SecretMemory.MODE == SecretMemory.Mode.ON, "not the default here");
+        SecretMemory.refuseForTests("refused, as a test");
+        try (Arena arena = Arena.ofConfined()) {
+            assertFalse(SecretMemory.inUse());
+            assertEquals("refused, as a test", SecretMemory.unavailableBecause());
+            assertNull(SecretMemory.allocate(64, arena));
+            assertEquals(0, SecretMemory.lent());
+        } finally {
+            SecretMemory.useForTests(null);
+        }
+    }
+
+    /** Exactly what the soft memlock limit leaves fits; a page more does not. */
+    @Test
+    void theMemlockLimitIsMetExactly() throws IOException {
+        Assumptions.assumeTrue(Platform.isLinux(), "/proc is Linux's");
+        long limit = -1;
+        long locked = -1;
+        for (String line : java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/self/limits"))) {
+            if (line.startsWith("Max locked memory")) {
+                String soft = line.substring("Max locked memory".length()).trim().split(" +")[0];
+                Assumptions.assumeFalse(soft.equals("unlimited"), "no limit to meet");
+                limit = Long.parseLong(soft);
+            }
+        }
+        for (String line : java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/self/status"))) {
+            if (line.startsWith("VmLck:")) {
+                locked = Long.parseLong(line.substring(6).trim().split(" +")[0]) * 1024;
+            }
+        }
+        Assumptions.assumeTrue(limit > locked + 4096, "the limit is reached already");
+        assertTrue(SecretMemory.memlockLeaves(limit - locked), "what is left does not fit");
+        assertFalse(SecretMemory.memlockLeaves(limit - locked + 4096), "a page past the limit fits");
+    }
+
     /** What is said for each errno. */
     @Test
     void eachRefusalIsNamed() {
