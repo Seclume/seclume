@@ -158,6 +158,10 @@ final class SeclumeStatement implements Statement {
 
     @Override
     public Statement fetchSize(int rows) {
+        if (rows < 0) {
+            // R2DBC's contract; a negative size used to be ignored without a word.
+            throw new IllegalArgumentException("fetchSize(" + rows + ") - a fetch size is 0 or more");
+        }
         this.fetchSize = rows;
         return this;
     }

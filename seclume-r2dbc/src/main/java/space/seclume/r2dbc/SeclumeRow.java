@@ -61,8 +61,9 @@ final class SeclumeRow implements Row {
                 String text = rows.getString(column);
                 value = text == null ? null
                         : io.r2dbc.spi.Clob.from(reactor.core.publisher.Mono.just(text));
-            } else if (type.isInterface()
-                    || java.lang.reflect.Modifier.isAbstract(type.getModifiers())) {
+            } else if (!type.isPrimitive() && (type.isInterface()
+                    // a primitive's Class is abstract too: int.class was refused here
+                    || java.lang.reflect.Modifier.isAbstract(type.getModifiers()))) {
                 // Number, CharSequence, Temporal...: the value as it comes,
                 // if it is one - what R2DBC drivers answer for a supertype.
                 Object natural = natural(rows.getObject(column));

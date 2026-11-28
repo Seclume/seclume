@@ -27,6 +27,10 @@ final class SeclumeBatch implements Batch {
 
     @Override
     public Batch add(String sql) {
+        if (sql == null) {
+            // R2DBC's contract; a null used to fail only at execute(), in the driver.
+            throw new IllegalArgumentException("add(null) - a batch statement needs its SQL text");
+        }
         statements.add(sql);
         return this;
     }

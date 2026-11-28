@@ -108,7 +108,10 @@ final class MaterializedResult implements Result {
 
         @SuppressWarnings("unchecked")
         private static <T> T convert(Object value, Class<T> type) {
-            if (value == null || type == Object.class || type.isInstance(value)) {
+            // A primitive as its box: boolean.class was refused for a Boolean.
+            Class<?> boxed = type.isPrimitive()
+                    ? java.lang.invoke.MethodType.methodType(type).wrap().returnType() : type;
+            if (value == null || type == Object.class || boxed.isInstance(value)) {
                 return (T) value;
             }
             if (value instanceof Number number) {
