@@ -5,6 +5,16 @@ All notable changes to seclume are recorded here. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- **`NoSecretInHeap` checks every secret of an application, and says what holds it.** Several
+  files in `seclume.tck.secret-file`, or every file of a directory with
+  `seclume.tck.secret-dir` - a mounted Kubernetes secret; `assertAbsent(first, more...)` for
+  several at once. With `seclume-heapdump` on the test classpath, a finding names the class and
+  field that hold the secret, and `seclume.tck.discover=true` or `assertNoKnownCredentials()`
+  looks for credentials of known shapes nobody named - without the report ever carrying a
+  value. Discovery without seclume-heapdump is refused rather than passing without looking.
+
 ## [0.15.0] - 2026-11-28
 
 ### Upgrading: what changes behaviour

@@ -33,7 +33,10 @@ attached to a support ticket, a profiler snapshot.
   Flight Recorder recording holds before it leaves.
 - **Residual:** secrets the *application* puts on the heap (a password it builds into a URL, a
   token in a log line) are outside the library. heapcheck finds them, the redaction removes
-  what it knows, and `seclume-logging` masks log lines.
+  what it knows, and `seclume-logging` masks log lines. `NoSecretInHeap` catches them in the
+  application's own tests, before release: every secret of a mounted directory, credentials of
+  known shapes nobody named, and - with seclume-heapdump on the test classpath - the class and
+  field that hold each one.
 
 ### A2 - Somebody who reads logs, metrics or traces
 

@@ -1,9 +1,12 @@
 package space.seclume.tck;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
@@ -23,6 +26,17 @@ import org.junit.jupiter.api.extension.ExtensionContext;
  * property {@code seclume.tck.secret-file}:
  *
  * <pre>mvn test -Dseclume.tck.secret-file=/run/secrets/db</pre>
+ *
+ * <p>Several secrets: several files in {@code seclume.tck.secret-file},
+ * separated as in a class path, or a directory in {@code seclume.tck.secret-dir}
+ * whose every file is one - a mounted Kubernetes secret, say. And with
+ * {@code seclume.tck.discover=true} it also looks for credentials of known
+ * shapes nobody named: an API token, a private key, a password in a URL.
+ *
+ * <p>With {@code space.seclume:seclume-heapdump} on the test classpath, each
+ * finding says what holds it - "{@code com.acme.Config.apiKey}" rather than a
+ * byte offset: the line of code to change. Discovery needs it, and is refused
+ * without it rather than passing without having looked.
  *
  * <p>After every test the extension dumps this JVM's heap, hands the dump and
  * the path to a <b>separate process</b> that does the searching, and fails the
@@ -53,6 +67,10 @@ public final class NoSecretInHeap implements AfterEachCallback {
 
     /** The file holding the secret to look for - a path, never the value. */
     public static final String SECRET_FILE_PROPERTY = "seclume.tck.secret-file";
+    /** A directory whose every file holds a secret to look for - a mounted Kubernetes secret, say. */
+    public static final String SECRET_DIR_PROPERTY = "seclume.tck.secret-dir";
+    /** {@code true}: look for credentials of known shapes as well; needs seclume-heapdump. */
+    public static final String DISCOVER_PROPERTY = "seclume.tck.discover";
     /** The old way of saying it, which cannot work - see the class comment. */
     public static final String SECRET_PROPERTY = "seclume.tck.secret";
     /** The same through the environment, and broken for the same reason. */
@@ -60,20 +78,23 @@ public final class NoSecretInHeap implements AfterEachCallback {
 
     @Override
     public void afterEach(ExtensionContext context) throws Exception {
-        Path secretFile = secretFile();
-        if (secretFile == null) {
+        List<Path> secretFiles = secretFiles();
+        boolean discover = Boolean.getBoolean(DISCOVER_PROPERTY);
+        if (secretFiles.isEmpty() && !discover) {
             throw new IllegalStateException(
                     "NoSecretInHeap does not know what to look for - set the system property "
                     + SECRET_FILE_PROPERTY + " to the file holding the password this test "
-                    + "uses. A check that passes without looking would be worse than no "
-                    + "check.");
+                    + "uses, " + SECRET_DIR_PROPERTY + " to a directory of such files, or "
+                    + DISCOVER_PROPERTY + "=true. A check that passes without looking would "
+                    + "be worse than no check.");
         }
-        if (!Files.isReadable(secretFile)) {
-            throw new IllegalStateException(SECRET_FILE_PROPERTY + " points at "
-                    + secretFile + ", which cannot be read - without the secret there is "
-                    + "nothing to look for.");
+        for (Path secretFile : secretFiles) {
+            if (!Files.isReadable(secretFile)) {
+                throw new IllegalStateException(secretFile + " cannot be read - without the "
+                        + "secret there is nothing to look for.");
+            }
         }
-        check(secretFile, "after " + context.getDisplayName());
+        check(secretFiles, discover, "after " + context.getDisplayName());
     }
 
     /**
@@ -94,15 +115,47 @@ public final class NoSecretInHeap implements AfterEachCallback {
      * @throws AssertionError when the secret is on the heap, saying where
      */
     public static void assertAbsent(Path secretFile) throws IOException, InterruptedException {
-        if (!Files.isReadable(secretFile)) {
-            throw new IllegalStateException(secretFile + " cannot be read - without the "
-                    + "secret there is nothing to look for.");
-        }
-        check(secretFile, "at this point");
+        assertAbsent(secretFile, new Path[0]);
     }
 
-    private static void check(Path secretFile, String when)
+    /**
+     * {@link #assertAbsent(Path)} for several secrets at once, in one heap dump.
+     *
+     * @throws AssertionError when any of them is on the heap, saying which and where
+     */
+    public static void assertAbsent(Path secretFile, Path... more)
             throws IOException, InterruptedException {
+        List<Path> secretFiles = new ArrayList<>();
+        secretFiles.add(secretFile);
+        secretFiles.addAll(List.of(more));
+        for (Path file : secretFiles) {
+            if (!Files.isReadable(file)) {
+                throw new IllegalStateException(file + " cannot be read - without the "
+                        + "secret there is nothing to look for.");
+            }
+        }
+        check(secretFiles, false, "at this point");
+    }
+
+    /**
+     * No credential of a known shape on the heap at this point - an API token,
+     * a private key, a password in a URL - whether or not anybody named it.
+     * Needs seclume-heapdump on the test classpath.
+     *
+     * @throws AssertionError when one is, saying which kind, where and what holds it
+     */
+    public static void assertNoKnownCredentials() throws IOException, InterruptedException {
+        check(List.of(), true, "at this point");
+    }
+
+    private static void check(List<Path> secretFiles, boolean discover, String when)
+            throws IOException, InterruptedException {
+        if (discover && !ScanDump.heapdumpPresent()) {
+            throw new IllegalStateException(DISCOVER_PROPERTY + " needs "
+                    + "space.seclume:seclume-heapdump on the test classpath: without it "
+                    + "nothing would be looked for, and the check would pass on that.");
+        }
+        List<String> arguments = new ArrayList<>();
         Path dump = Files.createTempFile("seclume-heap-", ".hprof");
         Files.delete(dump);                      // the JVM insists on writing it itself
         try {
@@ -111,8 +164,12 @@ public final class NoSecretInHeap implements AfterEachCallback {
             // The search happens in a process of its own: it needs the secret
             // as a pattern, and a pattern here would be a String on the heap
             // that was just dumped.
-            ChildJvm.Result result = ChildJvm.run(ScanDump.class,
-                    List.of(dump.toString(), secretFile.toString()), 120);
+            arguments.add(dump.toString());
+            if (discover) {
+                arguments.add(ScanDump.DISCOVER);
+            }
+            secretFiles.forEach(file -> arguments.add(file.toString()));
+            ChildJvm.Result result = ChildJvm.run(ScanDump.class, arguments, 300);
             if (result.exitCode() == 1) {
                 throw new AssertionError(message(when, result.output()));
             }
@@ -127,7 +184,7 @@ public final class NoSecretInHeap implements AfterEachCallback {
 
     private static String message(String when, String findings) {
         StringBuilder text = new StringBuilder(); // seclume-allow: a test report, the secret itself is never in it
-        text.append("the secret is on the heap ")
+        text.append("a secret is on the heap ")
                 .append(when)
                 .append(":\n").append(findings.strip());
         text.append("\n\nWhere it usually comes from: a configuration object that keeps it "
@@ -144,10 +201,42 @@ public final class NoSecretInHeap implements AfterEachCallback {
      * search starts, and the result would say more about the configuration
      * than about the application.
      */
-    private static Path secretFile() {
-        String file = System.getProperty(SECRET_FILE_PROPERTY);
-        if (file != null && !file.isEmpty()) {
-            return Path.of(file);
+    private static List<Path> secretFiles() throws IOException {
+        List<Path> files = new ArrayList<>();
+        String named = System.getProperty(SECRET_FILE_PROPERTY);
+        if (named != null) {
+            for (String file : named.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+                if (!file.isBlank()) {
+                    files.add(Path.of(file.strip()));
+                }
+            }
+        }
+        String directory = System.getProperty(SECRET_DIR_PROPERTY);
+        if (directory != null && !directory.isBlank()) {
+            Path dir = Path.of(directory.strip());
+            if (!Files.isDirectory(dir)) {
+                throw new IllegalStateException(SECRET_DIR_PROPERTY + " points at " + dir
+                        + ", which is no directory - without the secrets there is nothing "
+                        + "to look for.");
+            }
+            // Every file, as a mounted Kubernetes secret has one per key; the
+            // dot entries are its bookkeeping (..data and the like).
+            try (Stream<Path> entries = Files.list(dir)) {
+                List<Path> inside = entries
+                        .filter(path -> !path.getFileName().toString().startsWith("."))
+                        .filter(Files::isRegularFile)
+                        .sorted()
+                        .toList();
+                if (inside.isEmpty()) {
+                    throw new IllegalStateException(SECRET_DIR_PROPERTY + " points at " + dir
+                            + ", which holds no file - without the secrets there is nothing "
+                            + "to look for.");
+                }
+                files.addAll(inside);
+            }
+        }
+        if (!files.isEmpty()) {
+            return files;
         }
         if (System.getProperty(SECRET_PROPERTY) != null
                 || System.getenv(SECRET_VARIABLE) != null) { // seclume-allow: only asked whether it is set, the value is never read
@@ -158,7 +247,7 @@ public final class NoSecretInHeap implements AfterEachCallback {
                     + "that is clean. Use " + SECRET_FILE_PROPERTY + " and point it at the "
                     + "file the application reads.");
         }
-        return null;
+        return files;
     }
 
     private static void deleteQuietly(Path path) {
