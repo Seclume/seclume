@@ -338,7 +338,7 @@ class OutParametersTest {
         call.setObject("p", "o", Types.VARCHAR);
         call.setObject("p", "o", JDBCType.VARCHAR);
         assertEquals(List.of("setNull[4, 4]", "setBoolean[4, true]", "setInt[4, 7]",
-                "setLong[4, 8]", "setString[4, text]", "setString[4, text]",
+                "setLong[4, 8]", "setString[4, text]", "setNString[4, text]",
                 "setBigDecimal[4, 1]", "setObject[4, o]", "setObject[4, o, 12]",
                 "setObject[4, o, 12]"), driver.calls);
     }

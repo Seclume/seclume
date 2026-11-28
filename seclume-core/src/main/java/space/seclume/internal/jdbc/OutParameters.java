@@ -189,8 +189,15 @@ public interface OutParameters extends CallableStatement {
         if (value == null) {
             return 0;
         }
+        // longValue() of a BigDecimal or BigInteger past long's range keeps its low 64 bits,
+        // another number entirely - so those go through the same range check as text.
+        if (value instanceof BigDecimal decimal) {
+            return whole(decimal, index);
+        }
         if (value instanceof Number number) {
-            return number.longValue();
+            return number instanceof Long || number instanceof Integer || number instanceof Short
+                    || number instanceof Byte || number instanceof Double || number instanceof Float
+                    ? number.longValue() : parseLong(number.toString(), index);
         }
         if (value instanceof Boolean flag) {
             return flag ? 1 : 0;
@@ -449,27 +456,27 @@ public interface OutParameters extends CallableStatement {
 
     @Override
     default Object getObject(String name, Map<String, Class<?>> map) throws SQLException {
-        return getObject(indexOf(name));
+        return getObject(indexOf(name), map);
     }
 
     @Override
     default Date getDate(String name, Calendar calendar) throws SQLException {
-        return getDate(indexOf(name));
+        return getDate(indexOf(name), calendar);
     }
 
     @Override
     default Time getTime(String name, Calendar calendar) throws SQLException {
-        return getTime(indexOf(name));
+        return getTime(indexOf(name), calendar);
     }
 
     @Override
     default Timestamp getTimestamp(String name, Calendar calendar) throws SQLException {
-        return getTimestamp(indexOf(name));
+        return getTimestamp(indexOf(name), calendar);
     }
 
     @Override
     default String getNString(String name) throws SQLException {
-        return getString(indexOf(name));
+        return getNString(indexOf(name));
     }
 
     @Override
@@ -481,7 +488,10 @@ public interface OutParameters extends CallableStatement {
     //
     // The same values a PreparedStatement takes, addressed by name. Each
     // goes through indexOf, so a driver that cannot resolve names refuses
-    // these in one place rather than in thirty.
+    // these in one place rather than in thirty. Each calls the by-index
+    // method of the same name with the same arguments - an N variant stays
+    // an N variant, a calendar stays on - so a name never reads or binds
+    // differently from its position.
 
     @Override
     default void setNull(String name, int sqlType) throws SQLException {
@@ -540,7 +550,7 @@ public interface OutParameters extends CallableStatement {
 
     @Override
     default void setNString(String name, String value) throws SQLException {
-        setString(indexOf(name), value);
+        setNString(indexOf(name), value);
     }
 
     @Override
@@ -664,13 +674,13 @@ public interface OutParameters extends CallableStatement {
 
     @Override
     default void setNCharacterStream(String name, Reader reader) throws SQLException {
-        setCharacterStream(indexOf(name), reader);
+        setNCharacterStream(indexOf(name), reader);
     }
 
     @Override
     default void setNCharacterStream(String name, Reader reader, long length)
             throws SQLException {
-        setCharacterStream(indexOf(name), reader, length);
+        setNCharacterStream(indexOf(name), reader, length);
     }
 
     @Override
@@ -710,12 +720,12 @@ public interface OutParameters extends CallableStatement {
 
     @Override
     default void setNClob(String name, Reader reader) throws SQLException {
-        setClob(indexOf(name), reader);
+        setNClob(indexOf(name), reader);
     }
 
     @Override
     default void setNClob(String name, Reader reader, long length) throws SQLException {
-        setClob(indexOf(name), reader, length);
+        setNClob(indexOf(name), reader, length);
     }
 
     @Override
@@ -887,12 +897,33 @@ public interface OutParameters extends CallableStatement {
         try {
             return Long.parseLong(text);
         } catch (NumberFormatException e) {
+            BigDecimal decimal;
             try {
-                return new BigDecimal(text).longValue();
+                decimal = new BigDecimal(text);
             } catch (NumberFormatException another) {
                 throw new SQLException("parameter " + index + " is not a number: " + text, e);
             }
+            return whole(decimal, index);
         }
+    }
+
+    /** The whole part of {@code value}, or a refusal if it does not fit a long. */
+    private static long whole(BigDecimal value, int index) throws SQLException {
+        // Digits before the point are counted before setScale, which for
+        // "1e999999999" - or "1e-999999999" - would first work with all of them.
+        int digits = value.precision() - value.scale();
+        if (digits <= 0) {
+            return 0;                             // below one in size: no whole part
+        }
+        if (digits <= 19) {
+            try {
+                return value.setScale(0, java.math.RoundingMode.DOWN).longValueExact();
+            } catch (ArithmeticException tooLarge) {
+                // nineteen digits, and still past Long.MAX_VALUE - refused below
+            }
+        }
+        throw new java.sql.SQLDataException("parameter " + index + " holds a number that "
+                + "does not fit a long - read it with getBigDecimal", "22003");
     }
 
     private static double parseDouble(String text, int index) throws SQLException {

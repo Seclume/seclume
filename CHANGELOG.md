@@ -9,6 +9,14 @@ All notable changes to seclume are recorded here. Versions follow
 
 - **`ResultSet.wasNull()` on a closed result set throws `SQLException`**, as JDBC says and
   pgjdbc and mssql-jdbc do. It answered from the last value read.
+- **An OUT parameter past a long's range is refused, not wrapped.** `getLong` - and through it
+  `getInt`, `getShort` and `getByte` - on a callable statement returned the low 64 bits of a
+  `NUMERIC`/`DECIMAL` value or digits too large for a long: 2^64 + 5 read as 5. It now throws
+  `SQLDataException` (22003), as the vendors' drivers do.
+- **A callable statement's by-name methods keep what the by-index ones get.** `getDate`,
+  `getTime` and `getTimestamp` by name now pass their calendar on, `getObject` its type map, and
+  `getNString`, `setNString`, `setNCharacterStream` and `setNClob` by name now reach the driver's
+  own N variant instead of the plain one.
 
 ## [0.15.0] - 2026-11-28
 
