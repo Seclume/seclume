@@ -734,10 +734,29 @@ jobs:
       # the gate names: the platform's own code (DPAPI, CNG and the certificate
       # store on Windows, the Keychain and Homebrew's OpenSSL on macOS) has its
       # tests here. Tests that need a Linux kernel or a container are skipped by
-      # their own conditions, as on a developer's machine.
+      # their own conditions, as on a developer's machine. With JaCoCo: that code
+      # runs nowhere else, and without this job's data the coverage job counted
+      # it as untested - CngSigningKey 0 of 295 lines, the certificate store
+      # 0 of 233, DPAPI 0 of 122.
       - name: All of seclume-core
         if: success() || failure()
-        run: .github/scripts/mvnw-retry.sh -B -pl seclume-core test
+        run: .github/scripts/mvnw-retry.sh -B -Pcoverage -pl seclume-core test
+      - name: Coverage data
+        if: success() || failure()
+        run: echo "${{ github.job }}-${{ matrix.platform }}" > coverage-job.txt
+      # The execution data only: the coverage job measures it against the
+      # classes the core job compiled, and names every class whose data does
+      # not match them.
+      - name: Coverage data upload
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-exec-platform-${{ matrix.platform }}
+          path: |
+            coverage-job.txt
+            seclume-core/target/jacoco.exec
+          retention-days: 7
+          if-no-files-found: warn
       # Homebrew's openssl formula is OpenSSL 4 now, and its default on macOS
       # 26: the native cryptography and the TLS stack once more, on 4.
       - name: The native cryptography and TLS on OpenSSL 4
@@ -2428,7 +2447,7 @@ jobs:
   # each database job, module by module. The core job's own report counts
   # only what ran without a server - the drivers' code mostly runs with one.
   coverage:
-    needs: [core, postgresql, mysql, sqlserver, oracle]
+    needs: [core, postgresql, mysql, sqlserver, oracle, security-platforms]
     if: always()
     runs-on: ubuntu-26.04
     steps:
