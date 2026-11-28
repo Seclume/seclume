@@ -34,8 +34,15 @@ import space.seclume.secret.SecretScope;
 @Timeout(120)
 class MemoryLockRegressionTest {
 
+    /** The locked pages are what is tested here, also where secret pages are in use. */
+    @org.junit.jupiter.api.BeforeEach
+    void lockedPages() {
+        SecretMemory.offForTests = true;
+    }
+
     @AfterEach
     void restore() {
+        SecretMemory.offForTests = false;
         MemoryLock.failLockForTests = false;
         MemoryLock.failExcludeForTests = false;
         MemoryLock.requireForTests(false);
@@ -62,6 +69,17 @@ class MemoryLockRegressionTest {
             }
         }
         assertEquals(before, MemoryLock.pagesInUse(), "pages stayed counted after close");
+    }
+
+    /** A scope whose page was locked gives the page back when it closes. */
+    @Test
+    void aLockedScopeGivesItsPageBackOnClose() {
+        int before = MemoryLock.pagesInUse();
+        try (SecretScope scope = SecretScope.allocate(64)) {
+            Assumptions.assumeTrue(scope.isLocked(), "memory cannot be locked here");
+            assertTrue(MemoryLock.pagesInUse() > before, "a locked page is not counted");
+        }
+        assertEquals(before, MemoryLock.pagesInUse(), "the page stayed counted after close");
     }
 
     @Test
