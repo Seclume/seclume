@@ -34,8 +34,15 @@ import space.seclume.secret.SecretScope;
 @Timeout(120)
 class MemoryLockRegressionTest {
 
+    /** The locked pages are what is tested here, also where secret pages are in use. */
+    @org.junit.jupiter.api.BeforeEach
+    void lockedPages() {
+        SecretMemory.offForTests = true;
+    }
+
     @AfterEach
     void restore() {
+        SecretMemory.offForTests = false;
         MemoryLock.failLockForTests = false;
         MemoryLock.failExcludeForTests = false;
         MemoryLock.requireForTests(false);

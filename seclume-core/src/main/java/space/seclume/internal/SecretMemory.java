@@ -222,6 +222,9 @@ public final class SecretMemory {
      * {@code seclume.secretmem=required}, where that is refused.
      */
     public static MemorySegment allocate(long capacity, Arena arena) {
+        if (offForTests) {
+            return null;
+        }
         decide(); // mutation-equivalent: decided once per process: a call left out after the first finds it decided
         if (unavailable != null) {
             if (MODE == Mode.REQUIRED) {
@@ -393,6 +396,13 @@ public final class SecretMemory {
      * secret pages. {@link #useForTests} sets it.
      */
     private static volatile java.util.function.LongUnaryOperator mapForTests;
+
+    /**
+     * Tests only: no secret pages while set - for the tests of the locked
+     * pages a secret goes to where there are none, which a kernel with them
+     * would otherwise never reach.
+     */
+    static volatile boolean offForTests;
 
     /** What {@link #useForTests} set aside, to put back: the process's own pool. */
     private static Object[] saved;
