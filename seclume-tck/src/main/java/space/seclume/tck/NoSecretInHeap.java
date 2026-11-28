@@ -184,7 +184,9 @@ public final class NoSecretInHeap implements AfterEachCallback {
 
     private static String message(String when, String findings) {
         StringBuilder text = new StringBuilder(); // seclume-allow: a test report, the secret itself is never in it
-        text.append("a secret is on the heap ")
+        // "the secret is on the heap" whether one secret or several: tests
+        // here and in applications look for those words.
+        text.append("the secret is on the heap ")
                 .append(when)
                 .append(":\n").append(findings.strip());
         text.append("\n\nWhere it usually comes from: a configuration object that keeps it "
