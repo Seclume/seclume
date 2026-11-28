@@ -73,7 +73,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - run: sh .github/scripts/security-regressions.sh
 
   semgrep:
@@ -116,7 +116,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - name: SBOM of everything the build uses
         run: |
           set -o pipefail

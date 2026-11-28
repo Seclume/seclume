@@ -45,7 +45,7 @@ final class PgDatabaseMetaData implements DatabaseMetaData {
      */
     private static final String SQL_TYPE_CASE = """
             case a.atttypid
-                 when 16 then 16      -- bool
+                 when 16 then -7      -- bool: BIT, as ResultSetMetaData and pgjdbc say
                  when 20 then -5      -- int8
                  when 21 then 5       -- int2
                  when 23 then 4       -- int4
@@ -346,7 +346,7 @@ final class PgDatabaseMetaData implements DatabaseMetaData {
                        "MINIMUM_SCALE", "MAXIMUM_SCALE", null::int as "SQL_DATA_TYPE",
                        null::int as "SQL_DATETIME_SUB", 10 as "NUM_PREC_RADIX"
                 from (values
-                    ('bool',        16,   1,          null, null, null,
+                    ('bool',        -7,   1,          null, null, null,
                      false, false, false, 0, 0),
                     ('int8',        -5,   19,         null, null, null,
                      false, false, true,  0, 0),
