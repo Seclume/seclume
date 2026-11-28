@@ -13,7 +13,11 @@ runs:
   steps:
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ~/.m2/repository
+        # The wrapper's own Maven as well: fetched afresh, it was a 429 of
+        # its own before a single dependency was asked for.
+        path: |
+          ~/.m2/repository
+          ~/.m2/wrapper
         # Never an exact hit: each fill has a key of its own, and the newest
         # for these poms is taken, else the newest at all.
         key: m2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}

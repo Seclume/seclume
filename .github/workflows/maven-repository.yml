@@ -62,7 +62,9 @@ jobs:
           rm -rf ~/.m2/repository/space/seclume
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.m2/repository
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper
           key: m2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}-${{ github.run_id }}
       # One fill per platform and branch: older ones would only push other
       # caches out of the repository's 10 GB.
