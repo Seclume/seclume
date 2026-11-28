@@ -39,10 +39,20 @@ public final class ScanDump {
     static final String DISCOVER = "--discover";
     private static final String HEAPDUMP = "space.seclume.heapdump.";
 
-    private ScanDump() {
+    private final java.io.PrintStream out;
+    private final java.io.PrintStream err;
+
+    ScanDump(java.io.PrintStream out, java.io.PrintStream err) {
+        this.out = out;
+        this.err = err;
     }
 
     public static void main(String[] arguments) {
+        System.exit(new ScanDump(System.out, System.err).run(arguments));
+    }
+
+    /** The search; the exit code: 0 nothing found, 1 found, 2 the search could not run. */
+    int run(String[] arguments) {
         boolean discover = false;
         List<Path> files = new ArrayList<>();
         for (int i = 1; i < arguments.length; i++) {
@@ -53,9 +63,8 @@ public final class ScanDump {
             }
         }
         if (arguments.length < 2 || (files.isEmpty() && !discover)) {
-            System.err.println("usage: ScanDump <dump> [--discover] <secret-file>...");
-            System.exit(2);
-            return;
+            err.println("usage: ScanDump <dump> [--discover] <secret-file>...");
+            return 2;
         }
         Path dump = Path.of(arguments[0]);
         try {
@@ -63,8 +72,7 @@ public final class ScanDump {
             for (Path file : files) {
                 List<HeapDumpScanner.Finding> findings = search(dump, file);
                 if (findings == null) {
-                    System.exit(2);
-                    return;
+                    return 2;
                 }
                 if (!findings.isEmpty()) {
                     found = true;
@@ -75,21 +83,21 @@ public final class ScanDump {
                 found |= discover(dump);
             }
             if (found && !heapdumpPresent()) {
-                System.out.println("(with space.seclume:seclume-heapdump on the test classpath, "
+                out.println("(with space.seclume:seclume-heapdump on the test classpath, "
                         + "each finding names the class and field that hold it)");
             }
-            System.exit(found ? 1 : 0);
+            return found ? 1 : 0;
         } catch (IOException e) {
-            System.err.println("could not search " + dump + " - " + e.getMessage());
-            System.exit(2);
+            err.println("could not search " + dump + " - " + e.getMessage());
+            return 2;
         } catch (IllegalStateException e) {
-            System.err.println(e.getMessage());
-            System.exit(2);
+            err.println(e.getMessage());
+            return 2;
         }
     }
 
     /** The findings for one secret file; null - said - when it cannot be searched for. */
-    private static List<HeapDumpScanner.Finding> search(Path dump, Path secretFile)
+    private List<HeapDumpScanner.Finding> search(Path dump, Path secretFile)
             throws IOException {
         // The searcher holds the pattern it hunts for - and this process is
         // not the one under examination. A .bin or .der file is a secret of
@@ -98,22 +106,22 @@ public final class ScanDump {
         if (name.endsWith(".bin") || name.endsWith(".der")) {
             byte[] bytes = Files.readAllBytes(secretFile); // seclume-allow: the searcher needs its pattern
             if (bytes.length < 8) {
-                System.err.println(secretFile + " is too short to be searched for meaningfully");
+                err.println(secretFile + " is too short to be searched for meaningfully");
                 return null;
             }
             return HeapDumpScanner.scanBytes(dump, bytes);
         }
         String secret = Files.readString(secretFile, StandardCharsets.UTF_8).strip(); // seclume-allow: the searcher needs its pattern
         if (secret.isEmpty()) {
-            System.err.println(secretFile + " is empty - a search for nothing always "
+            err.println(secretFile + " is empty - a search for nothing always "
                     + "passes, which would be worse than no search");
             return null;
         }
         return HeapDumpScanner.scan(dump, secret);
     }
 
-    private static void report(Path dump, Path file, List<HeapDumpScanner.Finding> findings) {
-        System.out.println("the secret from " + file.getFileName() + ", " + findings.size()
+    private void report(Path dump, Path file, List<HeapDumpScanner.Finding> findings) {
+        out.println("the secret from " + file.getFileName() + ", " + findings.size()
                 + " time(s):");
         List<Long> offsets = new ArrayList<>();
         for (HeapDumpScanner.Finding finding : findings) {
@@ -126,7 +134,7 @@ public final class ScanDump {
             String holder = "raw file".equals(finding.source())
                     ? holders.get(finding.position()) : null;
             // A holder is a class and a field name from the dump - whoever wrote it chose them.
-            System.out.println("  " + finding
+            out.println("  " + finding
                     + (holder == null ? "" : " - held by " + ServerText.printable(holder)));
         }
     }
@@ -137,7 +145,7 @@ public final class ScanDump {
      * there was answered already.
      */
     @SuppressWarnings("unchecked")
-    private static Map<Long, String> holders(Path dump, List<Long> offsets) {
+    private Map<Long, String> holders(Path dump, List<Long> offsets) {
         if (offsets.isEmpty() || !heapdumpPresent()) {
             return Map.of();
         }
@@ -147,13 +155,13 @@ public final class ScanDump {
             return (Map<Long, String>) of.invoke(null, dump,
                     offsets.stream().mapToLong(Long::longValue).toArray());
         } catch (ReflectiveOperationException | RuntimeException e) {
-            System.out.println("(could not work out what holds the findings: " + e + ")");
+            out.println("(could not work out what holds the findings: " + e + ")");
             return Map.of();
         }
     }
 
     /** Credentials of known shapes, said without their values; whether any was found. */
-    private static boolean discover(Path dump) throws IOException {
+    private boolean discover(Path dump) throws IOException {
         if (!heapdumpPresent()) {
             throw new IllegalStateException("seclume.tck.discover needs "
                     + "space.seclume:seclume-heapdump on the test classpath - without it "
@@ -176,9 +184,9 @@ public final class ScanDump {
         if (lines.isEmpty()) {
             return false;
         }
-        System.out.println("credentials of a known shape:");
+        out.println("credentials of a known shape:");
         for (Object line : lines) {
-            System.out.println("  " + ServerText.printable(String.valueOf(line)));
+            out.println("  " + ServerText.printable(String.valueOf(line)));
         }
         return true;
     }
