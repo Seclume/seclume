@@ -912,7 +912,7 @@ public interface OutParameters extends CallableStatement {
         // Digits before the point are counted before setScale, which for
         // "1e999999999" - or "1e-999999999" - would first work with all of them.
         int digits = value.precision() - value.scale();
-        if (digits <= 0) {
+        if (digits <= 0) { // mutation-equivalent: at 0 digits, setScale below gives 0 as well
             return 0;                             // below one in size: no whole part
         }
         if (digits <= 19) {
