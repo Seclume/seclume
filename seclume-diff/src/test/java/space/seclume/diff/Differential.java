@@ -85,6 +85,8 @@ final class Differential {
      */
     private final Set<String> reported = new LinkedHashSet<>();
     private final Set<String> allowed = new LinkedHashSet<>();
+    /** The allowed differences that did occur - an allowance never used is checked for. */
+    private final Set<String> used = new LinkedHashSet<>();
 
     Differential(Connection seclume, Connection vendor, String table) {
         this.seclume = seclume;
@@ -374,7 +376,39 @@ final class Differential {
     }
 
     private boolean isAllowed(String column, String what) {
-        return allowed.contains(what) || allowed.contains(column + "." + what);
+        String key = column + "." + what;
+        if (allowed.contains(key)) {
+            used.add(key);
+            return true;
+        }
+        if (allowed.contains(what)) {
+            used.add(what);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * The allowed differences for a column of {@code columns} that never
+     * occurred: the drivers agree there now, and the allowance would only
+     * hide the next disagreement - and MIGRATING.md, which lists every one,
+     * would promise a difference that is not there.
+     *
+     * <p>Only allowances that name a column of this run: the same list is
+     * applied to every table a test class builds, and one for all columns
+     * may well not occur in a table without the type it is about.
+     */
+    List<String> unusedAllowances(List<Column> columns) {
+        Set<String> names = new LinkedHashSet<>();
+        columns.forEach(column -> names.add(column.name()));
+        List<String> unused = new ArrayList<>();
+        for (String key : allowed) {
+            int dot = key.indexOf('.');
+            if (dot > 0 && names.contains(key.substring(0, dot)) && !used.contains(key)) {
+                unused.add(key);
+            }
+        }
+        return unused;
     }
 
     /**

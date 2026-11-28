@@ -5,6 +5,21 @@ All notable changes to seclume are recorded here. Versions follow
 
 ## [Unreleased]
 
+### Upgrading: what changes behaviour
+
+- **A PostgreSQL `boolean` and a SQL Server `bit` are `Types.BIT` in the catalogue too.**
+  `DatabaseMetaData.getColumns` and `getTypeInfo` said `Types.BOOLEAN` (16) while
+  `ResultSetMetaData` said `Types.BIT` (-7), two answers about one column. Both now say `BIT`,
+  as pgjdbc and mssql-jdbc do in both places. Code that compared the catalogue's `DATA_TYPE` of
+  such a column with `Types.BOOLEAN` compares with `Types.BIT`.
+
+### Added
+
+- **[MIGRATING.md](MIGRATING.md) lists every way a result differs from the vendor driver's**,
+  held to the differential tests: a difference allowed there and missing from the page, or
+  named there and allowed by no test, fails the build. A differential run fails as well on an
+  allowed difference that no longer occurs - ten of them did.
+
 ### Fixed
 
 - **`ResultSet.wasNull()` on a closed result set throws `SQLException`**, as JDBC says and

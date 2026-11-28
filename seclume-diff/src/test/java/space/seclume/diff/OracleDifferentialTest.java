@@ -160,6 +160,9 @@ class OracleDifferentialTest {
             Differential differential = new Differential(mine, theirs, table);
             allowTheKnownAndHonestDifferences(differential);
             differential.run(columns);
+            List<String> unused = differential.unusedAllowances(columns);
+            assertTrue(unused.isEmpty(), () -> "seclume and ojdbc agree now where a "
+                    + "difference is allowed - take it out here and from MIGRATING.md: " + unused);
 
             List<Differential.Finding> findings = differential.findings();
             assertTrue(findings.isEmpty(),

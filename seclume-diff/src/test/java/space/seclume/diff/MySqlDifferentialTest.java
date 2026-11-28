@@ -175,6 +175,9 @@ class MySqlDifferentialTest {
             Differential differential = new Differential(mine, theirs, table);
             allowTheKnownAndHonestDifferences(differential);
             differential.run(columns);
+            List<String> unused = differential.unusedAllowances(columns);
+            assertTrue(unused.isEmpty(), () -> "seclume and Connector/J agree now where a "
+                    + "difference is allowed - take it out here and from MIGRATING.md: " + unused);
 
             List<Differential.Finding> findings = differential.findings();
             assertTrue(findings.isEmpty(),
@@ -208,16 +211,6 @@ class MySqlDifferentialTest {
      */
     static void allowTheKnownAndHonestDifferences(Differential differential) {
         differential
-                .allow("c_datetime.columnClassName",
-                        "Connector/J returns java.time.LocalDateTime for a datetime and "
-                        + "seclume returns java.sql.Timestamp. JDBC 4.3 table B-3 maps "
-                        + "TIMESTAMP to java.sql.Timestamp; Connector/J has moved ahead of the "
-                        + "specification. Following the specification is the safer of the two "
-                        + "here - a caller that wants a LocalDateTime can ask getObject for "
-                        + "one, and a caller that expects a Timestamp cannot ask for less.")
-                .allow("c_datetime6.columnClassName", "the same difference.")
-                .allow("c_datetime.getObject", "the same difference, on the value.")
-                .allow("c_datetime6.getObject", "the same difference, on the value.")
                 .allow("c_datetime6.scale",
                         "seclume reports 6 fractional digits for a datetime(6), Connector/J "
                         + "reports 0. JDBC defines getScale on a timestamp as its fractional "

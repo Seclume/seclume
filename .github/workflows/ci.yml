@@ -74,7 +74,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - run: .github/scripts/mvnw-retry.sh -B -pl seclume-verify -am package -DskipTests
       - name: The policy and the jar
         shell: bash
@@ -127,7 +127,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - run: .github/scripts/mvnw-retry.sh -B -pl seclume-heapcheck -am package -DskipTests
       - name: Create clean and leaking test dumps
         shell: bash
@@ -251,7 +251,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - run: .github/scripts/mvnw-retry.sh -B -pl seclume-heapcheck -am package -DskipTests
       - name: A cluster with a leaking, a clean and a token-holding application
         run: |
@@ -332,7 +332,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - run: .github/scripts/mvnw-retry.sh -B -pl seclume-admission,seclume-heapcheck -am package -DskipTests
       - name: A cluster with the webhook
         run: |
@@ -451,7 +451,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - name: Lint and render every TLS mode
         run: |
           set -euo pipefail
@@ -586,8 +586,8 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
-      # setup-java's cache holds ~/.m2/repository - the dependencies. The
+      - uses: ./.github/actions/maven-repository
+      # The restored Maven cache holds ~/.m2/repository - the dependencies. The
       # wrapper's own copy of Maven lives elsewhere and was fetched afresh by
       # every job, which on 22.09.2026 got one of nine a 429 from the
       # distribution host and a red build with nothing wrong in it.
@@ -711,7 +711,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       # macOS has no OpenSSL 3 of its own; seclume-core looks for Homebrew's
       # (LibCrypto), which the runner image normally has already.
       - name: OpenSSL 3 from Homebrew
@@ -819,7 +819,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
@@ -929,7 +929,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
@@ -1022,7 +1022,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
@@ -1104,7 +1104,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
@@ -1152,7 +1152,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
@@ -1203,7 +1203,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - run: .github/scripts/mvnw-retry.sh -B -pl seclume-spring-boot-starter,seclume-postgresql,seclume-heapcheck -am install -DskipTests
       - name: The example, five minutes' worth
         run: |
@@ -1245,7 +1245,7 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - run: .github/scripts/mvnw-retry.sh -B -pl seclume-micronaut,seclume-helidon,seclume-postgresql,seclume-heapcheck -am install -DskipTests
       - name: Micronaut and Helidon MP, from their configuration files
         run: |
@@ -1299,7 +1299,7 @@ jobs:
         with:
           java-version: ${{ matrix.java }}
           distribution: temurin
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - name: ${{ matrix.name }}
         run: |
           set -o pipefail
@@ -1335,7 +1335,7 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
@@ -1377,7 +1377,7 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
@@ -1457,7 +1457,7 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
@@ -1494,7 +1494,7 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
@@ -1529,7 +1529,7 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
@@ -1650,8 +1650,8 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
-      # setup-java's cache holds ~/.m2/repository - the dependencies. The
+      - uses: ./.github/actions/maven-repository
+      # The restored Maven cache holds ~/.m2/repository - the dependencies. The
       # wrapper's own copy of Maven lives elsewhere and was fetched afresh by
       # every job, which on 22.09.2026 got one of nine a 429 from the
       # distribution host and a red build with nothing wrong in it.
@@ -1807,7 +1807,7 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
@@ -1863,7 +1863,7 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
@@ -1994,8 +1994,8 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
-      # setup-java's cache holds ~/.m2/repository - the dependencies. The
+      - uses: ./.github/actions/maven-repository
+      # The restored Maven cache holds ~/.m2/repository - the dependencies. The
       # wrapper's own copy of Maven lives elsewhere and was fetched afresh by
       # every job, which on 22.09.2026 got one of nine a 429 from the
       # distribution host and a red build with nothing wrong in it.
@@ -2115,8 +2115,8 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
-      # setup-java's cache holds ~/.m2/repository - the dependencies. The
+      - uses: ./.github/actions/maven-repository
+      # The restored Maven cache holds ~/.m2/repository - the dependencies. The
       # wrapper's own copy of Maven lives elsewhere and was fetched afresh by
       # every job, which on 22.09.2026 got one of nine a 429 from the
       # distribution host and a red build with nothing wrong in it.
@@ -2238,8 +2238,8 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
-      # setup-java's cache holds ~/.m2/repository - the dependencies. The
+      - uses: ./.github/actions/maven-repository
+      # The restored Maven cache holds ~/.m2/repository - the dependencies. The
       # wrapper's own copy of Maven lives elsewhere and was fetched afresh by
       # every job, which on 22.09.2026 got one of nine a 429 from the
       # distribution host and a red build with nothing wrong in it.
@@ -2343,8 +2343,8 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
-      # setup-java's cache holds ~/.m2/repository - the dependencies. The
+      - uses: ./.github/actions/maven-repository
+      # The restored Maven cache holds ~/.m2/repository - the dependencies. The
       # wrapper's own copy of Maven lives elsewhere and was fetched afresh by
       # every job, which on 22.09.2026 got one of nine a 429 from the
       # distribution host and a red build with nothing wrong in it.
@@ -2391,8 +2391,8 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
-      # setup-java's cache holds ~/.m2/repository - the dependencies. The
+      - uses: ./.github/actions/maven-repository
+      # The restored Maven cache holds ~/.m2/repository - the dependencies. The
       # wrapper's own copy of Maven lives elsewhere and was fetched afresh by
       # every job, which on 22.09.2026 got one of nine a 429 from the
       # distribution host and a red build with nothing wrong in it.
@@ -2458,7 +2458,7 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
+      - uses: ./.github/actions/maven-repository
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/wrapper
