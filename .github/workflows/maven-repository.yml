@@ -1,0 +1,82 @@
+name: Maven repository
+
+# Fills the Maven repository every CI job restores (.github/actions/
+# maven-repository): every dependency and plugin of every profile, on each
+# platform the CI runs on. Run when a pom changes on main, once a week for
+# what changed upstream, and on a pull request that changes this file - whose
+# cache stays with that pull request.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**/pom.xml'
+      - '.mvn/**'
+      - '.github/workflows/maven-repository.yml'
+      - '.github/actions/maven-repository/**'
+  pull_request:
+    paths:
+      - '.github/workflows/maven-repository.yml'
+      - '.github/actions/maven-repository/**'
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maven-repository-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fill:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      # To delete the fills this one replaces.
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: temurin
+      # What is there already need not come from Central again.
+      - uses: ./.github/actions/maven-repository
+      - name: Every dependency and plugin of every profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          profiles=coverage,mutation,fuzz,apicheck,release,central
+          # The project's own modules come from the reactor, not from here.
+          .github/scripts/mvnw-retry.sh -B -P"$profiles" dependency:go-offline
+          # Surefire picks its JUnit provider when tests run, not before.
+          .github/scripts/mvnw-retry.sh -B -pl seclume-core -am test \
+            -Dtest=ForbiddenApiTest -Dsurefire.failIfNoSpecifiedTests=false
+          rm -rf ~/.m2/repository/space/seclume
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}-${{ github.run_id }}
+      # One fill per platform and branch: older ones would only push other
+      # caches out of the repository's 10 GB.
+      - name: Delete the fills this one replaces
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: m2-${{ runner.os }}-${{ runner.arch }}-
+          KEEP: m2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}-${{ github.run_id }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?key=$PREFIX&ref=$REF&per_page=100" \
+            --jq ".actions_caches[] | select(.key != \"$KEEP\") | .id" |
+          while read -r id; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" > /dev/null || true
+          done

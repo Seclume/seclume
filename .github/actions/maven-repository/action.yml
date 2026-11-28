@@ -1,0 +1,22 @@
+name: Maven repository
+description: >-
+  Restores ~/.m2/repository as maven-repository.yml filled it on main - every
+  dependency and plugin of every profile the CI builds with - and saves
+  nothing back.
+# setup-java's "cache: maven" saved the repository of whichever job finished
+# first under one key for all of them: 48 MB on 28.11.2026, the dependencies
+# of a job that needed few. Every other job fetched the rest from Maven
+# Central, and in a busy hour got 429 after 429. One job that resolves all of
+# it, and every job restoring only that, ask Central for nearly nothing.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.m2/repository
+        # Never an exact hit: each fill has a key of its own, and the newest
+        # for these poms is taken, else the newest at all.
+        key: m2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+        restore-keys: |
+          m2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}-
+          m2-${{ runner.os }}-${{ runner.arch }}-

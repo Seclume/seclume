@@ -13,7 +13,7 @@
 # copies of every job at once, they all ask Maven Central for the wrapper in
 # the same second, and retrying in step would only ask again together.
 #
-# The wrapper's jar is not in the repository, and setup-java's cache holds
+# The wrapper's jar is not in the repository, and the restored Maven cache holds
 # ~/.m2/repository but not .mvn/wrapper. So a jar the wrapper has fetched is
 # kept in ~/.m2/repository, where Maven itself would put it, and a job whose
 # restored cache has it takes it from there instead of from the network -
