@@ -581,6 +581,7 @@ class SecretMemoryTest {
             assertTrue(out.contains("refused: ") && out.contains("seclume.dumpable=false"), out);
         }
         assertFalse(ProcessHardening.ASKED, "this JVM was not asked");
+        ProcessHardening.apply(); // not asked: neither refuses nor changes anything
         assertFalse(ProcessHardening.notDumpableNow(), "this JVM was made not dumpable");
     }
 
