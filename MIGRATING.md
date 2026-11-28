@@ -87,12 +87,9 @@ everywhere. The differences that reach application code:
 
 | Where | What changes | What to do |
 |---|---|---|
-| MySQL `datetime` | `getObject(i)` returns `java.sql.Timestamp`, not `java.time.LocalDateTime` | `getObject(i, LocalDateTime.class)` |
 | Oracle `timestamp` | `getObject(i)` returns `java.sql.Timestamp`, not `oracle.sql.TIMESTAMP` | `getTimestamp(i)` or `getObject(i, LocalDateTime.class)`; ojdbc does the same with `oracle.jdbc.J2EE13Compliant=true` |
 | SQL Server `datetime` | `getString` prints three fractional digits (`12:34:56.100`), mssql-jdbc trims them (`12:34:56.1`) | compare instants, not strings |
 | PostgreSQL `real`, `double precision` | `getString` always gives Java's rendering (`3.4028235E38`); pgjdbc gives that through a `PreparedStatement` and the server's (`3.4028235e+38`) through a `Statement` | `getFloat`, `getDouble` |
-| PostgreSQL `bytea` | `getString` gives the hex form; pgjdbc gives that through a `Statement`, and `[B@…` through a `PreparedStatement` | `getBytes` |
-| PostgreSQL `boolean`, SQL Server `bit` | `getColumnType` says `Types.BOOLEAN`, the vendors `Types.BIT` | match both if you switch on type codes |
 | Oracle `binary_double`, `binary_float` | `getColumnType` says `Types.DOUBLE` and `Types.REAL`, ojdbc `101` and `100` (`OracleTypes`) | match the `java.sql.Types` values |
 
 The remaining differences are in sizes and conventions of the metadata, listed per database
@@ -109,8 +106,6 @@ without a column applies to every column.
 
 | Key | Difference |
 |---|---|
-| `c_bool.columnType` | seclume: `Types.BOOLEAN` (16). pgjdbc: `Types.BIT` (-7), kept for code from before JDBC 3. JDBC 4 maps a boolean to `BOOLEAN`. |
-| `c_bool.getColumns.DATA_TYPE` | The same, in the catalogue. |
 | `isNullable` | seclume: `columnNullableUnknown`. pgjdbc: `columnNullable`, found with a catalogue query per result set. PostgreSQL does not send nullability with a result, and seclume does not make that extra round trip. The catalogue (`getColumns`), which Hibernate and Flyway read, answers the same in both. |
 | `c_text.precision` | An unbounded `text`: seclume 0 (not specified), pgjdbc `Integer.MAX_VALUE`. |
 | `c_bytea.precision` | The same, for `bytea`. |
@@ -120,7 +115,6 @@ without a column applies to every column.
 | `c_double.scale` | The same, for `double precision` (pgjdbc 17). |
 | `c_real.getColumns.DECIMAL_DIGITS` | The same, in the catalogue. |
 | `c_double.getColumns.DECIMAL_DIGITS` | The same, in the catalogue. |
-| `c_bytea.getString` | seclume: the hex form. pgjdbc: the hex form through a `Statement`, `[B@…` (the identity of the array) through a `PreparedStatement`. |
 | `c_real.getString` | seclume: Java's rendering (`3.4028235E38`) always. pgjdbc: Java's through a `PreparedStatement`, the server's (`3.4028235e+38`) through a `Statement`. |
 | `c_double.getString` | The same, for `double precision`. |
 
@@ -128,10 +122,6 @@ without a column applies to every column.
 
 | Key | Difference |
 |---|---|
-| `c_datetime.columnClassName` | seclume: `java.sql.Timestamp`, as JDBC 4.3 table B-3 maps it. Connector/J: `java.time.LocalDateTime`. |
-| `c_datetime6.columnClassName` | The same, for `datetime(6)`. |
-| `c_datetime.getObject` | The same, on the value `getObject(i)` returns. |
-| `c_datetime6.getObject` | The same, for `datetime(6)`. |
 | `c_datetime6.scale` | seclume 6, Connector/J 0. JDBC defines the scale of a timestamp as its fractional seconds. |
 | `getColumns.DECIMAL_DIGITS` | seclume 0 for a type without fractional digits, Connector/J `null`. |
 | `c_longtext.precision` | seclume 1073741823 (4294967295 bytes / 4 in utf8mb4), Connector/J 536870911. |
@@ -141,11 +131,6 @@ without a column applies to every column.
 | Key | Difference |
 |---|---|
 | `getColumns.DECIMAL_DIGITS` | seclume 0 for a type without fractional digits, mssql-jdbc `null`. |
-| `c_bit.columnType` | seclume: `Types.BOOLEAN` (16), as for a two-valued column in all four seclume drivers. mssql-jdbc: `Types.BIT` (-7). The value is a `Boolean` in both. |
-| `c_bit.getColumns.DATA_TYPE` | The same, in the catalogue. |
-| `c_bit.getColumns.NUM_PREC_RADIX` | seclume: none, mssql-jdbc: 10. |
-| `c_tinyint.columnClassName` | seclume: `java.lang.Integer`, as JDBC 4.3 table B-3 and pgjdbc. mssql-jdbc: `java.lang.Short`. |
-| `c_smallint.columnClassName` | The same, for `smallint`. |
 | `c_datetime.getString` | seclume prints the three fractional digits a `datetime` has, as SQL Server itself does (`12:34:56.100`). mssql-jdbc prints `Timestamp.toString`, which trims trailing zeros (`12:34:56.1`). The instant is the same. |
 
 #### Oracle

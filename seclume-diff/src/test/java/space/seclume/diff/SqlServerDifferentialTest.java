@@ -211,25 +211,6 @@ class SqlServerDifferentialTest {
                         "seclume answers 0 where a type has no fractional digits, mssql-jdbc "
                         + "answers null. The same convention difference as on MySQL, and "
                         + "seclume is at least the same on both.")
-                .allow("c_bit.columnType",
-                        "seclume answers Types.BOOLEAN (16) for a bit column, mssql-jdbc "
-                        + "answers Types.BIT (-7) - and so does pgjdbc for a PostgreSQL "
-                        + "boolean. Both vendors keep the pre-JDBC-3 type; seclume reports "
-                        + "BOOLEAN for a two-valued column in all four of its drivers. Being "
-                        + "the same everywhere is worth more here than matching each vendor's "
-                        + "own history, and the value itself - a Boolean - agrees.")
-                .allow("c_bit.getColumns.DATA_TYPE", "the same decision, in the catalogue.")
-                .allow("c_bit.getColumns.NUM_PREC_RADIX",
-                        "seclume gives a bit no radix, mssql-jdbc gives it 10. A radix is a "
-                        + "property of a number.")
-                .allow("c_tinyint.columnClassName",
-                        "mssql-jdbc answers java.lang.Short for tinyint and smallint; seclume "
-                        + "answers Integer. JDBC 4.3 table B-3 maps both to Integer, and "
-                        + "pgjdbc does the same - so here the two vendor oracles disagree "
-                        + "with each other and the specification breaks the tie. Worth "
-                        + "recording because the PostgreSQL run pushed seclume the other way "
-                        + "on the same question: there seclume said Short and was wrong.")
-                .allow("c_smallint.columnClassName", "the same.")
                 .allow("c_datetime.getString",
                         "a datetime rounds to 1/300 of a second and seclume prints the three "
                         + "decimals the type has, mssql-jdbc prints Timestamp.toString, which "

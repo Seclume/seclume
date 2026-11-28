@@ -191,13 +191,6 @@ class PostgresDifferentialTest {
      */
     static void allowTheKnownAndHonestDifferences(Differential differential) {
         differential
-                .allow("c_bool.columnType",
-                        "seclume answers Types.BOOLEAN (16), pgjdbc answers Types.BIT (-7). "
-                        + "JDBC 4 maps a boolean column to BOOLEAN; pgjdbc keeps BIT for "
-                        + "compatibility with code written before JDBC 3. seclume is right "
-                        + "here and changing it to match would be adopting somebody else's "
-                        + "backwards compatibility.")
-                .allow("c_bool.getColumns.DATA_TYPE", "the same difference, in the catalogue.")
                 .allow("isNullable",
                         "seclume answers columnNullableUnknown (2), pgjdbc answers "
                         + "columnNullable (1). PostgreSQL does not put nullability in the "
@@ -223,17 +216,11 @@ class PostgresDifferentialTest {
                 .allow("c_real.getColumns.DECIMAL_DIGITS", "the same, in the catalogue.")
                 .allow("c_double.getColumns.DECIMAL_DIGITS", "the same, for double precision.")
 
-                // The two below turned up only once the run started reading
+                // The one below turned up only once the run started reading
                 // every value through a PreparedStatement as well - the
-                // binary protocol, decoded by different code. Both are
-                // places where pgjdbc contradicts itself between its own two
-                // protocols and seclume does not.
-                .allow("c_bytea.getString",
-                        "through a PreparedStatement pgjdbc answers getString on a bytea with "
-                        + "\"[B@3af37506\" - the identity of the array, not its content. "
-                        + "Through a Statement it answers the hex form, which is what seclume "
-                        + "answers in both. This is not a difference of convention; it is one "
-                        + "driver's binary path returning something no caller can use.")
+                // binary protocol, decoded by different code: pgjdbc
+                // contradicts itself between its own two protocols there and
+                // seclume does not.
                 .allow("c_real.getString",
                         "pgjdbc renders Float.MAX_VALUE as \"3.4028235E38\" through a "
                         + "PreparedStatement and as \"3.4028235e+38\" through a Statement - "

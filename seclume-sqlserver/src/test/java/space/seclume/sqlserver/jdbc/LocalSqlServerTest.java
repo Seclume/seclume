@@ -721,7 +721,8 @@ class LocalSqlServerTest {
             assertEquals(Types.NVARCHAR, found.get("name"));
             assertEquals(Types.DECIMAL, found.get("amount"));
             assertEquals(Types.TIMESTAMP, found.get("created"));
-            assertEquals(Types.BOOLEAN, found.get("flag"));
+            // BIT, as ResultSetMetaData says and mssql-jdbc in both places.
+            assertEquals(Types.BIT, found.get("flag"));
             assertEquals(Types.VARBINARY, found.get("raw"));
             assertEquals(Types.LONGNVARCHAR, found.get("big"));
             statement.execute("drop table zl_types");
