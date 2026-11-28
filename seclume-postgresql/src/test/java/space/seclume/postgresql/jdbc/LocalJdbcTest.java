@@ -1407,7 +1407,10 @@ class LocalJdbcTest {
                 assertEquals(Types.VARCHAR, found.get("name"));
                 assertEquals(Types.NUMERIC, found.get("amount"));
                 assertEquals(Types.TIMESTAMP, found.get("created"));
-                assertEquals(Types.BOOLEAN, found.get("flag"));
+                // BIT, as ResultSetMetaData says and pgjdbc in both places:
+                // the catalogue said BOOLEAN until 28.11.2026, and so seclume
+                // gave two answers about one column.
+                assertEquals(Types.BIT, found.get("flag"));
             }
             statement.execute("drop table zl_types");
         }
