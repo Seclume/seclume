@@ -453,6 +453,26 @@ class SecretMemoryTest {
         }
     }
 
+    /**
+     * The limit and what is locked read as the kernel writes them - in bytes
+     * and in kB - on any machine, whatever its own limit is.
+     */
+    @Test
+    void theMemlockLimitIsReadAsTheKernelWritesIt() {
+        List<String> limits = List.of(
+                "Limit                     Soft Limit           Hard Limit           Units",
+                "Max locked memory         8388608              8388608              bytes");
+        List<String> status = List.of("Name:\tjava", "VmLck:\t    1024 kB", "VmPin:\t       0 kB");
+        long left = 8_388_608L - 1024 * 1024;
+        assertTrue(SecretMemory.memlockLeaves(left, limits, status), "exactly what is left");
+        assertFalse(SecretMemory.memlockLeaves(left + 1, limits, status), "a byte past the limit");
+        List<String> unlimited = List.of(
+                "Max locked memory         unlimited            unlimited            bytes");
+        assertTrue(SecretMemory.memlockLeaves(Long.MAX_VALUE / 2, unlimited, status));
+        assertTrue(SecretMemory.memlockLeaves(1L << 40, List.of(), status), "no limit said: the kernel decides");
+        assertTrue(SecretMemory.memlockLeaves(1L << 40, limits, List.of()), "nothing locked said: the kernel decides");
+    }
+
     /** Exactly what the soft memlock limit leaves fits; a page more does not. */
     @Test
     void theMemlockLimitIsMetExactly() throws IOException {

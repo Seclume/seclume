@@ -56,7 +56,8 @@ class ScramNonceTest {
     @Test
     void aServerNonceThatDoesNotStartWithOursIsRefused() {
         assertThrows(IllegalStateException.class,
-                () -> serverAnswers(ours -> "x" + ours.substring(1) + "srv"));
+                () -> serverAnswers(ours -> (ours.charAt(0) == 'x' ? "y" : "x") // one of 64 nonces starts with x
+                        + ours.substring(1) + "srv"));
         assertThrows(IllegalStateException.class,
                 () -> serverAnswers(ours -> new StringBuilder(ours).reverse() + "srv"));
     }

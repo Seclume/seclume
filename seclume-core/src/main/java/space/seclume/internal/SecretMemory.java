@@ -235,7 +235,7 @@ public final class SecretMemory {
             // act on is noise.
             if (MODE == Mode.ON && !warned && Platform.isLinux()) { // mutation-equivalent: it decides a warning only, and the secret goes where it goes either way
                 warned = true;
-                LOG.log(Level.WARNING, "seclume: secrets go into locked pages, not into secret "
+                LOG.log(Level.WARNING, "seclume: secrets go into locked pages, not into secret " // mutation-equivalent: a warning only
                         + "pages, because " + unavailable + ". Root and processes allowed to read "
                         + "this one's memory can read them there; -Dseclume.secretmem=false "
                         + "silences this, -Dseclume.secretmem=required refuses instead.");
@@ -415,17 +415,17 @@ public final class SecretMemory {
      */
     static void decideAgainForTests() {
         synchronized (LOCK) {
-            useForTests(length -> -38);
+            useForTests(length -> -38); // mutation-equivalent: the test seam itself
             mapForTests = null;
             decided = false;
         }
-        decide();
+        decide(); // mutation-equivalent: the test seam itself: any first question about the pool decides as well
     }
 
     /** Tests only: secret pages refused for {@code why}, until {@link #useForTests} with null. */
     static void refuseForTests(String why) {
         synchronized (LOCK) {
-            useForTests(length -> -38);
+            useForTests(length -> -38); // mutation-equivalent: the test seam itself
             unavailable = why;
         }
     }
@@ -536,23 +536,30 @@ public final class SecretMemory {
      */
     static boolean memlockLeaves(long length) {
         try {
-            long limit = -1;
-            for (String line : java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/self/limits"))) {
-                if (line.startsWith("Max locked memory")) {
-                    String soft = line.substring("Max locked memory".length()).trim().split("\\s+")[0];
-                    limit = soft.equals("unlimited") ? Long.MAX_VALUE : Long.parseLong(soft);
-                }
-            }
-            long locked = -1;
-            for (String line : java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/self/status"))) {
-                if (line.startsWith("VmLck:")) {
-                    locked = Long.parseLong(line.substring(6).trim().split("\\s+")[0]) * 1024;
-                }
-            }
-            return limit < 0 || locked < 0 || limit == Long.MAX_VALUE || locked + length <= limit;
+            return memlockLeaves(length,
+                    java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/self/limits")),
+                    java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/self/status")));
         } catch (java.io.IOException | RuntimeException e) {
             return true;
         }
+    }
+
+    /** The same, from the lines of /proc/self/limits and /proc/self/status. */
+    static boolean memlockLeaves(long length, List<String> limits, List<String> status) {
+        long limit = -1;
+        for (String line : limits) {
+            if (line.startsWith("Max locked memory")) {
+                String soft = line.substring("Max locked memory".length()).trim().split("\\s+")[0];
+                limit = soft.equals("unlimited") ? Long.MAX_VALUE : Long.parseLong(soft);
+            }
+        }
+        long locked = -1;
+        for (String line : status) {
+            if (line.startsWith("VmLck:")) {
+                locked = Long.parseLong(line.substring(6).trim().split("\\s+")[0]) * 1024;
+            }
+        }
+        return limit < 0 || locked < 0 || limit == Long.MAX_VALUE || locked + length <= limit;
     }
 
     private static long errno(MemorySegment state) {
