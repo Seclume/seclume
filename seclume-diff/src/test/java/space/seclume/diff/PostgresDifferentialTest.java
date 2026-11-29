@@ -13,7 +13,6 @@ import java.sql.Timestamp;
 import java.util.List;
 import java.util.Properties;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -44,7 +43,6 @@ class PostgresDifferentialTest {
 
     private static String seclumeUrl;
     private static String vendorUrl;
-    private static String password;
 
     @BeforeAll
     static void findTheServer() throws Exception {
@@ -63,22 +61,27 @@ class PostgresDifferentialTest {
         // reason this library exists. In a test whose job is to compare
         // behaviour that is acceptable and worth stating: the vendor
         // connection is the measuring stick, not the thing being shipped.
-        password = Files.readString(file).trim();
     }
 
-    @AfterAll
-    static void forgetIt() {
-        password = null;
-    }
-
-    private static Connection seclume() throws SQLException {
+    static Connection seclume() throws SQLException {
         return DriverManager.getConnection(seclumeUrl);
     }
 
-    private static Connection vendor() throws SQLException {
+    static Connection vendor() throws SQLException {
+        return vendor(new Properties());
+    }
+
+    /** seclume with more URL parameters, {@code &name=value...}. */
+    static Connection seclume(String more) throws SQLException {
+        return DriverManager.getConnection(seclumeUrl + more);
+    }
+
+    /** pgjdbc with more connection properties. */
+    static Connection vendor(Properties more) throws SQLException {
         Properties properties = new Properties();
+        properties.putAll(more);
         properties.setProperty("user", USER);
-        properties.setProperty("password", password);
+        properties.setProperty("password", password());
         return DriverManager.getConnection(vendorUrl, properties);
     }
 
@@ -256,6 +259,19 @@ class PostgresDifferentialTest {
             return true;
         } catch (Exception unreachable) {
             return false;
+        }
+    }
+
+    /**
+     * Read from the file on every call, not kept: other classes connect
+     * through here while this one runs or after it ended, and a field this
+     * class cleared at its end left them a null password.
+     */
+    private static String password() throws java.sql.SQLException {
+        try {
+            return Files.readString(locatePasswordFile()).trim();
+        } catch (java.io.IOException unreadable) {
+            throw new java.sql.SQLException("the PostgreSQL password file cannot be read", unreadable);
         }
     }
 }

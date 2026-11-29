@@ -16,7 +16,6 @@ import java.sql.Timestamp;
 import java.util.List;
 import java.util.Properties;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -47,7 +46,6 @@ class MySqlDifferentialTest {
 
     private static String seclumeUrl;
     private static String vendorUrl;
-    private static String password;
 
     @BeforeAll
     static void findTheServer() throws Exception {
@@ -62,22 +60,16 @@ class MySqlDifferentialTest {
                 + "?tls=prefer&user=" + USER + "&allowPublicKeyRetrieval=true&provider=file&path="
                 + file.toString().replace('\\', '/');
         vendorUrl = "jdbc:mysql://" + HOST + ":" + PORT + "/" + DATABASE;
-        password = Files.readString(file).trim();
     }
 
-    @AfterAll
-    static void forgetIt() {
-        password = null;
-    }
-
-    private static Connection seclume() throws SQLException {
+    static Connection seclume() throws SQLException {
         return DriverManager.getConnection(seclumeUrl);
     }
 
-    private static Connection vendor() throws SQLException {
+    static Connection vendor() throws SQLException {
         Properties properties = new Properties();
         properties.setProperty("user", USER);
-        properties.setProperty("password", password);
+        properties.setProperty("password", password());
         properties.setProperty("allowPublicKeyRetrieval", "true");
         properties.setProperty("useSSL", "false");
         return DriverManager.getConnection(vendorUrl, properties);
@@ -247,5 +239,18 @@ class MySqlDifferentialTest {
             }
         }
         return null;
+    }
+
+    /**
+     * Read from the file on every call, not kept: other classes connect
+     * through here while this one runs or after it ended, and a field this
+     * class cleared at its end left them a null password.
+     */
+    private static String password() throws java.sql.SQLException {
+        try {
+            return Files.readString(locate()).trim();
+        } catch (java.io.IOException unreadable) {
+            throw new java.sql.SQLException("the MySQL password file cannot be read", unreadable);
+        }
     }
 }
