@@ -187,7 +187,7 @@ public final class InLists {
     }
 
     private static String json(Kind kind, List<String> texts) {
-        StringBuilder out = new StringBuilder(texts.size() * 8 + 2); // seclume-allow: list values an application bound, not a secret
+        StringBuilder out = new StringBuilder(texts.size() * 8 + 2); // seclume-allow: list values an application bound, not a secret; mutation-equivalent: a capacity, not a length
         out.append('[');
         for (int i = 0; i < texts.size(); i++) {
             if (i > 0) {
@@ -225,7 +225,7 @@ public final class InLists {
     }
 
     private static String arrayLiteral(Kind kind, List<String> texts) {
-        StringBuilder out = new StringBuilder(texts.size() * 8 + 2); // seclume-allow: list values an application bound, not a secret
+        StringBuilder out = new StringBuilder(texts.size() * 8 + 2); // seclume-allow: list values an application bound, not a secret; mutation-equivalent: a capacity, not a length
         out.append('{');
         for (int i = 0; i < texts.size(); i++) {
             if (i > 0) {
@@ -276,7 +276,7 @@ public final class InLists {
             int at = offsets[index - 1];
             int open = back(sql, code, at - 1);
             int close = forward(sql, code, at + 1);
-            if (open < 0 || sql.charAt(open) != '(' || close >= sql.length()
+            if (open < 0 || sql.charAt(open) != '(' || close >= sql.length() // mutation-equivalent: (open < 0 to <= 0) a bracket at 0 has no in before it, which is refused below
                     || sql.charAt(close) != ')') {
                 throw notInList(index);
             }
@@ -349,7 +349,7 @@ public final class InLists {
 
     /** The last code position before {@code at} that is not blank - comments skipped - or -1. */
     private static int back(String sql, boolean[] code, int at) {
-        while (at >= 0 && (!code[at] || Character.isWhitespace(sql.charAt(at)))) {
+        while (at >= 0 && (!code[at] || Character.isWhitespace(sql.charAt(at)))) { // mutation-equivalent: (>= to >) stopping on a blank at 0 instead of -1: no bracket, no in and no not is there either way
             at--;
         }
         return at;
