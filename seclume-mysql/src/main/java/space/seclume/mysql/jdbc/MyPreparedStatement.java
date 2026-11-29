@@ -166,7 +166,7 @@ final class MyPreparedStatement extends MyStatement
     /**
      * The calendar's wall clock, whatever the connection's zone: a calendar
      * names the zone itself, and Connector/J writes it so. It went through
-     * {@link #inZone} as an OffsetDateTime and was moved into the
+     * {@link #inZone} as an OffsetDateTime and was shifted into the
      * connection's zone instead - which is how Hibernate writes with
      * {@code hibernate.jdbc.time_zone}.
      */

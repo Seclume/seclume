@@ -69,6 +69,23 @@ class LocalDetachSeamTest {
         }
     }
 
+    /** sendTimeAsDatetime and varcharParameters live in the connection object, not the session. */
+    @Test
+    void aResumedConnectionKeepsItsClientSideOptions() throws Exception {
+        Connection connection = DriverManager.getConnection(url
+                + "&sendTimeAsDatetime=false&varcharParameters=off");
+        ConnectionFacts facts = connection.unwrap(TdsConnection.class).facts();
+        TdsSession.Detached detached = connection.unwrap(TdsSession.class).detach();
+        try (Connection resumed = TdsConnection.resume(TdsSession.resume(detached.stream(),
+                detached.packetSize(), detached.database(), detached.serverName(),
+                detached.serverVersion(), detached.tls()), facts)) {
+            TdsConnection taken = resumed.unwrap(TdsConnection.class);
+            assertEquals(facts, taken.facts());
+            assertEquals(false, taken.sendTimeAsDatetime());
+            assertEquals(false, taken.varcharParameters());
+        }
+    }
+
     /** What the connection knew about itself goes into facts() and back out of resume(). */
     @Test
     void factsCarryWhatTheConnectionKnew() throws Exception {

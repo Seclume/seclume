@@ -92,6 +92,62 @@ class LocalDetachSeamTest {
         }
     }
 
+    /**
+     * What the connection was configured with lives in the connection object,
+     * not in the server session: written down in facts() and taken up again
+     * by resume, it reads and writes as before - a DATETIME is still a point
+     * in time in connectionTimeZone, a zero date still NULL.
+     */
+    @Test
+    void aResumedConnectionKeepsItsClientSideOptions() throws Exception {
+        Connection connection = DriverManager.getConnection(url + "&connectionTimeZone="
+                + otherZoneThanTheJvms() + "&zeroDateTimeBehavior=CONVERT_TO_NULL"
+                + "&rewriteBatchedInserts=true");
+        MyConnection mine = connection.unwrap(MyConnection.class);
+        ConnectionFacts facts = mine.facts();
+        java.sql.Timestamp before = point(connection);
+        MySession.Detached detached = connection.unwrap(MySession.class).detach();
+        try (Connection resumed = MyConnection.resume(MySession.resume(detached.stream(),
+                detached.capabilities(), detached.connectionId()), facts)) {
+            MyConnection taken = resumed.unwrap(MyConnection.class);
+            assertEquals(facts, taken.facts());
+            assertEquals(java.time.ZoneId.of(otherZoneThanTheJvms()), taken.timeZone());
+            assertEquals(MyResultSet.ZeroDates.CONVERT_TO_NULL, taken.zeroDates());
+            assertTrue(taken.rewriteBatchedInserts());
+            assertEquals(before, point(resumed));
+        }
+    }
+
+    /** Facts written down without options give the defaults. */
+    @Test
+    void factsWithoutOptionsGiveTheDefaults() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        ConnectionFacts bare = ConnectionFacts.fresh(Connection.TRANSACTION_REPEATABLE_READ);
+        MySession.Detached detached = connection.unwrap(MySession.class).detach();
+        try (Connection resumed = MyConnection.resume(MySession.resume(detached.stream(),
+                detached.capabilities(), detached.connectionId()), bare)) {
+            MyConnection taken = resumed.unwrap(MyConnection.class);
+            assertEquals(MyResultSet.ZeroDates.EXCEPTION, taken.zeroDates());
+            assertFalse(taken.rewriteBatchedInserts());
+            assertEquals(java.time.ZoneId.systemDefault(), taken.timeZone());
+        }
+    }
+
+    private static String otherZoneThanTheJvms() {
+        return java.time.ZoneId.systemDefault().getId().equals("Asia/Kolkata")
+                ? "UTC" : "Asia/Kolkata";
+    }
+
+    /** A DATETIME literal read as a Timestamp: the point in time the connection's zone makes it. */
+    private static java.sql.Timestamp point(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery(
+                     "select cast('2026-07-01 10:00:00' as datetime)")) {
+            rows.next();
+            return rows.getTimestamp(1);
+        }
+    }
+
     private static String ask(Connection connection, String sql) throws SQLException {
         try (Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery(sql)) {

@@ -70,6 +70,33 @@ class LocalDetachSeamTest {
     }
 
     /**
+     * oracle.jdbc.J2EE13Compliant lives in the connection object: written down
+     * in facts() as true or false, a FLOAT is still a Double after resume -
+     * whatever the system property says on the side that takes it up.
+     */
+    @Test
+    void aResumedConnectionKeepsItsClientSideOptions() throws Exception {
+        Connection connection = DriverManager.getConnection(url
+                + "&oracle.jdbc.J2EE13Compliant=true");
+        ConnectionFacts facts = connection.unwrap(OraConnection.class).facts();
+        OracleSession session = connection.unwrap(OracleSession.class);
+        session.releaseCursors();
+        OracleSession.Detached detached = session.detach();
+        try (Connection resumed = OraConnection.resume(OracleSession.resume(detached.stream(),
+                detached.protocolVersion(), detached.sequence(), detached.inTransaction(),
+                detached.tls(), detached.ttcFieldVersion()), facts)) {
+            assertEquals(facts, resumed.unwrap(OraConnection.class).facts());
+            assertTrue(resumed.unwrap(OraConnection.class).j2ee13Compliant());
+            try (Statement statement = resumed.createStatement();
+                 java.sql.ResultSet rows = statement.executeQuery(
+                         "select cast(3.5 as float) from dual")) {
+                rows.next();
+                assertEquals(Double.valueOf(3.5), rows.getObject(1));
+            }
+        }
+    }
+
+    /**
      * Auto-commit is a bit in every Oracle execute call, kept by the session
      * as well as by the connection. The resumed connection sets both - a
      * session left in auto-commit under a connection that is not would commit

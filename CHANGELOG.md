@@ -41,6 +41,15 @@ All notable changes to seclume are recorded here. Versions follow
 - **MySQL: `getTime` on a zero date (`0000-00-00`) in a `DATE` is midnight**, as with
   Connector/J and as for a `DATETIME` already; it was refused. The other date getters still
   refuse it, now with a message naming `zeroDateTimeBehavior`.
+- **A connection detached and resumed keeps its client-side options.** `facts()` writes them
+  down beside the transaction state and `resume` takes them up again: `connectionTimeZone`,
+  `zeroDateTimeBehavior` and `rewriteBatchedInserts` (MySQL), `proxyMode`,
+  `rewriteBatchedInserts` and `statementCacheSize` (PostgreSQL), `sendTimeAsDatetime` and
+  `varcharParameters` (SQL Server), `oracle.jdbc.J2EE13Compliant` (Oracle). They lived in the
+  connection object only, so the resumed connection had the defaults - and one behind a
+  transaction pooler (`proxyMode=transaction`) set session state the pooler's next client
+  would see. Settings the server session keeps itself (`currentSchema`, `useAffectedRows`)
+  needed nothing. `ConnectionFacts` without options, as before, still gives the defaults.
 - **A `getTimestamp(i, calendar)` before 1583 counts in the calendar `Timestamp` itself uses**
   (Julian), as the vendor drivers do; it used java.time's proleptic Gregorian one and was off
   by days.

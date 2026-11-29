@@ -287,6 +287,10 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         connection.readOnly = facts.readOnly();
         connection.isolation = facts.isolation();
         connection.savepointCounter = facts.savepoints();
+        // What it was configured with, which the server session does not
+        // keep. Written down as true or false, so the system property of the
+        // side taking it up does not decide it instead.
+        connection.j2ee13Compliant("true".equals(facts.option(OraUrl.J2EE13_COMPLIANT)));
         return connection;
     }
 
@@ -296,7 +300,8 @@ public final class OraConnection implements Connection, space.seclume.internal.j
      */
     public space.seclume.internal.jdbc.ConnectionFacts facts() {
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
-                0, savepointCounter);
+                0, savepointCounter, java.util.Map.of(OraUrl.J2EE13_COMPLIANT,
+                        Boolean.toString(j2ee13Compliant)));
     }
 
     OraConnection(OracleSession session, String url) {

@@ -269,12 +269,20 @@ public final class PgConnection
      */
     public static Connection resume(PgSession session,
             space.seclume.internal.jdbc.ConnectionFacts facts) {
-        PgConnection connection = new PgConnection(session, "jdbc:seclume:postgresql:resumed");
+        String cache = facts.option("statementCacheSize");
+        PgConnection connection = new PgConnection(session, "jdbc:seclume:postgresql:resumed",
+                cache != null ? Integer.parseInt(cache) : SeclumeUrl.DEFAULT_STATEMENT_CACHE);
         connection.autoCommit = facts.autoCommit();
         connection.readOnly = facts.readOnly();
         connection.isolation = facts.isolation();
         connection.statementCounter.set(facts.statements());
         connection.savepointCounter = facts.savepoints();
+        // What it was configured with, which the server session does not
+        // keep. proxyMode above all: without it a connection behind a
+        // transaction pooler would set session state the next client sees.
+        connection.transactionPooler("transaction".equals(facts.option("proxyMode")));
+        connection.rewriteBatchedInserts(Boolean.parseBoolean(
+                facts.option("rewriteBatchedInserts")));
         return connection;
     }
 
@@ -283,8 +291,13 @@ public final class PgConnection
      * over - read it <b>before</b> the session is detached.
      */
     public space.seclume.internal.jdbc.ConnectionFacts facts() {
+        // currentSchema is not among the options: it is a startup value of
+        // the server session, which keeps it.
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
-                statementCounter.get(), savepointCounter);
+                statementCounter.get(), savepointCounter, java.util.Map.of(
+                        "proxyMode", transactionPooler ? "transaction" : "none",
+                        "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts),
+                        "statementCacheSize", Integer.toString(statementCacheSize)));
     }
 
     PgConnection(PgSession session, String url, int statementCacheSize) {
@@ -724,6 +737,10 @@ public final class PgConnection
 
     void transactionPooler(boolean on) {
         this.transactionPooler = on;
+    }
+
+    boolean transactionPooler() {
+        return transactionPooler;
     }
 
     /** Batches of plain inserts as multi-row inserts - {@code rewriteBatchedInserts}. */

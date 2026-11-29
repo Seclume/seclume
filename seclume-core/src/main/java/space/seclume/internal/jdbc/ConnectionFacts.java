@@ -17,11 +17,40 @@ package space.seclume.internal.jdbc;
  *                    inside an open transaction
  * @param readOnly    what {@code setReadOnly} last said
  * @param isolation   a {@code Connection.TRANSACTION_*} constant
+ * <p>And what it was configured with that lives in the connection object
+ * alone, not in the server session: how it reads and writes values
+ * ({@code connectionTimeZone}, {@code zeroDateTimeBehavior},
+ * {@code sendTimeAsDatetime}, {@code oracle.jdbc.J2EE13Compliant}), how it
+ * batches, and {@code proxyMode=transaction}. A connection taken up again
+ * without them read the same column differently than before it was written
+ * down - and one behind a transaction pooler set session state the next
+ * client would see. Session-level settings the server keeps
+ * ({@code currentSchema}, the capabilities of a MySQL login) need no entry.
+ *
  * @param statements  the last number used in a server-side statement name
  * @param savepoints  the last number used in a savepoint name
+ * @param options     those settings, by the URL option's name and as its text;
+ *                    none for one made without them, which then has the
+ *                    defaults
  */
 public record ConnectionFacts(boolean autoCommit, boolean readOnly, int isolation,
-                              long statements, int savepoints) {
+                              long statements, int savepoints,
+                              java.util.Map<String, String> options) {
+
+    public ConnectionFacts {
+        options = options == null ? java.util.Map.of() : java.util.Map.copyOf(options);
+    }
+
+    /** Without options: the connection taken up again has the defaults. */
+    public ConnectionFacts(boolean autoCommit, boolean readOnly, int isolation,
+                           long statements, int savepoints) {
+        this(autoCommit, readOnly, isolation, statements, savepoints, java.util.Map.of());
+    }
+
+    /** The option's text, or {@code null} when it was not written down. */
+    public String option(String name) {
+        return options.get(name);
+    }
 
     /** What a fresh connection would have - auto-commit on, nothing named yet. */
     public static ConnectionFacts fresh(int isolation) {

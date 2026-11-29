@@ -93,6 +93,28 @@ class DetachSeamTest {
         }
     }
 
+    /**
+     * What the connection was configured with lives in the connection object,
+     * not in the server session - proxyMode=transaction above all, which keeps
+     * session state from reaching the next client of a pooler.
+     */
+    @Test
+    void aResumedConnectionKeepsItsClientSideOptions() throws Exception {
+        Connection connection = DriverManager.getConnection(url
+                + "&proxyMode=transaction&rewriteBatchedInserts=true&statementCacheSize=7");
+        ConnectionFacts facts = connection.unwrap(PgConnection.class).facts();
+        PgSession.Detached detached = connection.unwrap(PgSession.class).detach();
+        try (Connection resumed = PgConnection.resume(PgSession.resume(detached.stream(),
+                detached.parameters(), detached.backendProcessId(),
+                detached.backendSecretKey()), facts)) {
+            PgConnection taken = resumed.unwrap(PgConnection.class);
+            assertEquals(facts, taken.facts());
+            assertTrue(taken.transactionPooler());
+            assertTrue(taken.rewriteBatchedInserts());
+            assertEquals("7", taken.facts().option("statementCacheSize"));
+        }
+    }
+
     /** What the connection knew about itself goes into facts() and back out of resume(). */
     @Test
     void factsCarryWhatTheConnectionKnew() throws Exception {

@@ -1155,7 +1155,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
                     // fields as they stand, not shifted into the JVM's zone.
                     yield zoned.toLocalDateTime();
                 }
-                // The fields as they stand, not moved into a connection's zone.
+                // The fields as they stand, not shifted into a connection's zone.
                 Timestamp timestamp = fieldsTimestamp(columnIndex);
                 yield timestamp == null ? null : timestamp.toLocalDateTime();
             }
