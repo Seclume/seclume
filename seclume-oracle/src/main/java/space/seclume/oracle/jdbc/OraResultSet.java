@@ -256,7 +256,8 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
             return ojdbcText(value.toLocalDateTime()) + " " + zoneText(value);
         }
         if (description.type() == OracleColumn.TYPE_TIMESTAMP_LOCAL) {
-            return ojdbcText(localAt(column)) + " " + lobSession().zones()[0].getId();
+            java.time.LocalDateTime local = localAt(column);
+            return ojdbcText(local) + " " + sessionZoneText(lobSession().zones()[0], local);
         }
         if (OracleDate.isDate(description.type())) {
             return OracleDate.toText(block.data().segment(), at, length);
@@ -329,6 +330,23 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
         int minutes = offset.getTotalSeconds() / 60;
         return (minutes < 0 ? "-" : "+") + Math.abs(minutes) / 60 + ":"
                 + String.format(java.util.Locale.ROOT, "%02d", Math.abs(minutes) % 60);
+    }
+
+    /**
+     * The session's zone as ojdbc names it beside a local timestamp: the
+     * JVM's zone, which the session was started in. A JVM in a zone such as
+     * {@code Etc/UTC} starts the session at an offset, since the server does
+     * not take every such name - and the offset, read back, printed as "Z"
+     * where ojdbc prints "Etc/UTC". The JVM's name is used when it means the
+     * same offset at that time; otherwise the session's own.
+     */
+    static String sessionZoneText(java.time.ZoneId session, java.time.LocalDateTime at) {
+        java.time.ZoneId jvm = java.time.ZoneId.systemDefault();
+        if (session instanceof java.time.ZoneOffset offset
+                && jvm.getRules().getValidOffsets(at).contains(offset)) {
+            return jvm.getId();
+        }
+        return session.getId();
     }
 
     /**
