@@ -86,14 +86,34 @@ public final class MySession implements AutoCloseable {
                            boolean tinyInt1isBit,
                            java.util.Set<String> disabledAuthenticationPlugins,
                            boolean allowCleartextOverUnverifiedTls,
-                           boolean allowLegacyHashOverUnverifiedTls) {
+                           boolean allowLegacyHashOverUnverifiedTls,
+                           boolean useAffectedRows) {
+
+        /**
+         * Everything but {@code useAffectedRows}, which is then off: an
+         * {@code UPDATE} counts the rows it matched, as with Connector/J.
+         */
+        public Settings(String host, int port, String database, String user,
+                        SecretProvider secret, String applicationName,
+                        int connectTimeoutMillis, boolean allowPublicKeyRetrieval,
+                        HostList hosts, ResultLimit resultLimit, TlsMode tls,
+                        space.seclume.internal.jdbc.TlsStack tlsStack,
+                        space.seclume.tls.ClientIdentity identity, boolean tinyInt1isBit,
+                        java.util.Set<String> disabledAuthenticationPlugins,
+                        boolean allowCleartextOverUnverifiedTls,
+                        boolean allowLegacyHashOverUnverifiedTls) {
+            this(host, port, database, user, secret, applicationName, connectTimeoutMillis,
+                    allowPublicKeyRetrieval, hosts, resultLimit, tls, tlsStack, identity,
+                    tinyInt1isBit, disabledAuthenticationPlugins,
+                    allowCleartextOverUnverifiedTls, allowLegacyHashOverUnverifiedTls, false);
+        }
 
         /**
          * The same settings with TLS mode {@code mode} - for a caller that
          * talks to a server it knows has no certificate to check, and says so.
          */
         public Settings withTls(TlsMode mode) {
-            return new Settings(host, port, database, user, secret, applicationName, connectTimeoutMillis, allowPublicKeyRetrieval, hosts, resultLimit, mode, tlsStack, identity, tinyInt1isBit, disabledAuthenticationPlugins, allowCleartextOverUnverifiedTls, allowLegacyHashOverUnverifiedTls);
+            return new Settings(host, port, database, user, secret, applicationName, connectTimeoutMillis, allowPublicKeyRetrieval, hosts, resultLimit, mode, tlsStack, identity, tinyInt1isBit, disabledAuthenticationPlugins, allowCleartextOverUnverifiedTls, allowLegacyHashOverUnverifiedTls, useAffectedRows);
         }
 
         /**
@@ -165,7 +185,7 @@ public final class MySession implements AutoCloseable {
             return new Settings(host, port, database, user, secret, applicationName,
                     connectTimeoutMillis, allowPublicKeyRetrieval, hosts, resultLimit, tls,
                     tlsStack, identity, tinyInt1isBit, disabledAuthenticationPlugins,
-                    allowCleartextOverUnverifiedTls, true);
+                    allowCleartextOverUnverifiedTls, true, useAffectedRows);
         }
 
         /** Every plugin the driver speaks allowed - what a URL without the option means. */
@@ -268,7 +288,7 @@ public final class MySession implements AutoCloseable {
                     applicationName, connectTimeoutMillis, allowPublicKeyRetrieval, hosts,
                     resultLimit, tls, tlsStack, identity, tinyInt1isBit,
                     disabledAuthenticationPlugins, allowCleartextOverUnverifiedTls,
-                    allowLegacyHashOverUnverifiedTls);
+                    allowLegacyHashOverUnverifiedTls, useAffectedRows);
         }
 
     }
@@ -661,6 +681,9 @@ public final class MySession implements AutoCloseable {
             Handshake greeting = readHandshake(channel, scramble);
 
             int wanted = MyCapabilities.CLIENT_DEFAULTS;
+            if (!settings.useAffectedRows()) {
+                wanted |= MyCapabilities.FOUND_ROWS;    // as Connector/J - see FOUND_ROWS
+            }
             if (Boolean.TRUE.equals(LOCAL_DATA.get())) {
                 wanted |= MyCapabilities.LOCAL_FILES;   // loadDataLocal=true - see loadData
             }

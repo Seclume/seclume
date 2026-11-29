@@ -292,6 +292,31 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
     /** Whether ASCII text may go as varchar - see VarcharParameters. */
     private boolean varcharParameters = true;
 
+    /** mssql-jdbc's sendTimeAsDatetime - see {@link #bindable}. */
+    private boolean sendTimeAsDatetime = true;
+
+    void sendTimeAsDatetime(boolean on) {
+        this.sendTimeAsDatetime = on;
+    }
+
+    /**
+     * A {@code java.sql.Time} as mssql-jdbc sends it by default: a date and
+     * time on 1970-01-01, the day its milliseconds count from, so that a
+     * {@code datetime} column holds 1970-01-01 10:00 as it does with the
+     * vendor's driver. As a {@code time}, which it went as, SQL Server put it
+     * on 1900-01-01. {@code sendTimeAsDatetime=false} sends the time.
+     */
+    Object bindable(Object value) {
+        return bindable(value, sendTimeAsDatetime);
+    }
+
+    static Object bindable(Object value, boolean sendTimeAsDatetime) {
+        if (sendTimeAsDatetime && value instanceof java.sql.Time time) {
+            return new java.sql.Timestamp(time.getTime()).toLocalDateTime();
+        }
+        return value;
+    }
+
     void varcharParameters(boolean on) {
         this.varcharParameters = on;
     }

@@ -271,7 +271,7 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         space.seclume.internal.jdbc.InLists.Bound list = space.seclume.internal.jdbc.InLists.of(
                 value, space.seclume.internal.jdbc.InLists.Dialect.SQLSERVER);
         lists = space.seclume.internal.jdbc.InLists.note(lists, index, list);
-        parameters.set(index, list == null ? value : list.payload());
+        parameters.set(index, list == null ? connection.bindable(value) : list.payload());
     }
 
     /**

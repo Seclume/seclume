@@ -196,6 +196,17 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
         return varcharParameters;
     }
 
+    /** mssql-jdbc's sendTimeAsDatetime - see TdsUrl#sendTimeAsDatetime; on by default. */
+    private boolean sendTimeAsDatetime = true;
+
+    public void setSendTimeAsDatetime(boolean value) {
+        this.sendTimeAsDatetime = value;
+    }
+
+    public boolean isSendTimeAsDatetime() {
+        return sendTimeAsDatetime;
+    }
+
     public void setTransport(String transport) {
         this.transport = transport == null || transport.isBlank() ? null : transport.trim();
     }
@@ -240,6 +251,7 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
         this.trustServerCertificate = settings.trustServerCertificate();
         this.tdsVersion = settings.tdsVersion();
         this.varcharParameters = TdsUrl.varcharParameters(url, properties);
+        this.sendTimeAsDatetime = TdsUrl.sendTimeAsDatetime(url, properties);
     }
 
     @Override
@@ -266,6 +278,7 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
         TdsConnection connection = new TdsConnection(session,
                 TdsUrl.PREFIX + "//" + host + ":" + port + "/" + database);
         connection.varcharParameters(varcharParameters);
+        connection.sendTimeAsDatetime(sendTimeAsDatetime);
         return connection;
     }
 

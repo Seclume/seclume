@@ -201,6 +201,49 @@ class LocalR2dbcFourDatabasesTest {
     }
 
     /**
+     * A read-only, serializable transaction is that transaction's: once it
+     * ended, the same connection writes again and is back at its isolation
+     * level. It stayed read-only, and the next transaction's insert failed.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("databases")
+    void aReadOnlyTransactionEndsWithItsTransaction(Db db) {
+        ConnectionFactory factory = withTable(db);
+        String table = db.table();
+        io.r2dbc.spi.TransactionDefinition readOnly = new io.r2dbc.spi.TransactionDefinition() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T> T getAttribute(io.r2dbc.spi.Option<T> option) {
+                if (option.equals(io.r2dbc.spi.TransactionDefinition.READ_ONLY)) {
+                    return (T) Boolean.TRUE;
+                }
+                if (option.equals(io.r2dbc.spi.TransactionDefinition.ISOLATION_LEVEL)) {
+                    return (T) io.r2dbc.spi.IsolationLevel.SERIALIZABLE;
+                }
+                return null;
+            }
+        };
+        String after = Mono.usingWhen(factory.create(),
+                c -> {
+                    io.r2dbc.spi.IsolationLevel before = c.getTransactionIsolationLevel();
+                    // Nothing read inside: Oracle's serializable snapshot is older
+                    // than the table made a moment ago, ORA-01466.
+                    return Mono.from(c.beginTransaction(readOnly))
+                            .then(Mono.from(c.commitTransaction()))
+                            .then(Mono.from(c.beginTransaction()))
+                            .then(Mono.from(c.createStatement("insert into " + table
+                                    + " (name, n) values ('written', 30)").execute())
+                                    .flatMap(r -> Mono.from(r.getRowsUpdated())))
+                            .then(Mono.from(c.commitTransaction()))
+                            .then(count(c, "select count(*) from " + table + " where n = 30"))
+                            .map(rows -> rows + " " + before.equals(c.getTransactionIsolationLevel()));
+                },
+                Connection::close).block(WAIT);
+        assertEquals("1 true", after);
+        run(factory, String.format(db.drop(), table));
+    }
+
+    /**
      * Logged in, a statement run and its row read: the password is on the
      * heap neither while the connection is open nor once it is closed and
      * back in the pool.

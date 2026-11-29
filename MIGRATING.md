@@ -172,22 +172,23 @@ without a column applies to every column.
 
 ### Where seclume still differs at default settings
 
-These are not allowed differences but open ones: places where the vendor driver, at its
-defaults, stores or returns something else, and seclume should follow it.
+Open differences, not allowed ones: places where the vendor driver, at its defaults, stores
+or returns something else, and seclume should follow it.
 [`VendorDefaultsTest`](seclume-diff/src/test/java/space/seclume/diff/VendorDefaultsTest.java)
-runs each against both drivers and fails the day seclume agrees, so this list cannot go
-stale.
+runs each case against both drivers; a case listed here asserts that the difference is still
+there, so the list cannot go stale.
 
-| Key | Vendor driver | seclume |
+None at present. The eight found for 0.15.0 now behave as the vendor driver does, each with
+the vendor's own switch to go back:
+
+| Case | Now, as the vendor driver | The vendor's switch back |
 |---|---|---|
-| `mysql.updateCountOfAnUnchangedRow` | Connector/J counts the rows an `UPDATE` matched (`CLIENT_FOUND_ROWS`, unless `useAffectedRows=true`): 1 for a row set to the values it has. | Counts the rows it changed: 0. |
-| `mysql.upsertCountOfAnUnchangedRow` | The same for `INSERT ... ON DUPLICATE KEY UPDATE` on an unchanged row: 1. | 0. |
-| `mysql.instantStored` | Connector/J stores an `Instant` as the wall clock of the JVM's time zone. | Stores the wall clock in UTC. The same only with a JVM in UTC. |
-| `mysql.offsetDateTimeStored` | Connector/J converts an `OffsetDateTime` to the JVM's time zone. | Stores its own fields; the offset is dropped. |
-| `postgresql.dateStyleChanged` | pgjdbc refuses a session whose `DateStyle` stops being ISO. | Goes on: `getString` prints dates in the other style (`28.11.2026`). |
-| `postgresql.currentSchema` | pgjdbc's `currentSchema` property sets the search path. | Not read: use `Connection.setSchema`. |
-| `sqlserver.timeIntoDatetime` | mssql-jdbc sends a `java.sql.Time` as a `datetime` on 1970-01-01 (`sendTimeAsDatetime=true`). | Sends a `time`; a `datetime` column gets 1900-01-01. |
-| `oracle.getDateKeepsTheTime` | ojdbc's `getDate` on a `DATE` keeps the time of day in the milliseconds (unless `-Doracle.jdbc.DateZeroTime=true`). | Midnight. |
+| MySQL update count of an unchanged row (also `INSERT ... ON DUPLICATE KEY UPDATE`) | The rows matched: 1 (`CLIENT_FOUND_ROWS`). | `useAffectedRows=true`: the rows changed, 0. |
+| MySQL `Instant` and `OffsetDateTime` written | The wall clock of the JVM's time zone. | `connectionTimeZone=UTC`, or any zone id. `SERVER` is refused, not guessed. |
+| PostgreSQL `DateStyle` changed away from ISO | The session is refused; it starts with `DateStyle=ISO`. | None, as with pgjdbc. |
+| PostgreSQL `currentSchema` | Sets the search path, as a startup value: a pool's reset keeps it. | Leave it out. |
+| SQL Server `java.sql.Time` into a `datetime` | Sent as a date and time on 1970-01-01. | `sendTimeAsDatetime=false`: a `time`, 1900-01-01. |
+| Oracle `getDate` on a `DATE` | Keeps the time of day in the milliseconds. | `-Doracle.jdbc.DateZeroTime=true`: midnight. |
 
 ### SQL Server: the order of results and update counts
 
@@ -215,9 +216,10 @@ So that "the same" does not promise more than was checked:
   MariaDB, SQL Server 2019 and 2025, Oracle 19c and 21c) and Azure SQL are not in the
   comparison. seclume is tested against several of them, but not against the vendor driver.
 - **The vendor drivers' defaults only.** Options that change results, such as Connector/J's
-  `serverTimezone` and `zeroDateTimeBehavior`, pgjdbc's `stringtype`, mssql-jdbc's
-  `sendTimeAsDatetime` or ojdbc's `oracle.jdbc.J2EE13Compliant`, are compared at their
-  defaults only.
+  `serverTimezone` and `zeroDateTimeBehavior`, pgjdbc's `stringtype` or ojdbc's
+  `oracle.jdbc.J2EE13Compliant`, are compared at their defaults only. The switches in the
+  table above are compared both ways, except `oracle.jdbc.DateZeroTime`, which ojdbc reads
+  once per JVM.
 - **Oracle types:** `rowid`, `xmltype` and 23ai's `vector` are compared by type code and
   `getString` only (`TypeCatalogTest`), not written through both drivers. LOBs have a test
   of their own, outside this comparison.

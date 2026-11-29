@@ -62,12 +62,17 @@ class OpenDifferencesTest(unittest.TestCase):
         self.page = set(re.findall(r"^\| `([^`]+)` \|", match.group(1), re.M)) if match else set()
         with open(os.path.join(ROOT, "seclume-diff", "src", "test", "java", "space", "seclume",
                                "diff", "VendorDefaultsTest.java"), encoding="utf-8") as source:
-            body = source.read().split("KNOWN = Map.of(", 1)[1].split(");" + chr(10), 1)[0]
+            # Up to the first line that ends the call: a reason may hold ");"
+            # in its middle, never at its end.
+            self.map = re.search(r"KNOWN = Map\.of\((.*?)\);[ \t]*$", source.read(), re.S | re.M)
+        body = self.map.group(1) if self.map else ""
         self.known = set(re.findall(r'^\s*"((?:mysql|postgresql|sqlserver|oracle)\.\w+)",\s*$',
                                     body, re.M))
 
-    def test_the_test_knows_something(self):
-        self.assertGreater(len(self.known), 5)
+    def test_the_map_is_found(self):
+        # A rename of the map would make the comparison below one of two
+        # empty sets.
+        self.assertIsNotNone(self.map, "no 'KNOWN = Map.of(' in VendorDefaultsTest")
 
     def test_page_and_test_name_the_same(self):
         self.assertEqual(sorted(self.known), sorted(self.page))

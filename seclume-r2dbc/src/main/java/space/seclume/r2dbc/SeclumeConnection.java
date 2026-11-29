@@ -35,6 +35,16 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
     private final Map<String, Savepoint> savepoints = new HashMap<>();
     private volatile boolean autoCommit = true;
     private volatile IsolationLevel isolation = IsolationLevel.READ_COMMITTED;
+    /**
+     * What a {@link TransactionDefinition} changed, to be put back when its
+     * transaction ends: its isolation level and read-only are the
+     * transaction's, as R2DBC has them, not the connection's from then on. A
+     * read-only transaction left the connection read-only, and the next one -
+     * or the pool's next borrower - failed on its first write. Null for
+     * nothing to put back.
+     */
+    private IsolationLevel isolationBefore;
+    private Boolean readOnlyBefore;
     private final ConnectionMetadata metadata;
 
     /** Made on the lane - it asks the JDBC connection what it is. */
@@ -87,13 +97,19 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
     public Mono<Void> beginTransaction(TransactionDefinition definition) {
         return lane.run(() -> {
             IsolationLevel level = definition.getAttribute(TransactionDefinition.ISOLATION_LEVEL);
-            if (level != null) {
+            if (level != null && !level.equals(isolation)) {
+                IsolationLevel before = isolation;
                 jdbc.setTransactionIsolation(jdbcIsolation(level));
+                isolationBefore = before;
                 isolation = level;
             }
             Boolean readOnly = definition.getAttribute(TransactionDefinition.READ_ONLY);
             if (readOnly != null) {
-                jdbc.setReadOnly(readOnly);
+                boolean before = jdbc.isReadOnly();
+                if (readOnly != before) {
+                    jdbc.setReadOnly(readOnly);
+                    readOnlyBefore = before;
+                }
             }
             jdbc.setAutoCommit(false);
             autoCommit = false;
@@ -108,6 +124,7 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
                 jdbc.setAutoCommit(true);
                 autoCommit = true;
                 savepoints.clear();
+                restoreAfterTransaction();
             }
         });
     }
@@ -120,6 +137,7 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
                 jdbc.setAutoCommit(true);
                 autoCommit = true;
                 savepoints.clear();
+                restoreAfterTransaction();
             }
         });
     }
@@ -190,6 +208,9 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
         return lane.run(() -> {
             jdbc.setTransactionIsolation(jdbcIsolation(level));
             isolation = level;
+            // Asked for in its own words: it stays, the transaction's end
+            // does not take it back.
+            isolationBefore = null;
         });
     }
 
@@ -270,6 +291,25 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
                         .onErrorResume(failure -> Mono.fromRunnable(lane::close)
                                 .then(Mono.error(failure)))
                         .then(Mono.fromRunnable(lane::close)));
+    }
+
+    /**
+     * Puts back what the transaction's definition changed - after the
+     * transaction ended, since a database may refuse to change either in the
+     * middle of one. On the lane.
+     */
+    private void restoreAfterTransaction() throws java.sql.SQLException {
+        IsolationLevel level = isolationBefore;
+        Boolean readOnly = readOnlyBefore;
+        isolationBefore = null;
+        readOnlyBefore = null;
+        if (level != null) {
+            jdbc.setTransactionIsolation(jdbcIsolation(level));
+            isolation = level;
+        }
+        if (readOnly != null) {
+            jdbc.setReadOnly(readOnly);
+        }
     }
 
     private static int jdbcIsolation(IsolationLevel level) {
