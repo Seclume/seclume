@@ -9,6 +9,9 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -73,6 +76,70 @@ class NativePbkdf2Test {
             assertTrue(fromNative.toArray(ValueLayout.JAVA_BYTE)[0] != 0
                     || fromNative.toArray(ValueLayout.JAVA_BYTE)[1] != 0, "nothing was written");
         }
+    }
+
+    /**
+     * The published vectors, not only agreement with the Java code: RFC 6070
+     * for PBKDF2-HMAC-SHA1 (1, 2 and 4096 rounds) and RFC 7914, section 11,
+     * for PBKDF2-HMAC-SHA256 - 64 bytes, two blocks of the hash, so the block
+     * counter is in it. Both implementations wrong the same way would pass
+     * the test above and not this one.
+     */
+    @ParameterizedTest(name = "{0}, {3} rounds")
+    @CsvSource({
+        "SHA_1, password, salt, 1, 0c60c80f961f0e71f3a9b524af6012062fe037a6",
+        "SHA_1, password, salt, 2, ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957",
+        "SHA_1, password, salt, 4096, 4b007901b765489abead49d926f721d065a429c1",
+        "SHA_256, passwd, salt, 1, 55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
+            + "49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783",
+    })
+    void theRfcVectorsComeOut(HashAlgorithm algorithm, String password, String salt,
+                              int iterations, String expected) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment out = arena.allocate(expected.length() / 2);
+            boolean nativeDidIt = NativePbkdf2.derive(algorithm,
+                    arena.allocateFrom(ValueLayout.JAVA_BYTE,
+                            password.getBytes(StandardCharsets.US_ASCII)),
+                    arena.allocateFrom(ValueLayout.JAVA_BYTE,
+                            salt.getBytes(StandardCharsets.US_ASCII)),
+                    iterations, out);
+            Assumptions.assumeTrue(nativeDidIt, "no native PBKDF2 for " + algorithm + " here");
+            assertEquals(expected, HexFormat.of().formatHex(out.toArray(ValueLayout.JAVA_BYTE)));
+        }
+    }
+
+    /**
+     * A hash the library is not given answers false and writes nothing, so
+     * that {@link Pbkdf2} does it: MD5 everywhere (no login derives with it),
+     * and on CNG SHA-384 and SHA-512, left to the Java code as faster. A
+     * {@code true} here would hand the caller an output nobody wrote.
+     */
+    @Test
+    void aHashNotTakenNativelyIsLeftToTheJavaCode() {
+        List<HashAlgorithm> refused = new ArrayList<>();
+        refused.add(HashAlgorithm.MD5);
+        if (!OpenSslSigningKey.available() && CngSigningKey.available()) {
+            refused.add(HashAlgorithm.SHA_384);
+            refused.add(HashAlgorithm.SHA_512);
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            for (HashAlgorithm algorithm : refused) {
+                MemorySegment out = arena.allocate(algorithm.digestLength());
+                assertFalse(NativePbkdf2.derive(algorithm, arena.allocateFrom("pw"),
+                        arena.allocateFrom("salt-of-sixteen!"), 2, out), algorithm.name());
+                assertArrayEquals(new byte[(int) out.byteSize()],
+                        out.toArray(ValueLayout.JAVA_BYTE), algorithm + " wrote into the output");
+            }
+        }
+    }
+
+    /** The libraries take an int: up to {@code Integer.MAX_VALUE} they are given it, past it not. */
+    @Test
+    void anIntLengthIsTheLimit() {
+        assertTrue(NativePbkdf2.fitsAnInt(0));
+        assertTrue(NativePbkdf2.fitsAnInt(Integer.MAX_VALUE));
+        assertFalse(NativePbkdf2.fitsAnInt(Integer.MAX_VALUE + 1L));
+        assertFalse(NativePbkdf2.fitsAnInt(Long.MAX_VALUE));
     }
 
     /** {@code -Dseclume.crypto.pbkdf2=java} turns the native path off, and nothing is written. */

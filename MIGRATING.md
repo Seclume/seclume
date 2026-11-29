@@ -91,6 +91,8 @@ everywhere. The differences that reach application code:
 | SQL Server `datetime` | `getString` prints three fractional digits (`12:34:56.100`), mssql-jdbc trims them (`12:34:56.1`) | compare instants, not strings |
 | PostgreSQL `real`, `double precision` | `getString` always gives Java's rendering (`3.4028235E38`); pgjdbc gives that through a `PreparedStatement` and the server's (`3.4028235e+38`) through a `Statement` | `getFloat`, `getDouble` |
 | Oracle `binary_double`, `binary_float` | `getColumnType` says `Types.DOUBLE` and `Types.REAL`, ojdbc `101` and `100` (`OracleTypes`) | match the `java.sql.Types` values |
+| Oracle `DBMS_SQL.RETURN_RESULT`, `getMoreResults(CLOSE_ALL_RESULTS)` | closes the result being left as well as those kept open before; ojdbc leaves the one being left open | read a result before moving past it, or move with `KEEP_CURRENT_RESULT` |
+| Oracle `supportsMultipleResultSets`, `supportsMultipleOpenResults` | `true`: a block's returned cursors are several results, and `KEEP_CURRENT_RESULT` keeps them open. ojdbc answers `false` to both and does both | nothing, unless code branches on the answer |
 
 The remaining differences are in sizes and conventions of the metadata, listed per database
 below. Hibernate and Flyway read the catalogue, not these, and validate a schema the same
@@ -223,6 +225,9 @@ So that "the same" does not promise more than was checked:
 - **Oracle types:** `rowid`, `xmltype` and 23ai's `vector` are compared by type code and
   `getString` only (`TypeCatalogTest`), not written through both drivers. LOBs have a test
   of their own, outside this comparison.
+- **Oracle implicit results** (`DBMS_SQL.RETURN_RESULT`) are compared as a sequence of calls -
+  what `execute`, `getUpdateCount`, `getResultSet` and `getMoreResults` answer, in each of its
+  three modes - in `OracleImplicitResultsTest`, not column by column like the values above.
 
 Found a difference that is not on this page? It is a bug. Please
 [open an issue](https://github.com/Seclume/seclume/issues).

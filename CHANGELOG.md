@@ -37,6 +37,11 @@ All notable changes to seclume are recorded here. Versions follow
   - `{? = call p(?)}` runs as `exec ? = p ?`, as with mssql-jdbc: the return status of a
     procedure, or the value of a scalar function. It was a `select p(?)`, which refused a
     procedure as a syntax error; a built-in function (`abs`) is refused now, as with mssql-jdbc.
+- **An Oracle block that calls `DBMS_SQL.RETURN_RESULT` has results now.** `execute` on a
+  plain `Statement` answers `true` for it (it answered `false`), its update count is -1 on
+  every kind of statement (it was 0), and `getResultSet` refuses until `getMoreResults` has moved to the first
+  returned cursor - ojdbc's behaviour in all three. Through R2DBC such a block yields one
+  `Result` per cursor instead of one update count.
 - **MySQL: an `UPDATE` counts the rows it matched, as with Connector/J.** seclume now asks for
   `CLIENT_FOUND_ROWS`, as Connector/J does: a row set to the values it already has counts 1,
   not 0, and so does `INSERT ... ON DUPLICATE KEY UPDATE` on such a row. An optimistic lock
@@ -103,12 +108,27 @@ All notable changes to seclume are recorded here. Versions follow
   `prctl(PR_SET_DUMPABLE, 0)` before the first secret, so that `ptrace`, `/proc/<pid>/mem` and
   core dumps are refused - to `jcmd` and `seclume-heapcheck --pid` as well, which is why it is
   not the default. Asked for where it cannot be had (not Linux), the first secret is refused.
+- **Oracle implicit results.** The cursors a PL/SQL block hands to `DBMS_SQL.RETURN_RESULT`
+  (12c and later) are the statement's further results, reached with `getMoreResults` in the
+  order the block returned them, as with ojdbc: `execute` answers `true` on a `Statement` and
+  `false` on a `PreparedStatement` or `CallableStatement`, the block has no update count, and the first result is current only after the first
+  `getMoreResults`. All three modes work; `CLOSE_ALL_RESULTS` closes the result being left
+  too, where ojdbc leaves it open (see MIGRATING.md). Output parameters of the same call
+  come back as before. Each cursor is read out and given back to the server at once, so a
+  session with results in hand can still be detached and moved. Through R2DBC each returned
+  cursor is a `Result` of its own. `supportsMultipleResultSets` and
+  `supportsMultipleOpenResults` now answer `true` on Oracle. Before, the answer was read only
+  as far as the message that carries them: the cursors were lost, each run left them open on
+  the server, and the status behind them was never read.
 
 ### Fixed
 
 - **SQL Server: `{? = call p(?)}` on a procedure** failed with a syntax error; the return status
   is read now. A prepared `executeUpdate` of `update ...; select ...` returned 0 instead of the
   update's count.
+- **An Oracle `REF CURSOR` output goes back to the server once it is read.** Each call left
+  its cursor open, and a procedure called a few hundred times on one connection ended in
+  `ORA-01000: maximum open cursors exceeded`.
 - **R2DBC: a transaction's isolation level and read-only end with it.** What a
   `TransactionDefinition` set stayed on the connection: after a read-only transaction the next
   one's first write was refused on PostgreSQL, MySQL and Oracle, and on SQL Server the next
@@ -134,6 +154,12 @@ All notable changes to seclume are recorded here. Versions follow
 - **R2DBC: `Batch.add(null)` and a negative `Statement.fetchSize` are refused** with an
   `IllegalArgumentException`, as R2DBC says. The null failed only at `execute()`, in the driver;
   the negative size was ignored.
+- **An ECDSA signature for JWS is taken only as OpenSSL writes it.** `OpenSslSigningKey.rawEcdsa`
+  accepted a DER sequence followed by more bytes, or one holding more than its two integers,
+  and converted the first two; both are refused now.
+- **TLS-Anvil fails on every result that got worse.** A test that went from partially to fully
+  failed, or from strictly to conceptually succeeded, or stopped running, passed the comparison
+  with the baseline; only a passing test that failed turned the run red.
 
 ## [0.15.0] - 2026-11-28
 

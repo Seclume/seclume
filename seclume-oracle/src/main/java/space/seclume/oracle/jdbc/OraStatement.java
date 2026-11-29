@@ -94,7 +94,11 @@ class OraStatement implements Statement, TtcResult.RowHandler {
     @Override
     public boolean execute(String text) throws SQLException {
         String sql = escaped(text);
-        return run(sql, null);
+        // True for a block with implicit results as well, as ojdbc answers -
+        // here, on a plain Statement, and only here: its PreparedStatement
+        // and CallableStatement answer false for the same block, and so do
+        // seclume's. The differential test holds all three to it.
+        return run(sql, null) || resultsAhead;
     }
 
     /**
@@ -252,7 +256,15 @@ class OraStatement implements Statement, TtcResult.RowHandler {
         OraResultBlock[] target = {collected};
         collected = null;
         if (result.isFailure()) {
+            // A block can hand results over and fail after: the cursors
+            // are the server's all the same, and nobody will read them.
+            for (space.seclume.oracle.net.TtcResult.Cursor cursor : result.implicitResults()) {
+                session.releaseCursor(cursor.id());
+            }
             throw failure(result);
+        }
+        if (!result.implicitResults().isEmpty()) {
+            readImplicitResults(result.implicitResults());
         }
         if (target[0] == null && !result.columns().isEmpty()) {
             target[0] = blockFor(result.columns());
@@ -262,6 +274,12 @@ class OraStatement implements Statement, TtcResult.RowHandler {
         // What the server reports as touched rows, and only for a statement
         // that returns none - JDBC wants -1 where there is a result set.
         updateCount = block == null ? result.affectedRows() : -1;
+        if (!pendingResults.isEmpty()) {
+            // As ojdbc answers it: the block's own count is none, and the
+            // first result is reached with getMoreResults.
+            resultsAhead = true;
+            updateCount = -1;
+        }
         return resultSet != null;
     }
 
@@ -284,7 +302,10 @@ class OraStatement implements Statement, TtcResult.RowHandler {
     @Override
     public long executeLargeUpdate(String text) throws SQLException {
         String sql = escaped(text);
-        if (execute(sql)) {
+        // A block's implicit results are no rows of this statement's: ojdbc
+        // counts such a block as an update of 0 and keeps the results for
+        // getMoreResults, and so does this.
+        if (execute(sql) && !resultsAhead) {
         // JDBC requires a SQLException when the statement produced rows:
         // executeUpdate promises a count, and a caller that gets 0 back from a
         // select believes the statement ran and changed nothing. The rows are
@@ -396,12 +417,20 @@ class OraStatement implements Statement, TtcResult.RowHandler {
         cursorBlocks.add(into);
         space.seclume.oracle.OracleSession session = connection.session();
         TtcResult answer;
-        do {
-            answer = session.fetchMore(cursorId, FETCH_ROWS, row -> into.append(row), columns);
-            if (answer.isFailure()) {
-                throw failure(answer);
-            }
-        } while (!answer.isExhausted() && answer.rowCount() > 0);
+        try {
+            do {
+                answer = session.fetchMore(cursorId, FETCH_ROWS, row -> into.append(row),
+                        columns);
+                if (answer.isFailure()) {
+                    throw failure(answer);
+                }
+            } while (!answer.isExhausted() && answer.rowCount() > 0);
+        } finally {
+            // Read out, so of no further use - and counted against
+            // open_cursors until it is given back: a call run in a loop
+            // ended in ORA-01000. The return rides on the next call.
+            session.releaseCursor(cursorId);
+        }
         return new OraResultSet(into, this);
     }
 
@@ -424,8 +453,28 @@ class OraStatement implements Statement, TtcResult.RowHandler {
     @Override
     public ResultSet getResultSet() throws SQLException {
         checkOpen();
+        if (resultsAhead) {
+            throw new SQLException("the block returned its results with "
+                    + "DBMS_SQL.RETURN_RESULT - getMoreResults() moves to the first of them",
+                    "HY010");
+        }
         return resultSet;
     }
+
+    /**
+     * Whether the last execution brought implicit results and
+     * {@code getMoreResults} has not been called since.
+     *
+     * <p>ojdbc's shape, kept because code written against it depends on it:
+     * the block's own outcome is current - no result, no update count - and
+     * the first returned cursor is not, even where {@code execute} answered
+     * {@code true} - the loop {@code while (getMoreResults())} is how
+     * Oracle's own documentation reads them, and it would skip the first
+     * result if {@code getResultSet} handed it out straight away. Refused
+     * rather than {@code null}, as ojdbc refuses it: a null after
+     * {@code true} is a NullPointerException in the caller.
+     */
+    private boolean resultsAhead;
 
     @Override
     public int getUpdateCount() throws SQLException {
@@ -441,15 +490,140 @@ class OraStatement implements Statement, TtcResult.RowHandler {
 
     @Override
     public boolean getMoreResults() throws SQLException {
-        checkOpen();
-        closeResult();
-        updateCount = -1;
-        return false;
+        return getMoreResults(CLOSE_CURRENT_RESULT);
     }
 
+    /**
+     * Moves on to the next result - for Oracle, the next cursor a PL/SQL block
+     * handed to {@code DBMS_SQL.RETURN_RESULT}.
+     *
+     * <p>Those are the only further results Oracle has: a block's own
+     * outcome comes first, then each returned cursor in the order the block
+     * returned it, and after the last one there is nothing - no closing
+     * update count, as ojdbc reports it too.
+     *
+     * @param current what happens to the result being left:
+     *                {@code CLOSE_CURRENT_RESULT} closes it,
+     *                {@code KEEP_CURRENT_RESULT} leaves it open to be read
+     *                alongside the next, {@code CLOSE_ALL_RESULTS} closes it
+     *                and every one kept before
+     */
     @Override
     public boolean getMoreResults(int current) throws SQLException {
-        return getMoreResults();
+        checkOpen();
+        resultsAhead = false;
+        if (current != CLOSE_CURRENT_RESULT && current != KEEP_CURRENT_RESULT
+                && current != CLOSE_ALL_RESULTS) {
+            throw new SQLException("getMoreResults takes CLOSE_CURRENT_RESULT, "
+                    + "KEEP_CURRENT_RESULT or CLOSE_ALL_RESULTS, not " + current, "HY092");
+        }
+        if (current == KEEP_CURRENT_RESULT && resultSet != null) {
+            keptResults.add(resultSet);
+            resultSet = null;
+            block = null;
+        } else {
+            closeCurrentResult();
+        }
+        if (current == CLOSE_ALL_RESULTS) {
+            discardAll(keptResults);
+        }
+        updateCount = -1;
+        OraResultSet next = pendingResults.poll();
+        if (next == null) {
+            return false;
+        }
+        resultSet = next;
+        return true;
+    }
+
+    /**
+     * The implicit results of the last execution that {@code getMoreResults}
+     * has not reached yet, in the order the block returned them.
+     */
+    private final java.util.ArrayDeque<OraResultSet> pendingResults =
+            new java.util.ArrayDeque<>(0);
+    /** Results left open by {@code getMoreResults(KEEP_CURRENT_RESULT)}. */
+    private final java.util.List<OraResultSet> keptResults = new java.util.ArrayList<>(0);
+
+    /**
+     * Reads every cursor a block returned with {@code DBMS_SQL.RETURN_RESULT}
+     * and gives it back to the server.
+     *
+     * <p>Read out at once, for the reason {@link #readCursor} reads a
+     * {@code REF CURSOR} out: a cursor left half-read would have to outlive
+     * the execution, and a session cannot be detached while one stands - a
+     * successor would never learn its number. Each result gets a block of its
+     * own, freed when it is closed or passed over, so a statement run in a
+     * loop holds the results of one execution and not of all of them.
+     *
+     * <p>A failure part-way gives back every cursor not read yet and frees
+     * the results read so far: the execution failed, and none of it is
+     * handed out.
+     */
+    private void readImplicitResults(
+            java.util.List<space.seclume.oracle.net.TtcResult.Cursor> cursors)
+            throws SQLException {
+        OracleSession session = connection.session();
+        int next = 0;
+        try {
+            for (; next < cursors.size(); next++) {
+                var cursor = cursors.get(next);
+                pendingResults.add(readWhole(session, cursor.id(), cursor.columns()));
+            }
+        } catch (SQLException | RuntimeException failed) {
+            for (int i = next + 1; i < cursors.size(); i++) {
+                session.releaseCursor(cursors.get(i).id());
+            }
+            discardAll(pendingResults);
+            throw failed;
+        }
+    }
+
+    /**
+     * One returned cursor, fetched to its end into a block of its own.
+     *
+     * <p>The cursor goes back to the server whatever happens - the return
+     * rides on the next call and costs no round trip. The statement's
+     * {@code maxRows} and the connection's result limit count per result, as
+     * they do for a query.
+     */
+    private OraResultSet readWhole(OracleSession session, int cursorId,
+            java.util.List<space.seclume.oracle.net.OracleColumn> columns)
+            throws SQLException {
+        OraResultBlock into = new OraResultBlock(columns);
+        try {
+            if (!columns.isEmpty()) {
+                int[] kept = {0};
+                TtcResult answer;
+                do {
+                    answer = session.fetchMore(cursorId, FETCH_ROWS, row -> {
+                        if (maxRows == 0 || kept[0] < maxRows) {
+                            into.append(row);
+                            kept[0]++;
+                            if (resultLimit.isSet()) {
+                                resultLimit.check(into.bytes(), kept[0], collectingSql);
+                            }
+                        }
+                    }, columns);
+                    if (answer.isFailure()) {
+                        throw failure(answer);
+                    }
+                } while (!answer.isExhausted() && answer.rowCount() > 0);
+            }
+        } catch (SQLException | RuntimeException failed) {
+            into.close();
+            throw failed;
+        } finally {
+            session.releaseCursor(cursorId);
+        }
+        return new OraResultSet(into, this, true);
+    }
+
+    private static void discardAll(java.util.Collection<OraResultSet> results) {
+        for (OraResultSet result : results) {
+            result.discard();
+        }
+        results.clear();
     }
 
     /** The keys of the last statement, or {@code null}. */
@@ -574,6 +748,17 @@ class OraStatement implements Statement, TtcResult.RowHandler {
      * execution reuses. The memory goes back when the statement closes.
      */
     void closeResult() {
+        closeCurrentResult();
+        // A new execution, or the statement closing: the implicit results of
+        // the last one are over, read or not - as JDBC closes every result
+        // set of a statement that runs again.
+        discardAll(pendingResults);
+        discardAll(keptResults);
+        resultsAhead = false;
+    }
+
+    /** Closes the result being read, and only that one. */
+    private void closeCurrentResult() {
         if (resultSet != null) {
             resultSet.discard();
             resultSet = null;
