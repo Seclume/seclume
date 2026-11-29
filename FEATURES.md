@@ -15,7 +15,9 @@ providers each have a page of their own: [TLS.md](TLS.md),
 - LOB streams, `setNull` and escape functions.
 - Query timeouts and row limits.
 - **Procedures that return rows**, in the form each server has one. On Oracle it is a
-  `SYS_REFCURSOR` output, read with `registerOutParameter(i, Types.REF_CURSOR)`. On SQL Server
+  `SYS_REFCURSOR` output, read with `registerOutParameter(i, Types.REF_CURSOR)`, or the
+  cursors a block hands to `DBMS_SQL.RETURN_RESULT` (12c and later), walked with
+  `getMoreResults` as with ojdbc - in R2DBC, one `Result` each. On SQL Server
   it is the results a procedure selects, walked with `getResultSet` and `getMoreResults`,
   several of them, and without the driver's own bookkeeping showing up among them.
 - Every Java type an application maps, old and new: `BigDecimal`, `UUID`, `LocalDate`,

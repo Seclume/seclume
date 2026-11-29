@@ -152,19 +152,33 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
      */
     @Override
     protected boolean fetchMore() throws SQLException {
-        return owner != null && owner.fetchNextBlock();
+        return !ownsBlock && owner != null && owner.fetchNextBlock();
     }
 
     @Override
     protected boolean mayFetchMore() throws SQLException {
-        return owner != null && owner.mayFetchNextBlock();
+        return !ownsBlock && owner != null && owner.mayFetchNextBlock();
     }
 
     OraResultSet(OraResultBlock block, Statement statement) {
+        this(block, statement, false);
+    }
+
+    /**
+     * @param ownsBlock whether the block is this result's own, read whole -
+     *                  an implicit result. It is freed when the result is
+     *                  closed, and the statement's next block is not this
+     *                  result's: asking the statement for one would hand it
+     *                  the rows of another cursor.
+     */
+    OraResultSet(OraResultBlock block, Statement statement, boolean ownsBlock) {
         super(statement);
         this.block = block;
         this.owner = statement instanceof OraStatement ora ? ora : null;
+        this.ownsBlock = ownsBlock;
     }
+
+    private final boolean ownsBlock;
 
     @Override
     protected int rowCount() {
@@ -664,12 +678,17 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
     }
 
     /**
-     * Nothing to free here: the block belongs to the statement and the next
-     * execution reuses it. Closing it would pull the memory out from under the
-     * statement.
+     * Nothing to free here as a rule: the block belongs to the statement and
+     * the next execution reuses it. Closing it would pull the memory out from
+     * under the statement. An implicit result's block is its own and goes
+     * with it - kept until the statement closed, each re-execution of a block
+     * that returns results would hold one more.
      */
     @Override
     protected void release() {
+        if (ownsBlock) {
+            block.close();
+        }
     }
 
     // ---- the native window, for space.seclume.Sensitive ------------------
