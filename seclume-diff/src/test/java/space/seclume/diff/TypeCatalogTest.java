@@ -395,6 +395,8 @@ class TypeCatalogTest {
         Path secret = locate(".local-oracle-password");
         String host = System.getProperty("seclume.oracle.host", TestHosts.database());
         reachable(host, port, secret);
+        Assumptions.assumeTrue(oracleMajor(host, port, secret) >= 23,
+                "the catalog is Oracle 23's: its types and drop table if exists");
         try (Ours ours = new Ours("jdbc:seclume:oracle://" + host + ":"
                 + port + "/FREEPDB1?tls=off&user=seclume_test&provider=file&path=" + slash(secret));
              Connection theirs = DriverManager.getConnection(
@@ -765,6 +767,18 @@ class TypeCatalogTest {
             probe.connect(new InetSocketAddress(host, port), 2000);
         } catch (IOException unreachable) {
             Assumptions.abort("nothing on " + host + ":" + port);
+        }
+    }
+
+    /**
+     * The Oracle server's major version, as ojdbc reports it. The nightly job
+     * also runs Oracle 21c, which has no BOOLEAN, JSON or VECTOR columns and
+     * no {@code drop table if exists}.
+     */
+    static int oracleMajor(String host, int port, Path secret) throws Exception {
+        try (Connection probe = DriverManager.getConnection("jdbc:oracle:thin:@//" + host + ":"
+                + port + "/FREEPDB1", JsonFunctionTest.oracleVendor(secret))) {
+            return probe.getMetaData().getDatabaseMajorVersion();
         }
     }
 

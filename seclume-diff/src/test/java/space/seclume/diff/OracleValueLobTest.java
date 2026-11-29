@@ -12,6 +12,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -41,6 +42,8 @@ class OracleValueLobTest {
         Path secret = TypeCatalogTest.locate(".local-oracle-password");
         String host = System.getProperty("seclume.oracle.host", TestHosts.database());
         TypeCatalogTest.reachable(host, port, secret);
+        Assumptions.assumeTrue(TypeCatalogTest.oracleMajor(host, port, secret) >= 23,
+                "JSON and VECTOR columns are Oracle 23's");
         try (Connection theirs = DriverManager.getConnection("jdbc:oracle:thin:@//" + host + ":"
                         + port + "/FREEPDB1", JsonFunctionTest.oracleVendor(secret));
              Connection mine = DriverManager.getConnection("jdbc:seclume:oracle://" + host + ":"
