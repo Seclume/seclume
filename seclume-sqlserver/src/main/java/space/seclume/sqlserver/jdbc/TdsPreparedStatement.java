@@ -109,31 +109,48 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
 
     /**
      * Counts and rows in the order the server sent them, as
-     * {@code Statement.execute(String)} - not with generated keys, whose
-     * {@code scope_identity()} select is the driver's and not a result.
+     * {@code Statement.execute(String)} - see {@link ResultOrder}. With
+     * generated keys, the {@code scope_identity()} select is the driver's and
+     * not a result.
      */
     @Override
     public boolean execute() throws SQLException {
-        inOrderNext(!wantsGeneratedKeys);
-        try {
-            run();
-        } finally {
-            inOrderNext(false);
-        }
+        run(ResultOrder.Method.EXECUTE, false);
         return currentResultSet() != null;
     }
 
-    /** {@link #execute()} as it read before: the rows first, the counts behind them. */
-    boolean executeRowsFirst() throws SQLException {
-        run();
-        return currentResultSet() != null;
+    /**
+     * Runs the statement and reads its answer the way {@code method} reads it.
+     *
+     * @param call whether this is the batch a {@code {call ...}} became - see
+     *             {@link TdsCallableStatement}
+     */
+    final void run(ResultOrder.Method method, boolean call) throws SQLException {
+        readNextAs(method, call);
+        try {
+            run();
+        } finally {
+            readNextAs(ResultOrder.Method.EXECUTE, false);
+        }
+    }
+
+    /**
+     * mssql-jdbc holds an insert's count from inside the call back only when
+     * the statement carries generated keys, or in executeUpdate - a prepared
+     * statement runs inside {@code sp_executesql}, so every count it has is
+     * one "from inside a procedure", and holding them all back would lose
+     * them. See {@link ResultOrder}.
+     */
+    @Override
+    boolean holdsInserts(ResultOrder.Method method) {
+        return wantsGeneratedKeys || method == ResultOrder.Method.UPDATE;
     }
 
     @Override
     public ResultSet executeQuery() throws SQLException {
         lazyWanted = true;
         try {
-            run();
+            run(ResultOrder.Method.QUERY, false);
         } finally {
             lazyWanted = false;
         }
@@ -170,7 +187,10 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
             return session.pipelineExecute(text == sql ? prepared : listPrepared, text,
                     parameters);
         }
-        run();
+        run(ResultOrder.Method.UPDATE, false);
+        if (currentResultSet() != null) {
+            refuseRows(originalSql);
+        }
         return Math.max(getLargeUpdateCount(), 0);
     }
 

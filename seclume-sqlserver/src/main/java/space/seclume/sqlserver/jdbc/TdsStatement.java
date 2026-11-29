@@ -1,5 +1,6 @@
 package space.seclume.sqlserver.jdbc;
 
+import java.sql.BatchUpdateException;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -56,7 +57,6 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
     private final List<TdsResultBlock> results = new ArrayList<>(2);
     /** The blocks allocated for a second or later result - freed with the answer. */
     private final List<TdsResultBlock> owned = new ArrayList<>(2);
-    private int resultIndex;
     private boolean reusableTaken;
     /** Set while a cursor fetch is running - see {@link #fetchNextBlock}. */
     private boolean refetching;
@@ -78,21 +78,21 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
 
     @Override
     public boolean execute(String text) throws SQLException {
-        return execute(text, true);
+        return execute(text, ResultOrder.Method.EXECUTE);
     }
 
     /**
-     * The one way a text is run. {@code inOrder} only for the application's
-     * own execute: executeQuery, executeUpdate and a batch come through here
-     * too, and each reads the answer its own way.
+     * The one way a text is run. executeQuery, executeUpdate and a batch come
+     * through here too, and each reads the answer its own way - see
+     * {@link ResultOrder}.
      */
-    private boolean execute(String text, boolean inOrder) throws SQLException {
+    private boolean execute(String text, ResultOrder.Method method) throws SQLException {
         String sql = escaped(text);
-        inOrderNext = inOrder;
+        readNextAs(method, false);
         try {
             underDeadline(sql, () -> executeNow(sql));
         } finally {
-            inOrderNext = false;
+            readNextAs(ResultOrder.Method.EXECUTE, false);
         }
         return resultSet != null;
     }
@@ -165,7 +165,7 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         String sql = escaped(text);
         lazyWanted = true;
         try {
-            execute(sql, false);
+            execute(sql, ResultOrder.Method.QUERY);
         } finally {
             lazyWanted = false;
         }
@@ -184,23 +184,32 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
     @Override
     public long executeLargeUpdate(String text) throws SQLException {
         String sql = escaped(text);
-        if (execute(sql, false)) {
-        // JDBC requires a SQLException when the statement produced rows:
-        // executeUpdate promises a count, and a caller that gets 0 back from a
-        // select believes the statement ran and changed nothing. The rows are
-        // closed first, because leaving a cursor open on the way out of an
-        // error is how the next call on this connection finds the stream mid
-        // answer.
-            closeCurrentRows();
-            throw new SQLException("this statement returned rows: " + shape(sql)
-                    + " - use executeQuery or execute for statements that select", "0100E");
+        if (execute(sql, ResultOrder.Method.UPDATE)) {
+            refuseRows(sql);
         }
         return Math.max(updateCount, 0);
+    }
+
+    /**
+     * executeUpdate on a statement whose first result is rows.
+     *
+     * <p>JDBC requires a SQLException: executeUpdate promises a count, and a
+     * caller that gets 0 back from a select believes the statement ran and
+     * changed nothing. The rows are closed first, because leaving a cursor
+     * open on the way out of an error is how the next call on this connection
+     * finds the stream mid answer. What came after them stays, for
+     * {@code getMoreResults} - as with mssql-jdbc.
+     */
+    final void refuseRows(String sql) throws SQLException {
+        closeCurrentRows();
+        throw new SQLException("this statement returned rows: " + shape(sql)
+                + " - use executeQuery or execute for statements that select", "0100E");
     }
 
     /** The rows of a statement that should not have produced any. */
     private void closeCurrentRows() {
         try {
+            closeCursorIfOpen();
             java.sql.ResultSet rows = getResultSet();
             if (rows instanceof space.seclume.internal.jdbc.ReadOnlyResultSet own) {
                 own.discard();
@@ -259,9 +268,6 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
     boolean internal;
 
     private void collectInto(TdsSession session, Execution execution) throws SQLException {
-        inOrder = inOrderNext;
-        answered.clear();
-        answeredIndex = 0;
         if (lazy) {
             // This statement's previous answer is still paused: read it off
             // the wire - dropped - before the new one is asked for.
@@ -275,13 +281,14 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         }
         resultLimit = session.resultLimit();
         closeResult();
+        order = new ResultOrder(nextMethod, nextCall, holdsInserts(nextMethod),
+                capturingGeneratedKeys);
         // The statement is the handler itself. A lambda here would capture
         // the session, a one-element array for the block and another for the
         // counter - four objects per query, before the first row arrives.
         collected = null;
         collectedRows = 0;
         results.clear();
-        resultIndex = 0;
         reusableTaken = false;
         TokenStream stream = execution.run(this);
         if (collected == null && results.isEmpty() && !stream.columns().isEmpty()) {
@@ -290,6 +297,9 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
             collected = blockFor(stream.columns());
         }
         finishResult();
+        if (!session.isPaused()) {
+            answerEnded();
+        }
         rowsCollected = collectedRows;
         block = results.isEmpty() ? null : results.get(0);
         lazy = block != null && session.isPaused();
@@ -304,15 +314,36 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
             // insert is the same number by coincidence and not otherwise.
             closeGeneratedKeys();
             generatedKeys = block;
+            answered.remove(block);
             block = null;
             results.clear();
             resultSet = null;
+            answeredIndex = 0;
             updateCount = stream.firstUpdateCount();
             return;
         }
-        resultSet = block == null ? null : new TdsResultSet(block, this);
-        updateCount = block != null ? -1 : stream.updateCount();
-        startInOrder();
+        positionAt(0);
+    }
+
+    /** The answer was read to its end: what the order still held back is its last result. */
+    private void answerEnded() {
+        if (order == null) {
+            return;
+        }
+        long count = order.end();
+        if (count != ResultOrder.NOTHING) {
+            finishResult();
+            answered.add(count);
+        }
+    }
+
+    /**
+     * Whether an insert's count from inside a procedure is held back for a
+     * trigger's - see {@link ResultOrder}. A plain statement always holds it
+     * back; {@link TdsPreparedStatement} says otherwise.
+     */
+    boolean holdsInserts(ResultOrder.Method method) {
+        return true;
     }
 
     /**
@@ -341,6 +372,11 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
             return;
         }
         finishResult();
+        // A count held back until now comes before these rows.
+        long count = order == null ? ResultOrder.NOTHING : order.columns();
+        if (count != ResultOrder.NOTHING) {
+            answered.add(count);
+        }
         collected = blockFor(columns);
         collectedRows = 0;
     }
@@ -359,35 +395,13 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
             return null;
         }
         TdsResultBlock last = results.remove(results.size() - 1);
-        answered.remove(last);                 // and from the in-order answer, if it is one
+        answered.remove(last);
         return new TdsResultSet(last, this);
     }
 
     /** Positions on the first result again, after something walked past it. */
     void positionAtFirstResult() {
-        if (resultSet != null) {
-            resultSet.discard();
-        }
-        if (inOrder) {
-            // Counts and rows as the server sent them: the first of them.
-            answeredIndex = 0;
-            resultSet = null;
-            block = null;
-            updateCount = -1;
-            if (!answered.isEmpty()) {
-                if (answered.get(0) instanceof Long count) {
-                    updateCount = count;
-                } else {
-                    block = (TdsResultBlock) answered.get(0);
-                    resultSet = new TdsResultSet(block, this);
-                }
-            }
-            return;
-        }
-        resultIndex = 0;
-        block = results.isEmpty() ? null : results.get(0);
-        resultSet = block == null ? null : new TdsResultSet(block, this);
-        updateCount = block == null ? updateCount : -1;
+        positionAt(0);
     }
 
     private void finishResult() {
@@ -398,68 +412,72 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         }
     }
 
-    // ---- every result in the order it came - Statement.execute(String) ------
+    // ---- every result in the order it came ---------------------------------
 
     /**
      * Results and update counts as the server sent them: a block, or a
-     * {@code Long}. {@code execute(String)} and a prepared or callable
-     * statement's {@code execute()} hand them out this way -
-     * {@code "insert ...; select ..."}, or a procedure that updates and then
-     * selects, is an update count first, then the rows, as JDBC and
-     * mssql-jdbc have it. Everything else keeps its own reading:
-     * executeQuery takes the rows, executeUpdate the count.
+     * {@code Long}. {@code "insert ...; select ..."}, or a procedure that
+     * updates and then selects, is an update count first, then the rows, as
+     * JDBC and mssql-jdbc have it. Which counts are here depends on how the
+     * statement ran - executeQuery has none, executeUpdate returns the first
+     * result and leaves the rest for {@code getMoreResults} - and is decided
+     * by {@link ResultOrder}.
      */
     private final List<Object> answered = new ArrayList<>(2);
     private int answeredIndex;
-    /** This answer is handed out in order - set by execute(String) for its own run. */
-    private boolean inOrder;
-    private boolean inOrderNext;
+    /** How the answer being read is handed out; null for a cursor's blocks. */
+    private ResultOrder order;
+    /** How the next execution reads its answer - set by the caller just before it. */
+    private ResultOrder.Method nextMethod = ResultOrder.Method.EXECUTE;
+    private boolean nextCall;
 
-    /** For the next execution of a prepared statement: whether its answer is handed out in order. */
-    void inOrderNext(boolean inOrder) {
-        this.inOrderNext = inOrder;
+    /**
+     * For the next execution: how its answer is read, and whether it is a
+     * procedure the application called through {@code {call ...}}.
+     */
+    final void readNextAs(ResultOrder.Method method, boolean call) {
+        this.nextMethod = method;
+        this.nextCall = call;
     }
 
     @Override
-    public void counted(long count) {
-        // Only an in-order answer keeps its counts: closing the block being
-        // collected here would cut a paused executeQuery short.
-        if (!inOrder || refetching || discarding) {
+    public void done(int token, int status, int command, long count) {
+        // Not for a cursor's fetches, nor for an answer nobody reads any more.
+        if (order == null || refetching || discarding) {
             return;
         }
-        finishResult();
-        answered.add(count);
+        long result = order.done(token, status, command, count);
+        if (result != ResultOrder.NOTHING) {
+            finishResult();
+            answered.add(result);
+        }
     }
 
-    /** After an in-order execute: the first thing the server answered is the current result. */
-    private void startInOrder() {
-        if (!inOrder || answered.isEmpty() || !(answered.get(0) instanceof Long count)) {
-            return;
-        }
+    /** Makes result {@code index} of the answer the current one; past the end, none. */
+    private void positionAt(int index) {
         if (resultSet != null) {
             resultSet.discard();
-            resultSet = null;
         }
+        answeredIndex = index;
+        resultSet = null;
         block = null;
-        updateCount = count;
+        updateCount = -1;
+        if (index < answered.size()) {
+            if (answered.get(index) instanceof Long count) {
+                // A batch's marks for a failed statement and one without a
+                // count are no count either.
+                updateCount = Math.max(count, -1);
+            } else {
+                block = (TdsResultBlock) answered.get(index);
+                resultSet = new TdsResultSet(block, this);
+            }
+        }
     }
 
-    /** getMoreResults for an in-order answer. */
+    /** getMoreResults: the next result of the answer. */
     private boolean nextInOrder() {
-        answeredIndex++;
-        if (answeredIndex >= answered.size()) {
-            block = null;
-            return false;
-        }
-        Object next = answered.get(answeredIndex);
-        if (next instanceof Long count) {
-            block = null;
-            updateCount = count;
-            return false;
-        }
-        block = (TdsResultBlock) next;
-        resultSet = new TdsResultSet(block, this);
-        return true;
+        positionAt(Math.min(answeredIndex + 1, answered.size()));
+        return resultSet != null;
     }
 
     /**
@@ -555,24 +573,11 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
                 lazy = false;
                 skippingRest = false;
             }
+            finishResult();
+            answerEnded();
         }
         finishResult();
-        if (resultSet != null) {
-            resultSet.discard();
-            resultSet = null;
-        }
-        updateCount = -1;
-        if (inOrder) {
-            return nextInOrder();
-        }
-        resultIndex++;
-        if (resultIndex < results.size()) {
-            block = results.get(resultIndex);
-            resultSet = new TdsResultSet(block, this);
-            return true;
-        }
-        block = null;
-        return false;
+        return nextInOrder();
     }
 
     @Override
@@ -645,6 +650,8 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
     void openCursor(TdsSession session, String sql, String declaration,
                     TdsParameters parameters) throws SQLException {
         closeResult();
+        // A cursor's answers are its blocks of rows, not results of their own.
+        order = null;
         streaming = true;
         cursor = session.cursorOpen(sql, declaration, parameters);
         collected = null;
@@ -657,6 +664,9 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         }
         block = collected;
         collected = null;
+        if (block != null) {
+            answered.add(block);             // the one result getMoreResults moves past
+        }
         resultSet = block == null ? null : new TdsResultSet(block, this);
         updateCount = -1;
     }
@@ -754,7 +764,8 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         }
         block = null;
         results.clear();
-        resultIndex = 0;
+        answered.clear();
+        answeredIndex = 0;
         // Only the blocks this statement allocated for a second or later
         // result. The reusable one is not among them and is freed at close.
         for (TdsResultBlock extra : owned) {
@@ -813,10 +824,16 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
      * The statements go over in one message, separated by a semicolon.
      *
      * <p>TDS allows that and it saves n-1 round trips - the point where a batch
-     * of a hundred inserts stops being a hundred waits for the network. What is
-     * lost is the count per statement: the server sends a DONE for each one,
-     * but only the last count survives the token stream. JDBC allows
-     * {@link Statement#SUCCESS_NO_INFO} for exactly this case.
+     * of a hundred inserts stops being a hundred waits for the network. The
+     * server still closes each statement with a DONE of its own, so the counts
+     * are read off the answer one per statement, in order, as mssql-jdbc reads
+     * them: a statement without a count ({@code set}, {@code print}, anything
+     * under {@code SET NOCOUNT ON}) is {@link Statement#SUCCESS_NO_INFO}, one
+     * that failed or returned rows {@link Statement#EXECUTE_FAILED}, and either
+     * of those two ends in a {@link BatchUpdateException} that carries the
+     * counts. A statement that reports more than one count (two inserts in one
+     * entry) shifts the ones after it, exactly as with mssql-jdbc; whatever is
+     * left over stays for {@code getMoreResults}.
      */
     @Override
     public long[] executeLargeBatch() throws SQLException {
@@ -833,9 +850,63 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         }
         long[] counts = new long[batch.size()];
         batch = null;
-        execute(text.toString(), false);
-        java.util.Arrays.fill(counts, Statement.SUCCESS_NO_INFO);
+        SQLException failed = null;
+        try {
+            execute(text.toString(), ResultOrder.Method.BATCH);
+        } catch (SQLException failure) {
+            if (!answeredWhole(failure)) {
+                throw failure;
+            }
+            // The server refused a statement and went on with the rest: the
+            // answer is here whole, and every statement has its place in it.
+            finishResult();
+            answerEnded();
+            failed = failure;
+        }
+        java.util.Arrays.fill(counts, Statement.EXECUTE_FAILED);
+        boolean rows = false;
+        int taken = 0;
+        for (int i = 0; i < counts.length && taken < answered.size(); i++) {
+            Object result = answered.get(taken++);
+            if (result instanceof Long count) {
+                counts[i] = count == ResultOrder.FAILED ? Statement.EXECUTE_FAILED
+                        : count == ResultOrder.NO_INFO ? Statement.SUCCESS_NO_INFO
+                        : count;
+            } else {
+                rows = true;                 // stays EXECUTE_FAILED
+            }
+        }
+        // The last result the batch took is the current one; getMoreResults
+        // goes on with whatever came after it.
+        positionAt(Math.max(taken - 1, 0));
+        if (resultSet != null) {
+            resultSet.discard();
+            resultSet = null;
+            block = null;
+        }
+        if (failed != null) {
+            throw new BatchUpdateException(failed.getMessage(), failed.getSQLState(),
+                    failed.getErrorCode(), counts, failed);
+        }
+        if (rows) {
+            throw new BatchUpdateException("a statement of the batch returned rows - a batch "
+                    + "is for statements that change something, not for selects", "0100E", 0,
+                    counts, null);
+        }
         return counts;
+    }
+
+    /**
+     * Whether a batch failed because the server refused a statement in it -
+     * the answer arrived whole, and the counts in it are true - rather than
+     * because the answer was lost or cut short, where nothing can be said
+     * about what ran.
+     */
+    private static boolean answeredWhole(SQLException failure) {
+        String state = failure.getSQLState();
+        return !(failure instanceof space.seclume.TransactionResolutionUnknownException)
+                && !(failure instanceof java.sql.SQLTimeoutException)
+                && (state == null || !state.startsWith("08"));
     }
 
     // ---- settings --------------------------------------------------------

@@ -61,8 +61,9 @@ class LocalResultsInOrderTest {
                 + password.toString().replace('\\', '/');
     }
 
-    private static final String BATCH = "create table #zl_order (n int); "
-            + "insert into #zl_order values (1), (2); "
+    /** The table is made apart: DDL is a count of its own (0), as with mssql-jdbc. */
+    private static final String TABLE = "create table #zl_order (n int)";
+    private static final String BATCH = "insert into #zl_order values (1), (2); "
             + "select n from #zl_order order by n; "
             + "update #zl_order set n = n + 10; "
             + "select sum(n) from #zl_order";
@@ -71,6 +72,7 @@ class LocalResultsInOrderTest {
     void countsAndRowsComeInTheOrderTheyWereSent() throws Exception {
         try (Connection connection = DriverManager.getConnection(url);
              Statement statement = connection.createStatement()) {
+            statement.execute(TABLE);
             assertFalse(statement.execute(BATCH), "the insert's count comes first");
             assertEquals(2, statement.getUpdateCount());
             assertTrue(statement.getMoreResults());
@@ -90,6 +92,52 @@ class LocalResultsInOrderTest {
             }
             assertFalse(statement.getMoreResults());
             assertEquals(-1, statement.getUpdateCount(), "the end is not a count");
+        }
+    }
+
+    /**
+     * What is a count and what is not, as mssql-jdbc decides it: DDL counts 0,
+     * {@code select @x = ...} and {@code set} count nothing, and
+     * executeUpdate returns the first count, not the last.
+     */
+    @Test
+    void ddlCountsZeroAndAnAssignmentNothing() throws Exception {
+        try (Connection connection = DriverManager.getConnection(url);
+             Statement statement = connection.createStatement()) {
+            assertFalse(statement.execute("create table #zl_ddl (n int); declare @x int; "
+                    + "set @x = 1; select @x = 2; insert into #zl_ddl values (1), (2)"));
+            assertEquals(0, statement.getUpdateCount(), "the create table");
+            assertFalse(statement.getMoreResults());
+            assertEquals(2, statement.getUpdateCount(), "the insert - nothing between");
+            assertFalse(statement.getMoreResults());
+            assertEquals(-1, statement.getUpdateCount());
+            assertEquals(1, statement.executeUpdate(
+                    "insert into #zl_ddl values (3); insert into #zl_ddl values (4), (5)"),
+                    "the first count");
+            assertFalse(statement.getMoreResults());
+            assertEquals(2, statement.getUpdateCount(), "the second, behind it");
+        }
+    }
+
+    /** A batch of statements: one count per statement, read off the answer. */
+    @Test
+    void aBatchCountsEachStatement() throws Exception {
+        try (Connection connection = DriverManager.getConnection(url);
+             Statement statement = connection.createStatement()) {
+            statement.execute("create table #zl_batch (id int primary key)");
+            statement.addBatch("insert into #zl_batch values (1), (2)");
+            statement.addBatch("set ansi_nulls on");
+            statement.addBatch("delete from #zl_batch where id = 2");
+            org.junit.jupiter.api.Assertions.assertArrayEquals(
+                    new int[] {2, Statement.SUCCESS_NO_INFO, 1}, statement.executeBatch());
+            statement.addBatch("insert into #zl_batch values (3)");
+            statement.addBatch("insert into #zl_batch values (1)");      // a duplicate key
+            statement.addBatch("insert into #zl_batch values (4)");
+            java.sql.BatchUpdateException failed = org.junit.jupiter.api.Assertions.assertThrows(
+                    java.sql.BatchUpdateException.class, statement::executeBatch);
+            org.junit.jupiter.api.Assertions.assertArrayEquals(
+                    new int[] {1, Statement.EXECUTE_FAILED, 1}, failed.getUpdateCounts());
+            assertEquals(2627, failed.getErrorCode());
         }
     }
 
@@ -117,6 +165,7 @@ class LocalResultsInOrderTest {
     void noCountMeansNoCounts() throws Exception {
         try (Connection connection = DriverManager.getConnection(url);
              Statement statement = connection.createStatement()) {
+            statement.execute(TABLE);
             assertTrue(statement.execute("set nocount on; " + BATCH + "; set nocount off"));
             try (ResultSet rows = statement.getResultSet()) {
                 assertTrue(rows.next());
@@ -131,6 +180,7 @@ class LocalResultsInOrderTest {
     void executeQueryAndExecuteUpdateReadAsBefore() throws Exception {
         try (Connection connection = DriverManager.getConnection(url);
              Statement statement = connection.createStatement()) {
+            statement.execute(TABLE);
             try (ResultSet rows = statement.executeQuery(BATCH)) {
                 assertTrue(rows.next(), "executeQuery takes the first rows");
                 assertEquals(1, rows.getInt(1));
