@@ -80,16 +80,21 @@ public final class TokenStream {
         }
 
         /**
-         * A statement without a result of its own reported how many rows it
-         * changed - an insert between two selects, say. JDBC hands such a
-         * count out as a result of its own, in its place among the others.
+         * A {@code DONE}, {@code DONE_PROC} or {@code DONE_IN_PROC} arrived:
+         * one statement, procedure or call ended.
          *
-         * <p>Not called for the count that closes a select (that is the
-         * number of rows it returned), nor for the {@code DONE_PROC} that
-         * closes a procedure call, whose statements have reported theirs
-         * already. Default empty.
+         * <p>Every one of them is passed on, with the token, its status, the
+         * kind of statement it closes ({@code curCmd}: an insert, a select, a
+         * {@code create table}) and the row count. Which of them are update
+         * counts of their own, and where among the results they stand, is not
+         * the stream's to decide: that depends on how the statement was run -
+         * {@code execute}, {@code executeUpdate}, a batch, a procedure call -
+         * and is decided as mssql-jdbc decides it, in
+         * {@code space.seclume.sqlserver.jdbc.ResultOrder}.
+         *
+         * <p>Default empty.
          */
-        default void counted(long count) throws SQLException {
+        default void done(int token, int status, int command, long count) throws SQLException {
         }
 
         /**
@@ -104,8 +109,6 @@ public final class TokenStream {
 
     private List<TdsColumn> columns = List.of();
     private TdsRow row;
-    /** A result's description arrived and its DONE has not - see RowHandler#counted. */
-    private boolean resultOpen;
     private long updateCount = -1;
     /** Whether the server said it stopped because it was asked to. */
     private boolean attention;
@@ -227,9 +230,6 @@ public final class TokenStream {
                     columns = parsed.columns();
                     row = columns.isEmpty() ? null : new TdsRow(in, columns);
                     p = parsed.end();
-                    if (!columns.isEmpty()) {
-                        resultOpen = true;
-                    }
                     if (handler != null && refused == null && !columns.isEmpty()) {
                         handler.nextResult(columns);
                     }
@@ -259,6 +259,12 @@ public final class TokenStream {
                     }
                 }
                 case Tds.TOKEN_DONE, Tds.TOKEN_DONE_PROC, Tds.TOKEN_DONE_IN_PROC -> {
+                    if (p + DONE_SIZE > end) {
+                        // Cut by the end of a packet: read again whole once the
+                        // rest is here. The handler hears of a DONE once, so it
+                        // must not hear of half of one first.
+                        throw INCOMPLETE;
+                    }
                     int status = ushort(in, p);
                     if ((status & DONE_ATTENTION) != 0) {
                         attention = true;
@@ -278,22 +284,21 @@ public final class TokenStream {
                     }
                     if ((status & DONE_COUNT) != 0) {
                         // Several statements in one batch each report their own
-                        // count; the last one that reports anything wins, which
-                        // is what JDBC expects from executeUpdate.
+                        // count; the last one that reports anything wins. That
+                        // is what a batch of prepared calls reads; what the
+                        // application's statements hand out is the handler's.
                         updateCount = count;
                         if (firstUpdateCount < 0) {
                             firstUpdateCount = count;
                         }
-                        if (!resultOpen && token != Tds.TOKEN_DONE_PROC
-                                && handler != null && refused == null) {
-                            try {
-                                handler.counted(count);
-                            } catch (SQLException e) {
-                                refused = e;
-                            }
+                    }
+                    if (handler != null && refused == null) {
+                        try {
+                            handler.done(token, status, ushort(in, p + 2), count);
+                        } catch (SQLException e) {
+                            refused = e;
                         }
                     }
-                    resultOpen = false;
                     p += DONE_SIZE;
                 }
                 case Tds.TOKEN_RETURN_VALUE -> p = readReturnValue(in, p);

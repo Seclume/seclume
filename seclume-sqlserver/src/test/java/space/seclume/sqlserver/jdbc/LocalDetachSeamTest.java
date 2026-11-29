@@ -88,6 +88,31 @@ class LocalDetachSeamTest {
         }
     }
 
+    /**
+     * A batch whose results were only half walked when the session left: its
+     * counts and rows were read off the wire whole before execute returned,
+     * so the session goes over clean - its temporary table with it - and the
+     * next statement on the other side gets its own answer, not the rest of
+     * this one.
+     */
+    @Test
+    void halfWalkedResultsLeaveTheWireClean() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        Statement statement = connection.createStatement();
+        statement.execute("create table #zl_seam (n int)");
+        assertTrue(!statement.execute("insert into #zl_seam values (1), (2); "
+                + "select n from #zl_seam; update #zl_seam set n = n + 1; select 'tail'"));
+        assertEquals(2, statement.getUpdateCount());
+        assertTrue(statement.getMoreResults());        // the rows - not read, and the rest not walked
+        ConnectionFacts facts = connection.unwrap(TdsConnection.class).facts();
+        TdsSession.Detached detached = connection.unwrap(TdsSession.class).detach();
+        try (Connection resumed = TdsConnection.resume(TdsSession.resume(detached.stream(),
+                detached.packetSize(), detached.database(), detached.serverName(),
+                detached.serverVersion(), detached.tls()), facts)) {
+            assertEquals("5", ask(resumed, "select sum(n) from #zl_seam"));
+        }
+    }
+
     private static String ask(Connection connection, String sql) throws SQLException {
         try (Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery(sql)) {

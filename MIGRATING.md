@@ -203,6 +203,24 @@ the vendor's own switch to go back:
 | SQL Server `java.sql.Time` into a `datetime` | Sent as a date and time on 1970-01-01. | `sendTimeAsDatetime=false`: a `time`, 1900-01-01. |
 | Oracle `getDate` on a `DATE` | Keeps the time of day in the milliseconds. | `-Doracle.jdbc.DateZeroTime=true`: midnight. |
 
+### SQL Server: the order of results and update counts
+
+Which update counts a statement hands out, and where among its result sets, follows
+mssql-jdbc: `execute`, `executeUpdate`, `executeQuery` and `executeBatch` of plain, prepared
+and callable statements, with `SET NOCOUNT`, triggers, DDL, `OUTPUT` clauses, output
+parameters, return status and generated keys.
+[`SqlServerResultSequenceTest`](seclume-diff/src/test/java/space/seclume/diff/SqlServerResultSequenceTest.java)
+walks every result of each shape through both drivers and compares. Where seclume answers
+otherwise on purpose:
+
+| Key | mssql-jdbc | seclume |
+|---|---|---|
+| `sqlserver.errorInTheMiddle` | Raises a server error only when `getMoreResults` reaches it; an application that stops reading early never sees it. | Raises it from `execute`, once the answer is read. |
+| `sqlserver.executeUpdateWithoutACount` | `executeUpdate` of a statement without a count (`set`, `declare`) returns -1. | 0, as JDBC says. |
+| `sqlserver.generatedKeysThenGetResultSet` | After `execute` with generated keys, `getResultSet` returns the key result set, already closed by `getGeneratedKeys`. | `null`, and the update count: `execute` returned `false`. |
+| `sqlserver.batchOfCalls` | Batches a `CallableStatement`. | Refuses `addBatch` on one: its output parameters belong to one execution. |
+| `sqlserver.callEscapeInAStatement` | Translates `{call p}` in a plain `Statement`. | Only in `prepareCall`; in a `Statement` the server refuses it as a syntax error. |
+
 ### What is not compared yet
 
 So that "the same" does not promise more than was checked:
