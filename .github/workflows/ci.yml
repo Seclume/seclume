@@ -582,6 +582,10 @@ jobs:
         run: python3 .github/scripts/central_bundle.py
       - name: Test heapcheck report comparison
         run: python3 -m unittest discover -s seclume-heapcheck/ci -p 'test_*.py'
+      # Here and not in tls-anvil.yml: that one runs weekly and on TLS changes,
+      # and a broken comparison would only show the next time it mattered.
+      - name: Test the TLS-Anvil baseline comparison
+        run: python3 -m unittest discover -s tls-anvil -p 'test_*.py'
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: '25'

@@ -46,8 +46,8 @@ final class NativePbkdf2 {
                           int iterations, MemorySegment out) {
         if ("java".equals(System.getProperty("seclume.crypto.pbkdf2"))
                 || ValueLayout.ADDRESS.byteSize() != 8
-                || password.byteSize() > Integer.MAX_VALUE || salt.byteSize() > Integer.MAX_VALUE
-                || out.byteSize() > Integer.MAX_VALUE) {
+                || !fitsAnInt(password.byteSize()) || !fitsAnInt(salt.byteSize())
+                || !fitsAnInt(out.byteSize())) {
             return false;
         }
         try {
@@ -61,6 +61,18 @@ final class NativePbkdf2 {
             // No usable library: the Java code does it.
         }
         return false;
+    }
+
+    /**
+     * Whether both libraries can be given this length: they take an int.
+     *
+     * <p>A method of its own so that its edge is tested at the edge. Through
+     * {@code derive}, a length of exactly {@code Integer.MAX_VALUE} would need
+     * 2 GiB of native memory per input, or a library call on a view of
+     * address 0 - which crashes the JVM rather than failing a test.
+     */
+    static boolean fitsAnInt(long length) {
+        return length <= Integer.MAX_VALUE;
     }
 
     /** OpenSSL 3, loaded on first use. */

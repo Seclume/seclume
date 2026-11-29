@@ -9,9 +9,11 @@ name: TLS-Anvil
 #
 # Slow (the better part of an hour), so not on every push: weekly, by hand,
 # and on pull requests that touch the TLS stack or the cryptography under it.
-# The first run reports only. Once tls-anvil/expected-results-<offer>.json exists, a
-# test that passed there and fails now - or a new test that fails - turns the
-# run red.
+# Every test is compared with tls-anvil/expected-results-<offer>.json: one whose
+# result got worse (strictly to conceptually succeeded, succeeded to failed,
+# partially to fully failed, a new one that does not strictly succeed, one that
+# stopped running) turns the run red; one that got better is a note asking for
+# the baseline to be updated (TESTING.md). A missing baseline is red, too.
 
 on:
   workflow_dispatch:
