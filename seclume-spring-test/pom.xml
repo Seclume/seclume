@@ -108,6 +108,15 @@
       <version>${spring.boot.version}</version>
       <scope>test</scope>
     </dependency>
+    <!-- Named, so that the cache fill (maven-repository.yml) resolves it:
+         surefire otherwise adds the launcher of this module's JUnit only
+         when the tests start, and every database job asked Maven Central
+         for it - a 429 in a busy hour. -->
+    <dependency>
+      <groupId>org.junit.platform</groupId>
+      <artifactId>junit-platform-launcher</artifactId>
+      <scope>test</scope>
+    </dependency>
     <!-- The frameworks beyond JPA, each through its own API - see
          FrameworksTest - and a JTA coordinator for JtaAcrossFourTest. Test
          scope: none of them is part of what the starter ships. -->
