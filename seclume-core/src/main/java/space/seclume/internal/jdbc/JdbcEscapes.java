@@ -87,7 +87,7 @@ public final class JdbcEscapes {
                     copyTo(out, sql.indexOf('\n', at));
                 } else if (c == '/' && next('*')) {
                     int end = sql.indexOf("*/", at + 2);
-                    copyTo(out, end < 0 ? -1 : end + 2);
+                    copyTo(out, end < 0 ? -1 : end + 2); // mutation-equivalent: (< to <=) the close is searched from at + 2, never found at 0
                 } else if (c == '$' && dialect == Dialect.POSTGRESQL && copyDollarQuoted(out)) {
                     // copied
                 } else if (c == '{') {
@@ -110,7 +110,7 @@ public final class JdbcEscapes {
         }
 
         private void copyTo(StringBuilder out, int end) {
-            int stop = end < 0 ? sql.length() : end;
+            int stop = end < 0 ? sql.length() : end; // mutation-equivalent: (< to <=) an end is past the comment's or quote's first character, never 0
             out.append(sql, at, stop);
             at = stop;
         }
@@ -142,7 +142,7 @@ public final class JdbcEscapes {
         /** {@code $$ ... $$} or {@code $tag$ ... $tag$}. */
         private boolean copyDollarQuoted(StringBuilder out) {
             int close = sql.indexOf('$', at + 1);
-            if (close < 0) {
+            if (close < 0) { // mutation-equivalent: (< to <=) the second $ is searched from at + 1, never found at 0
                 return false;
             }
             String tag = sql.substring(at, close + 1);
@@ -150,7 +150,7 @@ public final class JdbcEscapes {
                 return false;
             }
             int end = sql.indexOf(tag, close + 1);
-            copyTo(out, end < 0 ? -1 : end + tag.length());
+            copyTo(out, end < 0 ? -1 : end + tag.length()); // mutation-equivalent: (< to <=) the closing tag is searched after the opening one, never found at 0
             return true;
         }
 
@@ -201,7 +201,7 @@ public final class JdbcEscapes {
         /** {@code name(args)} - the name mapped, the arguments already translated. */
         private String function(String call) {
             int open = call.indexOf('(');
-            if (open < 0 || !call.endsWith(")")) {
+            if (open < 0 || !call.endsWith(")")) { // mutation-equivalent: (< to <=) a call without a name goes to the switch's default, which keeps the call as it is
                 return call;
             }
             String name = call.substring(0, open).strip().toLowerCase(Locale.ROOT);
