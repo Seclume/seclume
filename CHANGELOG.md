@@ -113,6 +113,12 @@ All notable changes to seclume are recorded here. Versions follow
 - **R2DBC: `Batch.add(null)` and a negative `Statement.fetchSize` are refused** with an
   `IllegalArgumentException`, as R2DBC says. The null failed only at `execute()`, in the driver;
   the negative size was ignored.
+- **An ECDSA signature for JWS is taken only as OpenSSL writes it.** `OpenSslSigningKey.rawEcdsa`
+  accepted a DER sequence followed by more bytes, or one holding more than its two integers,
+  and converted the first two; both are refused now.
+- **TLS-Anvil fails on every result that got worse.** A test that went from partially to fully
+  failed, or from strictly to conceptually succeeded, or stopped running, passed the comparison
+  with the baseline; only a passing test that failed turned the run red.
 
 ## [0.15.0] - 2026-11-28
 
