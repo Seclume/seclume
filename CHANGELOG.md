@@ -19,6 +19,13 @@ All notable changes to seclume are recorded here. Versions follow
   held to the differential tests: a difference allowed there and missing from the page, or
   named there and allowed by no test, fails the build. A differential run fails as well on an
   allowed difference that no longer occurs - ten of them did.
+- **`NoSecretInHeap` checks every secret of an application, and says what holds it.** Several
+  files in `seclume.tck.secret-file`, or every file of a directory with
+  `seclume.tck.secret-dir` - a mounted Kubernetes secret; `assertAbsent(first, more...)` for
+  several at once. With `seclume-heapdump` on the test classpath, a finding names the class and
+  field that hold the secret, and `seclume.tck.discover=true` or `assertNoKnownCredentials()`
+  looks for credentials of known shapes nobody named - without the report ever carrying a
+  value. Discovery without seclume-heapdump is refused rather than passing without looking.
 - **Secret pages on Linux: `memfd_secret`.** Where the kernel offers it (Linux 5.14 on, by
   default from 6.5), every `SecretScope` lives in secret pages: removed from the kernel's direct
   map, locked, in no core dump, and not readable through `ptrace`, `/proc/<pid>/mem` or

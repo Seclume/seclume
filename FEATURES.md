@@ -2031,3 +2031,12 @@ What uses it:
   runs in a process of its own, because a pattern in the test JVM would be found in the very
   heap it searches. A hit says where the secret was, never what it is. It finds the leaks the
   driver cannot prevent: a configuration object, a log line, a `toString()`.
+  - Several secrets: several files in `seclume.tck.secret-file` (separated as in a class
+    path), or `-Dseclume.tck.secret-dir=/run/secrets/app` for every file of a directory, as
+    Kubernetes mounts a secret. `assertAbsent(first, more...)` takes several files at once.
+  - With `space.seclume:seclume-heapdump` on the test classpath, each finding names the class
+    and field that hold it - `com.acme.Config.apiKey` rather than a byte offset.
+  - `-Dseclume.tck.discover=true`, or `NoSecretInHeap.assertNoKnownCredentials()`, also looks
+    for credentials of known shapes nobody named - API tokens, private keys, passwords in
+    URLs - the detectors of `seclume-heapcheck --discover`. It needs seclume-heapdump and is
+    refused without it, rather than passing without having looked.

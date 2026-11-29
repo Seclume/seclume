@@ -67,6 +67,88 @@ class NoSecretInHeapTest {
         assertTrue(leaking.output().contains("on the heap at this point"), leaking.output());
     }
 
+    /**
+     * A directory of secrets, as Kubernetes mounts them - one file per key and
+     * its dot bookkeeping beside: every file is looked for, the finding names
+     * the one that leaked, and the one that did not is not named.
+     */
+    @Test
+    void everySecretOfADirectoryIsLookedFor(@TempDir Path directory) throws Exception {
+        Path secrets = Files.createDirectory(directory.resolve("mounted"));
+        Path kept = writeSecret(secrets, "username");
+        Path leaked = writeSecret(secrets, "password");
+        Files.createDirectory(secrets.resolve("..data"));
+        ChildJvm.Result clean = ChildJvm.run(DirectoryProbe.class,
+                List.of(secrets.toString(), kept.toString(), "clean"), 180);
+        assertEquals(0, clean.exitCode(), clean.output());
+        ChildJvm.Result result = ChildJvm.run(DirectoryProbe.class,
+                List.of(secrets.toString(), leaked.toString(), "leak"), 180);
+        assertEquals(1, result.exitCode(), result.output());
+        assertTrue(result.output().contains("the secret from password"), result.output());
+        assertTrue(!result.output().contains("the secret from username"), result.output());
+        assertTrue(result.output().contains("seclume-heapdump on the test classpath"),
+                "no word of what would name the holder: " + result.output());
+    }
+
+    /** Several files in one property, separated as in a class path. */
+    @Test
+    void severalSecretFilesInOneProperty(@TempDir Path directory) throws Exception {
+        Path one = writeSecret(directory, "one");
+        Path two = writeSecret(directory, "two");
+        ChildJvm.Result result = ChildJvm.run(CleanProbe.class,
+                List.of(one + java.io.File.pathSeparator + two), 180);
+        assertEquals(0, result.exitCode(), result.output());
+    }
+
+    /** A directory that is not there, or holds nothing, is no check. */
+    @Test
+    void aDirectoryWithNothingToLookForIsRefused(@TempDir Path directory) throws Exception {
+        withProperty(NoSecretInHeap.SECRET_DIR_PROPERTY, directory.toString(), () -> {
+            IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                    () -> new NoSecretInHeap().afterEach(context()));
+            assertTrue(thrown.getMessage().contains("holds no file"), thrown.getMessage());
+        });
+        withProperty(NoSecretInHeap.SECRET_DIR_PROPERTY, directory.resolve("gone").toString(), () -> {
+            IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                    () -> new NoSecretInHeap().afterEach(context()));
+            assertTrue(thrown.getMessage().contains("no directory"), thrown.getMessage());
+        });
+    }
+
+    /**
+     * Discovery without seclume-heapdump - which this module's tests do not
+     * have - is refused before a dump is taken: it would pass without looking.
+     */
+    @Test
+    void discoveryWithoutHeapdumpIsRefused() throws Exception {
+        withProperty(NoSecretInHeap.DISCOVER_PROPERTY, "true", () -> {
+            IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                    () -> new NoSecretInHeap().afterEach(context()));
+            assertTrue(thrown.getMessage().contains("seclume-heapdump"), thrown.getMessage());
+        });
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                NoSecretInHeap::assertNoKnownCredentials);
+        assertTrue(thrown.getMessage().contains("seclume-heapdump"), thrown.getMessage());
+    }
+
+    private interface Body {
+        void run() throws Exception;
+    }
+
+    private static void withProperty(String name, String value, Body body) throws Exception {
+        String before = System.getProperty(name);
+        System.setProperty(name, value);
+        try {
+            body.run();
+        } finally {
+            if (before == null) {
+                System.clearProperty(name);
+            } else {
+                System.setProperty(name, before);
+            }
+        }
+    }
+
     /** The old way is refused, and the message says why it cannot work. */
     @Test
     void namingTheSecretInAPropertyIsRefused() {
@@ -102,6 +184,10 @@ class NoSecretInHeapTest {
      * constant pool, and this JVM would then never be clean.
      */
     private static Path writeSecret(Path directory) throws Exception {
+        return writeSecret(directory, "secret");
+    }
+
+    private static Path writeSecret(Path directory, String name) throws Exception {
         byte[] random = new byte[16]; // seclume-allow: random bytes on their way to a file, no secret of anybody's
         new SecureRandom().nextBytes(random);
         byte[] hex = new byte[random.length * 2]; // seclume-allow: the same bytes as text
@@ -109,7 +195,7 @@ class NoSecretInHeapTest {
             hex[i * 2] = digit((random[i] >> 4) & 0xf);
             hex[i * 2 + 1] = digit(random[i] & 0xf);
         }
-        Path file = directory.resolve("secret");
+        Path file = directory.resolve(name);
         Files.write(file, hex);
         return file;
     }
@@ -143,6 +229,29 @@ class NoSecretInHeapTest {
             }
             try {
                 NoSecretInHeap.assertAbsent(Path.of(arguments[0]));
+            } catch (AssertionError found) {
+                System.out.println(found.getMessage());
+                System.exit(1);
+            }
+            if (password != null && password.isEmpty()) {
+                System.out.println("never");
+            }
+            System.exit(0);
+        }
+    }
+
+    /** The directory configured; one file of it read into a String, or none. */
+    public static final class DirectoryProbe {
+
+        static String password;
+
+        public static void main(String[] arguments) throws Exception {
+            System.setProperty(NoSecretInHeap.SECRET_DIR_PROPERTY, arguments[0]);
+            if (arguments[2].equals("leak")) {
+                password = Files.readString(Path.of(arguments[1])); // seclume-allow: this probe leaks on purpose
+            }
+            try {
+                new NoSecretInHeap().afterEach(context());
             } catch (AssertionError found) {
                 System.out.println(found.getMessage());
                 System.exit(1);
