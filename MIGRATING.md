@@ -144,6 +144,50 @@ without a column applies to every column.
 | `c_float.columnType` | seclume `Types.REAL`, ojdbc 100 (`OracleTypes.BINARY_FLOAT`). |
 | `c_double.getColumns.DATA_TYPE` | The same, in the catalogue. |
 | `c_float.getColumns.DATA_TYPE` | The same, in the catalogue. |
+| `c_tstz.getObject` | `timestamp with time zone`: seclume returns `java.time.OffsetDateTime`, the JDBC 4.2 type for it; ojdbc `oracle.sql.TIMESTAMPTZ`. `getString` is the same; `getObject(i, OffsetDateTime.class)` works with both. |
+| `c_tstz.columnType` | seclume `Types.TIMESTAMP_WITH_TIMEZONE` (2014), ojdbc -101 (`OracleTypes.TIMESTAMPTZ`). |
+| `c_tstz.getColumns.DATA_TYPE` | In the catalogue: seclume `Types.TIMESTAMP`, ojdbc -101. |
+| `c_tstz.columnClassName` | Follows `getObject`. |
+| `c_tstz.precision` | The printed width, as for `timestamp`. |
+| `c_tsltz.getObject` | `timestamp with local time zone`: seclume returns a `java.sql.Timestamp` in the session's time zone; ojdbc `oracle.sql.TIMESTAMPLTZ`. `getString` is the same. |
+| `c_tsltz.columnType` | seclume `Types.TIMESTAMP`, ojdbc -102 (`OracleTypes.TIMESTAMPLTZ`). |
+| `c_tsltz.getColumns.DATA_TYPE` | The same, in the catalogue. |
+| `c_tsltz.columnClassName` | Follows `getObject`. |
+| `c_tsltz.precision` | The printed width, as for `timestamp`. |
+| `c_iym.columnType` | `interval year to month`: seclume `Types.OTHER` (JDBC has no interval type), ojdbc -103 (`OracleTypes.INTERVALYM`). |
+| `c_iym.getColumns.DATA_TYPE` | The same, in the catalogue. |
+| `c_iym.columnClassName` | seclume `String`, the text `getString` gives and `getObject` returns; ojdbc `oracle.sql.INTERVALYM`. |
+| `c_ids.columnType` | `interval day to second`: seclume `Types.OTHER`, ojdbc -104 (`OracleTypes.INTERVALDS`). |
+| `c_ids.getColumns.DATA_TYPE` | The same, in the catalogue. |
+| `c_ids.columnClassName` | seclume `String`, ojdbc `oracle.sql.INTERVALDS`. |
+| `c_number.getString` | `number` far from 1: seclume prints every digit (`BigDecimal.toPlainString()`), ojdbc its own notation, `1.E100` for 10^100. The values are equal. |
+| `c_float126.columnClassName` | `float(n)`: seclume names `java.math.BigDecimal`, which both drivers return; ojdbc names `java.lang.Double`. |
+| `c_bool.getString` | `boolean` (23ai): for a SQL NULL, seclume returns null, ojdbc `"false"`. |
+| `c_json.getObject` | `json` (23ai): seclume returns the JSON text as a `String`; ojdbc refuses with ORA-18722 unless `oracle.jdbc.jsonDefaultGetObjectType` is set. |
+| `c_json.wasNull` | Follows `getObject`, which ojdbc refuses. |
+| `c_json.columnType` | seclume `Types.OTHER`, ojdbc 2016 (`OracleTypes.JSON`). |
+| `c_json.getColumns.DATA_TYPE` | The same, in the catalogue. |
+| `c_json.precision` | seclume 0, ojdbc -1. |
+| `c_json.columnClassName` | seclume `String`, ojdbc `java.lang.Object`. |
+
+### Where seclume still differs at default settings
+
+These are not allowed differences but open ones: places where the vendor driver, at its
+defaults, stores or returns something else, and seclume should follow it.
+[`VendorDefaultsTest`](seclume-diff/src/test/java/space/seclume/diff/VendorDefaultsTest.java)
+runs each against both drivers and fails the day seclume agrees, so this list cannot go
+stale.
+
+| Key | Vendor driver | seclume |
+|---|---|---|
+| `mysql.updateCountOfAnUnchangedRow` | Connector/J counts the rows an `UPDATE` matched (`CLIENT_FOUND_ROWS`, unless `useAffectedRows=true`): 1 for a row set to the values it has. | Counts the rows it changed: 0. |
+| `mysql.upsertCountOfAnUnchangedRow` | The same for `INSERT ... ON DUPLICATE KEY UPDATE` on an unchanged row: 1. | 0. |
+| `mysql.instantStored` | Connector/J stores an `Instant` as the wall clock of the JVM's time zone. | Stores the wall clock in UTC. The same only with a JVM in UTC. |
+| `mysql.offsetDateTimeStored` | Connector/J converts an `OffsetDateTime` to the JVM's time zone. | Stores its own fields; the offset is dropped. |
+| `postgresql.dateStyleChanged` | pgjdbc refuses a session whose `DateStyle` stops being ISO. | Goes on: `getString` prints dates in the other style (`28.11.2026`). |
+| `postgresql.currentSchema` | pgjdbc's `currentSchema` property sets the search path. | Not read: use `Connection.setSchema`. |
+| `sqlserver.timeIntoDatetime` | mssql-jdbc sends a `java.sql.Time` as a `datetime` on 1970-01-01 (`sendTimeAsDatetime=true`). | Sends a `time`; a `datetime` column gets 1900-01-01. |
+| `oracle.getDateKeepsTheTime` | ojdbc's `getDate` on a `DATE` keeps the time of day in the milliseconds (unless `-Doracle.jdbc.DateZeroTime=true`). | Midnight. |
 
 ### What is not compared yet
 
@@ -156,9 +200,9 @@ So that "the same" does not promise more than was checked:
   `serverTimezone` and `zeroDateTimeBehavior`, pgjdbc's `stringtype`, mssql-jdbc's
   `sendTimeAsDatetime` or ojdbc's `oracle.jdbc.J2EE13Compliant`, are compared at their
   defaults only.
-- **Oracle types:** `timestamp with (local) time zone`, `interval`, `number` without a
-  precision, `float(n)`, `rowid`, `xmltype`, and 23ai's `json`, `boolean` and `vector`.
-  LOBs have a test of their own, outside this comparison.
+- **Oracle types:** `rowid`, `xmltype` and 23ai's `vector` are compared by type code and
+  `getString` only (`TypeCatalogTest`), not written through both drivers. LOBs have a test
+  of their own, outside this comparison.
 
 Found a difference that is not on this page? It is a bug. Please
 [open an issue](https://github.com/Seclume/seclume/issues).

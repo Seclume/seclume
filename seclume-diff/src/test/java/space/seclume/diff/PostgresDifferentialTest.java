@@ -71,12 +71,23 @@ class PostgresDifferentialTest {
         password = null;
     }
 
-    private static Connection seclume() throws SQLException {
+    static Connection seclume() throws SQLException {
         return DriverManager.getConnection(seclumeUrl);
     }
 
-    private static Connection vendor() throws SQLException {
+    static Connection vendor() throws SQLException {
+        return vendor(new Properties());
+    }
+
+    /** seclume with more URL parameters, {@code &name=value...}. */
+    static Connection seclume(String more) throws SQLException {
+        return DriverManager.getConnection(seclumeUrl + more);
+    }
+
+    /** pgjdbc with more connection properties. */
+    static Connection vendor(Properties more) throws SQLException {
         Properties properties = new Properties();
+        properties.putAll(more);
         properties.setProperty("user", USER);
         properties.setProperty("password", password);
         return DriverManager.getConnection(vendorUrl, properties);

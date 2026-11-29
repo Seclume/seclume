@@ -70,11 +70,11 @@ class MySqlDifferentialTest {
         password = null;
     }
 
-    private static Connection seclume() throws SQLException {
+    static Connection seclume() throws SQLException {
         return DriverManager.getConnection(seclumeUrl);
     }
 
-    private static Connection vendor() throws SQLException {
+    static Connection vendor() throws SQLException {
         Properties properties = new Properties();
         properties.setProperty("user", USER);
         properties.setProperty("password", password);

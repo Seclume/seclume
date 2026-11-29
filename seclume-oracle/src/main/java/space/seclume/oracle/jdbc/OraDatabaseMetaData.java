@@ -57,7 +57,7 @@ final class OraDatabaseMetaData implements DatabaseMetaData {
                  when data_type = 'NUMBER' and data_scale = 0
                       and nvl(data_precision, 39) <= 9 then 4
                  when data_type = 'NUMBER' then 2
-                 when data_type = 'FLOAT' then 8
+                 when data_type = 'FLOAT' then 6
                  when data_type = 'BINARY_FLOAT' then 7
                  when data_type = 'BINARY_DOUBLE' then 8
                  when data_type = 'CHAR' then 1
@@ -70,6 +70,7 @@ final class OraDatabaseMetaData implements DatabaseMetaData {
                  when data_type = 'RAW' then -3
                  when data_type = 'LONG RAW' then -4
                  when data_type = 'LONG' then -1
+                 when data_type = 'BOOLEAN' then 16
                  when data_type = 'DATE' then 93
                  when data_type like 'TIMESTAMP%' then 93
                  else 1111
@@ -192,8 +193,11 @@ final class OraDatabaseMetaData implements DatabaseMetaData {
                        %s as "DATA_TYPE", data_type as "TYPE_NAME",
                        case when data_type in ('CHAR', 'NCHAR', 'VARCHAR2', 'NVARCHAR2')
                             then char_length
+                            when data_type in ('NUMBER', 'FLOAT') then nvl(data_precision, 0)
                             else nvl(data_precision, data_length) end as "COLUMN_SIZE",
-                       null as "BUFFER_LENGTH", data_scale as "DECIMAL_DIGITS",
+                       null as "BUFFER_LENGTH",
+                       case when data_type = 'NUMBER' and data_scale is null
+                            then -127 else data_scale end as "DECIMAL_DIGITS",
                        10 as "NUM_PREC_RADIX",
                        case when nullable = 'Y' then 1 else 0 end as "NULLABLE",
                        null as "REMARKS", data_default as "COLUMN_DEF",

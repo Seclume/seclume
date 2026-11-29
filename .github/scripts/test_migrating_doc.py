@@ -51,5 +51,27 @@ class MigratingDocTest(unittest.TestCase):
         self.assertEqual([], stale, "on MIGRATING.md, allowed by no differential test")
 
 
+class OpenDifferencesTest(unittest.TestCase):
+    """Every difference VendorDefaultsTest knows is on the page, and nothing else."""
+
+    def setUp(self):
+        with open(os.path.join(ROOT, "MIGRATING.md"), encoding="utf-8") as page:
+            text = page.read()
+        match = re.search(r"^### Where seclume still differs at default settings\n(.*?)(?=^#{1,3} )",
+                          text, re.S | re.M)
+        self.page = set(re.findall(r"^\| `([^`]+)` \|", match.group(1), re.M)) if match else set()
+        with open(os.path.join(ROOT, "seclume-diff", "src", "test", "java", "space", "seclume",
+                               "diff", "VendorDefaultsTest.java"), encoding="utf-8") as source:
+            body = source.read().split("KNOWN = Map.of(", 1)[1].split(");" + chr(10), 1)[0]
+        self.known = set(re.findall(r'^\s*"((?:mysql|postgresql|sqlserver|oracle)\.\w+)",\s*$',
+                                    body, re.M))
+
+    def test_the_test_knows_something(self):
+        self.assertGreater(len(self.known), 5)
+
+    def test_page_and_test_name_the_same(self):
+        self.assertEqual(sorted(self.known), sorted(self.page))
+
+
 if __name__ == "__main__":
     unittest.main()

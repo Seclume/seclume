@@ -113,10 +113,14 @@ final class OraResultSetMetaData implements ResultSetMetaData {
         };
     }
 
+    /**
+     * A {@code NUMBER} or {@code FLOAT} without a declared scale answers
+     * -127, as ojdbc does and as the server describes it: 0 would say the
+     * column holds integers, which it need not.
+     */
     @Override
     public int getScale(int index) throws SQLException {
-        int scale = column(index).scale();
-        return scale == OracleColumn.SCALE_UNDECLARED ? 0 : scale;
+        return column(index).scale();
     }
 
     @Override

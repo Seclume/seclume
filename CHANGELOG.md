@@ -12,6 +12,13 @@ All notable changes to seclume are recorded here. Versions follow
   `ResultSetMetaData` said `Types.BIT` (-7), two answers about one column. Both now say `BIT`,
   as pgjdbc and mssql-jdbc do in both places. Code that compared the catalogue's `DATA_TYPE` of
   such a column with `Types.BOOLEAN` compares with `Types.BIT`.
+- **An Oracle `NUMBER` without a declared scale has scale -127, as with ojdbc.**
+  `ResultSetMetaData.getScale` said 0, which claims the column holds integers; it now passes
+  on the -127 the server describes, as ojdbc does, for `FLOAT` too. In the catalogue such a
+  `NUMBER` has `COLUMN_SIZE` 0 (it was the byte length, 22) and `DECIMAL_DIGITS` -127.
+- **The Oracle catalogue names a `BOOLEAN` column `Types.BOOLEAN` and a `FLOAT` column
+  `Types.FLOAT`**, as ojdbc does and as `ResultSetMetaData` did already; they were `OTHER` and
+  `DOUBLE`.
 
 ### Added
 
@@ -19,6 +26,15 @@ All notable changes to seclume are recorded here. Versions follow
   held to the differential tests: a difference allowed there and missing from the page, or
   named there and allowed by no test, fails the build. A differential run fails as well on an
   allowed difference that no longer occurs - ten of them did.
+- **The Oracle comparison covers Oracle's own types**: `NUMBER` without precision, `FLOAT(n)`,
+  `TIMESTAMP WITH (LOCAL) TIME ZONE`, both `INTERVAL`s, and 23ai's `BOOLEAN` and `JSON`, written
+  through both drivers. The values agree; what ojdbc names its own (`OracleTypes` codes,
+  `oracle.sql` classes) is listed on MIGRATING.md.
+- **The differences at the vendor drivers' default settings are tested and listed.** Eight
+  places where pgjdbc, Connector/J, mssql-jdbc or ojdbc store or return something else at their
+  defaults - an update count, an `Instant` written to MySQL, a `Time` into a `datetime`, ojdbc's
+  `getDate` - run against both drivers in `VendorDefaultsTest`, and MIGRATING.md lists them
+  until seclume follows the vendor driver.
 - **Secret pages on Linux: `memfd_secret`.** Where the kernel offers it (Linux 5.14 on, by
   default from 6.5), every `SecretScope` lives in secret pages: removed from the kernel's direct
   map, locked, in no core dump, and not readable through `ptrace`, `/proc/<pid>/mem` or

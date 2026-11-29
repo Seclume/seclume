@@ -75,11 +75,11 @@ class OracleDifferentialTest {
         password = null;
     }
 
-    private static Connection seclume() throws SQLException {
+    static Connection seclume() throws SQLException {
         return DriverManager.getConnection(seclumeUrl);
     }
 
-    private static Connection vendor() throws SQLException {
+    static Connection vendor() throws SQLException {
         Properties properties = new Properties();
         properties.setProperty("user", USER);
         properties.setProperty("password", password);
@@ -143,6 +143,45 @@ class OracleDifferentialTest {
                 Differential.Column.of("c_ts", "timestamp(6)",
                         Timestamp.valueOf("2026-09-21 12:00:00"),
                         Timestamp.valueOf("2026-09-21 12:00:00.123456"), null)));
+    }
+
+    /**
+     * What only Oracle has: a {@code NUMBER} without precision, which holds
+     * whatever it is given, {@code FLOAT} with a binary precision, time zones
+     * kept in the value or turned into the session's, and the two intervals.
+     */
+    @Test
+    void oracleTypesAgree() throws Exception {
+        run("diff_ora_types", List.of(
+                Differential.Column.of("c_number", "number",
+                        new BigDecimal("0"), new BigDecimal("-1.5"),
+                        new BigDecimal("12345678901234567890.123456789"),
+                        new BigDecimal("1E+100"), new BigDecimal("1E-100"), null),
+                Differential.Column.of("c_float126", "float(126)",
+                        new BigDecimal("0.1"), new BigDecimal("-3.25"), null),
+                Differential.Column.of("c_tstz", "timestamp(6) with time zone",
+                        Timestamp.valueOf("2026-09-21 12:00:00"),
+                        Timestamp.valueOf("1999-12-31 23:59:59.999999"), null),
+                Differential.Column.of("c_tsltz", "timestamp(6) with local time zone",
+                        Timestamp.valueOf("2026-09-21 12:00:00"),
+                        Timestamp.valueOf("2026-03-29 02:30:00"), null),
+                Differential.Column.of("c_iym", "interval year(3) to month",
+                        "+002-03", "-001-11", null),
+                Differential.Column.of("c_ids", "interval day(3) to second(6)",
+                        "+001 02:03:04.500000", "-000 00:00:01.000001", null)));
+    }
+
+    /** Oracle 23 on: {@code BOOLEAN} and {@code JSON} as types of their own. */
+    @Test
+    void newerTypesAgree() throws Exception {
+        try (Connection probe = seclume()) {
+            Assumptions.assumeTrue(probe.getMetaData().getDatabaseMajorVersion() >= 23,
+                    "BOOLEAN and JSON columns are Oracle 23's");
+        }
+        run("diff_ora_new", List.of(
+                Differential.Column.of("c_bool", "boolean", true, false, null),
+                Differential.Column.of("c_json", "json",
+                        "{\"a\":1}", "[1,\"two\",null]", null)));
     }
 
     @Test
@@ -223,7 +262,60 @@ class OracleDifferentialTest {
                         + "it recognises in the vendor codes.")
                 .allow("c_float.columnType", "the same.")
                 .allow("c_double.getColumns.DATA_TYPE", "the same, in the catalogue.")
-                .allow("c_float.getColumns.DATA_TYPE", "the same, in the catalogue.");
+                .allow("c_float.getColumns.DATA_TYPE", "the same, in the catalogue.")
+                // What only Oracle has. The values agree - getString is the
+                // same for every one of them; what differs is what ojdbc
+                // names them and hands back as an object.
+                .allow("c_tstz.getObject",
+                        "ojdbc returns oracle.sql.TIMESTAMPTZ, its own class; seclume returns "
+                        + "java.time.OffsetDateTime, the type JDBC 4.2 names for a timestamp "
+                        + "with time zone. getString is the same, and "
+                        + "getObject(i, OffsetDateTime.class) works with both.")
+                .allow("c_tstz.columnType",
+                        "ojdbc answers -101 (OracleTypes.TIMESTAMPTZ); seclume answers "
+                        + "TIMESTAMP_WITH_TIMEZONE (2014), the java.sql.Types code for it.")
+                .allow("c_tstz.getColumns.DATA_TYPE", "the same, in the catalogue: 93 there.")
+                .allow("c_tstz.columnClassName", "follows getObject.")
+                .allow("c_tstz.precision", "the printed width, as for c_ts.")
+                .allow("c_tsltz.getObject",
+                        "ojdbc returns oracle.sql.TIMESTAMPLTZ; seclume returns a "
+                        + "java.sql.Timestamp in the session's time zone. getString is the same.")
+                .allow("c_tsltz.columnType",
+                        "ojdbc answers -102 (OracleTypes.TIMESTAMPLTZ); seclume TIMESTAMP (93).")
+                .allow("c_tsltz.getColumns.DATA_TYPE", "the same, in the catalogue.")
+                .allow("c_tsltz.columnClassName", "follows getObject.")
+                .allow("c_tsltz.precision", "the printed width, as for c_ts.")
+                .allow("c_iym.columnType",
+                        "ojdbc answers -103 (OracleTypes.INTERVALYM); java.sql.Types has no "
+                        + "interval, so seclume answers OTHER.")
+                .allow("c_iym.getColumns.DATA_TYPE", "the same, in the catalogue.")
+                .allow("c_iym.columnClassName",
+                        "ojdbc names oracle.sql.INTERVALYM; seclume returns the interval as "
+                        + "the String getString gives, and names String.")
+                .allow("c_ids.columnType", "-104 (OracleTypes.INTERVALDS), as for c_iym.")
+                .allow("c_ids.getColumns.DATA_TYPE", "the same, in the catalogue.")
+                .allow("c_ids.columnClassName", "oracle.sql.INTERVALDS, as for c_iym.")
+                .allow("c_number.getString",
+                        "ojdbc prints a NUMBER far from 1 in its own notation - 1E+100 as "
+                        + "\"1.E100\"; seclume prints "
+                        + "BigDecimal.toPlainString(), every digit. The values are equal.")
+                .allow("c_float126.columnClassName",
+                        "ojdbc names java.lang.Double for a FLOAT and returns a BigDecimal "
+                        + "from getObject; seclume names the BigDecimal it returns.")
+                .allow("c_bool.getString",
+                        "ojdbc answers \"false\" for a SQL NULL in a BOOLEAN; seclume "
+                        + "answers null, as getString does for a NULL of any other type.")
+                .allow("c_json.getObject",
+                        "ojdbc refuses getObject on JSON unless "
+                        + "oracle.jdbc.jsonDefaultGetObjectType is set (ORA-18722); seclume "
+                        + "returns the JSON text as a String.")
+                .allow("c_json.wasNull", "the getObject ojdbc refuses comes first.")
+                .allow("c_json.columnType",
+                        "ojdbc answers 2016 (OracleTypes.JSON); seclume OTHER.")
+                .allow("c_json.getColumns.DATA_TYPE", "the same, in the catalogue.")
+                .allow("c_json.precision", "ojdbc answers -1, seclume 0: no width either way.")
+                .allow("c_json.columnClassName",
+                        "ojdbc names java.lang.Object; seclume the String it returns.");
     }
 
     static Path locate() {
