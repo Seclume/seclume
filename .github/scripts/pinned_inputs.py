@@ -189,6 +189,23 @@ def maven_wrapper_jar(text):
     return found
 
 
+def pinned_matrix(text, image):
+    """Whether an image named only as ${{ matrix.K }} has a digest in every value of K.
+
+    The reference itself says nothing - the values do, each on its own line of
+    the same file, where they are scanned as images too. So it is pinned when
+    the file gives K at least one literal value and every one of them has a
+    digest; a matrix built elsewhere (fromJSON) has none here and stays unpinned.
+    """
+    match = re.fullmatch(r"\$\{\{matrix\.(\w+)\}\}", image)
+    if not match:
+        return False
+    values = [value for value in re.findall(r"^\s*(?:-\s*)?" + match.group(1)
+                                            + r":\s*['\"]?([^'\"\s]+)['\"]?\s*$", text, re.M)
+              if not value.startswith("$")]
+    return bool(values) and all(DIGEST.search(value) for value in values)
+
+
 def unpinned(root):
     """Sorted (file, input) for every input that is not pinned."""
     result = set()
@@ -198,7 +215,8 @@ def unpinned(root):
         if relative.endswith("maven-wrapper.properties"):
             result.update((relative, what) for _, what in maven_distribution(text))
             continue
-        result.update((relative, image) for _, image in images(text) if not DIGEST.search(image))
+        result.update((relative, image) for _, image in images(text)
+                      if not DIGEST.search(image) and not pinned_matrix(text, image))
         result.update((relative, url) for _, url in downloads(text))
     wrapper = os.path.join(root, ".mvn", "wrapper", "maven-wrapper.properties")
     if os.path.isfile(wrapper):
