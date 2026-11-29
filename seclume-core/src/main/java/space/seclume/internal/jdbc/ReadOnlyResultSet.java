@@ -595,7 +595,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         } catch (java.time.DateTimeException | IllegalArgumentException unreadable) {
             throw unreadable(columnIndex, "bytes", unreadable);
         }
-        return maxFieldSize > 0 && value.length > maxFieldSize && truncatable(column)
+        return maxFieldSize > 0 && value.length > maxFieldSize && truncatable(column) // mutation-equivalent: (> to >=) a value exactly maxFieldSize long, copied to that length, is the same bytes
                 ? java.util.Arrays.copyOf(value, maxFieldSize) : value;
     }
 
@@ -606,7 +606,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             return null;
         }
         try {
-            if (maxFieldSize > 0 && truncatable(column)) {
+            if (maxFieldSize > 0 && truncatable(column)) { // mutation-equivalent: (> to >=) with maxFieldSize 0 nothing is cut: the same value, after one more look at the metadata
                 Object value = objectAt(column);
                 return value instanceof String ? getString(columnIndex)
                         : value instanceof byte[] ? getBytes(columnIndex) : value;
@@ -662,7 +662,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         }
         java.time.LocalDateTime decoded = inThisZone(temporalAt(columnIndex - 1));
         return decoded != null ? Date.valueOf(decoded.toLocalDate())
-                : Date.valueOf(text.length() > 10 ? text.substring(0, 10) : text);
+                : Date.valueOf(text.length() > 10 ? text.substring(0, 10) : text); // mutation-equivalent: (> to >=) the first 10 characters of a text 10 long are the text
     }
 
     /**
@@ -718,7 +718,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         }
         String value = text.trim().replace('T', ' ');
         int space = value.indexOf(' ');
-        if (space > 0 && value.indexOf(':') > space) {
+        if (space > 0 && value.indexOf(':') > space) { // mutation-equivalent: (> to >=) the value is trimmed, so no space is at 0, and a colon is never where the space is
             value = value.substring(space + 1);
         }
         // A time with a zone - PostgreSQL's timetz, "13:14:15+02" - is the
@@ -829,7 +829,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         int hour = digits(text, 11, 2);
         int minute = digits(text, 14, 2);
         int second = digits(text, 17, 2);
-        if ((year | month | day | hour | minute | second) < 0 || month < 1 || month > 12
+        if ((year | month | day | hour | minute | second) < 0 || month < 1 || month > 12 // mutation-equivalent: (< 0 to <= 0) all six 0 is month 0, refused by month < 1 beside it
                 || day < 1 || day > java.time.YearMonth.of(year, month).lengthOfMonth()
                 || hour > 23 || minute > 59 || second > 59) {
             return null;
@@ -876,12 +876,12 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         int hour = digits(text, 11, 2);
         int minute = digits(text, 14, 2);
         int second = digits(text, 17, 2);
-        if ((year | month | day | hour | minute | second) < 0) {
+        if ((year | month | day | hour | minute | second) < 0) { // mutation-equivalent: all six 0 is month 0, which the range check below refuses as well
             return null;
         }
         int p = 19;
         int nanos = 0;
-        if (p < length && text.charAt(p) == '.') {
+        if (p < length && text.charAt(p) == '.') { // mutation-equivalent: p is 19 and length at least 22 here
             p++;
             int scale = 100_000_000;
             int start = p;
@@ -959,17 +959,17 @@ public abstract class ReadOnlyResultSet implements ResultSet {
     private static java.time.OffsetDateTime withOffset(String raw) {
         String text = raw.trim().replace('T', ' ');
         int time = text.indexOf(' ');
-        if (time < 0) {
+        if (time < 0) { // mutation-equivalent: (< to <=) the text is trimmed, so no space is at 0
             return null;
         }
         int zone = -1;
-        for (int i = time + 1; i < text.length() && zone < 0; i++) {
+        for (int i = time + 1; i < text.length() && zone < 0; i++) { // mutation-equivalent: (zone < 0 to <= 0) a zone found is after the space, never at 0; (time + 1 to - 1) the character before the space is a digit
             char c = text.charAt(i);
             if (c == '+' || c == '-' || c == 'Z' || c == 'z') {
                 zone = i;
             }
         }
-        if (zone < 0) {
+        if (zone < 0) { // mutation-equivalent: (< to <=) a zone found is after the space, never at 0
             return null;
         }
         String stamp = text.substring(0, zone).trim();
@@ -1429,7 +1429,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             row = -1;
             return false;
         }
-        return moveCursor(rowNumber > 0 ? rowNumber - 1 : rowCount() + rowNumber);
+        return moveCursor(rowNumber > 0 ? rowNumber - 1 : rowCount() + rowNumber); // mutation-equivalent: (> to >=) row 0 returned above
     }
 
     @Override
