@@ -543,8 +543,10 @@ jobs:
           done
           docker logs oracle | tail -50
           exit 1
-      # ORA-44303: the service exists already, which a rerun on the same
-      # container would meet.
+      # ORA-44303 and -44305: the service exists, or runs, already - the
+      # image's own setup can leave one of that name, which is also why it
+      # would not create a PDB called FREEPDB1. Which container serves it is
+      # printed, for the day the tests cannot find their user.
       - name: The service FREEPDB1 on XE's pluggable database
         run: |
           docker exec -i oracle sqlplus -s / as sysdba <<'SQL'
@@ -556,7 +558,14 @@ jobs:
             if sqlcode != -44303 then raise; end if;
           end;
           /
-          exec dbms_service.start_service('FREEPDB1');
+          begin
+            dbms_service.start_service('FREEPDB1');
+          exception when others then
+            if sqlcode != -44305 then raise; end if;
+          end;
+          /
+          alter session set container = CDB$ROOT;
+          select con_id, name from cdb_services where upper(name) = 'FREEPDB1';
           SQL
           docker exec oracle lsnrctl services | grep -i freepdb1
       - run: printf '%s' "$ORA_PASSWORD" > .local-oracle-password
