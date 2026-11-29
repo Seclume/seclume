@@ -267,11 +267,32 @@ public final class PgConnection
      * on where they stopped, so no statement or savepoint is named after one
      * the server still holds.
      */
+    /**
+     * The statement cache size a giving connection wrote down, or the default
+     * when it wrote none. Anything but a size that connection could have had
+     * is refused: the facts did not come from a seclume connection.
+     */
+    static int statementCacheSize(String written) {
+        if (written == null) {
+            return SeclumeUrl.DEFAULT_STATEMENT_CACHE;
+        }
+        int size;
+        try {
+            size = Integer.parseInt(written);
+        } catch (NumberFormatException notANumber) {
+            throw new IllegalArgumentException(
+                    "statementCacheSize is not a number: " + written, notANumber);
+        }
+        if (size < 0) {
+            throw new IllegalArgumentException("statementCacheSize cannot be negative: " + size);
+        }
+        return size;
+    }
+
     public static Connection resume(PgSession session,
             space.seclume.internal.jdbc.ConnectionFacts facts) {
-        String cache = facts.option("statementCacheSize");
         PgConnection connection = new PgConnection(session, "jdbc:seclume:postgresql:resumed",
-                cache != null ? Integer.parseInt(cache) : SeclumeUrl.DEFAULT_STATEMENT_CACHE);
+                statementCacheSize(facts.option("statementCacheSize")));
         connection.autoCommit = facts.autoCommit();
         connection.readOnly = facts.readOnly();
         connection.isolation = facts.isolation();

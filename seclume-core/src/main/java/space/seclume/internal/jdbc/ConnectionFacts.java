@@ -47,6 +47,12 @@ public record ConnectionFacts(boolean autoCommit, boolean readOnly, int isolatio
         this(autoCommit, readOnly, isolation, statements, savepoints, java.util.Map.of());
     }
 
+    /** The settings, by the URL option's name - a view no caller can change. */
+    @Override
+    public java.util.Map<String, String> options() {
+        return java.util.Collections.unmodifiableMap(options);
+    }
+
     /** The option's text, or {@code null} when it was not written down. */
     public String option(String name) {
         return options.get(name);

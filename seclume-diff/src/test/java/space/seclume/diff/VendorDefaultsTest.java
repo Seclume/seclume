@@ -646,7 +646,7 @@ class VendorDefaultsTest {
     /** {@code {"name", "value", ...}} as URL options for seclume: {@code &name=value...}. */
     private static String urlOptions(String[] option) {
         StringBuilder url = new StringBuilder();
-        for (int i = 0; i < option.length; i += 2) {
+        for (int i = 0; i + 1 < option.length; i += 2) {
             url.append('&').append(option[i]).append('=').append(option[i + 1]);
         }
         return url.toString();
@@ -655,7 +655,7 @@ class VendorDefaultsTest {
     /** The same as connection properties for the vendor's driver. */
     private static Properties properties(String[] option) {
         Properties properties = new Properties();
-        for (int i = 0; i < option.length; i += 2) {
+        for (int i = 0; i + 1 < option.length; i += 2) {
             properties.setProperty(option[i], option[i + 1]);
         }
         return properties;
