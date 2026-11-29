@@ -70,9 +70,17 @@ class NoReflectionTest {
      * missing module produces "add this dependency" instead of a
      * {@code NoClassDefFoundError}; an image builder folds a constant name at
      * build time.
+     *
+     * <p>{@code ScanDump} looks up two static methods of seclume-heapdump by
+     * name - {@code Attribution.of}, {@code Discovery.describe} - because
+     * seclume-heapdump's tests depend on seclume-tck and the other way round
+     * would be a cycle. It runs only in the JVM {@code NoSecretInHeap} forks
+     * to search a dump during a test: never in an application, never in an
+     * image.
      */
     private static final Set<String> HARMLESS = Set.of(
             "seclume-postgresql/src/main/java/space/seclume/postgresql/jdbc/PgArray.java",
+            "seclume-tck/src/main/java/space/seclume/tck/ScanDump.java",
             "seclume-spring-boot-starter/src/main/java/space/seclume/spring/"
                     + "SeclumeDataSources.java");
 

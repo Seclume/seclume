@@ -100,7 +100,16 @@ final class SeclumeResult implements Result {
             return count.filter(filter).concatWith(close().then(Mono.empty()));
         }
         Flux<Segment> read = Flux.<Segment, SeclumeRowMetadata>generate(
-                () -> SeclumeRowMetadata.of(rows.getMetaData()),
+                () -> {
+                    // Translated and closed here: generate() passed the raw
+                    // SQLException on and left the statement open.
+                    try {
+                        return SeclumeRowMetadata.of(rows.getMetaData());
+                    } catch (SQLException e) {
+                        closeQuietly();
+                        throw (RuntimeException) Errors.translate(e);
+                    }
+                },
                 (metadata, sink) -> {
                     try {
                         if (rows.next()) {

@@ -332,6 +332,46 @@ public final class Discovery {
         return DETECTORS.stream().map(Detector::id).toList();
     }
 
+    /**
+     * What {@link #scan} finds in a heap dump, as lines that name no value:
+     * which kind of credential, how often, where - and what holds it, when the
+     * dump's structure says so. Empty when nothing of a known shape is in it.
+     *
+     * <p>For a report in another process - seclume-tck's {@code NoSecretInHeap}
+     * calls it in the process that searches, so that the test JVM never holds
+     * a value. A holder is a class and a field name from the dump, as whoever
+     * wrote those classes named them: the caller makes it printable.
+     */
+    public static List<String> describe(Path dump) throws IOException {
+        Result result = scan(dump, Set.of());
+        if (result.clean()) {
+            return List.of();
+        }
+        List<Long> offsets = new ArrayList<>();
+        for (Found found : result.found()) {
+            for (Occurrence at : found.occurrences()) {
+                offsets.add(at.position());
+            }
+        }
+        Map<Long, String> holders;
+        try {
+            holders = Attribution.of(dump, offsets.stream().mapToLong(Long::longValue).toArray());
+        } catch (IOException | RuntimeException e) {
+            holders = Map.of();                   // where it is was answered; who holds it is extra
+        }
+        List<String> lines = new ArrayList<>();
+        for (Found found : result.found()) {
+            lines.add("a " + found.detector().name() + " (" + found.detector().id() + ", value #"
+                    + found.value() + "), " + found.count() + " time(s):");
+            for (Occurrence at : found.occurrences()) {
+                String holder = holders.get(at.position());
+                lines.add("  " + at + (holder == null ? "" : " - held by " + holder));
+            }
+            lines.add("  " + found.detector().advice());
+        }
+        return lines;
+    }
+
     /** Searches a dump file. */
     public static Result scan(Path dump, Set<String> ignore) throws IOException {
         return scan(dump, ignore, null);
