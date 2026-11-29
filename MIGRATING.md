@@ -208,6 +208,24 @@ that does not take effect cannot go unnoticed.
 | pgjdbc `stringtype` | `unspecified`: a string parameter has no type, and the server gives it the one its place needs, so `setString` fills `uuid`, `jsonb` and `integer` columns and resolves `coalesce(?, 1)`. | seclume always does this, with or without the option. `varchar`, pgjdbc's default, is refused: seclume has no mode that types a string `character varying`, and a configuration that names it relies on that. |
 | ojdbc `oracle.jdbc.J2EE13Compliant` (connection property or system property, the connection's first) | `true`: a `FLOAT` (`float(n)`, `real`, `double precision`) is a `Double` to `getObject` and `Types.FLOAT` with class `java.lang.Double` in the metadata. A `TIMESTAMP` is a `java.sql.Timestamp`. `NUMBER` stays a `BigDecimal`. | A `TIMESTAMP` is a `java.sql.Timestamp` at any setting (see above). A value that is neither `true` nor `false` is refused; ojdbc reads it as `false`. |
 
+### SQL Server: the order of results and update counts
+
+Which update counts a statement hands out, and where among its result sets, follows
+mssql-jdbc: `execute`, `executeUpdate`, `executeQuery` and `executeBatch` of plain, prepared
+and callable statements, with `SET NOCOUNT`, triggers, DDL, `OUTPUT` clauses, output
+parameters, return status and generated keys.
+[`SqlServerResultSequenceTest`](seclume-diff/src/test/java/space/seclume/diff/SqlServerResultSequenceTest.java)
+walks every result of each shape through both drivers and compares. Where seclume answers
+otherwise on purpose:
+
+| Key | mssql-jdbc | seclume |
+|---|---|---|
+| `sqlserver.errorInTheMiddle` | Raises a server error only when `getMoreResults` reaches it; an application that stops reading early never sees it. | Raises it from `execute`, once the answer is read. |
+| `sqlserver.executeUpdateWithoutACount` | `executeUpdate` of a statement without a count (`set`, `declare`) returns -1. | 0, as JDBC says. |
+| `sqlserver.generatedKeysThenGetResultSet` | After `execute` with generated keys, `getResultSet` returns the key result set, already closed by `getGeneratedKeys`. | `null`, and the update count: `execute` returned `false`. |
+| `sqlserver.batchOfCalls` | Batches a `CallableStatement`. | Refuses `addBatch` on one: its output parameters belong to one execution. |
+| `sqlserver.callEscapeInAStatement` | Translates `{call p}` in a plain `Statement`. | Only in `prepareCall`; in a `Statement` the server refuses it as a syntax error. |
+
 ### What is not compared yet
 
 So that "the same" does not promise more than was checked:

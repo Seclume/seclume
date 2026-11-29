@@ -213,15 +213,15 @@ final class TdsCallableStatement extends TdsStatement implements ParameterSetter
      */
     @Override
     public boolean execute() throws SQLException {
-        return execute(true);
+        return execute(ResultOrder.Method.EXECUTE);
     }
 
     /**
-     * @param inOrder counts and rows in the server's order; executeQuery and
-     *                executeUpdate read as mssql-jdbc does - the first rows,
-     *                the count - and take the rows first
+     * @param method how the answer is read: every result in order, the first
+     *               of them for executeUpdate, the rows for executeQuery - as
+     *               mssql-jdbc reads a call, see {@link ResultOrder}
      */
-    private boolean execute(boolean inOrder) throws SQLException {
+    private boolean execute(ResultOrder.Method method) throws SQLException {
         checkOpen();
         closeRun();
         List<Object> bound = new ArrayList<>(call.parameters());
@@ -233,11 +233,7 @@ final class TdsCallableStatement extends TdsStatement implements ParameterSetter
             for (int i = 0; i < bound.size(); i++) {
                 prepared.setObject(i + 1, bound.get(i));
             }
-            if (inOrder) {
-                prepared.execute();
-            } else {
-                ((TdsPreparedStatement) prepared).executeRowsFirst();
-            }
+            ((TdsPreparedStatement) prepared).run(method, true);
             readOutputs(statement);
             statement.positionAtFirstResult();
             run = statement;
@@ -250,9 +246,18 @@ final class TdsCallableStatement extends TdsStatement implements ParameterSetter
         }
     }
 
+    /**
+     * The call's first result, which has to be a count: a procedure that
+     * selects first is refused, as with mssql-jdbc - and as a statement's
+     * executeUpdate refuses rows. The output parameters are read either way,
+     * and the results after the first stay for {@code getMoreResults}.
+     */
     @Override
     public int executeUpdate() throws SQLException {
-        execute(false);
+        execute(ResultOrder.Method.UPDATE);
+        if (run != null && run.getResultSet() != null) {
+            run.refuseRows(call.name());
+        }
         return run == null ? 0 : Math.max(run.getUpdateCount(), 0);
     }
 
@@ -264,7 +269,7 @@ final class TdsCallableStatement extends TdsStatement implements ParameterSetter
 
     @Override
     public ResultSet executeQuery() throws SQLException {
-        if (!execute(false)) {
+        if (!execute(ResultOrder.Method.QUERY)) {
             throw new SQLException("the procedure " + call.name() + " returned no rows - "
                     + "run it with execute() and read its output parameters with the getters");
         }
@@ -338,19 +343,15 @@ final class TdsCallableStatement extends TdsStatement implements ParameterSetter
             return "?";
         });
 
-        if (call.returnsValue()) {
-            // A function is selected, not executed; the return value is the
-            // first thing selected back.
-            sql.append("select ").append(call.name()).append('(').append(arguments).append(')');
-            for (int index : outputs) {
-                if (index != 1) {
-                    sql.append(", ").append(variable(index));
-                }
-            }
-            return sql.toString();
+        // {? = call p(...)} is the return status of a procedure or the value of
+        // a scalar function - T-SQL's exec takes both, and assigns either to
+        // a variable: exec @r = p ..., as mssql-jdbc runs it. A select would
+        // take a function only, and refuse a procedure as a syntax error.
+        sql.append("exec ");
+        if (call.returnsValue() && outputs.contains(1)) {
+            sql.append(variable(1)).append(" = ");
         }
-
-        sql.append("exec ").append(call.name());
+        sql.append(call.name());
         if (!arguments.isEmpty()) {
             sql.append(' ').append(arguments);
         }

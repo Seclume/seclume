@@ -19,6 +19,24 @@ All notable changes to seclume are recorded here. Versions follow
 - **The Oracle catalogue names a `BOOLEAN` column `Types.BOOLEAN` and a `FLOAT` column
   `Types.FLOAT`**, as ojdbc does and as `ResultSetMetaData` did already; they were `OTHER` and
   `DOUBLE`.
+- **SQL Server: update counts are results of their own, placed and chosen as mssql-jdbc does.**
+  Which of the server's `DONE` tokens is a count is now decided by the kind of statement and
+  how it ran, measured shape by shape against mssql-jdbc (`SqlServerResultSequenceTest`):
+  - `executeUpdate` on a text of several statements returns the **first** count, not the last;
+    the others follow through `getMoreResults`. A prepared statement's `executeUpdate` keeps
+    the last, as with mssql-jdbc, since its statements run inside `sp_executesql`.
+  - DDL (`create table`, ...) is a count of 0; `select @x = ...` is no count (it was 1).
+  - An insert's count from inside a trigger is not handed out by a plain `Statement`; the count
+    behind the rows of an `OUTPUT` clause is not a count of its own.
+  - `executeUpdate` refuses a prepared statement or a procedure call whose first result is rows,
+    as a plain statement already did; what follows stays readable through `getMoreResults`.
+    A procedure call's `executeUpdate` returns its first count.
+  - `Statement.executeBatch` returns a count per statement instead of `SUCCESS_NO_INFO` for all,
+    and a statement that fails or returns rows ends in a `BatchUpdateException` carrying the
+    counts (`EXECUTE_FAILED` in its place), not a plain `SQLException`.
+  - `{? = call p(?)}` runs as `exec ? = p ?`, as with mssql-jdbc: the return status of a
+    procedure, or the value of a scalar function. It was a `select p(?)`, which refused a
+    procedure as a syntax error; a built-in function (`abs`) is refused now, as with mssql-jdbc.
 - **An Oracle block that calls `DBMS_SQL.RETURN_RESULT` has results now.** `execute` on a
   plain `Statement` answers `true` for it (it answered `false`), its update count is -1 on
   every kind of statement (it was 0), and `getResultSet` refuses until `getMoreResults` has moved to the first
@@ -152,6 +170,9 @@ All notable changes to seclume are recorded here. Versions follow
 
 ### Fixed
 
+- **SQL Server: `{? = call p(?)}` on a procedure** failed with a syntax error; the return status
+  is read now. A prepared `executeUpdate` of `update ...; select ...` returned 0 instead of the
+  update's count.
 - **An Oracle `REF CURSOR` output goes back to the server once it is read.** Each call left
   its cursor open, and a procedure called a few hundred times on one connection ended in
   `ORA-01000: maximum open cursors exceeded`.
