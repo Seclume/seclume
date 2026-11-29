@@ -262,12 +262,6 @@ public final class PgConnection
     }
 
     /**
-     * The same, with everything the giving connection knew about itself - see
-     * {@link space.seclume.internal.jdbc.ConnectionFacts}. The counters carry
-     * on where they stopped, so no statement or savepoint is named after one
-     * the server still holds.
-     */
-    /**
      * The statement cache size a giving connection wrote down, or the default
      * when it wrote none. Anything but a size that connection could have had
      * is refused: the facts did not come from a seclume connection.
@@ -289,6 +283,12 @@ public final class PgConnection
         return size;
     }
 
+    /**
+     * The same, with everything the giving connection knew about itself - see
+     * {@link space.seclume.internal.jdbc.ConnectionFacts}. The counters carry
+     * on where they stopped, so no statement or savepoint is named after one
+     * the server still holds.
+     */
     public static Connection resume(PgSession session,
             space.seclume.internal.jdbc.ConnectionFacts facts) {
         PgConnection connection = new PgConnection(session, "jdbc:seclume:postgresql:resumed",
