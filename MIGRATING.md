@@ -172,6 +172,15 @@ without a column applies to every column.
 | `c_json.precision` | seclume 0, ojdbc -1. |
 | `c_json.columnClassName` | seclume `String`, ojdbc `java.lang.Object`. |
 
+#### Only on one server version
+
+Differences that the other server versions do not show. Each is allowed for that server
+alone, so the same difference elsewhere still fails.
+
+| Server | Where | Difference |
+|---|---|---|
+| MariaDB 11.4 | `ErrorCatalogTest`, `bad cast` | MariaDB raises error 1366 (incorrect integer value) with SQLState `22007`, MySQL with `HY000`. Connector/J turns every server error of class 22 into a `DataTruncation` with `22001`. seclume passes the server's state on, as an `SQLDataException` with `22007`. The vendor code, 1366, is the same in both. |
+
 ### Where seclume still differs at default settings
 
 These are not allowed differences but open ones: places where the vendor driver, at its

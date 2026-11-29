@@ -723,12 +723,23 @@ class TypeCatalogTest {
 
     // ---- small things -------------------------------------------------------
 
+    /**
+     * The first line of a server message, with its "; " made ", ".
+     *
+     * <p>An outcome is its problems joined by "; ", and {@link #report} splits
+     * it there again. A message with a "; " of its own - MySQL's and
+     * MariaDB's "error in your SQL syntax; check the manual" - came apart in
+     * the middle, and its second half, which says nothing the report knows,
+     * turned a sample the vendor driver could not read either into a finding.
+     * Against MariaDB, which lacks MySQL's {@code cast(... as json)}, that was
+     * every JSON sample.
+     */
     static String first(String message) {
         if (message == null) {
             return "";
         }
         int line = message.indexOf('\n');
-        return shorten(line < 0 ? message : message.substring(0, line));
+        return shorten((line < 0 ? message : message.substring(0, line)).replace("; ", ", "));
     }
 
     static String shorten(String text) {

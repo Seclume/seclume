@@ -241,12 +241,25 @@ final class MyResultSetMetaData implements ResultSetMetaData {
         return field(column).schema();
     }
 
-    /** How many bytes one character of this column takes at most. */
+    /**
+     * How many bytes one character of this column takes at most.
+     *
+     * <p>The driver logs in with utf8mb4 and the server converts every text
+     * result to it, so a text column arrives in one of utf8mb4's collations.
+     * There are dozens - MySQL 8 numbers its own from 255 up, MariaDB 11.4's
+     * default {@code utf8mb4_uca1400_ai_ci} is above 2000 - and a list of
+     * them goes stale with the next server. So the width of utf8mb4 is the
+     * answer for any collation not named otherwise, as it is in Connector/J,
+     * which takes the connection's character set for one it does not know.
+     * Before, an unknown collation counted one byte a character: against
+     * MariaDB 11.4 a varchar(64) said 256 and every text type was named one
+     * size too large.
+     */
     private static int bytesPerCharacter(MySession.Field field) {
         return switch (field.charset()) {
-            case 45, 46, 255 -> 4;          // utf8mb4
+            case 63 -> 1;                   // binary
             case 33, 83, 192 -> 3;          // utf8mb3
-            default -> 1;
+            default -> 4;                   // utf8mb4, in whichever collation
         };
     }
 
