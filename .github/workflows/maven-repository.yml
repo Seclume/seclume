@@ -56,6 +56,10 @@ jobs:
           profiles=coverage,mutation,fuzz,apicheck,release,central
           # The project's own modules come from the reactor, not from here.
           .github/scripts/mvnw-retry.sh -B -P"$profiles" dependency:go-offline
+          # go-offline resolves versions on its own and can miss the one the
+          # build picks (redis-authx-core 0.1.1-beta2 for jedis): every
+          # module's own classpaths, as the build resolves them.
+          .github/scripts/mvnw-retry.sh -B -P"$profiles" test-compile
           # Surefire picks its JUnit provider when tests run, not before.
           .github/scripts/mvnw-retry.sh -B -pl seclume-core -am test \
             -Dtest=ForbiddenApiTest -Dsurefire.failIfNoSpecifiedTests=false
