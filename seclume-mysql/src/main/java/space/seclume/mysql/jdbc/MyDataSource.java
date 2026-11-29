@@ -246,9 +246,14 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
     /** Connector/J's {@code connectionTimeZone}; the JVM's zone when not set. */
     private String connectionTimeZone;
 
+    /** Connector/J's {@code serverTimezone}: connectionTimeZone's older name. */
+    private String serverTimezone;
+
     /**
-     * The zone an {@code Instant} or {@code OffsetDateTime} is written in:
-     * {@code LOCAL} (the JVM's, the default), {@code UTC} or a zone id.
+     * The zone a {@code DATETIME} or {@code TIMESTAMP} is a point in time in -
+     * an {@code Instant}, {@code OffsetDateTime} or {@code Timestamp} written
+     * or read: {@code LOCAL} (the JVM's, the default), {@code UTC} or a zone
+     * id.
      */
     public void setConnectionTimeZone(String zone) {
         this.connectionTimeZone = zone;
@@ -256,6 +261,34 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
 
     public String getConnectionTimeZone() {
         return connectionTimeZone;
+    }
+
+    /**
+     * {@code connectionTimeZone} under its older name, as Connector/J still
+     * takes it; {@code connectionTimeZone} wins when both are set.
+     */
+    public void setServerTimezone(String zone) {
+        this.serverTimezone = zone;
+    }
+
+    public String getServerTimezone() {
+        return serverTimezone;
+    }
+
+    /** Connector/J's {@code zeroDateTimeBehavior}; EXCEPTION when not set. */
+    private String zeroDateTimeBehavior;
+
+    /**
+     * What a date getter makes of {@code 0000-00-00}: {@code EXCEPTION} (the
+     * default), {@code CONVERT_TO_NULL} or {@code ROUND} (0001-01-01). Any
+     * other value is refused when a connection is made.
+     */
+    public void setZeroDateTimeBehavior(String behaviour) {
+        this.zeroDateTimeBehavior = behaviour;
+    }
+
+    public String getZeroDateTimeBehavior() {
+        return zeroDateTimeBehavior;
     }
 
     public void setLoadDataLocal(boolean loadDataLocal) {
@@ -270,7 +303,9 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
         MySession.Settings settings = MyUrl.settings(url, properties);
         this.loadDataLocal = MyUrl.loadDataLocal(url, properties);
         this.rewriteBatchedInserts = MyUrl.rewriteBatchedInserts(url, properties);
+        // serverTimezone folded in already: connectionTimeZone, or its older name.
         this.connectionTimeZone = MyUrl.connectionTimeZone(url, properties);
+        this.zeroDateTimeBehavior = MyUrl.zeroDateTimeBehavior(url, properties);
         this.transport = space.seclume.internal.Transports.option(url, properties);
         this.trust = space.seclume.internal.TrustChoice.of(url, properties);
         this.host = settings.host();
@@ -338,7 +373,9 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
             throw new SQLException("no user configured - seclume does not guess it");
         }
         SecretProvider provider = resolvedSecret();
-        java.time.ZoneId zone = MyUrl.zone(connectionTimeZone);
+        java.time.ZoneId zone = MyUrl.zone(connectionTimeZone != null ? connectionTimeZone
+                : serverTimezone);
+        MyResultSet.ZeroDates zeroDates = MyUrl.zeroDates(zeroDateTimeBehavior);
         MySession.Settings settings = new MySession.Settings(host, port, database, user,
                 provider, applicationName, connectTimeoutMillis, allowPublicKeyRetrieval,
                 hosts != null ? hosts : HostList.of(host, port),
@@ -352,7 +389,8 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
                                 () -> MySession.open(settings)))),
                 MyUrl.PREFIX + "//" + host + ":" + port + "/" + database)
                 .rewriteBatchedInserts(rewriteBatchedInserts)
-                .timeZone(zone);
+                .timeZone(zone)
+                .zeroDates(zeroDates);
     }
 
     /**

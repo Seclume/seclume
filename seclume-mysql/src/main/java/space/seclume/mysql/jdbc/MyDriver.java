@@ -53,6 +53,8 @@ public final class MyDriver implements Driver {
         MySession.Settings settings = MyUrl.settings(url, properties);
         boolean loadDataLocal = MyUrl.loadDataLocal(url, properties);
         java.time.ZoneId zone = MyUrl.zone(MyUrl.connectionTimeZone(url, properties));
+        MyResultSet.ZeroDates zeroDates = MyUrl.zeroDates(
+                MyUrl.zeroDateTimeBehavior(url, properties));
         return new MyConnection(space.seclume.internal.TrustChoice.using(
                 space.seclume.internal.TrustChoice.of(url, properties),
                 () -> space.seclume.internal.Transports.using(
@@ -60,7 +62,8 @@ public final class MyDriver implements Driver {
                         () -> MySession.allowingLocalData(loadDataLocal,
                                 () -> MySession.open(settings)))), url)
                 .rewriteBatchedInserts(MyUrl.rewriteBatchedInserts(url, properties))
-                .timeZone(zone);
+                .timeZone(zone)
+                .zeroDates(zeroDates);
     }
 
     @Override
@@ -96,8 +99,14 @@ public final class MyDriver implements Driver {
                     + "in the middle can guess the password against", false),
             info("useAffectedRows", "an UPDATE counts the rows it changed rather than the "
                     + "rows it matched - off by default, as in Connector/J", false),
-            info("connectionTimeZone", "the zone an Instant or OffsetDateTime is written in: "
-                    + "LOCAL (the JVM's, the default), UTC or a zone id", false),
+            info("connectionTimeZone", "the zone a DATETIME or TIMESTAMP is a point in time in, "
+                    + "for an Instant, OffsetDateTime or Timestamp written or read: LOCAL (the "
+                    + "JVM's, the default), UTC or a zone id", false),
+            info("serverTimezone", "connectionTimeZone under its older name, as in Connector/J; "
+                    + "connectionTimeZone wins when both are given", false),
+            info("zeroDateTimeBehavior", "what a date getter makes of 0000-00-00: EXCEPTION "
+                    + "(the default), CONVERT_TO_NULL or ROUND (0001-01-01), as in Connector/J",
+                    false),
         };
     }
 

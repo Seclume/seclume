@@ -180,6 +180,25 @@ public final class OraDataSource implements DataSource, ExpiringCredentials {
         this.tls = settings.tls();
         this.nativeEncryption = settings.nativeEncryption();
         this.legacyVerifier11g = settings.legacyVerifier11g();
+        this.j2ee13Compliant = OraUrl.j2ee13Compliant(url, properties);
+    }
+
+    /** ojdbc's {@code oracle.jdbc.J2EE13Compliant}; the system property when null. */
+    private String j2ee13Compliant;
+
+    /**
+     * {@code true}: a {@code FLOAT} column is a {@code Double} to getObject
+     * and {@code Types.FLOAT} to the metadata, as in ojdbc - see
+     * OraUrl#j2ee13Compliant. Null leaves it to the system property of the
+     * same name.
+     */
+    public void setJ2EE13Compliant(String value) throws SQLException {
+        OraUrl.j2ee13Compliant(value == null ? "false" : value);    // refused now, not later
+        this.j2ee13Compliant = value;
+    }
+
+    public String getJ2EE13Compliant() {
+        return j2ee13Compliant;
     }
 
     /** Whether an account with only the 11g verifier may log in - see OraUrl. */
@@ -271,10 +290,12 @@ public final class OraDataSource implements DataSource, ExpiringCredentials {
         } catch (IllegalArgumentException e) {
             throw new SQLException(e.getMessage(), "08001", e);
         }
+        boolean j2ee13 = OraUrl.j2ee13Compliant(j2ee13Compliant);
         return new OraConnection(space.seclume.internal.TrustChoice.using(trust,
                 () -> space.seclume.internal.Transports.using(transport,
                         () -> OracleSession.open(settings))),
-                OraUrl.PREFIX + "//" + host + ":" + port + "/" + service);
+                OraUrl.PREFIX + "//" + host + ":" + port + "/" + service)
+                .j2ee13Compliant(j2ee13);
     }
 
     /**

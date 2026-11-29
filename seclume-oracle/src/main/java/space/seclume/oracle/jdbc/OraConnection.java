@@ -304,6 +304,18 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         this.url = url;
     }
 
+    /** ojdbc's {@code oracle.jdbc.J2EE13Compliant} - see OraUrl#j2ee13Compliant. */
+    private boolean j2ee13Compliant;
+
+    OraConnection j2ee13Compliant(boolean on) {
+        this.j2ee13Compliant = on;
+        return this;
+    }
+
+    boolean j2ee13Compliant() {
+        return j2ee13Compliant;
+    }
+
     /** A result block a closed statement left behind - see takeSpareBlock. */
     private OraResultBlock spare;
 

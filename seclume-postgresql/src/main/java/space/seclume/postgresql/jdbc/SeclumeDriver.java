@@ -84,6 +84,8 @@ public final class SeclumeDriver implements Driver {
             info("applicationName", "shown in pg_stat_activity", false),
             info("connectTimeout", "milliseconds to wait for the socket", false),
             info("currentSchema", "the search path to start with, as pgjdbc's", false),
+            info("stringtype", "unspecified, as seclume always sends a string parameter: its "
+                    + "type is left to the server; varchar is refused", false),
         };
     }
 

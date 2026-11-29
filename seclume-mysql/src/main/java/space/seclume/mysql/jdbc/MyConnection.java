@@ -1017,11 +1017,37 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
 
     MyConnection timeZone(java.time.ZoneId zone) {
         this.timeZone = zone;
+        this.otherZone = !zone.equals(java.time.ZoneId.systemDefault());
         return this;
     }
 
+    /** Whether {@link #timeZone} is another than the JVM's was when the connection was made. */
+    private boolean otherZone;
+
     java.time.ZoneId timeZone() {
         return timeZone;
+    }
+
+    /**
+     * The zone a {@code DATETIME} or {@code TIMESTAMP} names a point in time
+     * in, read back or written as a {@code Timestamp} - the connection's, when
+     * it is not the JVM's - or {@code null}: nothing to move, the fields are
+     * the JVM's wall clock already.
+     */
+    java.time.ZoneId wallClockZone() {
+        return otherZone ? timeZone : null;
+    }
+
+    /** {@code zeroDateTimeBehavior} - EXCEPTION, as with Connector/J, unless set. */
+    private MyResultSet.ZeroDates zeroDates = MyResultSet.ZeroDates.EXCEPTION;
+
+    MyConnection zeroDates(MyResultSet.ZeroDates behaviour) {
+        this.zeroDates = behaviour;
+        return this;
+    }
+
+    MyResultSet.ZeroDates zeroDates() {
+        return zeroDates;
     }
 
     MyConnection rewriteBatchedInserts(boolean on) {

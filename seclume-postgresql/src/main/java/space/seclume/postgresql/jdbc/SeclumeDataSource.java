@@ -213,6 +213,19 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
         return currentSchema;
     }
 
+    /**
+     * pgjdbc's {@code stringtype}: only {@code unspecified}, which is what
+     * seclume does anyway - see SeclumeUrl#stringType for why
+     * {@code varchar} is refused rather than ignored.
+     */
+    public void setStringType(String value) throws SQLException {
+        SeclumeUrl.stringType(value);
+    }
+
+    public String getStringType() {
+        return "unspecified";
+    }
+
     public void setTransport(String transport) {
         this.transport = transport == null || transport.isBlank() ? null : transport.trim();
     }

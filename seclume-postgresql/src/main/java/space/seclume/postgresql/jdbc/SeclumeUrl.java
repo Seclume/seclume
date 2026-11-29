@@ -49,6 +49,7 @@ final class SeclumeUrl {
         if (user == null || user.isBlank()) {
             throw new SQLException("no 'user' - seclume does not guess the database user");
         }
+        stringType(parsed.option("stringtype", null));
 
         SecretProvider secret;
         try {
@@ -92,6 +93,30 @@ final class SeclumeUrl {
         } catch (IllegalArgumentException e) {
             throw new SQLException(e.getMessage(), "08001", e);
         }
+    }
+
+    /**
+     * pgjdbc's {@code stringtype}, checked: {@code unspecified} is what
+     * seclume always does - a string parameter goes without a type and the
+     * server gives it the one its place needs, so {@code setString} fills a
+     * {@code uuid}, {@code jsonb} or enum column. {@code varchar}, pgjdbc's
+     * default, types it {@code character varying}, and those inserts fail;
+     * seclume has no such mode. Refused rather than read as unspecified: a
+     * configuration that names it relies on a string being a varchar - in
+     * an overload, in {@code select ?}'s column type - and would get
+     * something else without a word.
+     */
+    static String stringType(String value) throws SQLException {
+        if (value == null || value.isBlank()
+                || value.trim().equalsIgnoreCase("unspecified")) {
+            return "unspecified";
+        }
+        if (value.trim().equalsIgnoreCase("varchar")) {
+            throw new SQLException("stringtype=varchar is not supported - seclume leaves a "
+                    + "string parameter's type to the server, as pgjdbc's stringtype=unspecified "
+                    + "does; leave the option out or say unspecified", "08001");
+        }
+        throw new SQLException("stringtype is unspecified, not '" + value + "'", "08001");
     }
 
     /**

@@ -31,6 +31,23 @@ All notable changes to seclume are recorded here. Versions follow
   URL or `setConnectionTimeZone`) writes them in that zone; `connectionTimeZone=SERVER` is
   refused, since seclume does not ask the server for its zone. With a JVM in UTC nothing
   changes.
+- **MySQL: `serverTimezone` is read, as `connectionTimeZone` under its older name, as with
+  Connector/J.** It was ignored, so a configuration carrying `serverTimezone=UTC` on a JVM in
+  another zone wrote and read its points in time in the JVM's zone. It now takes effect as
+  described under Added; with a JVM in that zone already nothing changes.
+- **MySQL: `loadDataLocal`, `rewriteBatchedInserts` and `connectionTimeZone` are read on a
+  `jdbc:seclume:mariadb:` URL too.** They were parsed under the `mysql` prefix only and fell
+  back to their defaults there without a word.
+- **MySQL: `getTime` on a zero date (`0000-00-00`) in a `DATE` is midnight**, as with
+  Connector/J and as for a `DATETIME` already; it was refused. The other date getters still
+  refuse it, now with a message naming `zeroDateTimeBehavior`.
+- **A `getTimestamp(i, calendar)` before 1583 counts in the calendar `Timestamp` itself uses**
+  (Julian), as the vendor drivers do; it used java.time's proleptic Gregorian one and was off
+  by days.
+- **PostgreSQL: `stringtype=varchar` is refused when connecting.** It was ignored: seclume
+  always leaves a string parameter's type to the server, as `stringtype=unspecified` does,
+  and a configuration that asks for `character varying` relies on what seclume does not do.
+  `stringtype=unspecified` is taken.
 - **PostgreSQL: a session whose `DateStyle` stops being ISO is ended, as with pgjdbc.** The
   session starts with `DateStyle=ISO`, so a role's or database's other default no longer
   applies, and a `SET datestyle` to anything else ends the connection with `08P01` rather than
@@ -51,6 +68,27 @@ All notable changes to seclume are recorded here. Versions follow
 
 ### Added
 
+- **MySQL: `connectionTimeZone` (and `serverTimezone`) covers every point in time, as in
+  Connector/J.** In a zone other than the JVM's, a `Timestamp` is written as that zone's wall
+  clock too (`setObject`, `setTimestamp`), and `getTimestamp`, `getObject` of a `TIMESTAMP`
+  and `getObject(i, OffsetDateTime.class)` read the stored fields in it; `getDate`, `getTime`
+  and `LocalDateTime` keep the fields. A calendar names its own zone and wins:
+  `setTimestamp(i, ts, calendar)` writes the calendar's wall clock whatever the connection's
+  zone. `DataSource`: `setServerTimezone`.
+- **MySQL: `zeroDateTimeBehavior`, as in Connector/J.** `CONVERT_TO_NULL` reads
+  `0000-00-00` as SQL NULL in every date getter, `ROUND` as 0001-01-01, `EXCEPTION` (the
+  default) refuses it; `getString` hands the text on in each. Any other value is refused
+  when connecting. URL or `setZeroDateTimeBehavior`.
+- **Oracle: `oracle.jdbc.J2EE13Compliant`, as in ojdbc**, as a connection option (URL or
+  `setJ2EE13Compliant`) or a system property, the connection's first: `true` makes a
+  `FLOAT` a `Double` to `getObject` and `Types.FLOAT` in the metadata. A value that is
+  neither `true` nor `false` is refused - also in the system property, where it now stops
+  Oracle connections rather than being read as `false`.
+- **The vendor options that change results are compared against the vendor drivers**:
+  `connectionTimeZone`/`serverTimezone`, `zeroDateTimeBehavior`, `stringtype=unspecified`
+  and `oracle.jdbc.J2EE13Compliant`, given to both in `VendorDefaultsTest`; MIGRATING.md
+  lists what each does. `seclume-verify --migrate` carries them across, with `currentSchema`
+  and `useAffectedRows`, instead of dropping them.
 - **[MIGRATING.md](MIGRATING.md) lists every way a result differs from the vendor driver's**,
   held to the differential tests: a difference allowed there and missing from the page, or
   named there and allowed by no test, fails the build. A differential run fails as well on an
