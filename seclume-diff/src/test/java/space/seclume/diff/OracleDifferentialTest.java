@@ -16,7 +16,6 @@ import java.sql.Timestamp;
 import java.util.List;
 import java.util.Properties;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -52,7 +51,6 @@ class OracleDifferentialTest {
 
     private static String seclumeUrl;
     private static String vendorUrl;
-    private static String password;
 
     @BeforeAll
     static void findTheServer() throws Exception {
@@ -67,12 +65,6 @@ class OracleDifferentialTest {
                 + "?tls=off&user=" + USER + "&provider=file&path="
                 + file.toString().replace('\\', '/');
         vendorUrl = "jdbc:oracle:thin:@//" + HOST + ":" + PORT + "/" + SERVICE;
-        password = Files.readString(file).trim();
-    }
-
-    @AfterAll
-    static void forgetIt() {
-        password = null;
     }
 
     static Connection seclume() throws SQLException {
@@ -82,7 +74,7 @@ class OracleDifferentialTest {
     static Connection vendor() throws SQLException {
         Properties properties = new Properties();
         properties.setProperty("user", USER);
-        properties.setProperty("password", password);
+        properties.setProperty("password", password());
         return DriverManager.getConnection(vendorUrl, properties);
     }
 
@@ -326,5 +318,18 @@ class OracleDifferentialTest {
             }
         }
         return null;
+    }
+
+    /**
+     * Read from the file on every call, not kept: other classes connect
+     * through here while this one runs or after it ended, and a field this
+     * class cleared at its end left them a null password.
+     */
+    private static String password() throws java.sql.SQLException {
+        try {
+            return Files.readString(locate()).trim();
+        } catch (java.io.IOException unreadable) {
+            throw new java.sql.SQLException("the Oracle password file cannot be read", unreadable);
+        }
     }
 }

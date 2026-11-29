@@ -16,7 +16,6 @@ import java.sql.Timestamp;
 import java.util.List;
 import java.util.Properties;
 
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -49,7 +48,6 @@ class SqlServerDifferentialTest {
 
     private static String seclumeUrl;
     private static String vendorUrl;
-    private static String password;
 
     @BeforeAll
     static void findTheServer() throws Exception {
@@ -65,22 +63,26 @@ class SqlServerDifferentialTest {
                 + file.toString().replace('\\', '/');
         vendorUrl = "jdbc:sqlserver://" + HOST + ":" + PORT
                 + ";databaseName=master;encrypt=true;trustServerCertificate=true";
-        password = Files.readString(file).trim();
     }
 
-    @AfterAll
-    static void forgetIt() {
-        password = null;
-    }
 
     static Connection seclume() throws SQLException {
         return DriverManager.getConnection(seclumeUrl);
     }
 
+    /**
+     * Read from the file on every call, not kept: other classes connect
+     * through here while this one runs or after it ended, and a field this
+     * class cleared at its end left them a null password.
+     */
     static Connection vendor() throws SQLException {
         Properties properties = new Properties();
         properties.setProperty("user", USER);
-        properties.setProperty("password", password);
+        try {
+            properties.setProperty("password", Files.readString(locate()).trim());
+        } catch (java.io.IOException unreadable) {
+            throw new SQLException("the SQL Server password file cannot be read", unreadable);
+        }
         return DriverManager.getConnection(vendorUrl, properties);
     }
 
