@@ -33,6 +33,29 @@ All notable changes to seclume are recorded here. Versions follow
   core dumps are refused - to `jcmd` and `seclume-heapcheck --pid` as well, which is why it is
   not the default. Asked for where it cannot be had (not Linux), the first secret is refused.
 
+### Fixed
+
+- **`ResultSet.wasNull()` on a closed result set throws `SQLException`**, as JDBC says and
+  pgjdbc and mssql-jdbc do. It answered from the last value read.
+- **An OUT parameter past a long's range is refused, not wrapped.** `getLong` - and through it
+  `getInt`, `getShort` and `getByte` - on a callable statement returned the low 64 bits of a
+  `NUMERIC`/`DECIMAL` value or digits too large for a long: 2^64 + 5 read as 5. It now throws
+  `SQLDataException` (22003), as the vendors' drivers do.
+- **A callable statement's by-name methods keep what the by-index ones get.** `getDate`,
+  `getTime` and `getTimestamp` by name now pass their calendar on, `getObject` its type map, and
+  `getNString`, `setNString`, `setNCharacterStream` and `setNClob` by name now reach the driver's
+  own N variant instead of the plain one.
+- **R2DBC: a row reads a primitive type.** `row.get(0, int.class)` was refused with "column 1 is a
+  java.lang.Integer, not a int" - a primitive's `Class` counts as abstract, and was taken for a
+  supertype like `Number`. A script's rows refused `boolean.class` for a boolean column the same
+  way. Both read the value as its box now.
+- **R2DBC: a failure reading a result's columns is an R2DBC exception.** It reached the subscriber
+  as the driver's raw `SQLException`, and the JDBC statement stayed open until the connection
+  closed. It is translated by its SQLSTATE and the statement closed, as for a failed row.
+- **R2DBC: `Batch.add(null)` and a negative `Statement.fetchSize` are refused** with an
+  `IllegalArgumentException`, as R2DBC says. The null failed only at `execute()`, in the driver;
+  the negative size was ignored.
+
 ## [0.15.0] - 2026-11-28
 
 ### Upgrading: what changes behaviour
