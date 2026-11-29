@@ -135,7 +135,25 @@ final class MyPreparedStatement extends MyStatement
         space.seclume.internal.jdbc.InLists.Bound list = space.seclume.internal.jdbc.InLists.of(
                 value, space.seclume.internal.jdbc.InLists.Dialect.MYSQL);
         lists = space.seclume.internal.jdbc.InLists.note(lists, index, list);
-        parameters.set(index, list == null ? value : list.payload());
+        parameters.set(index, list == null ? inZone(value) : list.payload());
+    }
+
+    /**
+     * An {@code Instant} or {@code OffsetDateTime} as the wall clock of the
+     * connection's zone - the JVM's unless {@code connectionTimeZone} names
+     * another - which is what MySQL's {@code datetime} and {@code timestamp}
+     * take, and what Connector/J sends. An Instant went as UTC's wall clock
+     * and an OffsetDateTime as its own fields, so the same value read back
+     * through Connector/J was hours off.
+     */
+    private Object inZone(Object value) {
+        if (value instanceof java.time.Instant instant) {
+            return java.time.LocalDateTime.ofInstant(instant, connection.timeZone());
+        }
+        if (value instanceof java.time.OffsetDateTime stamp) {
+            return stamp.atZoneSameInstant(connection.timeZone()).toLocalDateTime();
+        }
+        return value;
     }
 
     @Override

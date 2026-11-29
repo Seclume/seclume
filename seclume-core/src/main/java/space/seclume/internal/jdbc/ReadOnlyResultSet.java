@@ -647,6 +647,11 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         int column = check(columnIndex);
         if (!lastWasNull) {
             java.time.LocalDateTime fields = localDateTimeAt(column);
+            if (fields != null && dateKeepsTimeOfDay(column)) {
+                // The milliseconds of the whole value, as java.util.Date
+                // counts them: toString still prints the day only.
+                return new Date(java.sql.Timestamp.valueOf(fields).getTime());
+            }
             if (fields != null) {
                 return Date.valueOf(fields.toLocalDate());
             }
@@ -658,6 +663,16 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         java.time.LocalDateTime decoded = inThisZone(temporalAt(columnIndex - 1));
         return decoded != null ? Date.valueOf(decoded.toLocalDate())
                 : Date.valueOf(text.length() > 10 ? text.substring(0, 10) : text);
+    }
+
+    /**
+     * Whether getDate keeps the time of day of this column's value in the
+     * {@code java.sql.Date}'s milliseconds, rather than midnight. No by
+     * default; Oracle's {@code DATE}, which has a time of day, says yes - as
+     * ojdbc does.
+     */
+    protected boolean dateKeepsTimeOfDay(int column) {
+        return false;
     }
 
     /** What {@link #temporalAt} decoded, as the JVM's zone sees it; null if nothing. */

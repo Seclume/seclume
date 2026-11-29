@@ -86,7 +86,9 @@ final class SeclumeUrl {
                     // md5 only to a server that proved who it is, unless this
                     // says otherwise.
                     parsed.flag("allowLegacyHashOverUnverifiedTls",
-                            PgSession.Settings.legacyHashByDefault()));
+                            PgSession.Settings.legacyHashByDefault()),
+                    // pgjdbc's currentSchema: the search path to start with.
+                    parsed.option("currentSchema", null));
         } catch (IllegalArgumentException e) {
             throw new SQLException(e.getMessage(), "08001", e);
         }

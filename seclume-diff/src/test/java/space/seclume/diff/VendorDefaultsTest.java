@@ -41,33 +41,12 @@ import org.junit.jupiter.api.parallel.Isolated;
 @Timeout(300)
 class VendorDefaultsTest {
 
-    /** seclume differs from the vendor driver here, at default settings, and should not. */
-    static final Map<String, String> KNOWN = Map.of(
-            "mysql.updateCountOfAnUnchangedRow",
-            "Connector/J asks for CLIENT_FOUND_ROWS unless useAffectedRows=true, so an UPDATE "
-                    + "counts the rows it matched; seclume does not ask, and counts the rows "
-                    + "it changed - 0 for a row set to the values it has.",
-            "mysql.upsertCountOfAnUnchangedRow",
-            "the same, for INSERT ... ON DUPLICATE KEY UPDATE on a row that stays as it is.",
-            "mysql.instantStored",
-            "Connector/J stores an Instant as the wall clock of the JVM's zone; seclume as "
-                    + "the wall clock in UTC.",
-            "mysql.offsetDateTimeStored",
-            "Connector/J turns an OffsetDateTime into the JVM's zone before it stores it; "
-                    + "seclume stores its own fields and drops the offset.",
-            "postgresql.dateStyleChanged",
-            "pgjdbc refuses a session whose DateStyle stops being ISO; seclume goes on, and "
-                    + "getString prints dates in the server's other style.",
-            "postgresql.currentSchema",
-            "pgjdbc's currentSchema sets the search path; seclume does not read it.",
-            "sqlserver.timeIntoDatetime",
-            "mssql-jdbc sends a java.sql.Time as a datetime on 1970-01-01 "
-                    + "(sendTimeAsDatetime=true); seclume sends a time, which SQL Server puts "
-                    + "on 1900-01-01.",
-            "oracle.getDateKeepsTheTime",
-            "ojdbc's getDate on a DATE keeps the time of day in the java.sql.Date's "
-                    + "milliseconds (unless -Doracle.jdbc.DateZeroTime=true); seclume's is "
-                    + "midnight.");
+    /**
+     * seclume differs from the vendor driver here, at default settings, and
+     * should not. Empty: the eight differences found in 0.15.0 are gone; one
+     * found again goes here, and on MIGRATING.md, until it is fixed.
+     */
+    static final Map<String, String> KNOWN = Map.of();
 
     private static void same(String key, Object seclume, Object vendor) {
         // Said either way, so a run's log shows what each driver did.
@@ -92,6 +71,24 @@ class VendorDefaultsTest {
                 updateUnchanged(MySqlDifferentialTest.seclume(),
                         "insert into vd_rows values (1, 7) on duplicate key update v = 7"),
                 updateUnchanged(MySqlDifferentialTest.vendor(),
+                        "insert into vd_rows values (1, 7) on duplicate key update v = 7"));
+    }
+
+    /** {@code useAffectedRows=true}, given to both: the rows changed, 0. */
+    @Test
+    void mysqlCountsWhatAnUpdateChangedWhenAsked() throws Exception {
+        MySqlDifferentialTest.findTheServer();
+        Properties affected = new Properties();
+        affected.setProperty("useAffectedRows", "true");
+        same("mysql.updateCountWithUseAffectedRows",
+                updateUnchanged(MySqlDifferentialTest.seclume("&useAffectedRows=true"),
+                        "update vd_rows set v = 7 where id = 1"),
+                updateUnchanged(MySqlDifferentialTest.vendor(affected),
+                        "update vd_rows set v = 7 where id = 1"));
+        same("mysql.upsertCountWithUseAffectedRows",
+                updateUnchanged(MySqlDifferentialTest.seclume("&useAffectedRows=true"),
+                        "insert into vd_rows values (1, 7) on duplicate key update v = 7"),
+                updateUnchanged(MySqlDifferentialTest.vendor(affected),
                         "insert into vd_rows values (1, 7) on duplicate key update v = 7"));
     }
 
@@ -122,6 +119,16 @@ class VendorDefaultsTest {
             OffsetDateTime offset = OffsetDateTime.parse("2026-07-01T10:00:00+05:00");
             same("mysql.offsetDateTimeStored", stored(MySqlDifferentialTest.seclume(), offset),
                     stored(MySqlDifferentialTest.vendor(), offset));
+
+            // connectionTimeZone=UTC, given to both: the wall clock in UTC.
+            Properties utc = new Properties();
+            utc.setProperty("connectionTimeZone", "UTC");
+            same("mysql.instantStoredInUtc",
+                    stored(MySqlDifferentialTest.seclume("&connectionTimeZone=UTC"), instant),
+                    stored(MySqlDifferentialTest.vendor(utc), instant));
+            same("mysql.offsetDateTimeStoredInUtc",
+                    stored(MySqlDifferentialTest.seclume("&connectionTimeZone=UTC"), offset),
+                    stored(MySqlDifferentialTest.vendor(utc), offset));
         } finally {
             TimeZone.setDefault(before);
         }
@@ -186,6 +193,12 @@ class VendorDefaultsTest {
         SqlServerDifferentialTest.findTheServer();
         same("sqlserver.timeIntoDatetime", storedTime(SqlServerDifferentialTest.seclume()),
                 storedTime(SqlServerDifferentialTest.vendor()));
+        // sendTimeAsDatetime=false, given to both: a time, on 1900-01-01.
+        Properties asTime = new Properties();
+        asTime.setProperty("sendTimeAsDatetime", "false");
+        same("sqlserver.timeIntoDatetimeAsTime",
+                storedTime(SqlServerDifferentialTest.seclume("&sendTimeAsDatetime=false")),
+                storedTime(SqlServerDifferentialTest.vendor(asTime)));
     }
 
     private static String storedTime(Connection connection) throws SQLException {
@@ -210,6 +223,21 @@ class VendorDefaultsTest {
         OracleDifferentialTest.findTheServer();
         same("oracle.getDateKeepsTheTime", dateMillis(OracleDifferentialTest.seclume()),
                 dateMillis(OracleDifferentialTest.vendor()));
+    }
+
+    /**
+     * {@code -Doracle.jdbc.DateZeroTime=true}: midnight, as ojdbc gives it
+     * then. ojdbc reads the property once, so only seclume is asked here.
+     */
+    @Test
+    void oracleGetDateIsMidnightWhenAsked() throws Exception {
+        OracleDifferentialTest.findTheServer();
+        System.setProperty("oracle.jdbc.DateZeroTime", "true");
+        try {
+            assertEquals("2026-11-28 00:00:00.0", dateMillis(OracleDifferentialTest.seclume()));
+        } finally {
+            System.clearProperty("oracle.jdbc.DateZeroTime");
+        }
     }
 
     /** What getDate's java.sql.Date carries, to the millisecond. */

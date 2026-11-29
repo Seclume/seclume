@@ -24,6 +24,35 @@ All notable changes to seclume are recorded here. Versions follow
   every kind of statement (it was 0), and `getResultSet` refuses until `getMoreResults` has moved to the first
   returned cursor - ojdbc's behaviour in all three. Through R2DBC such a block yields one
   `Result` per cursor instead of one update count.
+- **MySQL: an `UPDATE` counts the rows it matched, as with Connector/J.** seclume now asks for
+  `CLIENT_FOUND_ROWS`, as Connector/J does: a row set to the values it already has counts 1,
+  not 0, and so does `INSERT ... ON DUPLICATE KEY UPDATE` on such a row. An optimistic lock
+  that checks for 1 no longer sees a conflict there. `useAffectedRows=true` (URL or
+  `setUseAffectedRows`) counts the rows changed, as before.
+- **MySQL: an `Instant` or `OffsetDateTime` is written as the JVM's wall clock, as with
+  Connector/J.** An `Instant` went as the wall clock in UTC and an `OffsetDateTime` as its own
+  fields, with the offset dropped; read back through Connector/J, or by anything that takes
+  the column in the JVM's zone, they were hours off. `connectionTimeZone=UTC` (or any zone id,
+  URL or `setConnectionTimeZone`) writes them in that zone; `connectionTimeZone=SERVER` is
+  refused, since seclume does not ask the server for its zone. With a JVM in UTC nothing
+  changes.
+- **PostgreSQL: a session whose `DateStyle` stops being ISO is ended, as with pgjdbc.** The
+  session starts with `DateStyle=ISO`, so a role's or database's other default no longer
+  applies, and a `SET datestyle` to anything else ends the connection with `08P01` rather than
+  have `getString` hand on `28.11.2026`.
+- **PostgreSQL: `currentSchema` sets the search path, as in pgjdbc.** It was not read, and a
+  connection that named it worked in the server's default schema. It is sent as a startup
+  value, so a pool's reset at the end of a borrow keeps it.
+- **SQL Server: a `java.sql.Time` goes as a date and time on 1970-01-01, as with mssql-jdbc**
+  (`sendTimeAsDatetime=true`, its default). A `datetime` column then holds 1970-01-01 10:00
+  rather than 1900-01-01 10:00. A `time` column is not affected. `sendTimeAsDatetime=false`
+  (URL or `setSendTimeAsDatetime`) sends a `time`, as before. `LocalTime` still goes as a
+  `time`.
+- **Oracle: `getDate` on a `DATE` keeps the time of day, as with ojdbc.** The
+  `java.sql.Date`'s milliseconds held midnight; they now hold the column's time of day, as
+  ojdbc's do. `toString()` and `toLocalDate()` are unchanged; code that takes `getTime()` as
+  the moment, or compares two such dates, sees the time. `-Doracle.jdbc.DateZeroTime=true`
+  gives midnight, as it does with ojdbc.
 
 ### Added
 
@@ -35,11 +64,12 @@ All notable changes to seclume are recorded here. Versions follow
   `TIMESTAMP WITH (LOCAL) TIME ZONE`, both `INTERVAL`s, and 23ai's `BOOLEAN` and `JSON`, written
   through both drivers. The values agree; what ojdbc names its own (`OracleTypes` codes,
   `oracle.sql` classes) is listed on MIGRATING.md.
-- **The differences at the vendor drivers' default settings are tested and listed.** Eight
-  places where pgjdbc, Connector/J, mssql-jdbc or ojdbc store or return something else at their
-  defaults - an update count, an `Instant` written to MySQL, a `Time` into a `datetime`, ojdbc's
-  `getDate` - run against both drivers in `VendorDefaultsTest`, and MIGRATING.md lists them
-  until seclume follows the vendor driver.
+- **What the vendor drivers do at their default settings is tested against them.** Eight
+  places where pgjdbc, Connector/J, mssql-jdbc or ojdbc stored or returned something else at
+  their defaults - an update count, an `Instant` written to MySQL, a `Time` into a `datetime`,
+  ojdbc's `getDate` - run against both drivers in `VendorDefaultsTest`, and now agree (see
+  Upgrading); each vendor switch back is compared too. A difference found later is listed on
+  MIGRATING.md until it is fixed.
 - **`NoSecretInHeap` checks every secret of an application, and says what holds it.** Several
   files in `seclume.tck.secret-file`, or every file of a directory with
   `seclume.tck.secret-dir` - a mounted Kubernetes secret; `assertAbsent(first, more...)` for
@@ -78,6 +108,11 @@ All notable changes to seclume are recorded here. Versions follow
 - **An Oracle `REF CURSOR` output goes back to the server once it is read.** Each call left
   its cursor open, and a procedure called a few hundred times on one connection ended in
   `ORA-01000: maximum open cursors exceeded`.
+- **R2DBC: a transaction's isolation level and read-only end with it.** What a
+  `TransactionDefinition` set stayed on the connection: after a read-only transaction the next
+  one's first write was refused on PostgreSQL, MySQL and Oracle, and on SQL Server the next
+  transaction ran at the other isolation level. Commit and rollback now put back what the
+  connection had; a level set with `setTransactionIsolationLevel` inside the transaction stays.
 - **`ResultSet.wasNull()` on a closed result set throws `SQLException`**, as JDBC says and
   pgjdbc and mssql-jdbc do. It answered from the last value read.
 - **An OUT parameter past a long's range is refused, not wrapped.** `getLong` - and through it

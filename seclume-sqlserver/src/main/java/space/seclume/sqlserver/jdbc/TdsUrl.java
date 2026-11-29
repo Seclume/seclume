@@ -37,6 +37,22 @@ final class TdsUrl {
     }
 
     /**
+     * mssql-jdbc's {@code sendTimeAsDatetime}: on (the default, as there) a
+     * {@code java.sql.Time} goes as a date and time on 1970-01-01, which is
+     * what a {@code datetime} column then holds; off, it goes as a
+     * {@code time}, which SQL Server puts on 1900-01-01 in such a column.
+     */
+    static boolean sendTimeAsDatetime(String url, Properties properties) throws SQLException {
+        String prefix = url != null && url.startsWith(MSSQL_PREFIX) ? MSSQL_PREFIX : PREFIX;
+        try {
+            return JdbcUrl.parse(url, properties, prefix, DEFAULT_PORT)
+                    .flag("sendTimeAsDatetime", true);
+        } catch (IllegalArgumentException e) {
+            throw new SQLException(e.getMessage(), "08001", e);
+        }
+    }
+
+    /**
      * {@code varcharParameters}: {@code auto} (the default) sends ASCII text
      * as varchar where the server compares it with a varchar column,
      * {@code off} sends every text as nvarchar - see VarcharParameters.

@@ -36,6 +36,14 @@ public final class MyCapabilities {
     public static final int CONNECT_ATTRS = 0x0010_0000;
     /** {@code LOAD DATA LOCAL INFILE} - deliberately not set, see below. */
     public static final int LOCAL_FILES = 0x0000_0080;
+    /**
+     * An {@code UPDATE} counts the rows it matched, not the rows it changed:
+     * a row set to the values it has counts 1, not 0. Connector/J asks for it
+     * unless {@code useAffectedRows=true}, and code written against it -
+     * an optimistic lock that checks for 1 - reads a 0 as a conflict. Asked
+     * for unless {@code useAffectedRows=true}, the same way.
+     */
+    public static final int FOUND_ROWS = 0x0000_0002;
     /** TLS from the next packet on. */
     public static final int SSL = 0x0000_0800;
 
