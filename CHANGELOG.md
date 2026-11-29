@@ -58,6 +58,11 @@ All notable changes to seclume are recorded here. Versions follow
 
 ### Fixed
 
+- **R2DBC: a transaction's isolation level and read-only end with it.** What a
+  `TransactionDefinition` set stayed on the connection: after a read-only transaction the next
+  one's first write was refused on PostgreSQL, MySQL and Oracle, and on SQL Server the next
+  transaction ran at the other isolation level. Commit and rollback now put back what the
+  connection had; a level set with `setTransactionIsolationLevel` inside the transaction stays.
 - **`ResultSet.wasNull()` on a closed result set throws `SQLException`**, as JDBC says and
   pgjdbc and mssql-jdbc do. It answered from the last value read.
 - **An OUT parameter past a long's range is refused, not wrapped.** `getLong` - and through it
