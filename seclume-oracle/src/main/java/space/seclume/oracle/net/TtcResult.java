@@ -229,6 +229,7 @@ public final class TtcResult {
                         }
                     }
                 }
+                case TtcMessage.TYPE_IMPLICIT_RESULT -> p = readImplicitResults(in, p, end);
                 case TtcMessage.TYPE_IO_VECTOR -> p = skipIoVector(in, p);
                 case TtcMessage.TYPE_PARAMETER -> p = skipReturnParameters(in, p);
                 case TtcMessage.TYPE_ERROR -> {
@@ -670,6 +671,59 @@ public final class TtcResult {
         // The slot still has to appear among the returned values, or every
         // output after it is read one place to the left.
         returned.add(new byte[0]); // seclume-allow: an empty placeholder, not a value
+        return p;
+    }
+
+    private final java.util.List<Cursor> implicitResults = new java.util.ArrayList<>(0);
+
+    /**
+     * The cursors the block handed to {@code DBMS_SQL.RETURN_RESULT}, in the
+     * order it handed them over.
+     *
+     * <p>Empty for every statement that returned none, which is almost all.
+     */
+    public java.util.List<Cursor> implicitResults() {
+        return implicitResults;
+    }
+
+    /**
+     * The {@code IMPLICIT_RESULT} message, measured against Oracle 23ai.
+     *
+     * <p>A count, and per cursor: a length byte with that many bytes behind
+     * it (zero in every answer seen), the description of the cursor's result
+     * - the same shape a cursor bind carries, without the leading block a
+     * {@code DESCRIBE_INFO} message has - and the cursor's number. No rows: as
+     * with a {@code REF CURSOR} they are fetched from that number afterwards,
+     * and a cursor over nothing still describes its columns.
+     *
+     * <p>The count comes off the wire and is held against what the answer
+     * can carry before anything is built from it - every cursor costs at
+     * least three bytes - so a hostile count ends in a refusal and not in a
+     * loop or an allocation the size of the number.
+     */
+    private int readImplicitResults(WireBuffer in, int at, int end) {
+        int p = at;
+        long count = number(in, p);
+        p = skipNumber(in, p);
+        if (count < 0 || count > Math.max(0, end - p) / 3) {
+            throw space.seclume.internal.WireBuffer.malformed("an answer that announces "
+                    + count + " implicit results in " + Math.max(0, end - p) + " bytes");
+        }
+        for (long i = 0; i < count; i++) {
+            int skipped = in.getByte(p) & 0xff;        // a length, and bytes nobody needs
+            p += 1 + skipped;
+            TtcDescribe.Parsed described = TtcDescribe.read(in, p, false, fieldVersion);
+            p = described.end();
+            long id = number(in, p);
+            p = skipNumber(in, p);
+            if (p > end || id <= 0 || id > 0xffff) {
+                // A cursor without a usable number cannot be fetched, and one
+                // read past the answer is not one the server sent.
+                throw space.seclume.internal.WireBuffer.malformed("an implicit result with "
+                        + "cursor number " + id + (p > end ? " past the end of the answer" : ""));
+            }
+            implicitResults.add(new Cursor((int) id, described.columns()));
+        }
         return p;
     }
 

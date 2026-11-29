@@ -842,13 +842,14 @@ final class OraDatabaseMetaData implements DatabaseMetaData {
     }
 
     /**
-     * The protocol sends them, this driver does not hand them out yet -
-     * {@code getMoreResults} always answers false. An open point, and named
-     * as one in the README rather than faked.
+     * Yes: a PL/SQL block hands out as many results as it passes to
+     * {@code DBMS_SQL.RETURN_RESULT}, and {@code getMoreResults} walks them.
+     * ojdbc answers false here all the same; the answer is the truth rather
+     * than its copy.
      */
     @Override
     public boolean supportsMultipleResultSets() {
-        return false;
+        return true;
     }
 
     @Override
@@ -1254,9 +1255,14 @@ final class OraDatabaseMetaData implements DatabaseMetaData {
         return false;
     }
 
+    /**
+     * Yes, for the same results: {@code getMoreResults(KEEP_CURRENT_RESULT)}
+     * leaves the one being left open and readable. ojdbc does that as well
+     * and answers false nonetheless.
+     */
     @Override
     public boolean supportsMultipleOpenResults() {
-        return false;
+        return true;
     }
 
     /**
