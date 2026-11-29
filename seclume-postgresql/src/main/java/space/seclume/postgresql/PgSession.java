@@ -49,14 +49,30 @@ public final class PgSession implements AutoCloseable {
                            space.seclume.internal.jdbc.TlsStack tlsStack,
                            space.seclume.tls.ClientIdentity identity,
                            boolean directTls, RequireAuth requireAuth,
-                           boolean allowLegacyHashOverUnverifiedTls) {
+                           boolean allowLegacyHashOverUnverifiedTls,
+                           String currentSchema) {
+
+        /**
+         * Without {@code currentSchema}: the search path is the server's - the
+         * role's or the database's.
+         */
+        public Settings(String host, int port, String database, String user,
+                        SecretProvider secret, String applicationName,
+                        int connectTimeoutMillis, HostList hosts, ResultLimit resultLimit,
+                        TlsMode tls, space.seclume.internal.jdbc.TlsStack tlsStack,
+                        space.seclume.tls.ClientIdentity identity, boolean directTls,
+                        RequireAuth requireAuth, boolean allowLegacyHashOverUnverifiedTls) {
+            this(host, port, database, user, secret, applicationName, connectTimeoutMillis,
+                    hosts, resultLimit, tls, tlsStack, identity, directTls, requireAuth,
+                    allowLegacyHashOverUnverifiedTls, null);
+        }
 
         /**
          * The same settings with TLS mode {@code mode} - for a caller that
          * talks to a server it knows has no certificate to check, and says so.
          */
         public Settings withTls(TlsMode mode) {
-            return new Settings(host, port, database, user, secret, applicationName, connectTimeoutMillis, hosts, resultLimit, mode, tlsStack, identity, directTls, requireAuth, allowLegacyHashOverUnverifiedTls);
+            return new Settings(host, port, database, user, secret, applicationName, connectTimeoutMillis, hosts, resultLimit, mode, tlsStack, identity, directTls, requireAuth, allowLegacyHashOverUnverifiedTls, currentSchema);
         }
 
         public Settings {
@@ -93,7 +109,7 @@ public final class PgSession implements AutoCloseable {
         public Settings allowingLegacyHash() {
             return new Settings(host, port, database, user, secret, applicationName,
                     connectTimeoutMillis, hosts, resultLimit, tls, tlsStack, identity,
-                    directTls, requireAuth, true);
+                    directTls, requireAuth, true, currentSchema);
         }
 
         /** Whatever login method the server asks for - what a URL without requireAuth means. */
@@ -182,7 +198,8 @@ public final class PgSession implements AutoCloseable {
         Settings at(HostList.Host server) {
             return new Settings(server.host(), server.port(), database, user, secret,
                     applicationName, connectTimeoutMillis, hosts, resultLimit, tls, tlsStack,
-                    identity, directTls, requireAuth, allowLegacyHashOverUnverifiedTls);
+                    identity, directTls, requireAuth, allowLegacyHashOverUnverifiedTls,
+                    currentSchema);
         }
 
     }
@@ -634,6 +651,17 @@ public final class PgSession implements AutoCloseable {
             out.putCString("database").putCString(startupValue("database", settings.database()));
             out.putCString("application_name").putCString(startupValue("applicationName", settings.applicationName()));
             out.putCString("client_encoding").putCString("UTF8");
+            // Dates in ISO, whatever the role or database default: getString
+            // passes the server's text on, and pgjdbc asks for ISO the same
+            // way. Held to it below - see handleAsynchronous.
+            out.putCString("DateStyle").putCString("ISO");
+            if (settings.currentSchema() != null && !settings.currentSchema().isBlank()) {
+                // pgjdbc's currentSchema, sent as it sends it: the search path
+                // from the first statement on, and - being a startup value -
+                // still the session's default after a pool's RESET ALL.
+                out.putCString("search_path").putCString(
+                        startupValue("currentSchema", settings.currentSchema()));
+            }
             // The JVM's zone, as pgjdbc sends it: ::date, date_trunc and
             // timestamptz text then agree with the vendor driver.
             out.putCString("TimeZone").putCString(sessionTimeZone());
@@ -2743,6 +2771,13 @@ public final class PgSession implements AutoCloseable {
                     // connection too.
                     throw WireBuffer.malformed("the server switched client_encoding to "
                             + value + "; this driver speaks UTF8 only");
+                }
+                if ("DateStyle".equals(name) && !value.startsWith("ISO")) {
+                    // getString hands on the server's text, and a date read
+                    // as 28.11.2026 or 11/28/2026 is not one a caller can
+                    // parse back. pgjdbc refuses such a session too.
+                    throw WireBuffer.malformed("the server's DateStyle was changed to " + value
+                            + "; this driver needs a DateStyle beginning with ISO");
                 }
                 parameters.put(name, value);
             }

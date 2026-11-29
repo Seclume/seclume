@@ -46,6 +46,7 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
     private java.util.Set<String> disabledAuthenticationPlugins = java.util.Set.of();
     private boolean allowCleartextOverUnverifiedTls = MySession.Settings.cleartextByDefault();
     private boolean allowLegacyHashOverUnverifiedTls = MySession.Settings.legacyHashByDefault();
+    private boolean useAffectedRows;
     private SecretProvider secret;
     private space.seclume.tls.ClientIdentity identity;
     private PrintWriter logWriter;
@@ -154,6 +155,18 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
     }
 
     /**
+     * Connector/J's {@code useAffectedRows}: an {@code UPDATE} counts the rows
+     * it changed. Off: it counts the rows it matched, as with Connector/J.
+     */
+    public void setUseAffectedRows(boolean value) {
+        this.useAffectedRows = value;
+    }
+
+    public boolean isUseAffectedRows() {
+        return useAffectedRows;
+    }
+
+    /**
      * Connector/J's {@code disabledAuthenticationPlugins}: plugin names a login
      * may never use, {@code mysql_native_password} above all.
      */
@@ -230,6 +243,21 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
         this.rewriteBatchedInserts = rewriteBatchedInserts;
     }
 
+    /** Connector/J's {@code connectionTimeZone}; the JVM's zone when not set. */
+    private String connectionTimeZone;
+
+    /**
+     * The zone an {@code Instant} or {@code OffsetDateTime} is written in:
+     * {@code LOCAL} (the JVM's, the default), {@code UTC} or a zone id.
+     */
+    public void setConnectionTimeZone(String zone) {
+        this.connectionTimeZone = zone;
+    }
+
+    public String getConnectionTimeZone() {
+        return connectionTimeZone;
+    }
+
     public void setLoadDataLocal(boolean loadDataLocal) {
         this.loadDataLocal = loadDataLocal;
     }
@@ -242,6 +270,7 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
         MySession.Settings settings = MyUrl.settings(url, properties);
         this.loadDataLocal = MyUrl.loadDataLocal(url, properties);
         this.rewriteBatchedInserts = MyUrl.rewriteBatchedInserts(url, properties);
+        this.connectionTimeZone = MyUrl.connectionTimeZone(url, properties);
         this.transport = space.seclume.internal.Transports.option(url, properties);
         this.trust = space.seclume.internal.TrustChoice.of(url, properties);
         this.host = settings.host();
@@ -260,6 +289,7 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
         this.disabledAuthenticationPlugins = settings.disabledAuthenticationPlugins();
         this.allowCleartextOverUnverifiedTls = settings.allowCleartextOverUnverifiedTls();
         this.allowLegacyHashOverUnverifiedTls = settings.allowLegacyHashOverUnverifiedTls();
+        this.useAffectedRows = settings.useAffectedRows();
         this.tls = settings.tls();
     }
 
@@ -308,18 +338,21 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
             throw new SQLException("no user configured - seclume does not guess it");
         }
         SecretProvider provider = resolvedSecret();
+        java.time.ZoneId zone = MyUrl.zone(connectionTimeZone);
         MySession.Settings settings = new MySession.Settings(host, port, database, user,
                 provider, applicationName, connectTimeoutMillis, allowPublicKeyRetrieval,
                 hosts != null ? hosts : HostList.of(host, port),
                 ResultLimit.of(maxResultBytes, maxResultRows), tls, tlsStack,
                 resolvedIdentity(), true, disabledAuthenticationPlugins,
-                allowCleartextOverUnverifiedTls, allowLegacyHashOverUnverifiedTls);
+                allowCleartextOverUnverifiedTls, allowLegacyHashOverUnverifiedTls,
+                useAffectedRows);
         return new MyConnection(space.seclume.internal.TrustChoice.using(trust,
                 () -> space.seclume.internal.Transports.using(transport,
                         () -> MySession.allowingLocalData(loadDataLocal,
                                 () -> MySession.open(settings)))),
                 MyUrl.PREFIX + "//" + host + ":" + port + "/" + database)
-                .rewriteBatchedInserts(rewriteBatchedInserts);
+                .rewriteBatchedInserts(rewriteBatchedInserts)
+                .timeZone(zone);
     }
 
     /**

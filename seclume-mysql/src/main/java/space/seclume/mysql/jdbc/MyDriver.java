@@ -52,13 +52,15 @@ public final class MyDriver implements Driver {
     private Connection open(String url, Properties properties) throws SQLException {
         MySession.Settings settings = MyUrl.settings(url, properties);
         boolean loadDataLocal = MyUrl.loadDataLocal(url, properties);
+        java.time.ZoneId zone = MyUrl.zone(MyUrl.connectionTimeZone(url, properties));
         return new MyConnection(space.seclume.internal.TrustChoice.using(
                 space.seclume.internal.TrustChoice.of(url, properties),
                 () -> space.seclume.internal.Transports.using(
                         space.seclume.internal.Transports.option(url, properties),
                         () -> MySession.allowingLocalData(loadDataLocal,
                                 () -> MySession.open(settings)))), url)
-                .rewriteBatchedInserts(MyUrl.rewriteBatchedInserts(url, properties));
+                .rewriteBatchedInserts(MyUrl.rewriteBatchedInserts(url, properties))
+                .timeZone(zone);
     }
 
     @Override
@@ -92,6 +94,10 @@ public final class MyDriver implements Driver {
                     "answer mysql_native_password over a connection that did not check the "
                     + "server's certificate - off by default: its answer is a fast hash a server "
                     + "in the middle can guess the password against", false),
+            info("useAffectedRows", "an UPDATE counts the rows it changed rather than the "
+                    + "rows it matched - off by default, as in Connector/J", false),
+            info("connectionTimeZone", "the zone an Instant or OffsetDateTime is written in: "
+                    + "LOCAL (the JVM's, the default), UTC or a zone id", false),
         };
     }
 
