@@ -13,6 +13,7 @@ import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
 import java.security.Signature;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.MGF1ParameterSpec;
@@ -143,8 +144,12 @@ class OpenSslSigningKeyTest {
     @Test
     void psWithASaltAsLongAsTheDigestOrNotAtAll() throws Exception {
         assumeOpenSsl();
+        // The modulus is sized by the digest it must fail: 16 x 64 bytes of
+        // SHA-512 = RSA-1024, whose PSS encoding leaves 62 bytes for salt.
+        // Deliberately weak, and only ever a test key.
+        int hashLength = MessageDigest.getInstance("SHA-512").getDigestLength();
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
-        generator.initialize(1024);
+        generator.initialize(16 * hashLength);
         KeyPair small = generator.generateKeyPair();
         assertThrows(IllegalStateException.class, () -> sign(small, false, "SHA512", true));
 
