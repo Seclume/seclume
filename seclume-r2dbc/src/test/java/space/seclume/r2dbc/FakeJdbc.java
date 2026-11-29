@@ -159,6 +159,7 @@ final class FakeJdbc {
     volatile Table generatedKeys;
     volatile boolean autoCommit = true;
     volatile int isolation = java.sql.Connection.TRANSACTION_READ_COMMITTED;
+    volatile boolean readOnly;
     volatile String product = "PostgreSQL";
     volatile boolean valid = true;
     volatile SQLException failOnClose;
@@ -239,8 +240,11 @@ final class FakeJdbc {
                             calls.add("setTransactionIsolation " + args[0]);
                             return null;
                         case "setReadOnly":
+                            readOnly = (Boolean) args[0];
                             calls.add("setReadOnly " + args[0]);
                             return null;
+                        case "isReadOnly":
+                            return readOnly;
                         case "commit":
                             calls.add("commit");
                             return null;

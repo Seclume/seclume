@@ -131,6 +131,12 @@ class ConnectionTest {
         assertFalse(connection.isAutoCommit());
         jdbc.calls.clear();
         connection.rollbackTransaction().block(WAIT);
+        assertEquals(List.of("rollback", "setAutoCommit true",
+                "setTransactionIsolation " + java.sql.Connection.TRANSACTION_READ_COMMITTED,
+                "setReadOnly false"), jdbc.calls, "the transaction's end puts both back");
+        assertEquals(IsolationLevel.READ_COMMITTED, connection.getTransactionIsolationLevel());
+        assertFalse(jdbc.readOnly);
+        jdbc.calls.clear();
 
         connection.beginTransaction(new TransactionDefinition() {
             @Override
@@ -138,8 +144,67 @@ class ConnectionTest {
                 return null;
             }
         }).block(WAIT);
-        assertEquals(List.of("rollback", "setAutoCommit true", "setAutoCommit false"), jdbc.calls,
+        assertEquals(List.of("setAutoCommit false"), jdbc.calls,
                 "an empty definition is a plain begin");
+        connection.close().block(WAIT);
+    }
+
+    private static TransactionDefinition definition(Map<Option<?>, Object> attributes) {
+        return new TransactionDefinition() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T> T getAttribute(Option<T> option) {
+                return (T) attributes.get(option);
+            }
+        };
+    }
+
+    @Test
+    void aCommitPutsBackWhatTheDefinitionChanged() throws Exception {
+        SeclumeConnection connection = connection();
+        connection.beginTransaction(definition(Map.of(
+                TransactionDefinition.ISOLATION_LEVEL, IsolationLevel.SERIALIZABLE,
+                TransactionDefinition.READ_ONLY, true))).block(WAIT);
+        jdbc.calls.clear();
+        connection.commitTransaction().block(WAIT);
+        assertEquals(List.of("commit", "setAutoCommit true",
+                "setTransactionIsolation " + java.sql.Connection.TRANSACTION_READ_COMMITTED,
+                "setReadOnly false"), jdbc.calls);
+        assertEquals(IsolationLevel.READ_COMMITTED, connection.getTransactionIsolationLevel());
+        assertFalse(jdbc.readOnly, "the next transaction can write");
+        jdbc.calls.clear();
+        connection.beginTransaction().block(WAIT);
+        connection.commitTransaction().block(WAIT);
+        assertEquals(List.of("setAutoCommit false", "commit", "setAutoCommit true"), jdbc.calls,
+                "put back once, not again at the next transaction's end");
+        connection.close().block(WAIT);
+    }
+
+    @Test
+    void whatTheConnectionAlreadyHadIsNotTouched() throws Exception {
+        jdbc.isolation = java.sql.Connection.TRANSACTION_SERIALIZABLE;
+        jdbc.readOnly = true;
+        SeclumeConnection connection = connection();
+        connection.beginTransaction(definition(Map.of(
+                TransactionDefinition.ISOLATION_LEVEL, IsolationLevel.SERIALIZABLE,
+                TransactionDefinition.READ_ONLY, true))).block(WAIT);
+        connection.rollbackTransaction().block(WAIT);
+        assertEquals(List.of("setAutoCommit false", "rollback", "setAutoCommit true"), jdbc.calls);
+        assertTrue(jdbc.readOnly);
+        connection.close().block(WAIT);
+    }
+
+    @Test
+    void anIsolationLevelSetInTheTransactionStays() throws Exception {
+        SeclumeConnection connection = connection();
+        connection.beginTransaction(definition(Map.of(
+                TransactionDefinition.ISOLATION_LEVEL, IsolationLevel.REPEATABLE_READ))).block(WAIT);
+        connection.setTransactionIsolationLevel(IsolationLevel.SERIALIZABLE).block(WAIT);
+        jdbc.calls.clear();
+        connection.commitTransaction().block(WAIT);
+        assertEquals(List.of("commit", "setAutoCommit true"), jdbc.calls,
+                "asked for in its own words, so not taken back");
+        assertEquals(IsolationLevel.SERIALIZABLE, connection.getTransactionIsolationLevel());
         connection.close().block(WAIT);
     }
 
