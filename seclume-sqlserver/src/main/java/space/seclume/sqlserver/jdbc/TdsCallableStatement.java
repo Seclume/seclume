@@ -73,7 +73,7 @@ final class TdsCallableStatement extends TdsStatement implements ParameterSetter
         if (index < 1) {
             throw new SQLException("parameter indexes start at 1, got " + index);
         }
-        inputs.put(index, value);
+        inputs.put(index, connection.bindable(value));
     }
 
     @Override

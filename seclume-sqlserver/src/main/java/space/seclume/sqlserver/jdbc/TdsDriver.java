@@ -52,6 +52,7 @@ public final class TdsDriver implements Driver {
     private Connection open(String url, Properties properties) throws SQLException {
         TdsSession.Settings settings = TdsUrl.settings(url, properties);
         boolean varchar = TdsUrl.varcharParameters(url, properties);
+        boolean timeAsDatetime = TdsUrl.sendTimeAsDatetime(url, properties);
         space.seclume.internal.TrustChoice.Choice trust =
                 space.seclume.internal.TrustChoice.of(url, properties);
         String transport = space.seclume.internal.Transports.option(url, properties);
@@ -64,6 +65,7 @@ public final class TdsDriver implements Driver {
                         () -> TdsSession.open(again, data))));
         TdsConnection connection = new TdsConnection(session, url);
         connection.varcharParameters(varchar);
+        connection.sendTimeAsDatetime(timeAsDatetime);
         return connection;
     }
 
@@ -89,6 +91,8 @@ public final class TdsDriver implements Driver {
                     "accept any TLS certificate - for a test server with a self-signed "
                     + "one. It makes encryption worthless against a man in the middle, "
                     + "which is why the name says so", false),
+            info("sendTimeAsDatetime", "send a java.sql.Time as a datetime on 1970-01-01, as "
+                    + "mssql-jdbc does - on by default; false sends a time", false),
         };
     }
 

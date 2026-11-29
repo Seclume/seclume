@@ -72,9 +72,26 @@ class OracleDifferentialTest {
     }
 
     static Connection vendor() throws SQLException {
+        return DriverManager.getConnection(vendorUrl, vendorProperties());
+    }
+
+    private static Properties vendorProperties() throws SQLException {
         Properties properties = new Properties();
         properties.setProperty("user", USER);
         properties.setProperty("password", password());
+        return properties;
+    }
+
+    /** seclume with more URL options, {@code "&name=value"}. */
+    static Connection seclume(String more) throws SQLException {
+        return DriverManager.getConnection(seclumeUrl + more);
+    }
+
+    /** The vendor's driver with more connection properties. */
+    static Connection vendor(Properties more) throws SQLException {
+        Properties properties = new Properties();
+        properties.putAll(more);
+        properties.putAll(vendorProperties());
         return DriverManager.getConnection(vendorUrl, properties);
     }
 

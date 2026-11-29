@@ -202,6 +202,17 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
         return allowLegacyHashOverUnverifiedTls;
     }
 
+    /** pgjdbc's {@code currentSchema}: the search path to start with; the server's when null. */
+    private String currentSchema;
+
+    public void setCurrentSchema(String schema) {
+        this.currentSchema = schema;
+    }
+
+    public String getCurrentSchema() {
+        return currentSchema;
+    }
+
     public void setTransport(String transport) {
         this.transport = transport == null || transport.isBlank() ? null : transport.trim();
     }
@@ -245,6 +256,7 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
         this.directTls = settings.directTls();
         this.requireAuth = settings.requireAuth();
         this.allowLegacyHashOverUnverifiedTls = settings.allowLegacyHashOverUnverifiedTls();
+        this.currentSchema = settings.currentSchema();
         this.database = settings.database();
         this.applicationName = settings.applicationName();
         this.tls = settings.tls();
@@ -301,7 +313,8 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
                 provider, applicationName, connectTimeoutMillis,
                 hosts != null ? hosts : HostList.of(host, port),
                 ResultLimit.of(maxResultBytes, maxResultRows), tls, tlsStack,
-                resolvedIdentity(), directTls, requireAuth, allowLegacyHashOverUnverifiedTls);
+                resolvedIdentity(), directTls, requireAuth, allowLegacyHashOverUnverifiedTls,
+                currentSchema);
         PgSession session = space.seclume.internal.TrustChoice.using(trust,
                 () -> space.seclume.internal.Transports.using(transport,
                         () -> PgSession.open(settings)));
