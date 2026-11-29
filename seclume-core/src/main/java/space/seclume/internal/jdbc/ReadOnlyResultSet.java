@@ -1452,7 +1452,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         java.util.GregorianCalendar wall = new java.util.GregorianCalendar(calendar.getTimeZone());
         wall.clear();
         int year = fields.getYear();
-        if (year <= 0) {
+        if (year <= 0) { // mutation-equivalent: a lenient GregorianCalendar reads AD year 0 as 1 BC and BC year -n as AD n+1, so the era set here or not names the same instant
             wall.set(Calendar.ERA, java.util.GregorianCalendar.BC);
             year = 1 - year;
         }
