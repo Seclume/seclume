@@ -276,6 +276,26 @@ class LocalRefCursorTest {
         }
     }
 
+    /**
+     * The cursor goes back to the server once it is read: each call opens a
+     * new one, and kept open they reach {@code open_cursors} - ORA-01000 -
+     * well before this loop ends.
+     */
+    @Test
+    void theCursorsGoBackToTheServer() throws Exception {
+        try (Connection connection = connect();
+             CallableStatement call = connection.prepareCall("{call zl_cursor_many(?, ?)}")) {
+            for (int round = 0; round < 400; round++) {
+                call.registerOutParameter(1, Types.REF_CURSOR);
+                call.registerOutParameter(2, Types.REF_CURSOR);
+                call.execute();
+                ResultSet first = (ResultSet) call.getObject(1);
+                assertTrue(first.next(), "round " + round);
+                assertEquals("one", first.getString(1));
+            }
+        }
+    }
+
     /** Asking for a cursor where the procedure has none is an error, not a null. */
     @Test
     void executeQueryPointsAtTheWayThatWorks() throws Exception {

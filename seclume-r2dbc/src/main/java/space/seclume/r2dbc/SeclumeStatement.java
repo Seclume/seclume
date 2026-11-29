@@ -55,7 +55,10 @@ final class SeclumeStatement implements Statement {
         this.connection = connection;
         this.lane = lane;
         this.parsed = Placeholders.parse(sql, dialect);
+        this.dialect = dialect;
     }
+
+    private final Placeholders.Dialect dialect;
 
     @Override
     public Statement add() {
@@ -171,7 +174,11 @@ final class SeclumeStatement implements Statement {
         if (trailingAdd) {
             return Flux.error(new IllegalStateException("add() with nothing bound after it"));
         }
-        if (parsed.compound() && parsed.positions().isEmpty() && generatedColumns == null) {
+        // Not for Oracle: its "several statements" is one PL/SQL block - the
+        // server runs no scripts - and a block's further results, the
+        // cursors it returns with DBMS_SQL.RETURN_RESULT, come through run().
+        if (parsed.compound() && parsed.positions().isEmpty() && generatedColumns == null
+                && dialect != Placeholders.Dialect.ORACLE) {
             return lane.call(this::runScript).flatMapMany(Flux::fromIterable);
         }
         if (!current.isEmpty() || sets.isEmpty()) {
@@ -181,7 +188,8 @@ final class SeclumeStatement implements Statement {
         }
         List<Map<String, Object>> toRun = List.copyOf(sets);
         sets.clear();
-        return Flux.fromIterable(toRun).concatMap(set -> lane.call(() -> run(set)));
+        return Flux.fromIterable(toRun)
+                .concatMap(set -> lane.call(() -> run(set)).flatMapMany(Flux::fromIterable));
     }
 
     /**
@@ -209,8 +217,33 @@ final class SeclumeStatement implements Statement {
         }
     }
 
-    /** One set of bindings, on the lane. */
-    private Result run(Map<String, Object> set) throws SQLException {
+    /**
+     * The results a statement has after its own outcome, each read in full
+     * because the next one closes it - see {@link MaterializedResult}. For a
+     * block's implicit results that is one R2DBC result per returned cursor,
+     * in the order the block returned them, and none for the block itself,
+     * which has no count. Empty when there is nothing after the outcome.
+     */
+    private static List<Result> returnedResults(java.sql.Statement statement)
+            throws SQLException {
+        List<Result> results = new ArrayList<>();
+        while (true) {
+            if (statement.getMoreResults()) {
+                try (java.sql.ResultSet set = statement.getResultSet()) {
+                    results.add(MaterializedResult.ofRows(set));
+                }
+            } else {
+                long count = statement.getLargeUpdateCount();
+                if (count < 0) {
+                    return results;
+                }
+                results.add(MaterializedResult.ofCount(count));
+            }
+        }
+    }
+
+    /** One set of bindings, on the lane: its result, or the results it returned. */
+    private List<Result> run(Map<String, Object> set) throws SQLException {
         PreparedStatement statement = generatedColumns == null
                 ? connection.prepareStatement(parsed.sql())
                 : generatedColumns.length == 0
@@ -238,12 +271,28 @@ final class SeclumeStatement implements Statement {
                 }
             }
             if (statement.execute()) {
-                return SeclumeResult.ofRows(lane, statement, statement.getResultSet());
+                return List.of(SeclumeResult.ofRows(lane, statement, statement.getResultSet()));
             }
             if (generatedColumns != null) {
-                return SeclumeResult.ofRows(lane, statement, statement.getGeneratedKeys());
+                return List.of(SeclumeResult.ofRows(lane, statement,
+                        statement.getGeneratedKeys()));
             }
-            return SeclumeResult.ofCount(lane, statement, statement.getLargeUpdateCount());
+            long count = statement.getLargeUpdateCount();
+            if (count < 0 && dialect == Placeholders.Dialect.ORACLE) {
+                // No rows and no count is JDBC's "nothing more" - except
+                // where the results are still ahead: a PL/SQL block that
+                // returned cursors with DBMS_SQL.RETURN_RESULT answers just
+                // so, on seclume as on ojdbc, and getMoreResults moves to the
+                // first of them. Only for Oracle: elsewhere a count of -1
+                // (SQL Server under NOCOUNT) has always been one result, and
+                // what a procedure there returns after it is another change.
+                List<Result> returned = returnedResults(statement);
+                if (!returned.isEmpty()) {
+                    statement.close();
+                    return returned;
+                }
+            }
+            return List.of(SeclumeResult.ofCount(lane, statement, count));
         } catch (SQLException | RuntimeException e) {
             statement.close();
             throw e;

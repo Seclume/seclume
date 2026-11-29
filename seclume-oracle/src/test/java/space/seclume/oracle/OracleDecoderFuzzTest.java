@@ -98,7 +98,29 @@ class OracleDecoderFuzzTest {
                         new byte[] {0x01, 0x00, NsPacket.MARKER_TYPE_RESET}, large),
                         data(END_OF_ANSWER, callAnswer, large)));
         seeds.put("flags only", data(END_OF_ANSWER, new byte[0], large));
+        // A block's two DBMS_SQL.RETURN_RESULT cursors and the status behind
+        // them, as Oracle Free 23ai sent them: the one message here whose
+        // count says how many descriptions follow - a count the mutations
+        // turn into a large one.
+        seeds.put("implicit results", data(END_OF_ANSWER, hex(IMPLICIT_RESULTS), large));
         return seeds;
+    }
+
+    private static final String IMPLICIT_RESULTS =
+            "1B010200010101018260800000010100000000020369010101023FFE01010101"
+            + "015700000000000000000000010707787E0B1D10303000021FE8000000010500"
+            + "0104010282020000810102000000000000000001010101014B00000000000000"
+            + "000000020000810102000000000000000001010101014D000001010000000000"
+            + "0000010707787E0B1D10303000021FE80000000106080106040126FC7D000104"
+            + "010200000000000403010005021F1F01010000000104002F0000000000000000"
+            + "000000000400010100000000000101012F001D";
+
+    private static byte[] hex(String text) {
+        byte[] bytes = new byte[text.length() / 2];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) Integer.parseInt(text.substring(i * 2, i * 2 + 2), 16);
+        }
+        return bytes;
     }
 
     private static int version(boolean large) {
