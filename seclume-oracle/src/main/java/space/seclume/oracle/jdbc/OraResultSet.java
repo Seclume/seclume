@@ -396,6 +396,25 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
                 block.offset(column), block.length(column));
     }
 
+    /**
+     * ojdbc's {@code oracle.jdbc.DateZeroTime}: getDate on a {@code DATE}
+     * then gives midnight. Read as ojdbc reads it, from the system property.
+     */
+    static final String DATE_ZERO_TIME = "oracle.jdbc.DateZeroTime";
+
+    /**
+     * A {@code DATE} has a time of day, and ojdbc's getDate keeps it in the
+     * {@code java.sql.Date}'s milliseconds: code that takes
+     * {@code getDate(i).getTime()} as the moment, or compares two of them,
+     * found midnight where ojdbc gave 13:45:10. Unless
+     * {@code -Doracle.jdbc.DateZeroTime=true}, as there.
+     */
+    @Override
+    protected boolean dateKeepsTimeOfDay(int column) {
+        return block.column(column).type() == OracleColumn.TYPE_DATE
+                && !Boolean.getBoolean(DATE_ZERO_TIME);
+    }
+
     /** Uppercase hex, the way Oracle and ojdbc render a raw. */
     private String hex(int at, int length) {
         StringBuilder text = new StringBuilder(length * 2); // seclume-allow: user payload requested as text, not a secret

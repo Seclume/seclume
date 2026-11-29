@@ -226,10 +226,9 @@ public final class MyParameters {
             return time.toString();
         }
         if (value instanceof java.time.OffsetDateTime stamp) {
-            // MySQL's datetime has no zone, so what is written are the
-            // wall-clock fields of the value itself. A caller who means a
-            // point in time regardless of zone passes a Timestamp with a
-            // calendar, which is what Hibernate does.
+            // A prepared statement has turned it into the connection's
+            // zone already (MyPreparedStatement#inZone); what arrives here
+            // otherwise is written as its own fields.
             return stamp.toLocalDateTime().toString().replace('T', ' ');
         }
         if (value instanceof java.time.Instant instant) {

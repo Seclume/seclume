@@ -1009,6 +1009,21 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
     }
 
 
+    /**
+     * The zone an {@code Instant} or {@code OffsetDateTime} is written in -
+     * {@code connectionTimeZone}, the JVM's by default, as with Connector/J.
+     */
+    private java.time.ZoneId timeZone = java.time.ZoneId.systemDefault();
+
+    MyConnection timeZone(java.time.ZoneId zone) {
+        this.timeZone = zone;
+        return this;
+    }
+
+    java.time.ZoneId timeZone() {
+        return timeZone;
+    }
+
     MyConnection rewriteBatchedInserts(boolean on) {
         this.rewriteBatchedInserts = on;
         return this;

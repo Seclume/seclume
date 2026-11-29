@@ -58,6 +58,41 @@ final class MyUrl {
         }
     }
 
+    /**
+     * Connector/J's {@code connectionTimeZone}: the zone an {@code Instant} or
+     * {@code OffsetDateTime} is written in, as the wall clock MySQL's
+     * {@code datetime} keeps. {@code LOCAL} or absent is the JVM's zone, as
+     * with Connector/J; {@code UTC} or any zone id names one. {@code SERVER}
+     * is refused rather than taken as the JVM's: seclume does not ask the
+     * server for its zone, and a guess would store the wrong time.
+     */
+    static String connectionTimeZone(String url, Properties properties) {
+        try {
+            return JdbcUrl.parse(url, properties, PREFIX, DEFAULT_PORT)
+                    .option("connectionTimeZone", null);
+        } catch (RuntimeException e) {
+            return null;                      // reported by settings() already
+        }
+    }
+
+    /** The zone {@link #connectionTimeZone} names - the JVM's for none or LOCAL. */
+    static java.time.ZoneId zone(String option) throws SQLException {
+        if (option == null || option.isBlank() || option.equalsIgnoreCase("LOCAL")) {
+            return java.time.ZoneId.systemDefault();
+        }
+        if (option.equalsIgnoreCase("SERVER")) {
+            throw new SQLException("connectionTimeZone=SERVER is not supported - name the "
+                    + "zone, such as connectionTimeZone=UTC, or leave it out for the JVM's",
+                    "08001");
+        }
+        try {
+            return java.time.ZoneId.of(option);
+        } catch (java.time.DateTimeException unknown) {
+            throw new SQLException("connectionTimeZone names no time zone this JVM knows: "
+                    + option, "08001", unknown);
+        }
+    }
+
     static MySession.Settings settings(String url, Properties properties) throws SQLException {
         String prefix = url != null && url.startsWith(MARIADB_PREFIX) ? MARIADB_PREFIX : PREFIX;
         JdbcUrl.Parsed parsed;
@@ -109,7 +144,10 @@ final class MyUrl {
                     // mysql_native_password only to a server that proved who
                     // it is, unless this says otherwise.
                     parsed.flag("allowLegacyHashOverUnverifiedTls",
-                            MySession.Settings.legacyHashByDefault()));
+                            MySession.Settings.legacyHashByDefault()),
+                    // Connector/J's: an UPDATE counts the rows it changed
+                    // rather than the rows it matched.
+                    parsed.flag("useAffectedRows", false));
         } catch (IllegalArgumentException e) {
             throw new SQLException(e.getMessage(), "08001", e);
         }
