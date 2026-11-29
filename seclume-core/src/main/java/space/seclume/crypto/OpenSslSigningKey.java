@@ -177,14 +177,23 @@ public final class OpenSslSigningKey implements PrivateSigningKey {
             MemorySegment written = arena.allocate(JAVA_LONG);
             written.set(JAVA_LONG, 0, signature.byteSize());
             Native.ok(Native.SIGN, context, signature, written, message, length);
-            long size = written.get(JAVA_LONG, 0);
-            if (size <= 0 || size > signature.byteSize()) {
-                throw new IllegalStateException("unexpected OpenSSL signature length");
-            }
-            return (int) size;
+            return signatureLength(written.get(JAVA_LONG, 0), signature.byteSize());
         } finally {
             Native.invoke(Native.MD_FREE, context);
         }
+    }
+
+    /**
+     * What OpenSSL says it wrote, held to what it was given room for: a length
+     * outside 1 to {@code capacity} would hand the caller bytes nobody signed.
+     * Apart from {@code signOpen} so that both edges are tested - OpenSSL
+     * itself never reports an empty signature.
+     */
+    static int signatureLength(long written, long capacity) {
+        if (written <= 0 || written > capacity) {
+            throw new IllegalStateException("unexpected OpenSSL signature length");
+        }
+        return (int) written;
     }
 
     /**
@@ -197,25 +206,29 @@ public final class OpenSslSigningKey implements PrivateSigningKey {
             throw new IllegalArgumentException("not a DER ECDSA signature");
         }
         int at;
+        long seqLen;
         if ((der[1] & 0x80) == 0) {
-            int seqLen = der[1] & 0xff;
-            if (2 + seqLen > der.length) {
-                throw new IllegalArgumentException("a DER sequence length exceeds input bounds");
-            }
+            seqLen = der[1];
             at = 2;
         } else {
             int lengthBytes = der[1] & 0x7f;
-            if (lengthBytes <= 0 || lengthBytes > 4 || 2 + lengthBytes > der.length) {
+            if (lengthBytes == 0 || lengthBytes > 4 || 2 + lengthBytes > der.length) {
                 throw new IllegalArgumentException("an invalid DER sequence length header");
             }
-            int seqLen = 0;
+            seqLen = 0;     // a long: four length bytes from 0x80 on are not negative
             for (int i = 0; i < lengthBytes; i++) {
                 seqLen = (seqLen << 8) | (der[2 + i] & 0xff);
             }
             at = 2 + lengthBytes;
-            if (seqLen < 0 || at + seqLen > der.length) {
-                throw new IllegalArgumentException("a DER sequence length exceeds input bounds");
-            }
+        }
+        // The input is the signature as OpenSSL wrote it, cut to the length it
+        // reported: the sequence is all of it, and the two integers are all of
+        // the sequence. Anything else is not a signature this class made.
+        if (at + seqLen > der.length) {
+            throw new IllegalArgumentException("a DER sequence length exceeds input bounds");
+        }
+        if (at + seqLen < der.length) {
+            throw new IllegalArgumentException("bytes after the DER sequence");
         }
         byte[] raw = new byte[2 * field];
         for (int part = 0; part < 2; part++) {
@@ -230,15 +243,21 @@ public final class OpenSslSigningKey implements PrivateSigningKey {
             if (start + length > der.length) {
                 throw new IllegalArgumentException("a DER integer value exceeds input bounds");
             }
-            while (length > field && start < der.length && der[start] == 0) {
+            // Longer than the field only by the zero that keeps a high bit
+            // from reading as a sign; start stays inside the integer, as
+            // length > field >= 0 bytes of it are left.
+            while (length > field) {
+                if (der[start] != 0) {
+                    throw new IllegalArgumentException("an ECDSA integer longer than the field");
+                }
                 start++;
                 length--;
             }
-            if (length > field) {
-                throw new IllegalArgumentException("an ECDSA integer longer than the field");
-            }
             System.arraycopy(der, start, raw, part * field + field - length, length);
             at = start + length;
+        }
+        if (at != der.length) {
+            throw new IllegalArgumentException("bytes after the two DER integers");
         }
         return raw;
     }
@@ -267,8 +286,16 @@ public final class OpenSslSigningKey implements PrivateSigningKey {
         }
     }
 
-    private static void utf8(Arena arena, MemorySegment params, int index, String name,
-                             String value) {
+    /**
+     * Entry {@code index} of an {@code OSSL_PARAM} array: key, data type,
+     * data, data size, return size - 40 bytes on a 64-bit platform. Package
+     * private for its test: the default provider reads a UTF-8 parameter up
+     * to its terminating zero, so a wrong data size or return size passes
+     * every signature here and would fail only with a provider, or a later
+     * OpenSSL, that goes by the size the parameter states.
+     */
+    static void utf8(Arena arena, MemorySegment params, int index, String name,
+                     String value) {
         long at = (long) index * PARAM_SIZE;
         MemorySegment text = arena.allocateFrom(value);
         params.set(ADDRESS, at, arena.allocateFrom(name));

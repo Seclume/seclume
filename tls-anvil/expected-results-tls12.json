@@ -1,4 +1,7 @@
 {
+  "_accepted": {
+    "5246-M5X6WTePcK": "Fragmentation.recordFragmentationSupported: a scanner artefact, not the client. The scanner's fragmentation probe runs a handshake template without a ServerKeyExchange; the client offers ECDHE only and refuses it already at the full record size, so the smaller sizes are never tried. HandshakeFragmentationTest proves the property: handshake records cut into 50- and 1-byte pieces, TLS 1.2 and 1.3, complete. See TESTING.md."
+  },
   "CONCEPTUALLY_SUCCEEDED": [
     "5246-AnX5PH2NS5",
     "5246-DjYR2JiJKn",

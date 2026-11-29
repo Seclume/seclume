@@ -69,6 +69,15 @@ public final class TtcMessage {
     public static final int TYPE_WARNING = 15;
     /** The description of a result. */
     public static final int TYPE_DESCRIBE_INFO = 16;
+    /**
+     * The cursors a PL/SQL block handed to {@code DBMS_SQL.RETURN_RESULT}.
+     *
+     * <p>Sent without being asked for: a 23ai server answered a block with it
+     * on a connection that announced nothing about implicit results. A walk
+     * that stops at it - as this driver's did - drops the cursors and
+     * everything behind them, the call's closing status included.
+     */
+    public static final int TYPE_IMPLICIT_RESULT = 27;
     /** End of the answer. */
     public static final int TYPE_END_OF_RESPONSE = 29;
     /** Login in one go - newer servers can do this. */
@@ -111,6 +120,7 @@ public final class TtcMessage {
             case TYPE_BIT_VECTOR -> "BITVECTOR";
             case TYPE_WARNING -> "WARNING";
             case TYPE_DESCRIBE_INFO -> "DESCRIBE_INFO";
+            case TYPE_IMPLICIT_RESULT -> "IMPLICIT_RESULT";
             case TYPE_END_OF_RESPONSE -> "END_OF_RESPONSE";
             case TYPE_FAST_AUTH -> "FAST_AUTH";
             default -> "unknown(" + type + ")";

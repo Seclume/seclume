@@ -483,11 +483,25 @@ commit; `seclume-tls-anvil` is the client it drives, one connection per trigger.
 It runs weekly, by hand, and on pull requests that touch `tls/` or `crypto/`, and takes the
 better part of an hour. The results are the job summary, a comment on the pull request, and an
 artifact. `tls-anvil/expected-results-default.json` and `-tls12.json`, one per offer, are the
-baseline: a test that passed there and fails later turns the run red, and so does a new test
-that fails. They were taken on 21.10.2026 from a run that six runs in a row had matched test
-for test (437 tests per offer, no result changing between runs), so a red run means a change
-and not noise. After a reviewed change of behaviour, `summarize.py --write-expected` writes
-the new one.
+baseline, and every test is held to its result there. Worse turns the run red: strictly to
+conceptually succeeded, succeeded to partially or fully failed, partially to fully failed, a
+new test that does not strictly succeed, and a test that ran and is now disabled or gone - a
+test that no longer checks anything is how a dropped feature would hide a broken one. Better
+is only a note in the summary, but the baseline should follow, or a later fall back to the old
+result would pass unnoticed. A missing baseline file is red, not a run that reports only. The
+baselines were taken on 21.10.2026 from a run that six runs in a row had matched test for test
+(437 tests per offer, no result changing between runs) and still matched on 28.11.2026, so a
+red run means a change and not noise. `python3 -m unittest discover -s tls-anvil` tests the
+comparison itself, in the `core` job of every pull request.
+
+To update a baseline after a reviewed change of behaviour, or when the summary asks for it:
+download the run's `tls-anvil-results-<offer>` artifact
+(`gh run download <run id> --repo Seclume/seclume -n tls-anvil-results-<offer>`), copy its
+`anvil-out/actual-results.json` over `tls-anvil/expected-results-<offer>.json`, and read the
+diff - every line that moves is a test whose result changed. The job writes that file with
+the old baseline's `_accepted` notes carried over; a result that is accepted although it
+fails gets its reason there, and the `CommittedBaselinesTest` in `tls-anvil/test_summarize.py`
+fails if a failing result has none.
 
 One result is expected to fail and says nothing about the client:
 `Fragmentation.recordFragmentationSupported` (TLS 1.2 offer). It relies on the scanner's
@@ -1157,6 +1171,25 @@ encryption reaches below 2^24 blocks - is killed by testing the counter directly
 and `ffffffff` (`AesGcmTest.theCounterCarriesAcrossItsBytesAndWrapsInItsLow32Bits`). A mutant
 that truly cannot change behaviour is listed here, with its class, line and the reason, before
 it is left alive; until then a survivor is a missing test.
+
+Code that calls into a native library has an edge of its own. A mutant that negates the guard
+in front of a downcall hands the library a pointer or a length it must never see, and the test
+JVM dies instead of a test failing: PIT reports `RUN_ERROR`, and the JVM leaves an
+`hs_err_pid*.log` in the module directory - the mutant's crash, not a bug; delete the file. Where
+the guard's edge can be tested apart from the downcall it is: `NativePbkdf2.fitsAnInt`,
+`OpenSslSigningKey.signatureLength` and the `OSSL_PARAM` layout in `OpenSslSigningKey.utf8` are
+package private for that, so that their edges are checked at the edge and not by a crash. What
+is left is one mutant, `NativePbkdf2.derive` negating the length guard on the output: it passes
+a 2 GiB view of address 0 to OpenSSL or CNG, and dies whenever
+`lengthsAnIntCannotSayAreRefused` meets it before a test that fails on it.
+
+`mutation.yml` runs on Linux, where OpenSSL 3 is: `OpenSslSigningKey`'s decoding, signing and
+closing run under PIT there and only there, and the CNG half of `NativePbkdf2` never does - its
+tests, the RFC 6070 and RFC 7914 vectors among them, run in `security-platforms (windows-x64)`
+with the rest of seclume-core, not under mutation. A local run on
+Windows shows `OpenSslSigningKey`'s native methods as without coverage, and the check of
+`LibCrypto.available()` in `available()` as surviving: on Windows the lookup behind it throws and
+is caught, so both branches answer false.
 
 ## Required pool isolation and migration coverage
 

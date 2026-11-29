@@ -2044,6 +2044,18 @@ public final class OracleSession implements AutoCloseable {
         closing[closingCount++] = id;
     }
 
+    /**
+     * Gives back a cursor this session opened for nobody's cache - an
+     * implicit result that has been read out, or one nobody will read.
+     *
+     * <p>It rides in front of the next call like every other return, so it
+     * costs no round trip. Without it each execution of a block that returns
+     * results leaves its cursors standing, and a loop ends in ORA-01000.
+     */
+    public void releaseCursor(int id) {
+        giveCursorBack(id);
+    }
+
     /** How many cursors are waiting to be given back - for the tests. */
     public int cursorsWaitingToClose() {
         return closingCount;

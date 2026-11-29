@@ -91,4 +91,91 @@ class TtcResultTest {
             assertEquals(List.of(), values, "the row reached the handler");
         }
     }
+
+    // ---- implicit results ---------------------------------------------------
+
+    /**
+     * The tail of the answer Oracle Free 23ai sent seclume for a block that
+     * returned two cursors with {@code DBMS_SQL.RETURN_RESULT} - one over
+     * {@code select 'x' as w from dual}, one over a two-column select that
+     * finds nothing: the {@code IMPLICIT_RESULT} message (27), then the return
+     * parameters, the closing status and the end of the response. The rows
+     * are not in it; they are fetched from the two cursor numbers.
+     */
+    private static final String IMPLICIT =
+            "1B010200010101018260800000010100000000020369010101023FFE01010101"
+            + "015700000000000000000000010707787E0B1D10303000021FE8000000010500"
+            + "0104010282020000810102000000000000000001010101014B00000000000000"
+            + "000000020000810102000000000000000001010101014D000001010000000000"
+            + "0000010707787E0B1D10303000021FE80000000106080106040126FC7D000104"
+            + "010200000000000403010005021F1F01010000000104002F0000000000000000"
+            + "000000000400010100000000000101012F001D";
+
+    private static WireBuffer bufferOf(String hex) {
+        byte[] bytes = new byte[hex.length() / 2];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+        }
+        WireBuffer in = new WireBuffer(bytes.length + 16);
+        for (byte b : bytes) {
+            in.putByte(b);
+        }
+        in.position(0);
+        in.limit(bytes.length);
+        return in;
+    }
+
+    @Test
+    void readsTheCursorsABlockReturned() throws Exception {
+        try (WireBuffer in = bufferOf(IMPLICIT)) {
+            TtcResult result = new TtcResult();
+            result.read(in, 0, in.limit(), null);
+
+            List<TtcResult.Cursor> cursors = result.implicitResults();
+            assertEquals(2, cursors.size());
+            assertEquals(5, cursors.get(0).id());
+            assertEquals(List.of("W"), cursors.get(0).columns().stream()
+                    .map(OracleColumn::name).toList());
+            assertEquals(6, cursors.get(1).id());
+            // An empty result still describes its columns.
+            assertEquals(List.of("K", "M"), cursors.get(1).columns().stream()
+                    .map(OracleColumn::name).toList());
+            // And the walk went on past them to the call's end: before, it
+            // stopped at the message and the status behind it was never read.
+            assertTrue(result.ended());
+            assertEquals(0, result.errorNumber());
+            assertEquals(0, result.rowCount());
+        }
+    }
+
+    /** A count off the wire larger than the answer could hold is refused before anything is built. */
+    @Test
+    void aHostileCountIsRefused() {
+        try (WireBuffer in = bufferOf("1B047FFFFFFF00" + "1D")) {
+            RuntimeException refused = assertThrows(RuntimeException.class,
+                    () -> new TtcResult().read(in, 0, in.limit(), null));
+            assertTrue(refused.getMessage().contains("implicit results"), refused.getMessage());
+        }
+    }
+
+    /** A cursor without a number cannot be fetched from: refused, not handed out. */
+    @Test
+    void aReturnedCursorWithoutANumberIsRefused() {
+        // One result, no skipped bytes, a description of no columns, number 0.
+        try (WireBuffer in = bufferOf("1B0101" + "00" + "0000" + "00" + "1D000000")) {
+            RuntimeException refused = assertThrows(RuntimeException.class,
+                    () -> new TtcResult().read(in, 0, in.limit(), null));
+            assertTrue(refused.getMessage().contains("cursor number 0"), refused.getMessage());
+        }
+    }
+
+    /** Cut off in the middle: the walk runs out, it does not read beyond. */
+    @Test
+    void aTruncatedMessageRunsOutInsteadOfReadingOn() {
+        String cut = IMPLICIT.substring(0, 60);
+        try (WireBuffer in = bufferOf(cut)) {
+            assertThrows(WireBuffer.Truncated.class,
+                    () -> new TtcResult().read(in, 0, in.limit(), null));
+        }
+    }
 }
