@@ -159,4 +159,68 @@ class BenchRegressionTest {
         assertEquals(1, annotations.size(), annotations.toString());
         assertTrue(annotations.get(0).startsWith("::error title=LOST LEAD"), annotations.get(0));
     }
+
+    private static String pool(String method, String combination, double score) {
+        return """
+                {
+                    "jmhVersion" : "1.37",
+                    "benchmark" : "space.seclume.bench.PoolBenchmark.%s",
+                    "mode" : "avgt",
+                    "forks" : 1,
+                    "warmupIterations" : 3,
+                    "measurementIterations" : 5,
+                    "params" : {
+                        "combination" : "%s",
+                        "size" : "16"
+                    },
+                    "primaryMetric" : {
+                        "score" : %s,
+                        "scoreError" : 0.1,
+                        "scoreUnit" : "us/op",
+                        "rawData" : [[1.0, 1.0]]
+                    }
+                }""".formatted(method, combination, Double.toString(score));
+    }
+
+    /**
+     * A pool row is taken against HikariCP twice: as almost everybody runs it,
+     * under the workload's own key, and resetting the session as seclume's pool
+     * does, under the key with " vs hikari-vendor-reset".
+     */
+    @Test
+    void thePoolIsAlsoTakenAgainstAHikariThatResets() {
+        String json = "[" + String.join(",",
+                pool("borrowQueryReturn", "seclume-seclume", 400),
+                pool("borrowQueryReturn", "hikari-vendor", 200),
+                pool("borrowQueryReturn", "hikari-vendor-reset", 1000),
+                pool("borrowQueryReturn", "seclume-vendor", 190)) + "]";
+        Map<String, Double> ratios = BenchRegression.ratios(BenchRecord.parse(json));
+        assertEquals(2.0, ratios.get("PoolBenchmark.borrowQueryReturn [size=16]"), 1e-9);
+        assertEquals(0.4, ratios.get(
+                "PoolBenchmark.borrowQueryReturn [size=16] vs hikari-vendor-reset"), 1e-9);
+        assertEquals(2, ratios.size(), ratios.toString());
+    }
+
+    /**
+     * The gate the baseline asks for: a faster runner doubles the first ratio's
+     * share of fixed server work and leaves the second where it was.
+     */
+    @Test
+    void aFasterRunnerMovesOnlyTheRatioAgainstAPoolThatDoesNotReset() {
+        String baseline = "PoolBenchmark.borrowQueryReturn [size=16] vs hikari-vendor-reset=0.40\n";
+        String json = "[" + String.join(",",
+                pool("borrowQueryReturn", "seclume-seclume", 264),
+                pool("borrowQueryReturn", "hikari-vendor", 114),
+                pool("borrowQueryReturn", "hikari-vendor-reset", 620)) + "]";
+        BenchRegression.Report report = BenchRegression.compare(baseline,
+                BenchRegression.ratios(BenchRecord.parse(json)));
+        assertFalse(report.failed(), String.join("\n", report.lines()));
+
+        String slower = "[" + String.join(",",
+                pool("borrowQueryReturn", "seclume-seclume", 300),
+                pool("borrowQueryReturn", "hikari-vendor-reset", 620)) + "]";
+        assertTrue(BenchRegression.compare(baseline,
+                BenchRegression.ratios(BenchRecord.parse(slower))).failed(),
+                "seclume's own reset 15 % dearer is a regression against either");
+    }
 }

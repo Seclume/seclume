@@ -48,6 +48,17 @@ public final class BenchRegression {
     private static final List<String> SIDE = List.of("driver", "combination");
     private static final List<String> SECLUME = List.of("seclume", "seclume-seclume");
     private static final List<String> VENDOR = List.of("vendor", "hikari-vendor");
+
+    /**
+     * Other sides a ratio can be taken against, each with its own key: the
+     * workload's key, then {@code " vs "} and the side. {@code hikari-vendor-reset}
+     * is HikariCP over the vendor driver resetting the session on every return,
+     * as seclume's pool does: where the reset's server work is most of the
+     * time, the ratio against a pool that does not reset follows the runner -
+     * 2.03 to 2.42 for the same code on five runs - and the one against a pool
+     * that does stays put (0.47 to 0.51).
+     */
+    private static final List<String> REFERENCES = List.of("hikari-vendor-reset");
     private static final double DEFAULT_TOLERANCE = 0.15;
 
     private BenchRegression() {
@@ -148,6 +159,7 @@ public final class BenchRegression {
     static Map<String, Double> ratios(List<BenchRecord.Measured> results) {
         Map<String, Double> seclume = new LinkedHashMap<>();
         Map<String, Double> vendor = new LinkedHashMap<>();
+        Map<String, Map<String, Double>> references = new LinkedHashMap<>();
         Map<String, Boolean> throughput = new LinkedHashMap<>();
         for (BenchRecord.Measured result : results) {
             String side = null;
@@ -172,19 +184,30 @@ public final class BenchRegression {
                 seclume.put(key, result.score());
             } else if (VENDOR.contains(side)) {
                 vendor.put(key, result.score());
+            } else if (REFERENCES.contains(side)) {
+                references.computeIfAbsent(side, any -> new LinkedHashMap<>())
+                        .put(key, result.score());
             }
             throughput.put(key, "thrpt".equals(result.mode()));
         }
         Map<String, Double> ratios = new LinkedHashMap<>();
         for (Map.Entry<String, Double> entry : seclume.entrySet()) {
-            Double other = vendor.get(entry.getKey());
-            if (other == null || other <= 0 || entry.getValue() <= 0) {
-                continue;
+            put(ratios, entry.getKey(), entry.getValue(), vendor.get(entry.getKey()),
+                    throughput.get(entry.getKey()));
+            for (Map.Entry<String, Map<String, Double>> reference : references.entrySet()) {
+                put(ratios, entry.getKey() + " vs " + reference.getKey(), entry.getValue(),
+                        reference.getValue().get(entry.getKey()), throughput.get(entry.getKey()));
             }
-            ratios.put(entry.getKey(), throughput.get(entry.getKey())
-                    ? other / entry.getValue() : entry.getValue() / other);
         }
         return ratios;
+    }
+
+    private static void put(Map<String, Double> ratios, String key, double seclume, Double other,
+                            boolean throughput) {
+        if (other == null || other <= 0 || seclume <= 0) {
+            return;
+        }
+        ratios.put(key, throughput ? other / seclume : seclume / other);
     }
 
     /** {@code space.seclume.bench.QueryBenchmark.selectOne} -> {@code QueryBenchmark.selectOne}. */
