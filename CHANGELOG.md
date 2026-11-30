@@ -192,6 +192,9 @@ All notable changes to seclume are recorded here. Versions follow
   login's role is unknown, half the reset was left in the write buffer. Now either refusal
   closes the connection (08006), as the pool's deferred reset already did, and a reset that
   cannot put the role back is refused before anything is written.
+- **Oracle: a TLS start that fails says what to change.** Since `verify-full` became the
+  default, a URL naming the plain listener on 1521 fails in the handshake; the message now
+  points at the TCPS listener and at `tls=off`.
 - **MySQL 9's `VECTOR` reads as Connector/J reads it**: `Types.LONGVARBINARY`, type name
   `VECTOR`, and `getObject` a `byte[]`. It was a `VARCHAR` named `UNKNOWN` whose value was the
   vector's bytes decoded as text.
