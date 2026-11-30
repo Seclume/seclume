@@ -187,6 +187,16 @@ public record OracleColumn(String name, int type, int precision, int scale,
     /** A scale of -127 means "no scale was declared", not "no decimals". */
     public static final int SCALE_UNDECLARED = -127;
 
+    /**
+     * Whether this is a {@code FLOAT} - {@code float(n)}, {@code real},
+     * {@code double precision}: Oracle describes one as a {@code NUMBER} with
+     * a (binary) precision and no scale. A {@code NUMBER} without a declared
+     * precision has neither.
+     */
+    public boolean isFloat() {
+        return type == TYPE_NUMBER && scale == SCALE_UNDECLARED && precision > 0;
+    }
+
     /** Oracle's national character set, AL16UTF16 - what an NVARCHAR2 is in. */
     public static final int AL16UTF16 = 2000;
 

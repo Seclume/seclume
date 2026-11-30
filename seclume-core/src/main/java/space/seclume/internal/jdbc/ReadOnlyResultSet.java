@@ -209,6 +209,74 @@ public abstract class ReadOnlyResultSet implements ResultSet {
     }
 
     /**
+     * What a temporal getter makes of a zero date - MySQL's
+     * {@code 0000-00-00}, which no Java type can hold. Connector/J's
+     * {@code zeroDateTimeBehavior} names the three.
+     */
+    protected enum ZeroDate {
+        /** {@code EXCEPTION}: refused with 22007; a time of day reads as midnight. */
+        REFUSE,
+        /** {@code CONVERT_TO_NULL}: SQL NULL to every temporal getter, wasNull included. */
+        NULL,
+        /** {@code ROUND}: 0001-01-01 00:00:00. */
+        ROUND
+    }
+
+    /**
+     * Whether this cell holds a zero date and what a temporal getter makes of
+     * it; {@code null} when it holds none, which is the only answer for every
+     * database but MySQL. {@code getString} and {@code getBytes} do not ask:
+     * they hand on the text, as Connector/J does whatever the behaviour.
+     */
+    protected ZeroDate zeroDateAt(int column) throws SQLException {
+        return null;
+    }
+
+    /**
+     * The zone in which this cell's date and time - wall-clock fields without
+     * an offset - name a point in time, when the connection says one other
+     * than the JVM's: Connector/J's {@code connectionTimeZone} (or
+     * {@code serverTimezone}). {@code getTimestamp}, an {@code Instant} and an
+     * {@code OffsetDateTime} are then that point; {@code getDate},
+     * {@code getTime} and a {@code LocalDateTime} keep the fields, as there.
+     * {@code null}, the default, is the JVM's zone.
+     */
+    protected java.time.ZoneId wallClockZone(int column) {
+        return null;
+    }
+
+    /** 0000-00-00 00:00:00 under {@link ZeroDate#ROUND}, as Connector/J rounds it. */
+    private static final java.time.LocalDateTime ROUNDED_ZERO_DATE =
+            java.time.LocalDateTime.of(1, 1, 1, 0, 0);
+
+    /**
+     * The cell's zero date, if it holds one, after checking the column; a
+     * {@link ZeroDate#NULL} sets wasNull.
+     */
+    private ZeroDate zeroDate(int columnIndex) throws SQLException {
+        int column = check(columnIndex);
+        if (lastWasNull) {
+            return null;
+        }
+        ZeroDate zero = zeroDateAt(column);
+        if (zero == ZeroDate.NULL) {
+            lastWasNull = true;
+        }
+        return zero;
+    }
+
+    /** Wall-clock fields read in {@code zone}: the point in time they name there. */
+    private static Timestamp inZone(Timestamp fields, java.time.ZoneId zone) {
+        return Timestamp.from(fields.toLocalDateTime().atZone(zone).toInstant());
+    }
+
+    /** The zone a cell without an offset is read in: the connection's, or the JVM's. */
+    private java.time.ZoneId zoneOf(int columnIndex) {
+        java.time.ZoneId zone = wallClockZone(columnIndex - 1);
+        return zone != null ? zone : java.time.ZoneId.systemDefault();
+    }
+
+    /**
      * The cell's date and time without an offset, when the driver holds
      * them as fields already - MySQL's binary {@code DATETIME} - or
      * {@code null}, which leaves the value to its text.
@@ -605,6 +673,14 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         if (lastWasNull) {
             return null;
         }
+        ZeroDate zero = zeroDateAt(column);
+        if (zero == ZeroDate.NULL) {
+            lastWasNull = true;
+            return null;
+        }
+        if (zero == ZeroDate.REFUSE) {
+            throw zeroDateRefused(columnIndex, "date");
+        }
         try {
             if (maxFieldSize > 0 && truncatable(column)) { // mutation-equivalent: (> to >=) with maxFieldSize 0 nothing is cut: the same value, after one more look at the metadata
                 Object value = objectAt(column);
@@ -636,6 +712,16 @@ public abstract class ReadOnlyResultSet implements ResultSet {
 
     @Override
     public final Date getDate(int columnIndex) throws SQLException {
+        ZeroDate zero = zeroDate(columnIndex);
+        if (zero == ZeroDate.NULL) {
+            return null;
+        }
+        if (zero == ZeroDate.ROUND) {
+            return Date.valueOf(ROUNDED_ZERO_DATE.toLocalDate());
+        }
+        if (zero == ZeroDate.REFUSE) {
+            throw zeroDateRefused(columnIndex, "date");
+        }
         try {
             return date(columnIndex);
         } catch (java.time.DateTimeException | IllegalArgumentException unreadable) {
@@ -693,6 +779,15 @@ public abstract class ReadOnlyResultSet implements ResultSet {
      */
     @Override
     public final Time getTime(int columnIndex) throws SQLException {
+        ZeroDate zero = zeroDate(columnIndex);
+        if (zero == ZeroDate.NULL) {
+            return null;
+        }
+        if (zero != null) {
+            // The time of day of a zero date is midnight, as Connector/J
+            // reads it even where it refuses the date.
+            return Time.valueOf(java.time.LocalTime.MIDNIGHT);
+        }
         try {
             return time(columnIndex);
         } catch (java.time.DateTimeException | IllegalArgumentException unreadable) {
@@ -755,6 +850,23 @@ public abstract class ReadOnlyResultSet implements ResultSet {
      */
     @Override
     public final Timestamp getTimestamp(int columnIndex) throws SQLException {
+        Timestamp fields = fieldsTimestamp(columnIndex);
+        java.time.ZoneId zone = fields == null ? null : wallClockZone(columnIndex - 1);
+        return zone == null ? fields : inZone(fields, zone);
+    }
+
+    /** The cell as a Timestamp of its fields in the JVM's zone, before any {@link #wallClockZone}. */
+    private Timestamp fieldsTimestamp(int columnIndex) throws SQLException {
+        ZeroDate zero = zeroDate(columnIndex);
+        if (zero == ZeroDate.NULL) {
+            return null;
+        }
+        if (zero == ZeroDate.ROUND) {
+            return Timestamp.valueOf(ROUNDED_ZERO_DATE);
+        }
+        if (zero == ZeroDate.REFUSE) {
+            throw zeroDateRefused(columnIndex, "timestamp");
+        }
         try {
             return timestamp(columnIndex);
         } catch (java.time.DateTimeException | IllegalArgumentException unreadable) {
@@ -998,6 +1110,15 @@ public abstract class ReadOnlyResultSet implements ResultSet {
 
     /** {@link #getObject(int, Class)}'s value, before its null check and cast. */
     private Object converted(int columnIndex, Class<?> type) throws SQLException {
+        if (TEMPORAL_CLASSES.contains(type.getName())) {
+            ZeroDate zero = zeroDate(columnIndex);
+            if (zero == ZeroDate.NULL) {
+                return null;                               // wasNull says so too
+            }
+            if (zero != null) {
+                return zeroDateAs(columnIndex, type, zero);
+            }
+        }
         return switch (type.getName()) {
             case "java.lang.String" -> getString(columnIndex);
             case "java.lang.Boolean", "boolean" -> getBoolean(columnIndex);
@@ -1034,7 +1155,8 @@ public abstract class ReadOnlyResultSet implements ResultSet {
                     // fields as they stand, not shifted into the JVM's zone.
                     yield zoned.toLocalDateTime();
                 }
-                Timestamp timestamp = getTimestamp(columnIndex);
+                // The fields as they stand, not shifted into a connection's zone.
+                Timestamp timestamp = fieldsTimestamp(columnIndex);
                 yield timestamp == null ? null : timestamp.toLocalDateTime();
             }
             case "java.time.OffsetDateTime" -> {
@@ -1044,13 +1166,13 @@ public abstract class ReadOnlyResultSet implements ResultSet {
                 }
                 Object decoded = temporalAt(columnIndex - 1);
                 if (decoded instanceof java.time.LocalDateTime local) {
-                    yield local.atZone(java.time.ZoneId.systemDefault()).toOffsetDateTime();
+                    yield local.atZone(zoneOf(columnIndex)).toOffsetDateTime();
                 }
                 java.time.OffsetDateTime zoned = decoded instanceof java.time.OffsetDateTime known
                         ? known : withOffset(text);
                 yield zoned != null ? zoned
                         : Timestamp.valueOf(text.replace('T', ' ').trim()).toLocalDateTime()
-                                .atZone(java.time.ZoneId.systemDefault()).toOffsetDateTime();
+                                .atZone(zoneOf(columnIndex)).toOffsetDateTime();
             }
             case "java.time.ZonedDateTime" -> {
                 java.time.OffsetDateTime zoned =
@@ -1084,6 +1206,48 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             default -> throw new SQLFeatureNotSupportedException(
                     "seclume does not convert column " + columnIndex + " to " + type.getName());
         };
+    }
+
+    /** The classes getObject(i, type) reads a date or a time as - where a zero date matters. */
+    private static final java.util.Set<String> TEMPORAL_CLASSES = java.util.Set.of(
+            "java.sql.Date", "java.sql.Time", "java.sql.Timestamp", "java.time.LocalDate",
+            "java.time.LocalTime", "java.time.LocalDateTime", "java.time.OffsetDateTime",
+            "java.time.ZonedDateTime", "java.time.Instant", "java.time.OffsetTime");
+
+    /**
+     * A zero date as {@code type}, refused or rounded: a time of day is
+     * midnight either way, everything else is 0001-01-01 or 22007 - what
+     * Connector/J answers for each.
+     */
+    private Object zeroDateAs(int columnIndex, Class<?> type, ZeroDate zero) throws SQLException {
+        return switch (type.getName()) {
+            case "java.sql.Time" -> getTime(columnIndex);
+            case "java.time.LocalTime" -> java.time.LocalTime.MIDNIGHT;
+            case "java.time.OffsetTime" -> java.time.LocalTime.MIDNIGHT
+                    .atOffset(java.time.OffsetDateTime.now().getOffset());
+            default -> {
+                if (zero != ZeroDate.ROUND) {
+                    throw zeroDateRefused(columnIndex, type.getSimpleName());
+                }
+                yield switch (type.getName()) {
+                    case "java.sql.Date" -> getDate(columnIndex);
+                    case "java.sql.Timestamp" -> getTimestamp(columnIndex);
+                    case "java.time.Instant" -> getTimestamp(columnIndex).toInstant();
+                    case "java.time.LocalDate" -> ROUNDED_ZERO_DATE.toLocalDate();
+                    case "java.time.LocalDateTime" -> ROUNDED_ZERO_DATE;
+                    case "java.time.OffsetDateTime" ->
+                            ROUNDED_ZERO_DATE.atZone(zoneOf(columnIndex)).toOffsetDateTime();
+                    default -> ROUNDED_ZERO_DATE.atZone(zoneOf(columnIndex));
+                };
+            }
+        };
+    }
+
+    /** A zero date refused, saying which switch reads it instead. */
+    private static SQLException zeroDateRefused(int columnIndex, String what) {
+        return new java.sql.SQLDataException("column " + columnIndex + " holds a zero date "
+                + "(0000-00-00), which a " + what + " cannot hold - zeroDateTimeBehavior="
+                + "CONVERT_TO_NULL reads it as NULL, ROUND as 0001-01-01", "22007");
     }
 
     /** Sixteen bytes, most significant first - the way all four store one. */
@@ -1245,7 +1409,12 @@ public abstract class ReadOnlyResultSet implements ResultSet {
     @Override
     public final Timestamp getTimestamp(int columnIndex, Calendar calendar)
             throws SQLException {
-        Timestamp value = getTimestamp(columnIndex);
+        if (calendar == null) {
+            return getTimestamp(columnIndex);
+        }
+        // A calendar names the zone itself, and it wins over a connection's
+        // (wallClockZone), as with Connector/J: the fields, read in its zone.
+        Timestamp value = fieldsTimestamp(columnIndex);
         if (value == null || isDefaultCalendar(calendar)) {
             return value;
         }
@@ -1272,7 +1441,24 @@ public abstract class ReadOnlyResultSet implements ResultSet {
 
     /** The epoch milliseconds of wall-clock fields read in the calendar's zone. */
     private static long shifted(java.time.LocalDateTime fields, Calendar calendar) {
-        return fields.atZone(calendar.getTimeZone().toZoneId()).toInstant().toEpochMilli();
+        // In the calendar Timestamp itself counts in - Julian before 1582 -
+        // not java.time's proleptic Gregorian one: the fields came out of a
+        // Timestamp, and 0001-01-01 read through java.time landed two days
+        // off from what Connector/J answers (found with a zero date ROUNDed).
+        // From 1583 on the two agree, and java.time is the cheaper way.
+        if (fields.getYear() > 1582) {
+            return fields.atZone(calendar.getTimeZone().toZoneId()).toInstant().toEpochMilli();
+        }
+        java.util.GregorianCalendar wall = new java.util.GregorianCalendar(calendar.getTimeZone());
+        wall.clear();
+        int year = fields.getYear();
+        if (year <= 0) { // mutation-equivalent: a lenient GregorianCalendar reads AD year 0 as 1 BC and BC year -n as AD n+1, so the era set here or not names the same instant
+            wall.set(Calendar.ERA, java.util.GregorianCalendar.BC);
+            year = 1 - year;
+        }
+        wall.set(year, fields.getMonthValue() - 1, fields.getDayOfMonth(), fields.getHour(),
+                fields.getMinute(), fields.getSecond());
+        return wall.getTimeInMillis();
     }
 
     // ---- state -----------------------------------------------------------

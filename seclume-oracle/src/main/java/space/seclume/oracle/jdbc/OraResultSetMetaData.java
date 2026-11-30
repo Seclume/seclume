@@ -24,8 +24,12 @@ final class OraResultSetMetaData implements ResultSetMetaData {
 
     private final List<OracleColumn> columns;
 
-    OraResultSetMetaData(List<OracleColumn> columns) {
+    /** {@code oracle.jdbc.J2EE13Compliant}: a FLOAT is Types.FLOAT and a Double. */
+    private final boolean j2ee13Compliant;
+
+    OraResultSetMetaData(List<OracleColumn> columns, boolean j2ee13Compliant) {
         this.columns = columns;
+        this.j2ee13Compliant = j2ee13Compliant;
     }
 
     private OracleColumn column(int index) throws SQLException {
@@ -52,7 +56,8 @@ final class OraResultSetMetaData implements ResultSetMetaData {
 
     @Override
     public int getColumnType(int index) throws SQLException {
-        return column(index).sqlType();
+        OracleColumn c = column(index);
+        return j2ee13Compliant && c.isFloat() ? java.sql.Types.FLOAT : c.sqlType();
     }
 
     @Override
@@ -63,6 +68,9 @@ final class OraResultSetMetaData implements ResultSetMetaData {
     @Override
     public String getColumnClassName(int index) throws SQLException {
         OracleColumn c = column(index);
+        if (j2ee13Compliant && c.isFloat()) {
+            return "java.lang.Double";                      // what getObject returns then
+        }
         // It used to answer java.lang.String for everything that was not a
         // number - so a raw, a date and a timestamp all claimed to come back
         // as text. getColumnClassName is a promise about what getObject

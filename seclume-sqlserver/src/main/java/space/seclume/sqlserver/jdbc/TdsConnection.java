@@ -192,6 +192,10 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         connection.readOnly = facts.readOnly();
         connection.isolation = facts.isolation();
         connection.savepointCounter = facts.savepoints();
+        // What it was configured with, which the server session does not
+        // keep; the defaults where nothing was written down.
+        connection.sendTimeAsDatetime(!"false".equals(facts.option("sendTimeAsDatetime")));
+        connection.varcharParameters(!"off".equals(facts.option("varcharParameters")));
         return connection;
     }
 
@@ -201,7 +205,9 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
      */
     public space.seclume.internal.jdbc.ConnectionFacts facts() {
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
-                0, savepointCounter);
+                0, savepointCounter, java.util.Map.of(
+                        "sendTimeAsDatetime", Boolean.toString(sendTimeAsDatetime),
+                        "varcharParameters", varcharParameters ? "auto" : "off"));
     }
 
     TdsConnection(TdsSession session, String url) {
@@ -297,6 +303,10 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
 
     void sendTimeAsDatetime(boolean on) {
         this.sendTimeAsDatetime = on;
+    }
+
+    boolean sendTimeAsDatetime() {
+        return sendTimeAsDatetime;
     }
 
     /**

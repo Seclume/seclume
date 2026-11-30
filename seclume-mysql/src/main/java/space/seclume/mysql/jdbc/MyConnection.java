@@ -248,16 +248,37 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         connection.readOnly = facts.readOnly();
         connection.isolation = facts.isolation();
         connection.savepointCounter = facts.savepoints();
+        // What it was configured with, which the server session does not
+        // keep - read as the URL reads it, and refused as the URL refuses it.
+        try {
+            String zone = facts.option("connectionTimeZone");
+            if (zone != null) {
+                connection.timeZone(MyUrl.zone(zone));
+            }
+            connection.zeroDates(MyUrl.zeroDates(facts.option("zeroDateTimeBehavior")));
+        } catch (SQLException unreadable) {
+            throw new IllegalArgumentException(unreadable.getMessage(), unreadable);
+        }
+        connection.rewriteBatchedInserts(Boolean.parseBoolean(
+                facts.option("rewriteBatchedInserts")));
         return connection;
     }
 
     /**
      * What this connection knows about itself, for whoever takes its session
-     * over - read it <b>before</b> the session is detached.
+     * over - read it <b>before</b> the session is detached. useAffectedRows
+     * and loadDataLocal are not among the options: they are capabilities of
+     * the login, which the session carries itself.
      */
     public space.seclume.internal.jdbc.ConnectionFacts facts() {
+        java.util.Map<String, String> options = new java.util.HashMap<>();
+        if (otherZone) {
+            options.put("connectionTimeZone", timeZone.getId());
+        }
+        options.put("zeroDateTimeBehavior", zeroDates.name());
+        options.put("rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts));
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
-                0, savepointCounter);
+                0, savepointCounter, options);
     }
 
     MyConnection(MySession session, String url) {
@@ -1017,11 +1038,37 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
 
     MyConnection timeZone(java.time.ZoneId zone) {
         this.timeZone = zone;
+        this.otherZone = !zone.equals(java.time.ZoneId.systemDefault());
         return this;
     }
 
+    /** Whether {@link #timeZone} is another than the JVM's was when the connection was made. */
+    private boolean otherZone;
+
     java.time.ZoneId timeZone() {
         return timeZone;
+    }
+
+    /**
+     * The zone a {@code DATETIME} or {@code TIMESTAMP} names a point in time
+     * in, read back or written as a {@code Timestamp} - the connection's, when
+     * it is not the JVM's - or {@code null}: nothing to shift, the fields are
+     * the JVM's wall clock already.
+     */
+    java.time.ZoneId wallClockZone() {
+        return otherZone ? timeZone : null;
+    }
+
+    /** {@code zeroDateTimeBehavior} - EXCEPTION, as with Connector/J, unless set. */
+    private MyResultSet.ZeroDates zeroDates = MyResultSet.ZeroDates.EXCEPTION;
+
+    MyConnection zeroDates(MyResultSet.ZeroDates behaviour) {
+        this.zeroDates = behaviour;
+        return this;
+    }
+
+    MyResultSet.ZeroDates zeroDates() {
+        return zeroDates;
     }
 
     MyConnection rewriteBatchedInserts(boolean on) {

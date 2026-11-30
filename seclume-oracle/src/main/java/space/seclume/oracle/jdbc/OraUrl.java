@@ -106,6 +106,46 @@ final class OraUrl {
         }
     }
 
+    /** ojdbc's name for it, as a connection property and as a system property. */
+    static final String J2EE13_COMPLIANT = "oracle.jdbc.J2EE13Compliant";
+
+    /** The URL's or the properties' {@link #J2EE13_COMPLIANT}, as given; null when absent. */
+    static String j2ee13Compliant(String url, Properties properties) {
+        try {
+            return JdbcUrl.parse(TnsNames.resolve(url, properties), properties, PREFIX,
+                    DEFAULT_PORT).option(J2EE13_COMPLIANT, null);
+        } catch (RuntimeException | SQLException e) {
+            return null;                      // reported by settings() already
+        }
+    }
+
+    /**
+     * ojdbc's {@code oracle.jdbc.J2EE13Compliant}: {@code true} makes a
+     * {@code FLOAT} column - {@code float(n)}, {@code real},
+     * {@code double precision} - a {@code Double} to getObject and
+     * {@code Types.FLOAT} to the metadata, where it is otherwise a
+     * {@code BigDecimal} and {@code NUMERIC}. Its other effect, a
+     * {@code TIMESTAMP} as {@code java.sql.Timestamp}, is seclume's at any
+     * setting. The connection's value wins, then the system property, as in
+     * ojdbc, which reads both per connection.
+     *
+     * <p>{@code true} or {@code false} in any case. ojdbc reads anything
+     * else as false; seclume refuses it, since a value that was meant to
+     * switch something on and does not would show only in the types of the
+     * results.
+     */
+    static boolean j2ee13Compliant(String option) throws SQLException {
+        String value = option != null ? option : System.getProperty(J2EE13_COMPLIANT);
+        if (value == null || value.isBlank() || value.trim().equalsIgnoreCase("false")) {
+            return false;
+        }
+        if (value.trim().equalsIgnoreCase("true")) {
+            return true;
+        }
+        throw new SQLException(J2EE13_COMPLIANT + " is true or false, not '" + value + "'",
+                "08001");
+    }
+
     /** {@code legacyVerifier=11g} allows the 11g verifier; nothing else is a value. */
     static boolean legacyVerifier(String value) {
         if (value == null || value.isBlank()) {

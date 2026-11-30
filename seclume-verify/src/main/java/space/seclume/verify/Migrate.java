@@ -278,6 +278,13 @@ public final class Migrate {
                     + "give the key through clientKey-provider (PROVIDERS.md), which reads it off "
                     + "the heap"));
         }
+        move(in, "currentSchema", out, "currentSchema");
+        String stringType = in.remove("stringtype");
+        if (stringType != null) {
+            findings.add(new Finding(Level.CHANGED, "stringtype=" + stringType + " - seclume "
+                    + "always leaves a string parameter's type to the server, as pgjdbc's "
+                    + "stringtype=unspecified does; dropped"));
+        }
         for (String ignored : List.of("prepareThreshold", "preparedStatementCacheQueries",
                 "loginTimeout", "tcpKeepAlive")) {
             if (in.remove(ignored) != null) {
@@ -324,10 +331,15 @@ public final class Migrate {
         if ("true".equalsIgnoreCase(in.remove("rewriteBatchedStatements"))) {
             out.put("rewriteBatchedInserts", "true");
         }
-        for (String ignored : List.of("serverTimezone", "characterEncoding", "useUnicode",
+        // What changes the values read and written, under the names
+        // Connector/J gives it - seclume reads them the same way.
+        for (String same : List.of("serverTimezone", "connectionTimeZone",
+                "zeroDateTimeBehavior", "useAffectedRows")) {
+            move(in, same, out, same);
+        }
+        for (String ignored : List.of("characterEncoding", "useUnicode",
                 "cachePrepStmts", "prepStmtCacheSize", "prepStmtCacheSqlLimit",
-                "useServerPrepStmts", "autoReconnect",
-                "zeroDateTimeBehavior", "tcpKeepAlive")) {
+                "useServerPrepStmts", "autoReconnect", "tcpKeepAlive")) {
             if (in.remove(ignored) != null) {
                 findings.add(new Finding(Level.CHANGED, ignored + " - not needed: seclume "
                         + "prepares, caches, batches and keeps connections alive on its own"));

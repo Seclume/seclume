@@ -51,11 +51,13 @@ public final class OraDriver implements Driver {
 
     private Connection open(String url, Properties properties) throws SQLException {
         OracleSession.Settings settings = OraUrl.settings(url, properties);
+        boolean j2ee13 = OraUrl.j2ee13Compliant(OraUrl.j2ee13Compliant(url, properties));
         return new OraConnection(space.seclume.internal.TrustChoice.using(
                 space.seclume.internal.TrustChoice.of(url, properties),
                 () -> space.seclume.internal.Transports.using(
                         space.seclume.internal.Transports.option(url, properties),
-                        () -> OracleSession.open(settings))), url);
+                        () -> OracleSession.open(settings))), url)
+                .j2ee13Compliant(j2ee13);
     }
 
     @Override
@@ -75,6 +77,9 @@ public final class OraDriver implements Driver {
             info("entropy", "second factor for DPAPI", false),
             info("command", "command for the process provider", false),
             info("connectTimeout", "milliseconds to wait for the socket", false),
+            info(OraUrl.J2EE13_COMPLIANT, "true: a FLOAT column is a Double to getObject and "
+                    + "Types.FLOAT to the metadata, as in ojdbc; the system property of the same "
+                    + "name when not given", false),
         };
     }
 

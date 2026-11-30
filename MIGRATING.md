@@ -203,6 +203,22 @@ the vendor's own switch to go back:
 | SQL Server `java.sql.Time` into a `datetime` | Sent as a date and time on 1970-01-01. | `sendTimeAsDatetime=false`: a `time`, 1900-01-01. |
 | Oracle `getDate` on a `DATE` | Keeps the time of day in the milliseconds. | `-Doracle.jdbc.DateZeroTime=true`: midnight. |
 
+### Vendor options that change results
+
+A configuration written for the vendor driver often carries one of these. seclume reads them
+under the vendor's name and with the vendor's meaning, and
+[`VendorDefaultsTest`](seclume-diff/src/test/java/space/seclume/diff/VendorDefaultsTest.java)
+gives each one to both drivers and compares what is written and read. A value the vendor
+driver would quietly take as its default is refused when connecting (`08001`), so a setting
+that does not take effect cannot go unnoticed.
+
+| Option | What it does, in both drivers | Where seclume differs |
+|---|---|---|
+| Connector/J `connectionTimeZone`, and `serverTimezone`, its older name | A `DATETIME` or `TIMESTAMP` is the wall clock of that zone for everything that is a point in time: an `Instant`, `OffsetDateTime` or `Timestamp` written (`setObject`, `setTimestamp`), and `getTimestamp`, `getObject` of a `TIMESTAMP`, `getObject(i, OffsetDateTime.class)` read. `getDate`, `getTime` and `LocalDateTime` keep the fields. A calendar (`setTimestamp(i, ts, cal)`, `getTimestamp(i, cal)`) names its own zone and wins. If both options are given, `connectionTimeZone` wins. Three-letter ids such as `EST` are read as `java.util.TimeZone` reads them. | `SERVER` is refused, and so is a zone id the JVM does not know (Connector/J would make that one GMT). |
+| Connector/J `zeroDateTimeBehavior` | What a date getter makes of `0000-00-00`: `EXCEPTION` (the default) refuses it, `CONVERT_TO_NULL` gives SQL NULL to every temporal getter, `wasNull` included, `ROUND` gives 0001-01-01 00:00:00. `getString` and `getObject(i, String.class)` hand the text on in every mode, and the time of day of a zero date is midnight. `convertToNull` and `round` are taken too. | The refusal is SQLSTATE `22007`, Connector/J's `S1009`. A value other than the three is refused when connecting, as Connector/J does. |
+| pgjdbc `stringtype` | `unspecified`: a string parameter has no type, and the server gives it the one its place needs, so `setString` fills `uuid`, `jsonb` and `integer` columns and resolves `coalesce(?, 1)`. | seclume always does this, with or without the option. `varchar`, pgjdbc's default, is refused: seclume has no mode that types a string `character varying`, and a configuration that names it relies on that. |
+| ojdbc `oracle.jdbc.J2EE13Compliant` (connection property or system property, the connection's first) | `true`: a `FLOAT` (`float(n)`, `real`, `double precision`) is a `Double` to `getObject` and `Types.FLOAT` with class `java.lang.Double` in the metadata. A `TIMESTAMP` is a `java.sql.Timestamp`. `NUMBER` stays a `BigDecimal`. | A `TIMESTAMP` is a `java.sql.Timestamp` at any setting (see above). A value that is neither `true` nor `false` is refused; ojdbc reads it as `false`. |
+
 ### SQL Server: the order of results and update counts
 
 Which update counts a statement hands out, and where among its result sets, follows
@@ -231,11 +247,9 @@ So that "the same" does not promise more than was checked:
   MySQL 5.7, MariaDB other than 11.4 and Azure SQL are not compared either. seclume is tested
   against several of them ([SUPPORTED-VERSIONS.md](SUPPORTED-VERSIONS.md)), but not against
   the vendor driver.
-- **The vendor drivers' defaults only.** Options that change results, such as Connector/J's
-  `serverTimezone` and `zeroDateTimeBehavior`, pgjdbc's `stringtype` or ojdbc's
-  `oracle.jdbc.J2EE13Compliant`, are compared at their defaults only. The switches in the
-  table above are compared both ways, except `oracle.jdbc.DateZeroTime`, which ojdbc reads
-  once per JVM.
+- **The vendor options listed above, and no others.** The switches in the two tables above
+  are compared both ways, except `oracle.jdbc.DateZeroTime`, which ojdbc reads once per JVM.
+  Other options that change results are compared at their defaults only.
 - **Oracle types:** `rowid`, `xmltype` and 23ai's `vector` are compared by type code and
   `getString` only (`TypeCatalogTest`), not written through both drivers. LOBs have a test
   of their own, outside this comparison.

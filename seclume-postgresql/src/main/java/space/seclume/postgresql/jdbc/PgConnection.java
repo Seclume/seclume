@@ -262,6 +262,28 @@ public final class PgConnection
     }
 
     /**
+     * The statement cache size a giving connection wrote down, or the default
+     * when it wrote none. Anything but a size that connection could have had
+     * is refused: the facts did not come from a seclume connection.
+     */
+    static int statementCacheSize(String written) {
+        if (written == null) {
+            return SeclumeUrl.DEFAULT_STATEMENT_CACHE;
+        }
+        int size;
+        try {
+            size = Integer.parseInt(written);
+        } catch (NumberFormatException notANumber) {
+            throw new IllegalArgumentException(
+                    "statementCacheSize is not a number: " + written, notANumber);
+        }
+        if (size < 0) {
+            throw new IllegalArgumentException("statementCacheSize cannot be negative: " + size);
+        }
+        return size;
+    }
+
+    /**
      * The same, with everything the giving connection knew about itself - see
      * {@link space.seclume.internal.jdbc.ConnectionFacts}. The counters carry
      * on where they stopped, so no statement or savepoint is named after one
@@ -269,12 +291,19 @@ public final class PgConnection
      */
     public static Connection resume(PgSession session,
             space.seclume.internal.jdbc.ConnectionFacts facts) {
-        PgConnection connection = new PgConnection(session, "jdbc:seclume:postgresql:resumed");
+        PgConnection connection = new PgConnection(session, "jdbc:seclume:postgresql:resumed",
+                statementCacheSize(facts.option("statementCacheSize")));
         connection.autoCommit = facts.autoCommit();
         connection.readOnly = facts.readOnly();
         connection.isolation = facts.isolation();
         connection.statementCounter.set(facts.statements());
         connection.savepointCounter = facts.savepoints();
+        // What it was configured with, which the server session does not
+        // keep. proxyMode above all: without it a connection behind a
+        // transaction pooler would set session state the next client sees.
+        connection.transactionPooler("transaction".equals(facts.option("proxyMode")));
+        connection.rewriteBatchedInserts(Boolean.parseBoolean(
+                facts.option("rewriteBatchedInserts")));
         return connection;
     }
 
@@ -283,8 +312,13 @@ public final class PgConnection
      * over - read it <b>before</b> the session is detached.
      */
     public space.seclume.internal.jdbc.ConnectionFacts facts() {
+        // currentSchema is not among the options: it is a startup value of
+        // the server session, which keeps it.
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
-                statementCounter.get(), savepointCounter);
+                statementCounter.get(), savepointCounter, java.util.Map.of(
+                        "proxyMode", transactionPooler ? "transaction" : "none",
+                        "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts),
+                        "statementCacheSize", Integer.toString(statementCacheSize)));
     }
 
     PgConnection(PgSession session, String url, int statementCacheSize) {
@@ -724,6 +758,10 @@ public final class PgConnection
 
     void transactionPooler(boolean on) {
         this.transactionPooler = on;
+    }
+
+    boolean transactionPooler() {
+        return transactionPooler;
     }
 
     /** Batches of plain inserts as multi-row inserts - {@code rewriteBatchedInserts}. */

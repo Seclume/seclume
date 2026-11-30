@@ -46,6 +46,64 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
         super(statement);
         this.block = block;
         this.owner = statement instanceof MyStatement my ? my : null;
+        this.zeroDates = owner != null ? owner.connection.zeroDates() : ZeroDates.EXCEPTION;
+        this.zone = owner != null ? owner.connection.wallClockZone() : null;
+    }
+
+    /** Connector/J's {@code zeroDateTimeBehavior}, by its names - see MyUrl#zeroDates. */
+    enum ZeroDates {
+        EXCEPTION(ZeroDate.REFUSE), CONVERT_TO_NULL(ZeroDate.NULL), ROUND(ZeroDate.ROUND);
+
+        private final ZeroDate reading;
+
+        ZeroDates(ZeroDate reading) {
+            this.reading = reading;
+        }
+    }
+
+    /** What a temporal getter makes of a zero date here. */
+    private final ZeroDates zeroDates;
+
+    /** The connection's zone when it is not the JVM's - see MyConnection#wallClockZone. */
+    private final java.time.ZoneId zone;
+
+    /**
+     * {@code 0000-00-00} in a {@code DATE}, {@code DATETIME} or
+     * {@code TIMESTAMP} - a server whose SQL mode lets it in. Looked at in the
+     * bytes, without a String: this runs before every temporal getter.
+     */
+    @Override
+    protected ZeroDate zeroDateAt(int column) {
+        int type = block.fields().get(column).type();
+        if (type != MyTypes.DATE && type != MyTypes.NEWDATE && type != MyTypes.DATETIME
+                && type != MyTypes.TIMESTAMP) {
+            return null;
+        }
+        int at = block.offset(column);
+        int length = block.length(column);
+        boolean zero;
+        if (block.isBinary()) {
+            // The binary protocol sends a zero date as no bytes at all, or
+            // as fields that are all zero.
+            zero = length == 0 || (length >= 4 && block.unsignedAt(at, 2) == 0
+                    && block.byteAt(at + 2) == 0 && block.byteAt(at + 3) == 0);
+        } else {
+            zero = length >= 10;
+            for (int i = 0; zero && i < 10; i++) {
+                zero = block.byteAt(at + i) == (i == 4 || i == 7 ? '-' : '0');
+            }
+        }
+        return zero ? zeroDates.reading : null;
+    }
+
+    /** A {@code DATETIME} or {@code TIMESTAMP} is the connection's wall clock. */
+    @Override
+    protected java.time.ZoneId wallClockZone(int column) {
+        if (zone == null) {
+            return null;
+        }
+        int type = block.fields().get(column).type();
+        return type == MyTypes.DATETIME || type == MyTypes.TIMESTAMP ? zone : null;
     }
 
     @Override
@@ -267,14 +325,17 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
             case MyTypes.DOUBLE -> doubleAt(column);
             case MyTypes.DECIMAL, MyTypes.NEWDECIMAL ->
                     new java.math.BigDecimal(stringAt(column).trim());
-            case MyTypes.DATE, MyTypes.NEWDATE -> java.sql.Date.valueOf(stringAt(column));
+            case MyTypes.DATE, MyTypes.NEWDATE -> zeroDateAt(column) == ZeroDate.ROUND
+                    ? getDate(column + 1) : java.sql.Date.valueOf(stringAt(column));
             case MyTypes.TIME -> java.sql.Time.valueOf(shortTime(stringAt(column)));
             // DATETIME has no zone and so is a LocalDateTime, as in Connector/J
             // since 8.0.23; TIMESTAMP stays a Timestamp there as well.
-            case MyTypes.DATETIME -> java.time.LocalDateTime.parse(
-                    stringAt(column).replace(' ', 'T'));
-            case MyTypes.TIMESTAMP ->
-                    java.sql.Timestamp.valueOf(stringAt(column));
+            case MyTypes.DATETIME -> zeroDateAt(column) == ZeroDate.ROUND
+                    ? getObject(column + 1, java.time.LocalDateTime.class)
+                    : java.time.LocalDateTime.parse(stringAt(column).replace(' ', 'T'));
+            // A point in time, so in the connection's zone, as getTimestamp.
+            case MyTypes.TIMESTAMP -> zone != null || zeroDateAt(column) == ZeroDate.ROUND
+                    ? getTimestamp(column + 1) : java.sql.Timestamp.valueOf(stringAt(column));
             case MyTypes.TINY_BLOB, MyTypes.MEDIUM_BLOB, MyTypes.LONG_BLOB, MyTypes.BLOB,
                  MyTypes.VARCHAR, MyTypes.VAR_STRING, MyTypes.STRING, MyTypes.GEOMETRY ->
                     // The character set decides, not the BINARY flag: MySQL

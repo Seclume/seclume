@@ -64,11 +64,13 @@ class MigrateTest {
         Result result = Migrate.translateUrl("jdbc:mysql://db/app?useSSL=false"
                 + "&allowPublicKeyRetrieval=true&serverTimezone=UTC&rewriteBatchedStatements=true");
         assertEquals("seclume.datasources.main.url=jdbc:seclume:mysql://db:3306/app"
-                + "?tls=off&allowPublicKeyRetrieval=true&rewriteBatchedInserts=true",
-                result.properties().get(0));
+                + "?tls=off&allowPublicKeyRetrieval=true&rewriteBatchedInserts=true"
+                + "&serverTimezone=UTC", result.properties().get(0));
         assertTrue(has(result, Level.UNSAFE, "switches encryption off"));
         assertTrue(has(result, Level.UNSAFE, "allowPublicKeyRetrieval=true without"));
-        assertTrue(has(result, Level.CHANGED, "serverTimezone"));
+        // seclume reads serverTimezone as Connector/J does: it changes what a
+        // Timestamp is written as, so it goes across rather than away.
+        assertFalse(has(result, Level.CHANGED, "serverTimezone"));
     }
 
     @Test

@@ -153,7 +153,32 @@ final class MyPreparedStatement extends MyStatement
         if (value instanceof java.time.OffsetDateTime stamp) {
             return stamp.atZoneSameInstant(connection.timeZone()).toLocalDateTime();
         }
+        // A Timestamp is a point in time as well: in a connectionTimeZone
+        // other than the JVM's it is written as that zone's wall clock, as
+        // Connector/J writes it - and read back the same way (MyResultSet).
+        java.time.ZoneId other = connection.wallClockZone();
+        if (other != null && value instanceof java.sql.Timestamp stamp) {
+            return java.time.LocalDateTime.ofInstant(stamp.toInstant(), other);
+        }
         return value;
+    }
+
+    /**
+     * The calendar's wall clock, whatever the connection's zone: a calendar
+     * names the zone itself, and Connector/J writes it so. It went through
+     * {@link #inZone} as an OffsetDateTime and was shifted into the
+     * connection's zone instead - which is how Hibernate writes with
+     * {@code hibernate.jdbc.time_zone}.
+     */
+    @Override
+    public void setTimestamp(int index, java.sql.Timestamp value, java.util.Calendar calendar)
+            throws SQLException {
+        if (value == null || calendar == null) {
+            setTimestamp(index, value);
+            return;
+        }
+        setParameter(index, java.time.LocalDateTime.ofInstant(value.toInstant(),
+                calendar.getTimeZone().toZoneId()));
     }
 
     @Override

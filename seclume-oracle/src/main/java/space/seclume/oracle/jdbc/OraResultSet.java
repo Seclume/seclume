@@ -175,8 +175,12 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
         super(statement);
         this.block = block;
         this.owner = statement instanceof OraStatement ora ? ora : null;
+        this.j2ee13Compliant = owner != null && owner.connection.j2ee13Compliant();
         this.ownsBlock = ownsBlock;
     }
+
+    /** {@code oracle.jdbc.J2EE13Compliant}: a FLOAT column is a Double - see OraUrl. */
+    private final boolean j2ee13Compliant;
 
     private final boolean ownsBlock;
 
@@ -647,6 +651,11 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
         if (description.type() == OracleColumn.TYPE_CLOB) {
             return clobAt(column);
         }
+        if (j2ee13Compliant && description.isFloat()) {
+            // ojdbc's J2EE13Compliant: a FLOAT is a binary floating-point
+            // number in Java's eyes, and getObject hands out a Double.
+            return Double.valueOf(getDouble(column + 1));
+        }
         if (description.type() == OracleColumn.TYPE_NUMBER) {
             // BigDecimal for every NUMBER, as ojdbc hands it out: code that
             // casts getObject - Spring's queryForList, a row mapper - was
@@ -693,7 +702,7 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
 
     @Override
     protected ResultSetMetaData metaData() {
-        return new OraResultSetMetaData(block.columns());
+        return new OraResultSetMetaData(block.columns(), j2ee13Compliant);
     }
 
     /**
