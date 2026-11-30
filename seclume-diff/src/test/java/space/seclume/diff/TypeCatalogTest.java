@@ -395,6 +395,8 @@ class TypeCatalogTest {
         Path secret = locate(".local-oracle-password");
         String host = System.getProperty("seclume.oracle.host", TestHosts.database());
         reachable(host, port, secret);
+        Assumptions.assumeTrue(oracleMajor(host, port, secret) >= 23,
+                "the catalog is Oracle 23's: its types and drop table if exists");
         try (Ours ours = new Ours("jdbc:seclume:oracle://" + host + ":"
                 + port + "/FREEPDB1?tls=off&user=seclume_test&provider=file&path=" + slash(secret));
              Connection theirs = DriverManager.getConnection(
@@ -723,12 +725,23 @@ class TypeCatalogTest {
 
     // ---- small things -------------------------------------------------------
 
+    /**
+     * The first line of a server message, with its "; " made ", ".
+     *
+     * <p>An outcome is its problems joined by "; ", and {@link #report} splits
+     * it there again. A message with a "; " of its own - MySQL's and
+     * MariaDB's "error in your SQL syntax; check the manual" - came apart in
+     * the middle, and its second half, which says nothing the report knows,
+     * turned a sample the vendor driver could not read either into a finding.
+     * Against MariaDB, which lacks MySQL's {@code cast(... as json)}, that was
+     * every JSON sample.
+     */
     static String first(String message) {
         if (message == null) {
             return "";
         }
         int line = message.indexOf('\n');
-        return shorten(line < 0 ? message : message.substring(0, line));
+        return shorten((line < 0 ? message : message.substring(0, line)).replace("; ", ", "));
     }
 
     static String shorten(String text) {
@@ -754,6 +767,18 @@ class TypeCatalogTest {
             probe.connect(new InetSocketAddress(host, port), 2000);
         } catch (IOException unreachable) {
             Assumptions.abort("nothing on " + host + ":" + port);
+        }
+    }
+
+    /**
+     * The Oracle server's major version, as ojdbc reports it. The nightly job
+     * also runs Oracle 21c, which has no BOOLEAN, JSON or VECTOR columns and
+     * no {@code drop table if exists}.
+     */
+    static int oracleMajor(String host, int port, Path secret) throws Exception {
+        try (Connection probe = DriverManager.getConnection("jdbc:oracle:thin:@//" + host + ":"
+                + port + "/FREEPDB1", JsonFunctionTest.oracleVendor(secret))) {
+            return probe.getMetaData().getDatabaseMajorVersion();
         }
     }
 

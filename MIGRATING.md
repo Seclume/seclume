@@ -77,7 +77,9 @@ allowed in a test and missing from this page.
 - **Hand-picked values and generated ones.** Each database has a hand-written corpus and a
   property test that draws values around the boundaries of each type, with a printed seed.
 - **Where:** PostgreSQL 18, MySQL 8.4, SQL Server 2022 and Oracle Database Free 23ai, every
-  night and on every pull request that changes a driver.
+  night and on every pull request that changes a driver. Every night also PostgreSQL 14, 15,
+  16 and 17, MySQL 8.0 and 9.7, MariaDB 11.4, SQL Server 2019 and 2025, and Oracle Database
+  21c Express Edition: the same tests, against the same vendor drivers.
 
 ### What your code may notice
 
@@ -172,6 +174,15 @@ without a column applies to every column.
 | `c_json.precision` | seclume 0, ojdbc -1. |
 | `c_json.columnClassName` | seclume `String`, ojdbc `java.lang.Object`. |
 
+#### Only on one server version
+
+Differences that the other server versions do not show. Each is allowed for that server
+alone, so the same difference elsewhere still fails.
+
+| Server | Where | Difference |
+|---|---|---|
+| MariaDB 11.4 | `ErrorCatalogTest`, `bad cast` | MariaDB raises error 1366 (incorrect integer value) with SQLState `22007`, MySQL with `HY000`. Connector/J turns every server error of class 22 into a `DataTruncation` with `22001`. seclume passes the server's state on, as an `SQLDataException` with `22007`. The vendor code, 1366, is the same in both. |
+
 ### Where seclume still differs at default settings
 
 Open differences, not allowed ones: places where the vendor driver, at its defaults, stores
@@ -230,9 +241,12 @@ otherwise on purpose:
 
 So that "the same" does not promise more than was checked:
 
-- **One server version each.** Other versions (PostgreSQL 14 to 17, MySQL 8.0 and 9,
-  MariaDB, SQL Server 2019 and 2025, Oracle 19c and 21c) and Azure SQL are not in the
-  comparison. seclume is tested against several of them, but not against the vendor driver.
+- **Oracle 19c, older releases and Azure SQL.** The comparison runs against the versions
+  listed above. Oracle 19c is not among them: its images are only on Oracle's container
+  registry, behind a login, and cannot be pulled by a public CI run. PostgreSQL 13 and older,
+  MySQL 5.7, MariaDB other than 11.4 and Azure SQL are not compared either. seclume is tested
+  against several of them ([SUPPORTED-VERSIONS.md](SUPPORTED-VERSIONS.md)), but not against
+  the vendor driver.
 - **The vendor options listed above, and no others.** The switches in the two tables above
   are compared both ways, except `oracle.jdbc.DateZeroTime`, which ojdbc reads once per JVM.
   Other options that change results are compared at their defaults only.

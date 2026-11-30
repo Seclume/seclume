@@ -344,6 +344,7 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
                     // those came back as byte[]. Liquibase cast one to String
                     // and stopped. Set 63 is binary; everything else is text.
                     field.charset() == 63 ? bytesAt(column) : stringAt(column);
+            case MyTypes.VECTOR -> bytesAt(column);
             default -> stringAt(column);
         };
     }

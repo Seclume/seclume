@@ -71,11 +71,19 @@ class MemoryLockRegressionTest {
         assertEquals(before, MemoryLock.pagesInUse(), "pages stayed counted after close");
     }
 
-    /** A scope whose page was locked gives the page back when it closes. */
+    /**
+     * A scope whose page was locked gives the page back when it closes.
+     *
+     * <p>Three pages long: a page is counted once however many secrets lie on
+     * it, and a small scope can land on a page another live secret has
+     * locked already - the count then stays where it was although nothing is
+     * wrong (seen on Windows, whose heap packs small blocks closer). Three
+     * pages hold at least one whole page that no other block can share.
+     */
     @Test
     void aLockedScopeGivesItsPageBackOnClose() {
         int before = MemoryLock.pagesInUse();
-        try (SecretScope scope = SecretScope.allocate(64)) {
+        try (SecretScope scope = SecretScope.allocate(Math.toIntExact(3 * MemoryLock.pageSize()))) {
             Assumptions.assumeTrue(scope.isLocked(), "memory cannot be locked here");
             assertTrue(MemoryLock.pagesInUse() > before, "a locked page is not counted");
         }

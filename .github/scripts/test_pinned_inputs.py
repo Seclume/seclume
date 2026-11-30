@@ -84,6 +84,31 @@ class PinnedInputsTest(unittest.TestCase):
                 self.assertFalse(any(f.startswith(absent) for f in found), (absent, found))
             self.assertFalse(any("apache-maven" in f for f in found), "the wrapper's sum pins it")
 
+    def test_a_matrix_image_is_as_pinned_as_its_values(self):
+        matrix = """jobs:
+  db:
+    strategy:
+      matrix:
+        include:
+          - version: '17'
+            image: 'postgres:17""" + DIGEST + """'
+          - version: '16'
+            image: "postgres:16""" + DIGEST + """"
+    services:
+      postgres:
+        image: ${{ matrix.image }}
+"""
+        with tempfile.TemporaryDirectory() as root:
+            write(root, ".github/workflows/versions.yml", matrix)
+            self.assertEqual([], self.found(root))
+            write(root, ".github/workflows/versions.yml",
+                  matrix + "          - version: '15'\n            image: 'postgres:15'\n")
+            self.assertEqual(sorted(["${{matrix.image}}", "postgres:15"]), sorted(self.found(root)))
+            # Values from elsewhere: nothing in the file says what runs.
+            write(root, ".github/workflows/versions.yml",
+                  "jobs:\n  db:\n    services:\n      s:\n        image: ${{ matrix.image }}\n")
+            self.assertEqual(["${{matrix.image}}"], self.found(root))
+
     def check(self, root, entries):
         write(root, pinned_inputs.RATCHET, json.dumps({"unpinned": entries}))
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -117,7 +142,8 @@ class PinnedInputsTest(unittest.TestCase):
             self.assertIn("image: ${{ matrix.image }}", text, "a matrix value is pinned in the matrix")
             self.assertNotIn("local-tool:ci@", text)
             left = self.found(root)
-            self.assertIn("${{matrix.image}}", left)
+            # Every image: value has its digest now, and so has the matrix that names them.
+            self.assertNotIn("${{matrix.image}}", left)
             self.assertNotIn("postgres:18", left)
             self.assertNotIn(mock.call("local-tool:ci"), asked.call_args_list)
 
