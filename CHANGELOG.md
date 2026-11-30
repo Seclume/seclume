@@ -97,6 +97,14 @@ All notable changes to seclume are recorded here. Versions follow
   ojdbc's do. `toString()` and `toLocalDate()` are unchanged; code that takes `getTime()` as
   the moment, or compares two such dates, sees the time. `-Doracle.jdbc.DateZeroTime=true`
   gives midnight, as it does with ojdbc.
+- **MySQL: a pooled connection's reset sets the roles the login had, not the default roles.**
+  The reset sent `SET ROLE DEFAULT`; with `activate_all_roles_on_login` a login activates every
+  granted role and `DEFAULT` only the default ones, so a connection had fewer privileges after
+  its first return than when it was new. The login now reads `current_role()` with the
+  identity question it already sends, and the reset sets exactly those roles (`SET ROLE NONE`
+  where there were none). Where the answer is not a role list as MySQL writes one, or a
+  MySQL-compatible server knows no `current_role()` (the identity is then asked for alone),
+  the reset falls back to `SET ROLE DEFAULT`.
 
 ### Added
 
@@ -170,6 +178,14 @@ All notable changes to seclume are recorded here. Versions follow
 
 ### Fixed
 
+- **MySQL: `MyConnection.reset()` left an answer in the stream when the server refused.** The
+  reset sends `COM_RESET_CONNECTION` and a `SET ROLE` in one write. Refused at the first, it
+  threw before reading the second answer, and the connection stayed open: the next command
+  read the `SET ROLE`'s answer as its own. A refused `SET ROLE` after a reset that went through
+  kept the cached prepared statements, whose ids the server had dropped. On MariaDB, where the
+  login's role is unknown, half the reset was left in the write buffer. Now either refusal
+  closes the connection (08006), as the pool's deferred reset already did, and a reset that
+  cannot put the role back is refused before anything is written.
 - **MySQL 9's `VECTOR` reads as Connector/J reads it**: `Types.LONGVARBINARY`, type name
   `VECTOR`, and `getObject` a `byte[]`. It was a `VARCHAR` named `UNKNOWN` whose value was the
   vector's bytes decoded as text.
