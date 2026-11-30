@@ -184,6 +184,12 @@ All notable changes to seclume are recorded here. Versions follow
 
 ### Fixed
 
+- **Pool: a borrow and return costs what it did before the driver connection learned it was
+  lent.** Telling the driver connection that it is lent and back in the pool (5b53c59e) wrote a
+  volatile field twice per borrow, a full fence each time on x86: about 10 % more per borrow and
+  return, and the MySQL nightly benchmark's lead over HikariCP gone. The flag is written with
+  release and read with acquire now; what `unwrap()` returned during a borrow is refused after
+  it as before, on every thread.
 - **MySQL: `MyConnection.reset()` left an answer in the stream when the server refused.** The
   reset sends `COM_RESET_CONNECTION` and a `SET ROLE` in one write. Refused at the first, it
   threw before reading the second answer, and the connection stayed open: the next command
