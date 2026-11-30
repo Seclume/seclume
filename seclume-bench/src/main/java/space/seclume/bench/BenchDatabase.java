@@ -149,6 +149,9 @@ public final class BenchDatabase {
                 source.setService(database);
                 source.setUser(user);
                 source.setSecretProvider(secret);
+                // Plain, as the vendor URL is: verify-full is the default
+                // since ff3883e, and the listener on 1521 has no TLS.
+                source.setTls("off");
                 yield source;
             }
         };
@@ -245,6 +248,9 @@ public final class BenchDatabase {
                 source.setService(database);
                 source.setUser(user);
                 source.setSecretProvider(secret);
+                // Plain, as the vendor URL is: verify-full is the default
+                // since ff3883e, and the listener on 1521 has no TLS.
+                source.setTls("off");
                 yield source;
             }
         };
