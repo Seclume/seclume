@@ -69,10 +69,10 @@ public final class BenchRegression {
         }
         Report report = compare(Files.readString(baseline, StandardCharsets.UTF_8), measured); // seclume-allow: benchmark ratios, no secret
         report.lines().forEach(System.out::println);
-        if (System.getenv("GITHUB_ACTIONS") != null) {
+        if (System.getenv("GITHUB_ACTIONS") != null) { // seclume-allow: the runner's own flag, no secret
             annotations(report).forEach(System.out::println);
         }
-        String summary = System.getenv("GITHUB_STEP_SUMMARY");
+        String summary = System.getenv("GITHUB_STEP_SUMMARY"); // seclume-allow: a file path the runner sets, no secret
         if (summary != null && !summary.isEmpty()) {
             Files.writeString(Path.of(summary), summary(report), StandardCharsets.UTF_8,
                     java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
