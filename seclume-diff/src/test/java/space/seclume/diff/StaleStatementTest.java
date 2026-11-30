@@ -10,6 +10,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Arrays;
 import java.util.Properties;
 
 import org.junit.jupiter.api.Test;
@@ -47,7 +48,7 @@ class StaleStatementTest {
                         + "/seclume_test?user=seclume_test&tls=off",
                 "jdbc:postgresql://" + host + ":" + port + "/seclume_test", "seclume_test",
                 "integer", "varchar(20)", new String[][] {{"text", "'abc'"},
-                        {"date", "date '2024-01-02'"}, {"bytea", "'\\xab'"},
+                {"date", "date '2024-01-02'"}, {"bytea", "'\\xab'"},
                         {"boolean", "true"}, {"numeric(5,1)", "1.5"},
                         {"timestamptz", "'2024-01-02 03:04:05+00'"}, {"integer", "7"}});
     }
@@ -89,15 +90,21 @@ class StaleStatementTest {
         Path secret = TypeCatalogTest.locate(".local-oracle-password");
         String host = System.getProperty("seclume.oracle.host", TestHosts.database());
         TypeCatalogTest.reachable(host, port, secret);
+        String[][] chain = {{"long raw", "hextoraw('ab')"},
+                        {"date", "date '2024-01-02'"}, {"long", "'x'"},
+                {"timestamp", "timestamp '2024-01-02 03:04:05.5'"},
+                {"clob", "to_clob('c')"}, {"boolean", "true"}, {"raw(4)", "hextoraw('ab')"},
+                {"timestamp with time zone", "timestamp '2024-01-02 03:04:05 +02:00'"},
+                {"number(10)", "7"}};
+        // BOOLEAN columns came with Oracle 23; on 21c the chain goes without.
+        if (TypeCatalogTest.oracleMajor(host, port, secret) < 23) {
+            chain = Arrays.stream(chain).filter(link -> !link[0].equals("boolean"))
+                    .toArray(String[][]::new);
+        }
         run(secret, "jdbc:seclume:oracle://" + host + ":" + port
                         + "/FREEPDB1?tls=off&user=seclume_test",
                 "jdbc:oracle:thin:@//" + host + ":" + port + "/FREEPDB1", "seclume_test",
-                "number(10)", "varchar2(20)", new String[][] {{"long raw", "hextoraw('ab')"},
-                        {"date", "date '2024-01-02'"}, {"long", "'x'"},
-                        {"timestamp", "timestamp '2024-01-02 03:04:05.5'"},
-                        {"clob", "to_clob('c')"}, {"boolean", "true"}, {"raw(4)", "hextoraw('ab')"},
-                        {"timestamp with time zone", "timestamp '2024-01-02 03:04:05 +02:00'"},
-                        {"number(10)", "7"}});
+                "number(10)", "varchar2(20)", chain);
     }
 
     private static void run(Path secret, String ours, String vendorUrl, String user,

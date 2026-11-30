@@ -123,6 +123,14 @@ All notable changes to seclume are recorded here. Versions follow
 
 ### Fixed
 
+- **MySQL 9's `VECTOR` reads as Connector/J reads it**: `Types.LONGVARBINARY`, type name
+  `VECTOR`, and `getObject` a `byte[]`. It was a `VARCHAR` named `UNKNOWN` whose value was the
+  vector's bytes decoded as text.
+- **MariaDB 11.4: text sizes and names in `ResultSetMetaData` are right.** A collation the
+  driver did not know, such as MariaDB's default `utf8mb4_uca1400_ai_ci`, counted one byte a
+  character: a `varchar(64)` had precision 256, and a `text` was named `MEDIUMTEXT`. An unknown
+  collation now counts as utf8mb4, as with Connector/J. A MariaDB `timestamp` is no longer
+  named `TIMESTAMP UNSIGNED`: only numbers are unsigned.
 - **SQL Server: `{? = call p(?)}` on a procedure** failed with a syntax error; the return status
   is read now. A prepared `executeUpdate` of `update ...; select ...` returned 0 instead of the
   update's count.

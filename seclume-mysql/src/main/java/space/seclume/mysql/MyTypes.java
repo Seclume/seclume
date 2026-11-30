@@ -28,6 +28,14 @@ public final class MyTypes {
     public static final int NEWDATE = 0x0e;
     public static final int VARCHAR = 0x0f;
     public static final int BIT = 0x10;
+    /**
+     * MySQL 9's {@code VECTOR}: an array of four-byte floats, sent as its
+     * bytes. Not known here before, it fell to the default branches and came
+     * back as a VARCHAR named UNKNOWN whose value was those bytes decoded as
+     * text; Connector/J reports {@code LONGVARBINARY}, {@code VECTOR} and a
+     * {@code byte[]}. Found by the differential run against MySQL 9.7.
+     */
+    public static final int VECTOR = 0xf2;
     public static final int JSON = 0xf5;
     public static final int NEWDECIMAL = 0xf6;
     public static final int ENUM = 0xf7;
@@ -99,6 +107,7 @@ public final class MyTypes {
             case STRING -> binary ? Types.BINARY : Types.CHAR;
             case GEOMETRY -> Types.BINARY;
             case JSON -> Types.LONGVARCHAR;
+            case VECTOR -> Types.LONGVARBINARY;
             default -> Types.VARCHAR;
         };
     }
@@ -132,11 +141,21 @@ public final class MyTypes {
             case VARCHAR, VAR_STRING -> binary ? "VARBINARY" : "VARCHAR";
             case STRING -> binary ? "BINARY" : "CHAR";
             case GEOMETRY -> "GEOMETRY";
+            case VECTOR -> "VECTOR";
             default -> "UNKNOWN";
         };
-        // The server flags bit and year unsigned too; nobody writes them so.
-        return unsigned && type != BIT && type != YEAR && !name.equals("UNKNOWN")
-                ? name + " UNSIGNED" : name;
+        // Only a number is unsigned. The server flags bit and year unsigned
+        // too, and MariaDB a timestamp; nobody writes them so, and Connector/J
+        // names them without it. Found against MariaDB 11.4, where a
+        // timestamp(3) came out as "TIMESTAMP UNSIGNED".
+        return unsigned && isNumber(type) ? name + " UNSIGNED" : name;
+    }
+
+    private static boolean isNumber(int type) {
+        return switch (type) {
+            case TINY, SHORT, INT24, LONG, LONGLONG, FLOAT, DOUBLE, DECIMAL, NEWDECIMAL -> true;
+            default -> false;
+        };
     }
 
     public static String javaClass(int type, int flags) {
@@ -157,6 +176,7 @@ public final class MyTypes {
             case TINY_BLOB, MEDIUM_BLOB, LONG_BLOB, BLOB, GEOMETRY ->
                     binary ? "[B" : "java.lang.String";
             case VARCHAR, VAR_STRING, STRING -> binary ? "[B" : "java.lang.String";
+            case VECTOR -> "[B";
             default -> "java.lang.String";
         };
     }

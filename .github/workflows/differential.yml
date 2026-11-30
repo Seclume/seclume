@@ -11,6 +11,18 @@ permissions:
 # each database's job runs the whole module against its server, and
 # require_servers.py fails the job if a test skipped for want of it.
 #
+# Two jobs per database. The first (postgresql, mysql, sqlserver, oracle) is
+# the current release and runs on every trigger. The second (*-versions) is the
+# same module against the older and newer releases people still run -
+# PostgreSQL 14 to 17, MySQL 8.0 and 9.7, MariaDB 11.4, SQL Server 2019 and
+# 2025, Oracle 21c - and runs nightly and on workflow_dispatch only: a server
+# version changes what the server sends, not what a pull request changes, so a
+# night is soon enough to see it, and eleven more jobs on every pull request
+# that touches a driver would cost more than they find. To try a change of the
+# matrix itself before it merges: gh workflow run differential.yml --ref <branch>.
+# Oracle 19c is not here: its images are only on Oracle's container registry,
+# behind a login and a licence click, and none can be pulled without one.
+#
 # The passwords are the throwaway ones of containers made for one job, as in
 # ci.yml; a repository secret overrides them.
 
@@ -253,5 +265,322 @@ jobs:
       - name: What ran
         if: always()
         run: python3 .github/scripts/differential_summary.py oracle
+      - if: always()
+        run: rm -f .local-oracle-password
+
+  # ---------------------------------------------------------------------------
+  # The other server versions: nightly and on demand (see the top of the file).
+  # Each is the job above with another image - the whole module, the same
+  # require_servers.py - so that a difference found on one version is the same
+  # kind of finding as on the current one. A difference only one server shows
+  # is allowed for that server alone, in the test, and listed in MIGRATING.md
+  # with the server it is about.
+
+  postgresql-versions:
+    name: postgresql (${{ matrix.version }})
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '17'
+            image: 'postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9'
+          - version: '16'
+            image: 'postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a'
+          - version: '15'
+            image: 'postgres:15@sha256:868b5ee219026c0f34c99d696d4494ccb3705cf1a18bed1e0b9de64d9c011ccd'
+          - version: '14'
+            image: 'postgres:14@sha256:c0e9c0e9bac7e4c1834b698217a03ee5c708de30d313c84a506972de0e24b059'
+    services:
+      postgres:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_USER: seclume_test
+          POSTGRES_PASSWORD: ${{ secrets.PG_TEST_PASSWORD || 'seclume-ci-password' }}
+          POSTGRES_DB: seclume_test
+          POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - uses: ./.github/actions/maven-repository
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      - run: printf '%s' "$S_PG_TEST_PASSWORD" > .local-pg-password
+        env:
+          S_PG_TEST_PASSWORD: ${{ secrets.PG_TEST_PASSWORD || 'seclume-ci-password' }}
+      - name: seclume against pgjdbc
+        run: >-
+          .github/scripts/mvnw-retry.sh -B -pl seclume-diff -am test
+          -Dtest='space/seclume/diff/**/*' -Dsurefire.failIfNoSpecifiedTests=false
+      - name: No test skipped for want of this job's server
+        if: success() || failure()
+        run: python3 .github/scripts/require_servers.py postgresql seclume-diff
+      - name: What ran
+        if: always()
+        run: python3 .github/scripts/differential_summary.py "postgresql $VERSION"
+        env:
+          VERSION: ${{ matrix.version }}
+      - if: always()
+        run: rm -f .local-pg-password
+
+  # MySQL 8.0, the line most installations still run (end of life in April
+  # 2026, but not of use), 9.7 LTS, and MariaDB 11.4 LTS - which Connector/J
+  # also serves, so it is a comparison of its own and not a MySQL repeated.
+  mysql-versions:
+    name: mysql (${{ matrix.server }})
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # mysqladmin is gone from the MariaDB images: their health check is
+        # called otherwise, as in ci.yml.
+        include:
+          - server: 'mysql:8.0'
+            image: 'mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b'
+            health: 'mysqladmin ping -h 127.0.0.1'
+          - server: 'mysql:9.7'
+            image: 'mysql:9.7@sha256:1f2ca53a9e94ff9f1f313099fa7dc7fb2f72e180ca5b2ef83574031e451bbbf1'
+            health: 'mysqladmin ping -h 127.0.0.1'
+          - server: 'mariadb:11.4'
+            image: 'mariadb:11.4@sha256:a8992b5e5404d11e03c54a31d0c1bdea3fd116d283aa6d1a627551f29045309b'
+            health: 'healthcheck.sh --connect --innodb_initialized'
+    services:
+      mysql:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: ${{ secrets.MY_TEST_PASSWORD || 'seclume-ci-password' }}
+          MYSQL_DATABASE: seclume_test
+          MYSQL_USER: seclume_test
+          MYSQL_PASSWORD: ${{ secrets.MY_TEST_PASSWORD || 'seclume-ci-password' }}
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "${{ matrix.health }}"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - uses: ./.github/actions/maven-repository
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      - run: printf '%s' "$S_MY_TEST_PASSWORD" > .local-mysql-password
+        env:
+          S_MY_TEST_PASSWORD: ${{ secrets.MY_TEST_PASSWORD || 'seclume-ci-password' }}
+      # MariaDB's image runs without a binary log, so it needs no setting.
+      - name: Server settings for the procedure tests
+        env:
+          MYSQL_PWD: ${{ secrets.MY_TEST_PASSWORD || 'seclume-ci-password' }}
+        run: |
+          if mysql -h 127.0.0.1 -P 3306 -u root -N -e 'select version()' | grep -qi mariadb; then
+            echo "MariaDB: nothing to set"
+          else
+            mysql -h 127.0.0.1 -P 3306 -u root -e "SET PERSIST log_bin_trust_function_creators = 1"
+          fi
+      # MariaDB logs the test user in with mysql_native_password, which
+      # seclume sends only to a server whose certificate it checked; the
+      # tests do not check it. The opt-out an operator of such a server sets,
+      # set for MariaDB only, as in ci.yml.
+      - name: seclume against Connector/J
+        run: >-
+          .github/scripts/mvnw-retry.sh -B -pl seclume-diff -am test
+          -Dtest='space/seclume/diff/**/*' -Dsurefire.failIfNoSpecifiedTests=false
+          -Dseclume.mysql.port=3306 $LEGACY_HASH
+        env:
+          LEGACY_HASH: ${{ startsWith(matrix.server, 'mariadb') && '-Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true' || '' }}
+      - name: No test skipped for want of this job's server
+        if: success() || failure()
+        run: python3 .github/scripts/require_servers.py mysql seclume-diff
+      - name: What ran
+        if: always()
+        run: python3 .github/scripts/differential_summary.py "$SERVER"
+        env:
+          SERVER: ${{ matrix.server }}
+      - if: always()
+        run: rm -f .local-mysql-password
+
+  sqlserver-versions:
+    name: sqlserver (${{ matrix.version }})
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '2019'
+            image: 'mcr.microsoft.com/mssql/server:2019-latest@sha256:debdc21628cddd1a4433371c601c8dee9bad3533ae8b18fe9dc8c5596368b10d'
+          - version: '2025'
+            image: 'mcr.microsoft.com/mssql/server:2025-latest@sha256:05644dad1266ca3d445d1e8f6d2ebb9a6a03df9a39376e0f7b48917356dca9d9'
+    services:
+      sqlserver:
+        image: ${{ matrix.image }}
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_SA_PASSWORD: ${{ secrets.MSSQL_TEST_PASSWORD || 'seclume-CI-password-1' }}
+        ports: ['1433:1433']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - uses: ./.github/actions/maven-repository
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      # As above. The 2019 image has had both sqlcmd packages over its life,
+      # the old one under /opt/mssql-tools: the first that is there.
+      - name: Wait for SQL Server and create the test database
+        run: |
+          id=$(docker ps -q --filter "ancestor=$IMAGE" | head -1)
+          if [ -z "$id" ]; then echo "::error title=sqlserver::no SQL Server container found"; exit 1; fi
+          pw="$S_MSSQL_TEST_PASSWORD"
+          for i in $(seq 1 40); do
+            for tools in /opt/mssql-tools18 /opt/mssql-tools; do
+              if docker exec "$id" test -x "$tools/bin/sqlcmd" \
+                  && docker exec "$id" "$tools/bin/sqlcmd" -S localhost -U sa -C -b -P "$pw" \
+                  -Q "if db_id('seclume_test') is null create database seclume_test"; then
+                exit 0
+              fi
+            done
+            sleep 5
+          done
+          echo "::error title=sqlserver::SQL Server never accepted a login"
+          exit 1
+        env:
+          IMAGE: ${{ matrix.image }}
+          S_MSSQL_TEST_PASSWORD: ${{ secrets.MSSQL_TEST_PASSWORD || 'seclume-CI-password-1' }}
+      - run: printf '%s' "$S_MSSQL_TEST_PASSWORD" > .local-mssql-password
+        env:
+          S_MSSQL_TEST_PASSWORD: ${{ secrets.MSSQL_TEST_PASSWORD || 'seclume-CI-password-1' }}
+      - name: seclume against mssql-jdbc
+        run: >-
+          .github/scripts/mvnw-retry.sh -B -pl seclume-diff -am test
+          -Dtest='space/seclume/diff/**/*' -Dsurefire.failIfNoSpecifiedTests=false
+      - name: No test skipped for want of this job's server
+        if: success() || failure()
+        run: python3 .github/scripts/require_servers.py sqlserver seclume-diff
+      - name: What ran
+        if: always()
+        run: python3 .github/scripts/differential_summary.py "sqlserver $VERSION"
+        env:
+          VERSION: ${{ matrix.version }}
+      - if: always()
+        run: rm -f .local-mssql-password
+
+  # Oracle Database 21c Express Edition. The tests connect to the service
+  # FREEPDB1, Oracle Free's pluggable database; XE's is XEPDB1, where the image
+  # creates the test user. A second service of that name on XEPDB1 lets the
+  # tests run unchanged. (Asking the image for a PDB named FREEPDB1 instead
+  # failed with ORA-65149, a conflict with an existing service name.)
+  oracle-versions:
+    name: oracle (${{ matrix.version }})
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '21c'
+            image: 'gvenzl/oracle-xe:21-slim@sha256:ecdf4302ac3d134e1bac5ef6e0c223c2d0f4d4d2b6d551aa79b2346f1ab8f792'
+    env:
+      ORA_PASSWORD: ${{ secrets.ORA_TEST_PASSWORD || 'seclume-ci-password' }}
+    steps:
+      - name: Start Oracle on the host network
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run -d --name oracle --network host \
+            -e ORACLE_PASSWORD="$ORA_PASSWORD" \
+            -e APP_USER=seclume_test -e APP_USER_PASSWORD="$ORA_PASSWORD" \
+            --health-cmd healthcheck.sh --health-interval 10s \
+            --health-timeout 10s --health-retries 60 \
+            "$IMAGE"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - uses: ./.github/actions/maven-repository
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      - name: Wait for Oracle
+        run: |
+          for i in $(seq 1 90); do
+            s=$(docker inspect -f '{{.State.Health.Status}}' oracle)
+            [ "$s" = healthy ] && exit 0
+            sleep 10
+          done
+          docker logs oracle | tail -50
+          exit 1
+      # ORA-44303 and -44305: the service exists, or runs, already - the
+      # image's own setup can leave one of that name, which is also why it
+      # would not create a PDB called FREEPDB1. Which container serves it is
+      # printed, for the day the tests cannot find their user.
+      - name: The service FREEPDB1 on XE's pluggable database
+        run: |
+          docker exec -i oracle sqlplus -s / as sysdba <<'SQL'
+          whenever sqlerror exit failure
+          alter session set container = XEPDB1;
+          begin
+            dbms_service.create_service('FREEPDB1', 'FREEPDB1');
+          exception when others then
+            if sqlcode != -44303 then raise; end if;
+          end;
+          /
+          begin
+            dbms_service.start_service('FREEPDB1');
+          exception when others then
+            if sqlcode != -44305 then raise; end if;
+          end;
+          /
+          alter session set container = CDB$ROOT;
+          select con_id, name from cdb_services where upper(name) = 'FREEPDB1';
+          SQL
+          docker exec oracle lsnrctl services | grep -i freepdb1
+      - run: printf '%s' "$ORA_PASSWORD" > .local-oracle-password
+      - name: seclume against ojdbc
+        run: |
+          unset ORA_PASSWORD
+          .github/scripts/mvnw-retry.sh -B -pl seclume-diff -am test \
+            -Dtest='space/seclume/diff/**/*' -Dsurefire.failIfNoSpecifiedTests=false
+      - name: No test skipped for want of this job's server
+        if: success() || failure()
+        run: python3 .github/scripts/require_servers.py oracle seclume-diff
+      - name: What ran
+        if: always()
+        run: python3 .github/scripts/differential_summary.py "oracle $VERSION"
+        env:
+          VERSION: ${{ matrix.version }}
       - if: always()
         run: rm -f .local-oracle-password

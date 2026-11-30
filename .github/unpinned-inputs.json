@@ -7,10 +7,6 @@
   "unpinned": [
     {
       "file": ".github/workflows/ci.yml",
-      "input": "${{matrix.image}}"
-    },
-    {
-      "file": ".github/workflows/ci.yml",
       "input": "docker.io/library/mongo:${{matrix.version}}"
     },
     {

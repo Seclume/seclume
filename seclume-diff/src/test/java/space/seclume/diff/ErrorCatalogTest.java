@@ -40,6 +40,20 @@ class ErrorCatalogTest {
                           List<String> setup, Map<String, String> cases, List<String> cleanup) {
     }
 
+    /**
+     * The differences that are meant, keyed by server and case, each with
+     * its reason. Only for one server where the others agree: the key names
+     * the server the vendor's connection reports, so an entry cannot hide the
+     * same difference on another one, and it fails the day the two agree.
+     * MIGRATING.md lists each one.
+     */
+    private static final Map<String, String> ALLOWED = Map.of(
+            "MariaDB/bad cast",
+            "MariaDB raises 1366 (incorrect integer value) with SQLState 22007, MySQL with "
+                    + "HY000. Connector/J turns every server error in class 22 into a "
+                    + "DataTruncation with state 22001; seclume passes the server's state and "
+                    + "class on, an SQLDataException with 22007. Same vendor code in both.");
+
     @Test
     void postgresql() throws Exception {
         Path secret = TypeCatalogTest.locate(TestHosts.postgresPasswordFile());
@@ -194,15 +208,23 @@ class ErrorCatalogTest {
         try (Connection ours = DriverManager.getConnection(target.ours() + "&provider=file&path="
                 + TypeCatalogTest.slash(target.secret()));
              Connection theirs = DriverManager.getConnection(target.vendor(), vendor)) {
+            String server = theirs.getMetaData().getDatabaseProductVersion()
+                    .toLowerCase(java.util.Locale.ROOT).contains("mariadb")
+                    ? "MariaDB" : target.name();
             run(theirs, target.setup());
             for (Map.Entry<String, String> one : target.cases().entrySet()) {
                 String mine = raise(ours, one.getValue());
                 String vendors = raise(theirs, one.getValue());
                 boolean same = mine.equals(vendors);
+                String allowed = ALLOWED.get(server + "/" + one.getKey());
                 report.append(String.format("  %-24s %s%s%n", one.getKey(), vendors,
-                        same ? "" : "   <- seclume: " + mine));
-                if (!same) {
+                        same ? "" : "   <- seclume: " + mine
+                                + (allowed == null ? "" : "   (allowed: " + allowed + ")")));
+                if (!same && allowed == null) {
                     findings.add(one.getKey() + ": seclume " + mine + ", vendor " + vendors);
+                } else if (same && allowed != null) {
+                    findings.add(one.getKey() + ": the drivers agree on " + server + " now - "
+                            + "take the allowance out here and from MIGRATING.md");
                 }
                 // Still usable after it: a refused statement is an ordinary event.
                 try (Statement statement = ours.createStatement()) {
