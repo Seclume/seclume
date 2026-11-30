@@ -28,6 +28,7 @@ class ConnectionFactsTest {
         ConnectionFacts facts = new ConnectionFacts(true, false, 2, 0, 0, given);
         given.put("zeroDateTimeBehavior", "EXCEPTION");
         assertEquals("ROUND", facts.option("zeroDateTimeBehavior"));
+        assertEquals(Map.of("zeroDateTimeBehavior", "ROUND"), facts.options());
         assertThrows(UnsupportedOperationException.class,
                 () -> facts.options().put("x", "y"));
     }
