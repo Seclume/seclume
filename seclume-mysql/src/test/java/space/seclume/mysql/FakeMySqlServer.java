@@ -81,9 +81,28 @@ final class FakeMySqlServer implements AutoCloseable {
     }
 
     /** What the driver asks after every login - see MySession.askServerIdentity. */
-    static final String IDENTITY_QUESTION = "select @@hostname, @@port, @@server_id";
+    static final String IDENTITY_QUESTION =
+            "select @@hostname, @@port, @@server_id, current_role()";
     /** The answer, {@code host:port:server_id}; see {@link #identity(String)}. */
     private volatile String identity = "fake:3306:1";
+    /** What current_role() answers in it; see {@link #activeRoles(String)}. */
+    private volatile String activeRoles = "NONE";
+
+    /** The question a server without current_role() is asked instead. */
+    static final String IDENTITY_WITHOUT_ROLES = "select @@hostname, @@port, @@server_id";
+    /** Whether current_role() is unknown here - a MySQL-compatible server, say. */
+    private volatile boolean noCurrentRole;
+
+    FakeMySqlServer withoutCurrentRole() {
+        this.noCurrentRole = true;
+        return this;
+    }
+
+    /** The login's active roles, as MySQL's current_role() writes them. */
+    FakeMySqlServer activeRoles(String roles) {
+        this.activeRoles = roles;
+        return this;
+    }
 
     private volatile java.util.concurrent.CountDownLatch held;
     /** Counted down when a held statement has arrived. */
@@ -281,6 +300,13 @@ final class FakeMySqlServer implements AutoCloseable {
         refuseReset = true;
     }
 
+    /** Answers every SET ROLE with an error - a role dropped meanwhile, say. */
+    private volatile boolean refuseSetRole;
+
+    void refuseSetRole() {
+        refuseSetRole = true;
+    }
+
     /** The SQL texts that arrived, and {@code <reset>} for each reset - so that a test can check them. */
     List<String> received() {
         synchronized (received) {
@@ -418,17 +444,33 @@ final class FakeMySqlServer implements AutoCloseable {
             }
             case 0x03 -> {                                      // COM_QUERY
                 String sql = new String(packet, 1, packet.length - 1, StandardCharsets.UTF_8);
-                if (sql.equals(IDENTITY_QUESTION)) {
-                    // The driver's question which server this is, after every
-                    // login: answered as a server does, and not recorded.
+                if (sql.equals(IDENTITY_QUESTION) && noCurrentRole) {
+                    sendError(out, 1, 1305, "42000", "FUNCTION current_role does not exist");
+                    return false;
+                }
+                if (sql.equals(IDENTITY_WITHOUT_ROLES)) {
                     String[] who = identity.split(":", 3);
                     sendTextResult(out, List.of(new Column("@@hostname", 253),
                             new Column("@@port", 8), new Column("@@server_id", 8)),
                             List.of(List.of(who[0], who[1], who[2])));
                     return false;
                 }
+                if (sql.equals(IDENTITY_QUESTION)) {
+                    // The driver's question which server this is, after every
+                    // login: answered as a server does, and not recorded.
+                    String[] who = identity.split(":", 3);
+                    sendTextResult(out, List.of(new Column("@@hostname", 253),
+                            new Column("@@port", 8), new Column("@@server_id", 8),
+                            new Column("current_role()", 253)),
+                            List.of(List.of(who[0], who[1], who[2], activeRoles)));
+                    return false;
+                }
                 synchronized (received) {
                     received.add(sql);
+                }
+                if (refuseSetRole && sql.startsWith("SET ROLE")) {
+                    sendError(out, 1, 3530, "HY000", "is not granted to");
+                    return false;
                 }
                 if (trickling) {
                     // A packet of a megabyte announced, then a byte every 200 ms:

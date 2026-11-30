@@ -2327,10 +2327,11 @@ public final class MySession implements AutoCloseable {
      */
     private void askServerIdentity() throws SQLException {
         try {
-            // MariaDB: the role the login activated, too - see putRolesBack.
-            channel.beginCommand(COM_QUERY).putText(isMariaDb()
-                    ? "select @@hostname, @@port, @@server_id, current_role()"
-                    : "select @@hostname, @@port, @@server_id");
+            // And the roles the login activated - see putRolesBack. Both
+            // servers know current_role(); MySQL answers with every active
+            // role, quoted, MariaDB with the one active role's bare name.
+            channel.beginCommand(COM_QUERY).putText(
+                    "select @@hostname, @@port, @@server_id, current_role()");
             channel.end();
             channel.flush();
             identityOwed = true;
@@ -2353,6 +2354,14 @@ public final class MySession implements AutoCloseable {
                 if (isMariaDb()) {
                     role[0] = row.getString(3);
                     roleRead[0] = true;
+                } else {
+                    // Only a list this driver can read back is kept; anything
+                    // else leaves the roles unknown - see putRolesBack.
+                    String active = row.getString(3);
+                    if (active != null && MYSQL_ROLES.matcher(active).matches()) {
+                        role[0] = active;
+                        roleRead[0] = true;
+                    }
                 }
             }, false);
             serverIdentity = seen[0];
@@ -2364,8 +2373,33 @@ public final class MySession implements AutoCloseable {
             if (!channel.isOpen()) {
                 throw refused;
             }
+            if (!isMariaDb()) {
+                // A MySQL-compatible server without current_role(): the roles
+                // stay unknown (SET ROLE DEFAULT, as before), and the identity
+                // a cancellation relies on is asked for on its own.
+                askIdentityWithoutRoles();
+            }
             // A server, or something in front of it, that will not say: then
             // nothing can confirm a cancellation's target - see cancel().
+        }
+    }
+
+    /** The identity question as it was before current_role() joined it. */
+    private void askIdentityWithoutRoles() throws SQLException {
+        String[] seen = new String[1];
+        try {
+            channel.beginCommand(COM_QUERY).putText("select @@hostname, @@port, @@server_id");
+            channel.end();
+            channel.flush();
+            readResult(row -> seen[0] = row.getString(0) + ":" + row.getString(1) + ":"
+                    + row.getString(2), false);
+            serverIdentity = seen[0];
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection(e);
+        } catch (SQLException refused) {
+            if (!channel.isOpen()) {
+                throw refused;
+            }
         }
     }
 
@@ -2459,14 +2493,28 @@ public final class MySession implements AutoCloseable {
     /** A SET ROLE sent behind the last deferred reset, its answer not read yet. */
     private boolean rolesOwed;
 
-    /** MariaDB: the role the login activated (null: none), once {@link #loginRoleKnown}. */
+    /**
+     * The roles the login activated, once {@link #loginRoleKnown}: on MariaDB
+     * the one role's bare name (null: none); on MySQL current_role() as the
+     * server wrote it, {@code NONE} or a list of {@code `role`@`host`}.
+     */
     private volatile String loginRole;
     private volatile boolean loginRoleKnown;
 
     /**
-     * Whether a reset can put the login's roles back: always on MySQL; on
-     * MariaDB once the login's role is known - if the server would not say,
-     * the connection is closed rather than lent with the last borrower's role.
+     * What MySQL's current_role() answers: NONE, or {@code `role`@`host`}
+     * entries separated by commas, a backtick inside a name doubled. Checked
+     * before the value goes into a SET ROLE: a proxy in front of the server
+     * that answers something else does not get to write the statement.
+     */
+    static final java.util.regex.Pattern MYSQL_ROLES = java.util.regex.Pattern.compile(
+            "NONE|`(?:[^`]|``)*`@`(?:[^`]|``)*`(?:,`(?:[^`]|``)*`@`(?:[^`]|``)*`)*");
+
+    /**
+     * Whether a reset can put the login's roles back: always on MySQL - with
+     * SET ROLE DEFAULT where the login's roles are not known; on MariaDB once
+     * the login's role is known - if the server would not say, the connection
+     * is closed rather than lent with the last borrower's role.
      */
     public boolean rolesCanBePutBack() throws SQLException {
         if (!isMariaDb()) {
@@ -2477,19 +2525,22 @@ public final class MySession implements AutoCloseable {
     }
 
     /**
-     * Writes {@code SET ROLE DEFAULT} behind a reset, in the same write: MySQL's
+     * Writes a {@code SET ROLE} behind a reset, in the same write: MySQL's
      * COM_RESET_CONNECTION leaves the active roles as the last borrower set
      * them (MySQL 8.4 and MariaDB 11.4, measured), and the next borrower would
-     * act with them. On MySQL DEFAULT is what a login activates; MariaDB has
-     * no SET ROLE DEFAULT, so the role its login activated is set again, read
-     * at the login (see {@link #askServerIdentity}).
+     * act with them. The roles set are the ones the login activated, read at
+     * the login (see {@link #askServerIdentity}). Not SET ROLE DEFAULT on
+     * MySQL: with activate_all_roles_on_login a login activates every granted
+     * role, DEFAULT only the default ones, and a pooled connection would have
+     * fewer privileges than a new one. Only where MySQL would not say is
+     * DEFAULT the guess; MariaDB has no DEFAULT.
      *
      * @return whether one was written, whose answer is owed
      */
     private boolean putRolesBack() {
         String sql;
         if (!isMariaDb()) {
-            sql = "SET ROLE DEFAULT";
+            sql = loginRoleKnown ? "SET ROLE " + loginRole : "SET ROLE DEFAULT";
         } else if (!loginRoleKnown) {
             // MyConnection asked rolesCanBePutBack first; here as a last guard.
             throw new IllegalStateException("the login's role is not known");
@@ -2508,22 +2559,44 @@ public final class MySession implements AutoCloseable {
      * pool needs when a connection comes back.
      */
     public void resetConnection() throws SQLException {
+        // Asked before anything is written: a reset that cannot put the
+        // login's role back must not leave half a command in the buffer.
+        if (!rolesCanBePutBack()) {
+            channel.close();
+            throw new SQLException("the login's role is not known, so a reset could not put it "
+                    + "back - the connection is closed", "08006");
+        }
+        boolean roles;
         try {
             command(COM_RESET_CONNECTION);
             channel.end();
-            boolean roles = putRolesBack();
+            roles = putRolesBack();
             channel.flush();
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection(e);
+        }
+        // Sent: from here on the server may have dropped every prepared
+        // statement with the rest. A cached plan kept here would name a
+        // statement id that no longer exists - "Unknown prepared statement
+        // handler" on its next use - and so would a close still waiting.
+        usedSinceReset.clear();
+        plans.clear();
+        pendingClose.clear();
+        try {
             readOkOrError("resetting the connection");
             if (roles) {
                 readOkOrError("putting the login's roles back");
             }
-            usedSinceReset.clear();
-            // The server dropped every prepared statement with the rest. A
-            // cached plan kept here would name a statement id that no longer
-            // exists - "Unknown prepared statement handler" on its next use.
-            plans.clear();
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
+        } catch (SQLException refused) {
+            // Two answers were owed. Thrown after the first, the second would
+            // be read by the next command as its own; and whichever was
+            // refused, the last borrower's state or roles may still be there.
+            // As settleReset does: the session ends.
+            channel.close();
+            throw new SQLException("the session reset failed - the connection is closed",
+                    "08006", refused);
         }
     }
 

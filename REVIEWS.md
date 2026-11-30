@@ -1018,6 +1018,28 @@ promises: no secret on the heap, no way into the host for whoever controls what 
   pool's wrapper (`AssessmentWiringTest`); R2DBC with only a blocking session context gets no
   context and a warning, never one read on an event loop (`R2dbcSessionContextWiringTest`).
 
+## Round 18 - 30 November 2026
+
+Scope: what changed on 27 November between the last green and the first red nightly benchmark
+run - the MySQL reset that puts the login's roles back (ac6610b), `verify-full` as the default
+TLS mode (ff3883e) - and the vendor options of #377 and #382.
+
+| # | Area | Finding | Severity | Fixed in |
+|---|------|---------|----------|----------|
+| 1 | MySQL | `MyConnection.reset()` owes two answers (the reset, the `SET ROLE`). Refused at the first, it threw before reading the second and left the session open: the next command read the `SET ROLE`'s answer as its own. A refused `SET ROLE` kept cached plans whose statements the reset had dropped; on MariaDB with the login's role unknown, half the reset stayed in the write buffer. | medium | #390 |
+| 2 | MySQL | The reset set `SET ROLE DEFAULT`, which is not what a login activates under `activate_all_roles_on_login`: a pooled connection had fewer privileges after its first return than when new. | medium | #390 |
+| 3 | TLS | `tls=true` parsed as `prefer`: no certificate check, and the clear wherever the server, or whoever stands in front of it, offers no TLS. | medium | #390 |
+| 4 | TLS | `verify-ca` is taken as `verify-full` and checks the host name, which pgjdbc's does not - stricter, but undocumented, and a connection that worked with pgjdbc is refused. Documented and said once in the log. | low | #390 (documentation) |
+| 5 | Oracle | A failed TLS start against the plain listener said only what the handshake ran into, not that the URL names no mode and verify-full is the default. | low | #390 |
+| 6 | Benchmarks | `BenchDatabase` set no TLS mode for Oracle: from the change of the default on, the nightly job failed before measuring, three nights unnoticed. `BenchRecord` swallowed the same failure on MySQL. | process | #390 |
+
+### Reviewed, nothing found
+
+- **#382, `CLIENT_FOUND_ROWS`**: the changed update count is in the changelog under "Upgrading",
+  with `useAffectedRows=true` as the way back.
+- **The deferred reset** (`resetConnectionLater`, `settleReset`): both answers are read, and a
+  refusal of either closes the session before anything of the next borrower goes out.
+
 ## The next review
 
 `SeclumeCollection`, `Iterables` and `BatchCursor` of `seclume-mongodb-driver` have been

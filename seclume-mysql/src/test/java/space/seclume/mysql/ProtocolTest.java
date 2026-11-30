@@ -227,8 +227,8 @@ class ProtocolTest {
             server.rethrowFailure();
             // Behind each reset, in the same write, the login's roles put back:
             // COM_RESET_CONNECTION leaves the active roles as they were.
-            assertEquals(List.of("<reset>", "SET ROLE DEFAULT", "select 'next borrower'",
-                    "<reset>", "SET ROLE DEFAULT"), server.received());
+            assertEquals(List.of("<reset>", "SET ROLE NONE", "select 'next borrower'",
+                    "<reset>", "SET ROLE NONE"), server.received());
         }
     }
 
@@ -250,8 +250,8 @@ class ProtocolTest {
                 session.ping();
             }
             server.rethrowFailure();
-            assertEquals(List.of("select ?", "<reset>", "SET ROLE DEFAULT", "select ?", "<reset>",
-                    "SET ROLE DEFAULT", "select ?"), server.received());
+            assertEquals(List.of("select ?", "<reset>", "SET ROLE NONE", "select ?", "<reset>",
+                    "SET ROLE NONE", "select ?"), server.received());
         }
     }
 
@@ -275,8 +275,122 @@ class ProtocolTest {
             }
             // Nothing of the next borrower's: the roles' line was written with
             // the reset, before anybody could have asked for anything.
+            assertEquals(List.of("<reset>", "SET ROLE NONE"), server.received());
+        }
+    }
+
+    /**
+     * The synchronous reset owes two answers. Refused at the first, the second
+     * must not be left for the next command to read as its own: the session
+     * ends, as the deferred reset's does.
+     */
+    @Test
+    void aRefusedResetLeavesNoAnswerForTheNextCommand() throws Exception {
+        try (FakeMySqlServer server = new FakeMySqlServer(USER, PASSWORD)) {
+            server.refuseReset();
+            server.start();
+            try (MySession session = MySession.open(settings(server))) {
+                java.sql.SQLException refused = org.junit.jupiter.api.Assertions.assertThrows(
+                        java.sql.SQLException.class, session::resetConnection);
+                assertEquals("08006", refused.getSQLState());
+                org.junit.jupiter.api.Assertions.assertFalse(session.isOpen(),
+                        "a session whose reset failed stays usable - its next command "
+                                + "would read the SET ROLE's answer as its own");
+            }
+            server.awaitDone();              // the SET ROLE arrived behind the refusal
+            assertEquals(List.of("<reset>", "SET ROLE NONE"), server.received());
+        }
+    }
+
+    /**
+     * The reset went through and the roles did not: the last borrower's roles
+     * may still be active, and the prepared statements are gone either way.
+     */
+    @Test
+    void aRefusedSetRoleEndsTheSession() throws Exception {
+        try (FakeMySqlServer server = new FakeMySqlServer(USER, PASSWORD)) {
+            server.refuseSetRole();
+            server.start();
+            try (MySession session = MySession.open(settings(server))) {
+                java.sql.SQLException refused = org.junit.jupiter.api.Assertions.assertThrows(
+                        java.sql.SQLException.class, session::resetConnection);
+                assertEquals("08006", refused.getSQLState());
+                org.junit.jupiter.api.Assertions.assertFalse(session.isOpen());
+            }
+        }
+    }
+
+    /**
+     * With activate_all_roles_on_login a login activates every granted role,
+     * SET ROLE DEFAULT only the default ones: the reset sets the roles the
+     * login had, as current_role() named them.
+     */
+    @Test
+    void theResetPutsBackTheRolesTheLoginHad() throws Exception {
+        try (FakeMySqlServer server = new FakeMySqlServer(USER, PASSWORD)
+                .activeRoles("`app_read`@`%`,`app_write`@`%`")) {
+            server.start();
+            try (MySession session = MySession.open(settings(server))) {
+                session.resetConnectionLater();
+                session.ping();
+                session.resetConnection();
+            }
+            server.rethrowFailure();
+            assertEquals(List.of("<reset>", "SET ROLE `app_read`@`%`,`app_write`@`%`",
+                    "<reset>", "SET ROLE `app_read`@`%`,`app_write`@`%`"), server.received());
+        }
+    }
+
+    /**
+     * An answer that is not a role list as MySQL writes one - from a proxy,
+     * say - never becomes part of a statement: the roles count as unknown,
+     * and the reset falls back to SET ROLE DEFAULT.
+     */
+    @Test
+    void aRoleListThatIsNotOneIsNotSent() throws Exception {
+        try (FakeMySqlServer server = new FakeMySqlServer(USER, PASSWORD)
+                .activeRoles("`r`@`%`; drop table t")) {
+            server.start();
+            try (MySession session = MySession.open(settings(server))) {
+                session.resetConnection();
+            }
+            server.rethrowFailure();
             assertEquals(List.of("<reset>", "SET ROLE DEFAULT"), server.received());
         }
+    }
+
+    /**
+     * A MySQL-compatible server without current_role(): the identity a
+     * cancellation compares is still asked for, and the reset falls back to
+     * SET ROLE DEFAULT.
+     */
+    @Test
+    void withoutCurrentRoleTheIdentityIsStillKnown() throws Exception {
+        try (FakeMySqlServer server = new FakeMySqlServer(USER, PASSWORD)
+                .identity("db-9:3306:99").withoutCurrentRole()) {
+            server.start();
+            try (MySession session = MySession.open(settings(server))) {
+                session.ping();
+                assertEquals("db-9:3306:99", session.serverIdentity());
+                session.resetConnection();
+            }
+            server.rethrowFailure();
+            assertEquals(List.of("<reset>", "SET ROLE DEFAULT"), server.received());
+        }
+    }
+
+    @Test
+    void theRoleListPatternTakesWhatMySqlWritesAndNothingElse() {
+        java.util.function.Predicate<String> ok =
+                text -> MySession.MYSQL_ROLES.matcher(text).matches();
+        org.junit.jupiter.api.Assertions.assertTrue(ok.test("NONE"));
+        org.junit.jupiter.api.Assertions.assertTrue(ok.test("`r`@`%`"));
+        org.junit.jupiter.api.Assertions.assertTrue(ok.test("`a``b`@`%`,`c`@`localhost`"));
+        org.junit.jupiter.api.Assertions.assertFalse(ok.test(""));
+        org.junit.jupiter.api.Assertions.assertFalse(ok.test("`r`"));
+        org.junit.jupiter.api.Assertions.assertFalse(ok.test("`r`@`%`, `s`@`%`"));
+        org.junit.jupiter.api.Assertions.assertFalse(ok.test("`r`@`%`; drop table t"));
+        org.junit.jupiter.api.Assertions.assertFalse(ok.test("`r`@`%`` or 1"));
     }
 
     // ---- through the JDBC surface ----------------------------------------

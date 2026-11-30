@@ -17,6 +17,12 @@ jdbc:seclume:postgresql://db:5432/app?tls=verify-full
 | `require` | encrypt or refuse; still no certificate check |
 | `verify-full` | encrypt **and** check the certificate against the trust store and the host dialled - **the default** |
 
+Other spellings: `false`, `disable` and `disabled` are `off`; `allow` is `prefer`; `true`,
+`full` and `verify-ca` are `verify-full` (`true` was `prefer` up to 0.15.0). `verify-ca` is
+pgjdbc's mode that checks the chain and not the name: seclume checks the name as well, says
+so once in the log, and refuses a server reached by an address its certificate does not
+name - give the name the certificate carries, or pin the key with `tlsPin`.
+
 **`verify-full` is what a URL without `tls=` gets** - PostgreSQL, MySQL and Oracle (over TCPS)
 alike; SQL Server always encrypts and checks the certificate unless `trustServerCertificate=true`.
 A weaker mode is a choice written into the URL, and it is named among the weakened settings

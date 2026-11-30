@@ -712,7 +712,7 @@ public final class OracleSession implements AutoCloseable {
                 channel.close();
                 throw new SQLNonTransientConnectionException(
                         "TLS to " + settings.host() + ":" + settings.port() + " failed: "
-                        + e.getMessage(), "08001", e);
+                        + e.getMessage() + tcpsHint(), "08001", e);
             }
         }
         try {
@@ -2520,5 +2520,17 @@ public final class OracleSession implements AutoCloseable {
             shapeScratch = null;
         }
         channel.close();
+    }
+
+    /**
+     * What a failed TLS start most often means since verify-full became the
+     * default (0.15.0): a URL that names Oracle's plain listener and no mode.
+     * Oracle has no STARTTLS - TCPS is a listener of its own - so the
+     * handshake meets a listener that does not speak it.
+     */
+    static String tcpsHint() {
+        return " - if this is the plain TCP listener (usually port 1521), point the URL at "
+                + "the TCPS listener (usually 2484); for a listener without TLS, tls=off says "
+                + "so. A URL without tls= is verify-full since 0.15.0";
     }
 }
