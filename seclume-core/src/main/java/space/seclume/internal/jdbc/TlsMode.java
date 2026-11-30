@@ -80,7 +80,8 @@ public enum TlsMode {
 
     private static final java.util.Set<TlsMode> WEAKENED_SAID =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
-    private static final java.util.concurrent.atomic.AtomicBoolean VERIFY_CA_SAID =
+    /** Whether verify-ca has been said to be verify-full - package-private for its test. */
+    static final java.util.concurrent.atomic.AtomicBoolean VERIFY_CA_SAID =
             new java.util.concurrent.atomic.AtomicBoolean();
 
     private static boolean isVerifyCa(String value) {
