@@ -59,6 +59,14 @@ public enum TlsMode {
             return VERIFY_FULL;
         }
         TlsMode mode = parse(value);
+        if (isVerifyCa(value) && VERIFY_CA_SAID.compareAndSet(false, true)) {
+            // pgjdbc's verify-ca checks the chain and not the name; this one
+            // checks both. Stricter, but a server reached by an address its
+            // certificate does not name is now refused - said once.
+            System.getLogger("space.seclume").log(System.Logger.Level.INFO,
+                    "seclume: tls=verify-ca is taken as verify-full - the host name is "
+                            + "checked as well as the certificate chain");
+        }
         if (mode != VERIFY_FULL && WEAKENED_SAID.add(mode)) {
             // Without Spring nothing else names it: once per mode and process.
             System.getLogger("space.seclume").log(System.Logger.Level.WARNING,
@@ -72,13 +80,22 @@ public enum TlsMode {
 
     private static final java.util.Set<TlsMode> WEAKENED_SAID =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final java.util.concurrent.atomic.AtomicBoolean VERIFY_CA_SAID =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    private static boolean isVerifyCa(String value) {
+        return "verify-ca".equals(value.toLowerCase(Locale.ROOT).replace('_', '-'));
+    }
 
     private static TlsMode parse(String value) throws SQLException {
         return switch (value.toLowerCase(Locale.ROOT).replace('_', '-')) {
             case "off", "false", "disable", "disabled" -> OFF;
-            case "prefer", "true", "allow" -> PREFER;
+            case "prefer", "allow" -> PREFER;
             case "require" -> REQUIRE;
-            case "verify-full", "verify-ca", "full" -> VERIFY_FULL;
+            // "true" is somebody asking for TLS, not for TLS that falls back to
+            // the clear when a man in the middle leaves it out: up to 0.15.0 it
+            // was prefer. The opposite of "false" is the default.
+            case "verify-full", "verify-ca", "full", "true" -> VERIFY_FULL;
             default -> throw new SQLException("unknown tls mode \"" + value
                     + "\" - use off, prefer, require or verify-full", "08001");
         };

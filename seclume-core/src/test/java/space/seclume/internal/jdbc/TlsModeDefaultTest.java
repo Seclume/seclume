@@ -29,4 +29,23 @@ class TlsModeDefaultTest {
         assertEquals(TlsMode.VERIFY_FULL, TlsMode.of("VERIFY_FULL"));
         assertThrows(SQLException.class, () -> TlsMode.of("maybe"));
     }
+
+    /**
+     * tls=true asks for TLS. As prefer it fell back to the clear whenever
+     * the server - or whoever stands in front of it - offered none.
+     */
+    @Test
+    void trueIsTheDefaultAndNeverFallsBackToTheClear() throws SQLException {
+        assertEquals(TlsMode.VERIFY_FULL, TlsMode.of("true"));
+        assertEquals(TlsMode.VERIFY_FULL, TlsMode.of("TRUE"));
+        assertEquals(TlsMode.OFF, TlsMode.of("false"));
+        assertEquals(TlsMode.PREFER, TlsMode.of("allow"));
+    }
+
+    /** pgjdbc's verify-ca, taken as the stricter verify-full. */
+    @Test
+    void verifyCaChecksTheHostNameToo() throws SQLException {
+        assertEquals(TlsMode.VERIFY_FULL, TlsMode.of("verify-ca"));
+        assertEquals(TlsMode.VERIFY_FULL, TlsMode.of("VERIFY_CA"));
+    }
 }

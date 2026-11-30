@@ -105,6 +105,12 @@ All notable changes to seclume are recorded here. Versions follow
   where there were none). Where the answer is not a role list as MySQL writes one, or a
   MySQL-compatible server knows no `current_role()` (the identity is then asked for alone),
   the reset falls back to `SET ROLE DEFAULT`.
+- **`tls=true` means `verify-full`; it meant `prefer`.** Whoever writes `tls=true` asks for
+  TLS, and `prefer` went on in the clear whenever the server - or whoever stood in front of
+  it - offered none, without checking a certificate when it did. A connection that relied on
+  that to reach a server with a self-signed certificate fails until the CA is given
+  (`tlsRootCert=...`, `tlsPin=...`) or the URL says `tls=require` on purpose. `tls=false` stays
+  `off`, `tls=allow` stays `prefer`.
 
 ### Added
 

@@ -30,6 +30,12 @@ earlier or says more, the row says that instead. Everything else is in
 | `PKIX path building failed`, answered with `trustServerCertificate=true` or `sslmode=require` | `tlsRootCert=/path/ca.pem` names the CA for one connection. `tlsPin=sha256/…` pins the server's key. `seclume-verify --print-pin` shows the pin | `TrustChoiceTest`, `PinnedTlsTest` (all four servers) |
 | `java.lang.OutOfMemoryError: Java heap space` from a query without a `where` | Data sources made by the starter have a result limit (a quarter of the heap, 16–256 MB), and that one statement fails with a message naming the limit | `ResultLimitDefaultTest` |
 
+One error appears that pgjdbc does not give: **`sslmode=verify-ca` checks the host name too.**
+seclume reads `verify-ca` as `verify-full`, so a server reached by an IP address, or by a name
+its certificate does not carry, is refused where pgjdbc connected. Connect by the name in the
+certificate, or pin the server's key with `tlsPin=sha256/…` (`TlsModeDefaultTest`). `TLS.md`
+lists every spelling of the mode.
+
 ## Failures that were silent and are not any more
 
 These produced no error at all, which is worse than any of the above.
