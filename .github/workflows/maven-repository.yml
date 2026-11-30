@@ -63,7 +63,26 @@ jobs:
           # Surefire picks its JUnit provider when tests run, not before.
           .github/scripts/mvnw-retry.sh -B -pl seclume-core -am test \
             -Dtest=ForbiddenApiTest -Dsurefire.failIfNoSpecifiedTests=false
-          rm -rf ~/.m2/repository/space/seclume
+      # The examples are projects of their own, outside the reactor: what they
+      # import (the Micronaut and Helidon BOMs, Spring Boot's plugins) was in
+      # no fill, and framework-examples and getting-started asked Maven
+      # Central for it on every run - a 429 in a busy hour. Built as those
+      # jobs build them, on the runner they run on.
+      - name: The examples' dependencies, as their jobs build them
+        if: matrix.os == 'ubuntu-26.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's:^  <version>\(.*\)</version>:\1:p' pom.xml | head -1)
+          .github/scripts/mvnw-retry.sh -B -DskipTests install \
+            -pl seclume-micronaut,seclume-helidon,seclume-spring-boot-starter,seclume-postgresql,seclume-heapcheck -am
+          for example in getting-started micronaut helidon; do
+            .github/scripts/mvnw-retry.sh -B -q -f "examples/$example/pom.xml" package \
+              -DskipTests -Dseclume.version="$version"
+          done
+      - name: Nothing of seclume's own in the cache
+        shell: bash
+        run: rm -rf ~/.m2/repository/space/seclume
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
