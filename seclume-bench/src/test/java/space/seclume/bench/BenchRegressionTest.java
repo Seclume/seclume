@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -100,5 +101,62 @@ class BenchRegressionTest {
         assertFalse(report.failed(), String.join("\n", report.lines()));
         assertTrue(report.lines().stream().anyMatch(l -> l.contains("new")
                 && l.contains("selectManyRows")), "an unknown pair is reported as new");
+    }
+
+    /**
+     * A failing pair is named on the run page, not only in a step log - with
+     * the line that would accept the cost, should it be meant.
+     */
+    @Test
+    void aRegressionIsAnAnnotationWithTheLineThatWouldAcceptIt() {
+        BenchRegression.Report report = BenchRegression.compare(BASELINE,
+                run(90, 100, 95, 100));
+        List<String> annotations = BenchRegression.annotations(report);
+        assertEquals(1, annotations.size(), annotations.toString());
+        String annotation = annotations.get(0);
+        assertTrue(annotation.startsWith("::error title=REGRESSED QueryBenchmark.selectManyRows"),
+                annotation);
+        assertTrue(annotation.contains("0.800 -> 0.950 (+19 %)"), annotation);
+        assertTrue(annotation.contains("QueryBenchmark.selectManyRows [rows=1000]=0.9500"),
+                annotation);
+    }
+
+    @Test
+    void noRegressionNoAnnotation() {
+        assertEquals(List.of(), BenchRegression.annotations(
+                BenchRegression.compare(BASELINE, run(90, 100, 80, 100))));
+    }
+
+    /** Every pair in the job summary; the lines to paste only for the failing ones. */
+    @Test
+    void theSummaryIsATableAndOffersOnlyTheFailingLines() {
+        String summary = BenchRegression.summary(BenchRegression.compare(BASELINE,
+                run(90, 100, 95, 100)));
+        assertTrue(summary.contains("**Regression.**"), summary);
+        assertTrue(summary.contains(
+                "| **REGRESSED** | `QueryBenchmark.selectManyRows [rows=1000]` | 0.800 | 0.950 | +19 % |"),
+                summary);
+        assertTrue(summary.contains(
+                "| ok | `QueryBenchmark.selectRow [rows=1000]` | 0.900 | 0.900 | +0 % |"), summary);
+        assertTrue(summary.contains(
+                "| not measured | `InsertBenchmark.batch [rows=500]` | 0.620 | not measured |  |"),
+                summary);
+        assertTrue(summary.contains("```properties\nQueryBenchmark.selectManyRows [rows=1000]=0.9500\n```"),
+                summary);
+        assertFalse(summary.contains("selectRow [rows=1000]=0.9"), summary);
+
+        String clean = BenchRegression.summary(BenchRegression.compare(BASELINE,
+                run(90, 100, 80, 100)));
+        assertTrue(clean.contains("No regression."), clean);
+        assertFalse(clean.contains("```"), clean);
+    }
+
+    @Test
+    void aLostLeadIsAnAnnotationToo() {
+        String baseline = "QueryBenchmark.selectRow [rows=1000]=0.80\n";
+        List<String> annotations = BenchRegression.annotations(BenchRegression.compare(baseline,
+                run(101, 100, 80, 100)));
+        assertEquals(1, annotations.size(), annotations.toString());
+        assertTrue(annotations.get(0).startsWith("::error title=LOST LEAD"), annotations.get(0));
     }
 }

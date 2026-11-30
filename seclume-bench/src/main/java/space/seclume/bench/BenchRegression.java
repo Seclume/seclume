@@ -34,6 +34,13 @@ import java.util.Map;
  *
  * <p>A pair the run did not measure is reported and not failed: the nightly
  * job runs a subset. A pair the baseline does not know is reported as new.
+ *
+ * <p>On GitHub Actions a failing pair is also an error annotation on the run,
+ * and the whole comparison a table in the job summary - with, for a failing
+ * pair, the baseline line this run would write. Three nights of failures went
+ * unread once because the reason was only in a step log nobody opened; the
+ * line to paste is there so that accepting a cost deliberately is one reviewed
+ * change to baseline.properties, with its reason beside it.
  */
 public final class BenchRegression {
 
@@ -62,11 +69,75 @@ public final class BenchRegression {
         }
         Report report = compare(Files.readString(baseline, StandardCharsets.UTF_8), measured); // seclume-allow: benchmark ratios, no secret
         report.lines().forEach(System.out::println);
+        if (System.getenv("GITHUB_ACTIONS") != null) {
+            annotations(report).forEach(System.out::println);
+        }
+        String summary = System.getenv("GITHUB_STEP_SUMMARY");
+        if (summary != null && !summary.isEmpty()) {
+            Files.writeString(Path.of(summary), summary(report), StandardCharsets.UTF_8,
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        }
         System.exit(report.failed() ? 1 : 0);
     }
 
+    /**
+     * One pair's verdict: {@code before} is the baseline's ratio (NaN for a
+     * new pair), {@code now} this run's (NaN when the run did not measure it).
+     */
+    record Row(String verdict, String key, double before, double now) {
+
+        boolean failed() {
+            return "REGRESSED".equals(verdict) || "LOST LEAD".equals(verdict);
+        }
+    }
+
     /** What a comparison found, line by line, and whether the run fails. */
-    record Report(List<String> lines, boolean failed) {
+    record Report(List<String> lines, boolean failed, List<Row> rows) {
+    }
+
+    /** One GitHub error annotation per failing pair: the run page names it, not only the log. */
+    static List<String> annotations(Report report) {
+        List<String> out = new ArrayList<>();
+        for (Row row : report.rows()) {
+            if (row.failed()) {
+                out.add(String.format(Locale.ROOT,
+                        "::error title=%s %s::seclume / vendor %.3f -> %.3f (%+.0f %%). If the cost "
+                        + "is meant, the baseline line is %s=%.4f - see the job summary.",
+                        row.verdict(), row.key(), row.before(), row.now(),
+                        (row.now() / row.before() - 1) * 100, row.key(), row.now()));
+            }
+        }
+        return out;
+    }
+
+    /** The comparison as a Markdown table, for the job summary. */
+    static String summary(Report report) {
+        StringBuilder text = new StringBuilder("### seclume / vendor against the baseline\n\n")
+                .append(report.failed() ? "**Regression.** " : "No regression. ")
+                .append("Below 1: seclume ahead. A ratio, so the runner's own speed cancels out.\n\n")
+                .append("| | benchmark | baseline | this run | change |\n|---|---|---:|---:|---:|\n");
+        List<String> replacements = new ArrayList<>();
+        for (Row row : report.rows()) {
+            String before = Double.isNaN(row.before()) ? "" : String.format(Locale.ROOT, "%.3f", row.before());
+            String now = Double.isNaN(row.now()) ? "not measured" : String.format(Locale.ROOT, "%.3f", row.now());
+            String change = Double.isNaN(row.before()) || Double.isNaN(row.now()) ? ""
+                    : String.format(Locale.ROOT, "%+.0f %%", (row.now() / row.before() - 1) * 100);
+            String verdict = row.failed() ? "**" + row.verdict() + "**" : row.verdict();
+            text.append("| ").append(verdict).append(" | `").append(row.key()).append("` | ")
+                    .append(before).append(" | ").append(now).append(" | ").append(change).append(" |\n");
+            if (row.failed()) {
+                replacements.add(String.format(Locale.ROOT, "%s=%.4f", row.key(), row.now()));
+            }
+        }
+        if (!replacements.isEmpty()) {
+            text.append("\nA slowdown nobody meant is a bug to find. One that is meant - the price of a ")
+                    .append("security fix, say - goes into `seclume-bench/baseline.properties` in a pull ")
+                    .append("request, with a comment saying which change it was and from which runs ")
+                    .append("(more than one: a single run can be an outlier):\n\n```properties\n");
+            replacements.forEach(line -> text.append(line).append('\n'));
+            text.append("```\n");
+        }
+        return text.append('\n').toString();
     }
 
     /**
@@ -144,6 +215,7 @@ public final class BenchRegression {
             }
         }
         List<String> lines = new ArrayList<>();
+        List<Row> rows = new ArrayList<>();
         boolean failed = false;
         lines.add(String.format(Locale.ROOT, "seclume / vendor per benchmark (below 1: seclume "
                 + "ahead); tolerance %.0f %%", tolerance * 100));
@@ -153,6 +225,7 @@ public final class BenchRegression {
             if (now == null) {
                 lines.add(String.format(Locale.ROOT, "  not measured  %-55s was %.3f",
                         entry.getKey(), before));
+                rows.add(new Row("not measured", entry.getKey(), before, Double.NaN));
                 continue;
             }
             String verdict;
@@ -169,15 +242,17 @@ public final class BenchRegression {
             }
             lines.add(String.format(Locale.ROOT, "  %-12s  %-55s %.3f -> %.3f", verdict,
                     entry.getKey(), before, now));
+            rows.add(new Row(verdict, entry.getKey(), before, now));
         }
         for (Map.Entry<String, Double> entry : measured.entrySet()) {
             if (!baseline.containsKey(entry.getKey())) {
                 lines.add(String.format(Locale.ROOT, "  new           %-55s %.3f",
                         entry.getKey(), entry.getValue()));
+                rows.add(new Row("new", entry.getKey(), Double.NaN, entry.getValue()));
             }
         }
         lines.add(failed ? "REGRESSION - see the lines above" : "no regression");
-        return new Report(lines, failed);
+        return new Report(lines, failed, rows);
     }
 
     private static String render(Map<String, Double> ratios) {
