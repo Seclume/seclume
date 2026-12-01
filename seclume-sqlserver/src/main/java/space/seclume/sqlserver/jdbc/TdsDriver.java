@@ -76,7 +76,8 @@ public final class TdsDriver implements Driver {
 
     @Override
     public DriverPropertyInfo[] getPropertyInfo(String url, Properties properties) {
-        return new DriverPropertyInfo[] {
+        return space.seclume.internal.jdbc.DriverOptions.complete(
+            space.seclume.internal.jdbc.DriverOptions.Db.SQLSERVER,
             info("user", "the database user", true),
             info("provider", "where the password comes from: file, env-file, unix-socket, "
                     + "process, dpapi, credential-manager", true),
@@ -92,8 +93,7 @@ public final class TdsDriver implements Driver {
                     + "one. It makes encryption worthless against a man in the middle, "
                     + "which is why the name says so", false),
             info("sendTimeAsDatetime", "send a java.sql.Time as a datetime on 1970-01-01, as "
-                    + "mssql-jdbc does - on by default; false sends a time", false),
-        };
+                    + "mssql-jdbc does - on by default; false sends a time", false));
     }
 
     private static DriverPropertyInfo info(String name, String description, boolean required) {

@@ -884,10 +884,25 @@ jobs:
         run: |
           unset PG_PASSWORD
           # The Spring Boot starter too: two of the gate's PostgreSQL group are its.
-          .github/scripts/mvnw-retry.sh -B -pl seclume-postgresql,seclume-spring-boot-starter -am test \
+          .github/scripts/mvnw-retry.sh -B -Pcoverage -pl seclume-postgresql,seclume-spring-boot-starter -am test \
             -Dtest='space/seclume/postgresql/**/*,space/seclume/spring/**/*' \
             -Dsurefire.failIfNoSpecifiedTests=false \
             -Dseclume.pgtls.port=5432 -Dseclume.pg17.port=5432
+      # The driver's code paths on this platform into the merged coverage: the
+      # execution data only, measured against the classes the Linux jobs compiled.
+      - name: Coverage data
+        if: success() || failure()
+        run: echo "${{ github.job }}-${{ matrix.platform }}" > coverage-job.txt
+      - name: Coverage data upload
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-exec-postgresql-${{ matrix.platform }}
+          path: |
+            coverage-job.txt
+            */target/jacoco.exec
+          retention-days: 7
+          if-no-files-found: warn
       - name: Security gate
         if: success() || failure()
         run: '"$(command -v python3 || command -v python)" "${SECURITY_GATE:-.github/scripts/security_gate.py}" --manifest "${SECURITY_GATE_MANIFEST:-.github/security-gate.json}" --group postgresql --platform ${{ matrix.platform }}'
@@ -986,9 +1001,22 @@ jobs:
       - name: The MySQL driver's tests
         run: |
           unset MY_PASSWORD
-          .github/scripts/mvnw-retry.sh -B -pl seclume-mysql -am test \
+          .github/scripts/mvnw-retry.sh -B -Pcoverage -pl seclume-mysql -am test \
             -Dtest='space/seclume/mysql/**/*' -Dsurefire.failIfNoSpecifiedTests=false \
             -Dseclume.mysql.port=3306
+      - name: Coverage data
+        if: success() || failure()
+        run: echo "${{ github.job }}-${{ matrix.platform }}" > coverage-job.txt
+      - name: Coverage data upload
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-exec-mysql-${{ matrix.platform }}
+          path: |
+            coverage-job.txt
+            */target/jacoco.exec
+          retention-days: 7
+          if-no-files-found: warn
       - name: Security gate
         if: success() || failure()
         run: '"$(command -v python3 || command -v python)" "${SECURITY_GATE:-.github/scripts/security_gate.py}" --manifest "${SECURITY_GATE_MANIFEST:-.github/security-gate.json}" --group mysql --platform ${{ matrix.platform }}'
@@ -1076,10 +1104,23 @@ jobs:
         run: bash .github/scripts/mongo_native_fixtures.sh "$RUNNER_TEMP/mongo" "$MONGO_BIN"
       - name: The MongoDB drivers' tests
         run: >-
-          .github/scripts/mvnw-retry.sh -B -pl seclume-mongodb,seclume-mongodb-driver -am test
+          .github/scripts/mvnw-retry.sh -B -Pcoverage -pl seclume-mongodb,seclume-mongodb-driver -am test
           -Dseclume.mongo.host=127.0.0.1
           '-Dtest=space/seclume/mongodb/**/*,!LocalLoadBalancedTest'
           -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Coverage data
+        if: success() || failure()
+        run: echo "${{ github.job }}-${{ matrix.platform }}" > coverage-job.txt
+      - name: Coverage data upload
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-exec-mongodb-${{ matrix.platform }}
+          path: |
+            coverage-job.txt
+            */target/jacoco.exec
+          retention-days: 7
+          if-no-files-found: warn
       # Skipped is not passed here either.
       - name: Require executed MongoDB tests
         if: success() || failure()
@@ -1624,7 +1665,9 @@ jobs:
           bash seclume-kafka/proof/broker.sh down || true
 
   postgresql:
-    runs-on: ubuntu-26.04
+    # The x64 names stay what the required checks know; ARM64 is named apart.
+    name: ${{ matrix.arch == 'arm64' && format('postgresql ({0}, linux-arm64)', matrix.version) || format('postgresql ({0})', matrix.version) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     services:
       postgres:
         # Two releases, so that a protocol difference shows up here and not at
@@ -1647,6 +1690,13 @@ jobs:
         # 15 and 18, and the release candidate of 19, so that a protocol
         # change shows up before the release reaches anyone.
         version: ['15', '18', '19rc1']
+        arch: ['x64']
+        # The whole driver suite on Linux ARM64 as well (Graviton, Ampere):
+        # the native paths - OpenSSL, memory locking, memfd_secret - are
+        # another build of the same libraries there. One server version is
+        # enough; the protocol does not change with the client's CPU.
+        include:
+          - {version: '18', arch: 'arm64'}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1674,14 +1724,14 @@ jobs:
       - run: printf '%s' "$S_PG_TEST_PASSWORD" > .local-pg-password
         env:
           S_PG_TEST_PASSWORD: ${{ secrets.PG_TEST_PASSWORD || 'seclume-ci-password' }}
-      - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.version == '18' && '-Pcoverage' || '' }} -pl seclume-postgresql,seclume-pool,seclume-r2dbc,seclume-spring-boot-starter,seclume-jasperreports-proof -am test
+      - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.version == '18' && matrix.arch == 'x64' && '-Pcoverage' || '' }} -pl seclume-postgresql,seclume-pool,seclume-r2dbc,seclume-spring-boot-starter,seclume-jasperreports-proof -am test
       # The execution data and the classes it was recorded against, for the
       # coverage job, which merges every job's into one report.
       - name: Coverage data
-        if: (success() || failure()) && matrix.version == '18'
+        if: (success() || failure()) && matrix.version == '18' && matrix.arch == 'x64'
         run: echo "${{ github.job }}" > coverage-job.txt
       - name: Coverage data upload
-        if: (success() || failure()) && matrix.version == '18'
+        if: (success() || failure()) && matrix.version == '18' && matrix.arch == 'x64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-exec-postgresql
@@ -1696,7 +1746,7 @@ jobs:
       # server with TLS, which the service above is not: a second one, here.
       - name: Security gate
         if: success() || failure()
-        run: python3 "${SECURITY_GATE:-.github/scripts/security_gate.py}" --manifest "${SECURITY_GATE_MANIFEST:-.github/security-gate.json}" --group postgresql --platform linux-x64
+        run: python3 "${SECURITY_GATE:-.github/scripts/security_gate.py}" --manifest "${SECURITY_GATE_MANIFEST:-.github/security-gate.json}" --group postgresql --platform linux-${{ matrix.arch }}
       - name: No password anywhere in the process
         env:
           PG_PASSWORD: ${{ secrets.PG_TEST_PASSWORD || 'seclume-ci-password' }}
@@ -1723,7 +1773,7 @@ jobs:
           # are not in this job and skip. Case [1] is PostgreSQL, and it must
           # have run and passed - no <failure>, <error> or <skipped> in it.
           .github/scripts/mvnw-retry.sh -B -pl seclume-r2dbc -am test \
-            -Dtest='LocalR2dbcFourDatabasesTest#thePasswordIsNotOnTheHeap,LocalEncryptedR2dbcTest' \
+            -Dtest='LocalR2dbcFourDatabasesTest#thePasswordIsNotOnTheHeap,LocalEncryptedR2dbcTest,LocalR2dbcDatabaseClientTest' \
             -Dsurefire.failIfNoSpecifiedTests=false
           python3 .github/scripts/require_testcase.py \
             'seclume-r2dbc/target/surefire-reports/TEST-*LocalR2dbcFourDatabasesTest.xml' \
@@ -1732,6 +1782,15 @@ jobs:
           python3 .github/scripts/require_testcase.py \
             'seclume-r2dbc/target/surefire-reports/TEST-*LocalEncryptedR2dbcTest.xml' \
             'valuesGoInEncryptedAndComeBackIntoNativeMemory(Db)[1]'
+          # Spring's DatabaseClient over the pool: a cancelled request and a stream
+          # cut short give the connection back - all three cases ran and passed.
+          for case in aRequestCancelledWhileWaitingLeavesTheConnection \
+              aStreamCutShortGivesTheConnectionBack \
+              aRequestCancelledMidStreamGivesTheConnectionBack; do
+            python3 .github/scripts/require_testcase.py \
+              'seclume-r2dbc/target/surefire-reports/TEST-*LocalR2dbcDatabaseClientTest.xml' \
+              "$case"
+          done
       - if: always()
         run: |
           rm -f .local-pgtls-password
@@ -1946,8 +2005,8 @@ jobs:
 
   mysql:
     # The name the required checks know - the tag, not the digest
-    name: mysql (${{ matrix.server }}, ${{ matrix.health }})
-    runs-on: ubuntu-26.04
+    name: mysql (${{ matrix.server }}, ${{ matrix.health }})${{ matrix.arch == 'arm64' && ' linux-arm64' || '' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     services:
       mysql:
         image: ${{ matrix.image }}
@@ -1991,6 +2050,12 @@ jobs:
           - server: 'mariadb:13.1-rc'
             image: 'mariadb:13.1-rc@sha256:fa0f01b29a8a082133834957dacf0b3d2cddb0de63a9b71da26866783c208d9a'
             health: 'healthcheck.sh --connect --innodb_initialized'
+          # The whole suite on Linux ARM64 too, against the LTS line (as the
+          # PostgreSQL job does with 18).
+          - server: 'mysql:8.4'
+            image: 'mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00'
+            health: 'mysqladmin ping -h 127.0.0.1'
+            arch: 'arm64'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2045,14 +2110,14 @@ jobs:
       # tests connect without TLS. The opt-out an operator of such a server
       # sets, set here for MariaDB only, so that the native path stays
       # tested - LegacyHashOverUnverifiedTlsTest checks the refusal itself.
-      - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.server == 'mysql:8.4' && '-Pcoverage' || '' }} -pl seclume-mysql -am test -Dseclume.mysql.port=3306 ${{ startsWith(matrix.server, 'mariadb') && '-Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true' || '' }}
+      - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.server == 'mysql:8.4' && matrix.arch != 'arm64' && '-Pcoverage' || '' }} -pl seclume-mysql -am test -Dseclume.mysql.port=3306 ${{ startsWith(matrix.server, 'mariadb') && '-Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true' || '' }}
       # The execution data and the classes it was recorded against, for the
       # coverage job, which merges every job's into one report.
       - name: Coverage data
-        if: (success() || failure()) && matrix.server == 'mysql:8.4'
+        if: (success() || failure()) && matrix.server == 'mysql:8.4' && matrix.arch != 'arm64'
         run: echo "${{ github.job }}" > coverage-job.txt
       - name: Coverage data upload
-        if: (success() || failure()) && matrix.server == 'mysql:8.4'
+        if: (success() || failure()) && matrix.server == 'mysql:8.4' && matrix.arch != 'arm64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-exec-mysql
@@ -2064,7 +2129,7 @@ jobs:
           if-no-files-found: warn
       - name: Security gate
         if: success() || failure()
-        run: python3 "${SECURITY_GATE:-.github/scripts/security_gate.py}" --manifest "${SECURITY_GATE_MANIFEST:-.github/security-gate.json}" --group mysql --platform linux-x64
+        run: python3 "${SECURITY_GATE:-.github/scripts/security_gate.py}" --manifest "${SECURITY_GATE_MANIFEST:-.github/security-gate.json}" --group mysql --platform ${{ matrix.arch == 'arm64' && 'linux-arm64' || 'linux-x64' }}
       - name: Verify framework edge cases
         run: .github/scripts/mvnw-retry.sh -B -pl seclume-spring-test -am test -Dtest=JooqOnMySqlTest,MyBatisOnMySqlTest,LiquibaseOnMySqlTest,JpaFieldEncryptionOnMySqlTest,JakartaDataOnMySqlTest,SpringDataOnMySqlTest,EntityShapesOnMySqlTest,HibernateEdgesOnMySqlTest,SpringJdbcOnMySqlTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.mysql.port=3306 ${{ startsWith(matrix.server, 'mariadb') && '-Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true' || '' }} -Dseclume.spring.mysql.flavour=${{ startsWith(matrix.image, 'mariadb') && 'mariadb' || 'mysql' }}
       - name: Require executed framework tests
@@ -2224,7 +2289,14 @@ jobs:
   # the proxy every cancellation and query timeout arrived only once the
   # statement had finished anyway (26.09.2026).
   oracle:
-    runs-on: ubuntu-26.04
+    # "oracle" stays the name the required checks know; ARM64 is named apart.
+    name: ${{ matrix.arch == 'arm64' && 'oracle (linux-arm64)' || 'oracle' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The image is built for both; the whole suite runs on both.
+        arch: ['x64', 'arm64']
     env:
       ORA_PASSWORD: ${{ secrets.ORA_TEST_PASSWORD || 'seclume-ci-password' }}
     steps:
@@ -2284,14 +2356,14 @@ jobs:
             'grant create session, create table, create sequence, create view, create procedure, create trigger to seclume_spring;' \
             'exit' | docker exec -i oracle sqlplus -s / as sysdba
       - run: printf '%s' "$ORA_PASSWORD" > .local-oracle-password
-      - run: .github/scripts/mvnw-own-tests.sh -B -Pcoverage -pl seclume-oracle -am test
+      - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.arch == 'x64' && '-Pcoverage' || '' }} -pl seclume-oracle -am test
       # The execution data and the classes it was recorded against, for the
       # coverage job, which merges every job's into one report.
       - name: Coverage data
-        if: success() || failure()
+        if: (success() || failure()) && matrix.arch == 'x64'
         run: echo "${{ github.job }}" > coverage-job.txt
       - name: Coverage data upload
-        if: success() || failure()
+        if: (success() || failure()) && matrix.arch == 'x64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-exec-oracle
@@ -2303,7 +2375,7 @@ jobs:
           if-no-files-found: warn
       - name: Security gate
         if: success() || failure()
-        run: python3 "${SECURITY_GATE:-.github/scripts/security_gate.py}" --manifest "${SECURITY_GATE_MANIFEST:-.github/security-gate.json}" --group oracle --platform linux-x64
+        run: python3 "${SECURITY_GATE:-.github/scripts/security_gate.py}" --manifest "${SECURITY_GATE_MANIFEST:-.github/security-gate.json}" --group oracle --platform linux-${{ matrix.arch }}
       - name: Verify framework edge cases
         run: .github/scripts/mvnw-retry.sh -B -pl seclume-spring-test -am test -Dtest=JooqOnOracleTest,MyBatisOnOracleTest,LiquibaseOnOracleTest,JpaFieldEncryptionOnOracleTest,JakartaDataOnOracleTest,SpringDataOnOracleTest,EntityShapesOnOracleTest,HibernateEdgesOnOracleTest,SpringJdbcOnOracleTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.spring.oracle.user=seclume_spring
       - name: Require executed framework tests
@@ -2459,7 +2531,7 @@ jobs:
   # each database job, module by module. The core job's own report counts
   # only what ran without a server - the drivers' code mostly runs with one.
   coverage:
-    needs: [core, postgresql, mysql, sqlserver, oracle, security-platforms]
+    needs: [core, postgresql, mysql, sqlserver, oracle, security-platforms, postgresql-platforms, mysql-platforms, mongodb-platforms]
     if: always()
     runs-on: ubuntu-26.04
     steps:

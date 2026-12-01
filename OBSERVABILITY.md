@@ -1,5 +1,10 @@
 # Seeing what happened, without seeing the values
 
+> **In short.** With the Spring Boot starter and the Actuator, `/actuator/seclume` shows how
+> each data source is secured and what weakens it, and Micrometer gets the pool's and the
+> drivers' meters without any setting. Without Spring: start a Flight Recorder recording, or
+> use `SeclumeMetrics` for OpenTelemetry. No value, SQL text or secret is ever recorded.
+
 Flight Recorder events, Micrometer meters, OpenTelemetry spans, an actuator endpoint and three
 diagnostics for specific defects. One rule holds for all of them: bind values, SQL text,
 secrets and anything derived from a secret are never recorded, not even a secret's length or
@@ -128,6 +133,7 @@ With Micrometer on the class path the starter registers each pool's numbers, tag
 |---|---|---|
 | `seclume.pool.connections`, `.active`, `.idle`, `.pending` | gauge | connections held, in use, free; threads waiting |
 | `seclume.pool.connections.max` | gauge | the configured maximum |
+| `seclume.pool.connections.resetting` | gauge | idle connections whose session reset is not answered yet - on Oracle a login each; near `.idle` under load, raise `minimumIdle` |
 | `seclume.pool.acquire` | timer, histogram | from asking to holding a connection, opening one included |
 | `seclume.pool.usage` | timer, histogram | how long the application held it |
 | `seclume.pool.creation` | timer, histogram | opening a connection: TCP, TLS and login |
@@ -165,6 +171,7 @@ semantic conventions for connection pools, so a dashboard built for those reads 
 | `db.client.connection.count` | up-down counter, `state` = `idle`/`used` | connections the pool holds |
 | `db.client.connection.max`, `.idle.min` | up-down counter | the configured limits |
 | `db.client.connection.pending_requests` | up-down counter | threads waiting for a connection |
+| `seclume.pool.connection.resetting` | up-down counter | idle connections whose session reset is not answered yet |
 | `db.client.connection.timeouts` | counter | borrows that gave up waiting |
 | `db.client.connection.wait_time`, `.use_time`, `.create_time` | histogram (s) | getting a connection, holding it, opening one |
 | `seclume.pool.secret.rotations`, `seclume.pool.resets.refused` | counter | the two numbers only this pool has |

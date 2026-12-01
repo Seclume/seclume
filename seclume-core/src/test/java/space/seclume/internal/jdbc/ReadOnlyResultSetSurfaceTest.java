@@ -176,7 +176,10 @@ class ReadOnlyResultSetSurfaceTest {
                 });
     }
 
-    private static Grid on(Grid grid) throws SQLException {
+    /** A grid, on its first row. */
+    private static Grid on(Statement statement, List<Column> columns, String[]... rows)
+            throws SQLException {
+        Grid grid = new Grid(statement, columns, rows);
         assertTrue(grid.next());
         return grid;
     }
@@ -186,8 +189,8 @@ class ReadOnlyResultSetSurfaceTest {
     @Test
     @SuppressWarnings("deprecation") // getBigDecimal(int, int), which is still to answer
     void eachNumberGetterReadsItsOwnColumn() throws Exception {
-        try (Grid grid = on(new Grid(null, List.of(Column.text("a"), Column.text("b"),
-                Column.text("c")), new String[] {"7", "2.5", "-40"}))) {
+        try (Grid grid = on(null, List.of(Column.text("a"), Column.text("b"),
+                Column.text("c")), new String[] {"7", "2.5", "-40"})) {
             assertEquals(7, grid.getInt(1));
             assertEquals(-40, grid.getInt(3));
             assertEquals(7L, grid.getLong(1));
@@ -209,8 +212,8 @@ class ReadOnlyResultSetSurfaceTest {
     @Test
     @SuppressWarnings("deprecation") // getBigDecimal(int, int) answers NULL as well
     void aNullIsTheGettersOwnNothing() throws Exception {
-        try (Grid grid = on(new Grid(null, List.of(Column.text("a"), Column.text("b")),
-                new String[] {null, "t"}))) {
+        try (Grid grid = on(null, List.of(Column.text("a"), Column.text("b")),
+                new String[] {null, "t"})) {
             assertFalse(grid.getBoolean(1));
             assertTrue(grid.wasNull());
             assertTrue(grid.getBoolean(2));
@@ -242,8 +245,8 @@ class ReadOnlyResultSetSurfaceTest {
 
     @Test
     void textBytesAndStreamsAreTheCellsOwn() throws Exception {
-        try (Grid grid = on(new Grid(null, List.of(Column.text("a"), Column.text("b")),
-                new String[] {"Grüße", "https://example.org/x"}))) {
+        try (Grid grid = on(null, List.of(Column.text("a"), Column.text("b")),
+                new String[] {"Grüße", "https://example.org/x"})) {
             assertEquals("Grüße", grid.getString(1));
             assertEquals("Grüße", grid.getNString(1));
             assertEquals("Grüße", grid.getObject(1));
@@ -301,7 +304,7 @@ class ReadOnlyResultSetSurfaceTest {
 
     @Test
     void theNamedTypesADriverDoesNotHaveAreRefusedNotFaked() throws Exception {
-        try (Grid grid = on(new Grid(null, List.of(Column.text("a")), new String[] {"x"}))) {
+        try (Grid grid = on(null, List.of(Column.text("a")), new String[] {"x"})) {
             assertThrows(SQLException.class, () -> grid.getArray(1));
             assertThrows(SQLException.class, () -> grid.getRowId(1));
             assertThrows(SQLException.class, () -> grid.getSQLXML(1));
@@ -341,9 +344,9 @@ class ReadOnlyResultSetSurfaceTest {
     void theFieldsADriverHandsOutWinOverTheText() throws Exception {
         LocalDateTime fields = LocalDateTime.of(2026, 7, 1, 10, 11, 12, 13_000_000);
         // The text says something else: the fields are what is read.
-        try (Grid grid = on(new Grid(null, List.of(new Column("f", Types.TIMESTAMP, null, fields,
+        try (Grid grid = on(null, List.of(new Column("f", Types.TIMESTAMP, null, fields,
                 false), new Column("k", Types.TIMESTAMP, null, fields, true)),
-                new String[] {"1999-01-01 00:00:00", "1999-01-01 00:00:00"}))) {
+                new String[] {"1999-01-01 00:00:00", "1999-01-01 00:00:00"})) {
             assertEquals(Timestamp.valueOf(fields), grid.getTimestamp(1));
             assertEquals(Date.valueOf(LocalDate.of(2026, 7, 1)), grid.getDate(1));
             assertEquals(Time.valueOf(LocalTime.of(10, 11, 12)), grid.getTime(1));
@@ -358,11 +361,11 @@ class ReadOnlyResultSetSurfaceTest {
     void aDecodedValueWinsOverTheTextAndKeepsItsColumn() throws Exception {
         LocalDateTime local = LocalDateTime.of(2026, 7, 1, 10, 0);
         OffsetDateTime zoned = OffsetDateTime.of(2026, 7, 1, 10, 0, 0, 0, ZoneOffset.ofHours(9));
-        try (Grid grid = on(new Grid(null, List.of(Column.text("none"),
+        try (Grid grid = on(null, List.of(Column.text("none"),
                 new Column("local", Types.TIMESTAMP, local, null, false),
                 new Column("zoned", Types.TIMESTAMP_WITH_TIMEZONE, zoned, null, false)),
                 new String[] {"2020-02-02 02:02:02", "1999-01-01 00:00:00",
-                    "1999-01-01 00:00:00"}))) {
+                    "1999-01-01 00:00:00"})) {
             assertEquals(Timestamp.valueOf(LocalDateTime.of(2020, 2, 2, 2, 2, 2)),
                     grid.getTimestamp(1));
             assertEquals(Timestamp.valueOf(local), grid.getTimestamp(2));
@@ -391,11 +394,11 @@ class ReadOnlyResultSetSurfaceTest {
 
     @Test
     void aDateOrTimeIsReadOutOfTheTextItIsIn() throws Exception {
-        try (Grid grid = on(new Grid(null, List.of(Column.text("d"), Column.text("dt"),
+        try (Grid grid = on(null, List.of(Column.text("d"), Column.text("dt"),
                 Column.text("t"), Column.text("tz"), Column.text("tzm"), Column.text("frac"),
                 Column.text("iso"), Column.text("minus")),
                 new String[] {"2026-07-01", "2026-07-01 10:11:12", "10:11:12", "10:11:12+02",
-                    "10:11:12+05:30", "10:11:12.987", "2026-07-01T10:11:12", "10:11:12-03"}))) {
+                    "10:11:12+05:30", "10:11:12.987", "2026-07-01T10:11:12", "10:11:12-03"})) {
             assertEquals(Date.valueOf("2026-07-01"), grid.getDate(1));
             assertEquals(Date.valueOf("2026-07-01"), grid.getDate(2));
             assertEquals(Date.valueOf("2026-07-01"), grid.getDate(7));
@@ -410,8 +413,8 @@ class ReadOnlyResultSetSurfaceTest {
                     grid.getObject(3, java.time.OffsetTime.class));
         }
         // An offset of four digits without a colon is a whole offset, not hours.
-        try (Grid grid = on(new Grid(null, List.of(Column.text("t")),
-                new String[] {"10:11:12+0530"}))) {
+        try (Grid grid = on(null, List.of(Column.text("t")),
+                new String[] {"10:11:12+0530"})) {
             assertEquals(epochTime("10:11:12", "+05:30"), grid.getTime(1).getTime());
         }
     }
@@ -435,7 +438,7 @@ class ReadOnlyResultSetSurfaceTest {
         for (int i = 0; i < texts.length; i++) {
             columns[i] = Column.text("c" + i);
         }
-        try (Grid grid = on(new Grid(null, List.of(columns), texts))) {
+        try (Grid grid = on(null, List.of(columns), texts)) {
             for (int i = 0; i < texts.length; i++) {
                 assertEquals(Timestamp.from(instants[i]), grid.getTimestamp(i + 1), texts[i]);
                 assertEquals(instants[i], grid.getObject(i + 1, OffsetDateTime.class).toInstant(),
@@ -449,8 +452,8 @@ class ReadOnlyResultSetSurfaceTest {
 
     @Test
     void aTimestampWithoutAnOffsetIsInTheJvmsZone() throws Exception {
-        try (Grid grid = on(new Grid(null, List.of(Column.text("a"), Column.text("b")),
-                new String[] {"2026-07-01 10:11:12", " 2026-07-01T10:11:12.5 "}))) {
+        try (Grid grid = on(null, List.of(Column.text("a"), Column.text("b")),
+                new String[] {"2026-07-01 10:11:12", " 2026-07-01T10:11:12.5 "})) {
             assertEquals(LocalDateTime.of(2026, 7, 1, 10, 11, 12)
                     .atZone(ZoneId.systemDefault()).toOffsetDateTime(),
                     grid.getObject(1, OffsetDateTime.class));
@@ -460,8 +463,8 @@ class ReadOnlyResultSetSurfaceTest {
 
     @Test
     void textThatIsNoTimeIsRefusedWithAReason() throws Exception {
-        try (Grid grid = on(new Grid(null, List.of(Column.text("a")),
-                new String[] {"tomorrow"}))) {
+        try (Grid grid = on(null, List.of(Column.text("a")),
+                new String[] {"tomorrow"})) {
             for (Getter getter : new Getter[] {() -> grid.getTimestamp(1), () -> grid.getDate(1),
                     () -> grid.getTime(1), () -> grid.getObject(1, OffsetDateTime.class)}) {
                 SQLException refused = assertThrows(SQLException.class, getter::get);
@@ -476,10 +479,10 @@ class ReadOnlyResultSetSurfaceTest {
 
     @Test
     void maxFieldSizeCutsTextAndBytesOnlyInColumnsOfText() throws Exception {
-        try (Grid grid = on(new Grid(statement(ResultSet.TYPE_FORWARD_ONLY, 3),
+        try (Grid grid = on(statement(ResultSet.TYPE_FORWARD_ONLY, 3),
                 List.of(Column.text("v"), Column.typed("n", Types.NUMERIC),
                         Column.typed("b", Types.VARBINARY), Column.text("short")),
-                new String[] {"abcdef", "123456", "uvwxyz", "abc"}))) {
+                new String[] {"abcdef", "123456", "uvwxyz", "abc"})) {
             assertEquals("abc", grid.getString(1));
             assertEquals("abc", grid.getObject(1));
             assertEquals("123456", grid.getString(2));
@@ -609,9 +612,9 @@ class ReadOnlyResultSetSurfaceTest {
     @Test
     @SuppressWarnings("deprecation") // getBigDecimal(String, int), which is still to answer
     void everyGetterByLabelReadsThatColumn() throws Exception {
-        try (Grid grid = on(new Grid(null, List.of(Column.text("n"), Column.text("t"),
+        try (Grid grid = on(null, List.of(Column.text("n"), Column.text("t"),
                 Column.text("ts"), Column.text("x")),
-                new String[] {"12", "t", "2026-07-01 10:11:12", "text"}))) {
+                new String[] {"12", "t", "2026-07-01 10:11:12", "text"})) {
             assertTrue(grid.getBoolean("t"));
             assertFalse(grid.getBoolean("x"));
             assertEquals((byte) 12, grid.getByte("n"));
@@ -694,9 +697,9 @@ class ReadOnlyResultSetSurfaceTest {
         ZoneId id = zone.toZoneId();
         java.util.Calendar calendar = java.util.Calendar.getInstance(zone);
         java.util.Calendar jvm = java.util.Calendar.getInstance();
-        try (Grid grid = on(new Grid(null, List.of(Column.text("ts"), Column.text("z"),
+        try (Grid grid = on(null, List.of(Column.text("ts"), Column.text("z"),
                 Column.text("none")), new String[] {"2026-07-01 10:11:12.5",
-                    "2026-07-01 10:11:12+02:00", null}))) {
+                    "2026-07-01 10:11:12+02:00", null})) {
             LocalDateTime fields = LocalDateTime.of(2026, 7, 1, 10, 11, 12, 500_000_000);
             Timestamp shifted = grid.getTimestamp(1, calendar);
             assertEquals(fields.atZone(id).toInstant().toEpochMilli(), shifted.getTime());
@@ -725,8 +728,8 @@ class ReadOnlyResultSetSurfaceTest {
 
     @Test
     void aColumnIsFoundByItsLabelAndOnlyThat() throws Exception {
-        try (Grid grid = on(new Grid(null, List.of(Column.text("a"), Column.text("b")),
-                new String[] {"x", "y"}))) {
+        try (Grid grid = on(null, List.of(Column.text("a"), Column.text("b")),
+                new String[] {"x", "y"})) {
             assertEquals(1, grid.findColumn("a"));
             assertEquals(2, grid.findColumn("b"));
             assertEquals("y", grid.getString("b"));

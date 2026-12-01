@@ -179,7 +179,9 @@ class LibCryptoTest {
         // What has no Java fallback says what it needs, and why it is not there.
         assertTrue(report.contains("P256 refused: native P-256 requires " + LibCrypto.REQUIRES
                 + ": no OpenSSL 3 or 4 libcrypto here; tried " + absent + " (not there)"), report);
-        assertTrue(report.contains("AES-GCM java"), report);
+        assertTrue(report.contains("AES-GCM refused: "), report);
+        assertTrue(report.contains(AesGcmMode.PROPERTY + "=auto accepts"), report);
+        assertTrue(report.contains("AES-GCM auto java"), report);
     }
 
     @Test
@@ -191,7 +193,9 @@ class LibCryptoTest {
         String report = child(notALibrary.toString());
         assertTrue(report.contains("MISSING"), report);
         assertTrue(report.contains(notALibrary + " ("), report);
-        assertTrue(report.contains("AES-GCM java"), report);
+        assertTrue(report.contains("AES-GCM refused: "), report);
+        assertTrue(report.contains(AesGcmMode.PROPERTY + "=auto accepts"), report);
+        assertTrue(report.contains("AES-GCM auto java"), report);
     }
 
     @Test
@@ -267,6 +271,14 @@ class LibCryptoTest {
         try (Arena arena = Arena.ofConfined();
              AesGcmCipher cipher = AesGcmCipher.of(arena.allocate(16), 0, 16)) {
             System.out.println("AES-GCM " + cipher.implementation());
+        } catch (IllegalStateException refused) {
+            // No native library and not asked for the Java one: refused, with the way out.
+            System.out.println("AES-GCM refused: " + refused.getMessage());
+            System.setProperty(AesGcmMode.PROPERTY, "auto");
+            try (Arena arena = Arena.ofConfined();
+                 AesGcmCipher cipher = AesGcmCipher.of(arena.allocate(16), 0, 16)) {
+                System.out.println("AES-GCM auto " + cipher.implementation());
+            }
         }
     }
 }

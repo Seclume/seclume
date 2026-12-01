@@ -4,6 +4,39 @@ Produced by `space.seclume.bench.BenchRecord` from a JMH run, not written by han
 
 **Every figure in the README should be traceable to a block in this file.** A measurement without the machine, the JDK, the server and the distance to it beside it is an assertion with a decimal point.
 
+## A pool that resets against a pool that resets (01.12.2026)
+
+The pool rows further down compare seclume's pool, which resets the session on every return, with
+HikariCP, which does not. Here HikariCP has to do the same: a wrapper around the vendor driver runs
+`DISCARD ALL` (PostgreSQL) or the connection reset (MySQL) on every return. Built from main after
+0.15.0; 4 cores, the benchmark pinned to two, each server in a container on the same machine, TLS
+on every connection. The wrapper waits for the answer before it gives the connection back, where
+seclume reads it at the next borrow; that may be what separates the paced rows.
+
+| | PostgreSQL | MySQL |
+|---|---|---|
+| borrow, prepared query, return - both reset | 267 µs / 278 µs (even) | 415 µs / 666 µs (even) |
+| the same, 4 threads with 2 ms between requests | 169 µs / 244 µs (**−31 %**) | 159 µs / 422 µs (**−62 %**) |
+| for comparison: seclume resets, HikariCP does not | 267 µs / 112 µs (+139 %) | 415 µs / 178 µs (+133 %) |
+| the same, 4 threads with 2 ms between requests | 169 µs / 119 µs (+42 %) | 159 µs / 129 µs (+23 %) |
+
+OpenJDK 25.0.5.1 (Temurin), PostgreSQL 16.15, MySQL 8.4.11, Linux 5.14. In µs per
+operation, over both forks; the percentiles are of the iterations for `PoolBenchmark`, which
+averages, and of the single requests for `PacedPoolBenchmark`, which samples:
+
+- postgresql, `PoolBenchmark.borrowPreparedReturn`, `hikari-vendor`: 111.7 ± 11.2; median 109.4, 90 % 124.9, 99 % 125.1
+- postgresql, `PoolBenchmark.borrowPreparedReturn`, `seclume-seclume`: 267.5 ± 39.5; median 256.4, 90 % 327.7, 99 % 331.7
+- postgresql, `PoolBenchmark.borrowPreparedReturn`, `hikari-vendor-reset`: 277.5 ± 13.2; median 275.1, 90 % 296.1, 99 % 296.8
+- postgresql, `PacedPoolBenchmark.pacedPreparedReturn`, `hikari-vendor`: 118.6 ± 2.2; median 116.1, 90 % 145.7, 99 % 191.5
+- postgresql, `PacedPoolBenchmark.pacedPreparedReturn`, `seclume-seclume`: 168.7 ± 2.8; median 159.2, 90 % 209.9, 99 % 303.8
+- postgresql, `PacedPoolBenchmark.pacedPreparedReturn`, `hikari-vendor-reset`: 244.3 ± 2.6; median 238.6, 90 % 302.1, 99 % 369.2
+- mysql, `PoolBenchmark.borrowPreparedReturn`, `hikari-vendor`: 178.3 ± 56.3; median 173.2, 90 % 236.9, 99 % 237.6
+- mysql, `PoolBenchmark.borrowPreparedReturn`, `seclume-seclume`: 415.1 ± 156.6; median 363.4, 90 % 591.8, 99 % 597.1
+- mysql, `PoolBenchmark.borrowPreparedReturn`, `hikari-vendor-reset`: 665.8 ± 171.3; median 622.2, 90 % 950.0, 99 % 979.0
+- mysql, `PacedPoolBenchmark.pacedPreparedReturn`, `hikari-vendor`: 129.1 ± 2.8; median 126.0, 90 % 160.8, 99 % 206.8
+- mysql, `PacedPoolBenchmark.pacedPreparedReturn`, `seclume-seclume`: 159.0 ± 3.0; median 141.8, 90 % 231.4, 99 % 327.7
+- mysql, `PacedPoolBenchmark.pacedPreparedReturn`, `hikari-vendor-reset`: 422.0 ± 4.4; median 416.8, 90 % 539.6, 99 % 658.2
+
 ## All four databases (13.10.2026)
 
 One run per database, one after the other, on the same host as the run below: 4 cores, the

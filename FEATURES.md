@@ -1,6 +1,7 @@
 # What it does, in detail
 
-The README has the overview. This page has the detail on the drivers, the pool, several
+The README has the overview, [GUIDES.md](GUIDES.md) the steps for the common starts and
+[CONFIGURATION.md](CONFIGURATION.md) every option. This page has the detail on the drivers, the pool, several
 servers, and the tools that prove a secret is not on the heap. TLS, observability and secret
 providers each have a page of their own: [TLS.md](TLS.md),
 [OBSERVABILITY.md](OBSERVABILITY.md) and [PROVIDERS.md](PROVIDERS.md).

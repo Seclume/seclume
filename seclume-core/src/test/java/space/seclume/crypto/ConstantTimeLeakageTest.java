@@ -167,9 +167,26 @@ class ConstantTimeLeakageTest {
             MemorySegment a = random(arena, 64, 2);
             MemorySegment b = arena.allocate(64);
             MemorySegment[] inputs = differingAt(arena, a, 0, 63);
-            quiet("ConstantTime.equals", ROUNDS, round -> measure(round, 16,
+            quiet("ConstantTime.equals (" + ConstantTime.implementation() + ")", ROUNDS,
+                    round -> measure(round, 16,
                     klass -> install(inputs, klass, b),
                     klass -> sink ^= ConstantTime.equals(a, 0, b, 0, 64) ? 1 : 0));
+        }
+    }
+
+    /**
+     * The Java loop on its own: what heap memory and a platform without
+     * OpenSSL get, measured as well as the native path above.
+     */
+    @Test
+    void theJavaComparisonDoesNotDependOnWhereTheBytesDiffer() {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment a = random(arena, 64, 3);
+            MemorySegment b = arena.allocate(64);
+            MemorySegment[] inputs = differingAt(arena, a, 0, 63);
+            quiet("ConstantTime.javaEquals", ROUNDS, round -> measure(round, 16,
+                    klass -> install(inputs, klass, b),
+                    klass -> sink ^= ConstantTime.javaEquals(a, 0, b, 0, 64) ? 1 : 0));
         }
     }
 

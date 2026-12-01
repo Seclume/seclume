@@ -66,6 +66,8 @@ final class OpenSslEcdh implements NativeEcdh.Backend {
     }
 
     private static MemorySegment generate(NativeEcdh.Group group) {
+        // A cloned process must not make the same key as its siblings.
+        OpenSslRandom.freshen();
         try (Arena arena = Arena.ofConfined()) {
             boolean x25519 = group == NativeEcdh.Group.X25519;
             MemorySegment context = pointer(NEW, NULL, arena.allocateFrom(x25519 ? "X25519" : "EC"),

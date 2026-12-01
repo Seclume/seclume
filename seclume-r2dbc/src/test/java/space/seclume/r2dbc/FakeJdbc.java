@@ -176,7 +176,8 @@ final class FakeJdbc {
 
     java.sql.Connection connection() {
         return (java.sql.Connection) Proxy.newProxyInstance(FakeJdbc.class.getClassLoader(),
-                new Class<?>[] {java.sql.Connection.class}, (self, method, args) -> {
+                new Class<?>[] {java.sql.Connection.class}, (self, method, given) -> {
+                    Object[] args = given == null ? new Object[0] : given;
                     String name = method.getName();
                     switch (name) {
                         case "getAutoCommit":
@@ -206,12 +207,12 @@ final class FakeJdbc {
                             return valid;
                         case "createStatement":
                             calls.add("createStatement");
-                            return statement(null);
+                            return statement();
                         case "prepareStatement":
                             calls.add("prepare " + args[0] + (args.length == 1 ? ""
                                     : args[1] instanceof String[] names ? " " + List.of(names)
                                     : " keys"));
-                            return statement((String) args[0]);
+                            return statement();
                         case "setSavepoint":
                             calls.add("setSavepoint " + args[0]);
                             String savepoint = (String) args[0];
@@ -228,7 +229,7 @@ final class FakeJdbc {
                             calls.add("releaseSavepoint " + ((java.sql.Savepoint) args[0]).getSavepointName());
                             return null;
                         case "rollback":
-                            calls.add(args == null ? "rollback"
+                            calls.add(args.length == 0 ? "rollback"
                                     : "rollback " + ((java.sql.Savepoint) args[0]).getSavepointName());
                             return null;
                         case "setAutoCommit":
@@ -260,16 +261,17 @@ final class FakeJdbc {
                 });
     }
 
-    private java.sql.PreparedStatement statement(String prepared) {
+    private java.sql.PreparedStatement statement() {
         openStatements.incrementAndGet();
         Object[] current = {null};
         boolean[] closed = {false};
         return (java.sql.PreparedStatement) Proxy.newProxyInstance(FakeJdbc.class.getClassLoader(),
-                new Class<?>[] {java.sql.PreparedStatement.class}, (self, method, args) -> {
+                new Class<?>[] {java.sql.PreparedStatement.class}, (self, method, given) -> {
+                    Object[] args = given == null ? new Object[0] : given;
                     String name = method.getName();
                     switch (name) {
                         case "execute":
-                            calls.add("execute" + (args == null ? "" : " " + args[0]));
+                            calls.add("execute" + (args.length == 0 ? "" : " " + args[0]));
                             current[0] = answers.poll();
                             if (current[0] instanceof SQLException failure) {
                                 throw failure;

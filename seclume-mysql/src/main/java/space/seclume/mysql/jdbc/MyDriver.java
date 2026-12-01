@@ -73,7 +73,8 @@ public final class MyDriver implements Driver {
 
     @Override
     public DriverPropertyInfo[] getPropertyInfo(String url, Properties properties) {
-        return new DriverPropertyInfo[] {
+        return space.seclume.internal.jdbc.DriverOptions.complete(
+            space.seclume.internal.jdbc.DriverOptions.Db.MYSQL,
             info("user", "the database user", true),
             info("provider", "where the password comes from: file, env-file, unix-socket, "
                     + "process, dpapi, credential-manager", true),
@@ -106,8 +107,7 @@ public final class MyDriver implements Driver {
                     + "connectionTimeZone wins when both are given", false),
             info("zeroDateTimeBehavior", "what a date getter makes of 0000-00-00: EXCEPTION "
                     + "(the default), CONVERT_TO_NULL or ROUND (0001-01-01), as in Connector/J",
-                    false),
-        };
+                    false));
     }
 
     private static DriverPropertyInfo info(String name, String description, boolean required) {

@@ -1,6 +1,7 @@
 package space.seclume.sqlserver.tds;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -74,6 +75,19 @@ class LocalTds74TrustTest {
         String pin = TrustChoice.pinOf(serverCertificate).replace("+", "%2B");
         try (Connection connection = DriverManager.getConnection(url("&tlsPin=" + pin))) {
             assertTrue(connection.isValid(5));
+            // The pinned key was checked: the server is authenticated.
+            assertEquals(Boolean.TRUE,
+                    connection.unwrap(space.seclume.Secured.class).serverAuthenticated());
+        }
+    }
+
+    /** trustServerCertificate checks nothing, and the connection says so. */
+    @Test
+    void anUncheckedServerIsNotCalledAuthenticated() throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                url("&trustServerCertificate=true"))) {
+            assertEquals(Boolean.FALSE,
+                    connection.unwrap(space.seclume.Secured.class).serverAuthenticated());
         }
     }
 

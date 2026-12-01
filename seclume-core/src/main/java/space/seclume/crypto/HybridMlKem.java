@@ -72,6 +72,7 @@ public final class HybridMlKem implements AutoCloseable {
     /** A fresh pair of both keys. */
     public static HybridMlKem generate() {
         if (Native.AVAILABLE) {
+            OpenSslRandom.freshen();           // see NativeEcdh.generate
             return new HybridMlKem(OpenSslKeys.generate());
         }
         if (CngMlKem.AVAILABLE) {

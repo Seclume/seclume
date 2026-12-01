@@ -27,11 +27,39 @@ class AesGcmCipherTest {
     private static final HexFormat HEX = HexFormat.of();
 
     @Test
-    void theNativeLibraryIsUsedWhereThePlatformHasOne() {
+    void theModeIsCheckedAndATypoIsNotTheDefault() {
+        assertEquals("native", AesGcmMode.of(null));
+        assertEquals("native", AesGcmMode.of(" "));
+        assertEquals("auto", AesGcmMode.of("AUTO"));
+        assertEquals("java", AesGcmMode.of(" java "));
+        IllegalStateException typo = org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalStateException.class, () -> AesGcmMode.of("jav"));
+        assertEquals(AesGcmMode.PROPERTY + " is native, auto or java, not 'jav'", typo.getMessage());
+    }
+
+    @Test
+    void javaIsUsedOnlyWhereAskedFor() {
+        String before = System.getProperty(AesGcmMode.PROPERTY);
+        System.setProperty(AesGcmMode.PROPERTY, "java");
         try (Arena arena = Arena.ofConfined(); AesGcmCipher cipher =
                 AesGcmCipher.of(arena.allocate(16), 0, 16)) {
-            String expected = Platform.isWindows() ? "cng"
-                    : LibCrypto.available() ? "openssl" : "java";
+            assertEquals("java", cipher.implementation());
+        } finally {
+            if (before == null) {
+                System.clearProperty(AesGcmMode.PROPERTY);
+            } else {
+                System.setProperty(AesGcmMode.PROPERTY, before);
+            }
+        }
+    }
+
+    @Test
+    void theNativeLibraryIsUsedWhereThePlatformHasOne() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Platform.isWindows() || LibCrypto.available(),
+                "no native AES-GCM here: LibCryptoTest checks the refusal in a child JVM");
+        try (Arena arena = Arena.ofConfined(); AesGcmCipher cipher =
+                AesGcmCipher.of(arena.allocate(16), 0, 16)) {
+            String expected = Platform.isWindows() ? "cng" : "openssl";
             System.out.println("  AES-GCM implementation here: " + cipher.implementation()
                     + (LibCrypto.available() ? " (" + LibCrypto.file() + ")" : ""));
             assertEquals(expected, cipher.implementation());

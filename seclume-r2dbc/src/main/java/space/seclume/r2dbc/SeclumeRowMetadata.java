@@ -89,7 +89,7 @@ final class SeclumeRowMetadata implements RowMetadata {
 
     @Override
     public List<? extends ColumnMetadata> getColumnMetadatas() {
-        return columns;
+        return java.util.Collections.unmodifiableList(columns);
     }
 
     @Override

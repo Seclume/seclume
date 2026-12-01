@@ -59,6 +59,11 @@ public final class SeclumePoolInstruments {
                             measurement.record(now.idle(), idle);
                             measurement.record(now.active(), used);
                         }),
+                meter.upDownCounterBuilder("seclume.pool.connection.resetting")
+                        .setUnit("{connection}")
+                        .setDescription("idle connections still waiting for their session reset")
+                        .buildWithCallback(measurement -> measurement.record(
+                                pool.resetsPending(), named)),
                 meter.upDownCounterBuilder("db.client.connection.idle.min")
                         .setUnit("{connection}")
                         .setDescription("the idle connections the pool keeps at least")

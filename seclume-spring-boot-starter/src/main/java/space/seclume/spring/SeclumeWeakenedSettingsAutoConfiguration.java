@@ -54,6 +54,18 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
                 LOG.log(System.Logger.Level.WARNING,
                         "seclume: weakened settings: " + String.join(", ", weakened));
             }
+            // What the JVM's own start-up opens up (ProcessExposure): another machine
+            // reaching in is a warning; what is the JVM's default is said quietly.
+            List<space.seclume.ProcessExposure.Finding> exposure =
+                    space.seclume.ProcessExposure.check();
+            for (space.seclume.ProcessExposure.Finding finding : exposure) {
+                System.Logger.Level level = switch (finding.severity()) {
+                    case HIGH -> System.Logger.Level.WARNING;
+                    case MEDIUM -> System.Logger.Level.INFO;
+                    case INFO -> System.Logger.Level.DEBUG;
+                };
+                LOG.log(level, "seclume: process exposure: " + finding);
+            }
         };
     }
 
@@ -103,6 +115,8 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
         flag(found, systemProperty, "seclume.shamir.allowUnprotected", "true");
         flag(found, systemProperty, "seclume.debug.unsafe", "true");
         flag(found, systemProperty, "seclume.secretmem", "false");
+        flag(found, systemProperty, "seclume.crypto.aesGcm", "auto");
+        flag(found, systemProperty, "seclume.crypto.aesGcm", "java");
         String scram = systemProperty.apply("seclume.scram.minIterations");
         if (scram != null && scram.strip().matches("[0-9]{1,8}")
                 && Integer.parseInt(scram.strip()) < 4096) {

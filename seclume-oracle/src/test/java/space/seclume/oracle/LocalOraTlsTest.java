@@ -1,5 +1,6 @@
 package space.seclume.oracle;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -117,6 +118,26 @@ class LocalOraTlsTest {
     }
 
     /**
+     * serverAuthenticated() on a real Oracle session: false where tls=require
+     * checked nothing, true where verify-full checked the server's key - here
+     * the front's, by its pin.
+     */
+    @Test
+    void theSessionSaysWhetherTheServerWasAuthenticated() throws Exception {
+        try (OracleSession session = OracleSession.open(
+                settings("127.0.0.1", front.port(), TlsMode.REQUIRE))) {
+            assertEquals(Boolean.FALSE, session.serverAuthenticated(), "tls=require checked nothing");
+        }
+        space.seclume.internal.TrustChoice.Choice pin = space.seclume.internal.TrustChoice
+                .of("jdbc:x://h/db?tlsPin=" + space.seclume.internal.TrustChoice
+                        .pinOf(front.certificate).replace("+", "%2B"), null);
+        try (OracleSession session = space.seclume.internal.TrustChoice.using(pin,
+                () -> OracleSession.open(settings("127.0.0.1", front.port(), TlsMode.VERIFY_FULL)))) {
+            assertEquals(Boolean.TRUE, session.serverAuthenticated(), "the pinned key was checked");
+        }
+    }
+
+    /**
      * Something larger than one TLS record.
      *
      * <p>A record holds 16 KB at most, so an answer of a few hundred rows is
@@ -171,6 +192,8 @@ class LocalOraTlsTest {
     private static final class TlsFront implements AutoCloseable {
 
         private final SSLServerSocket socket;
+        /** The front's certificate, for a pin. */
+        private java.security.cert.X509Certificate certificate;
         private final Thread accepting;
         private volatile boolean stopped;
 
@@ -252,7 +275,9 @@ class LocalOraTlsTest {
             SSLServerSocketFactory factory = context.getServerSocketFactory();
             SSLServerSocket listening = (SSLServerSocket) factory.createServerSocket(
                     0, 16, InetAddress.getLoopbackAddress());
-            return new TlsFront(listening, targetHost, targetPort);
+            TlsFront front = new TlsFront(listening, targetHost, targetPort);
+            front.certificate = (java.security.cert.X509Certificate) keys.getCertificate("front");
+            return front;
         }
 
         int port() {

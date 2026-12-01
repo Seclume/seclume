@@ -21,7 +21,7 @@ class WeakenedSettingsTest {
                 "seclume.crypto-policy.enabled", "false");
         Map<String, String> properties = Map.of("seclume.scram.minIterations", "1000",
                 "seclume.allowUnverifiedSecretSources", "true", "seclume.crac.holdExpiry", "release",
-                "seclume.secretmem", "false");
+                "seclume.secretmem", "false", "seclume.crypto.aesGcm", " Auto ");
         List<String> weakened = SeclumeWeakenedSettingsAutoConfiguration.weakened(
                 settings::get, properties::get, new java.util.TreeMap<>(Map.of(
                         "orders", "jdbc:seclume:postgresql://db/orders?tls=prefer",
@@ -34,7 +34,7 @@ class WeakenedSettingsTest {
                 "seclume.secret-guard=off", "seclume.crypto-policy.enabled=false",
                 "seclume.crac.holdExpiry=release",
                 "seclume.allowUnverifiedSecretSources=true", "seclume.secretmem=false",
-                "seclume.scram.minIterations=1000"),
+                "seclume.crypto.aesGcm=Auto", "seclume.scram.minIterations=1000"),
                 weakened);
     }
 
@@ -54,6 +54,17 @@ class WeakenedSettingsTest {
             Object shown = new SeclumeEndpoint(List.of()).report().get("weakenedSettings");
             assertEquals(List.of("seclume.secret-guard=off"), shown);
         }
+    }
+
+    /** The endpoint lists what the JVM's start-up opens up, each with its fix. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void theEndpointNamesTheProcessExposure() {
+        Object shown = new SeclumeEndpoint(List.of()).report().get("processExposure");
+        List<Map<String, String>> list = (List<Map<String, String>>) shown;
+        // The test JVM is started without -XX:-EnableDynamicAgentLoading.
+        assertTrue(list.stream().anyMatch(f -> f.get("id").equals("dynamic-agents")
+                && f.get("severity").equals("MEDIUM") && !f.get("fix").isBlank()), list.toString());
     }
 
     @Test

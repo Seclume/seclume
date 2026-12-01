@@ -112,10 +112,7 @@ class TtcResultTest {
             + "000000000400010100000000000101012F001D";
 
     private static WireBuffer bufferOf(String hex) {
-        byte[] bytes = new byte[hex.length() / 2];
-        for (int i = 0; i < bytes.length; i++) {
-            bytes[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
-        }
+        byte[] bytes = java.util.HexFormat.of().parseHex(hex);
         WireBuffer in = new WireBuffer(bytes.length + 16);
         for (byte b : bytes) {
             in.putByte(b);

@@ -72,6 +72,17 @@ public final class SeclumeEndpoint {
         if (weakened != null) {
             report.put("weakenedSettings", weakened);
         }
+        // What the JVM's start-up lets others read or run (ProcessExposure), checked now.
+        List<Map<String, String>> exposure = new java.util.ArrayList<>();
+        for (space.seclume.ProcessExposure.Finding finding : space.seclume.ProcessExposure.check()) {
+            Map<String, String> shown = new LinkedHashMap<>();
+            shown.put("id", finding.id());
+            shown.put("severity", finding.severity().name());
+            shown.put("what", finding.what());
+            shown.put("fix", finding.fix());
+            exposure.add(shown);
+        }
+        report.put("processExposure", exposure);
         if (KeyCertificates.PRESENT) {
             report.put("certificates", KeyCertificates.describe(java.time.Instant.now()));
         }

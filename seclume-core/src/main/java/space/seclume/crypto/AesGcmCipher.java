@@ -15,8 +15,13 @@ import space.seclume.internal.Platform;
  * Java here. The key goes from native memory into the library's own key
  * object and is never on the heap.
  *
- * <p>Everywhere else - or if the library cannot be loaded - {@link AesGcm},
- * whose AES is constant time as well (see {@link AesSubBytes}), only slower.
+ * <p>Without such a library the connection is refused, with what to install.
+ * {@link AesGcm}, written in Java, is branch- and table-free and measured to be
+ * constant time (see {@link AesSubBytes}), but the JIT gives no guarantee of it
+ * and it is hundreds of times slower - so it is used only where it is asked
+ * for, never as a silent stand-in: {@code -Dseclume.crypto.aesGcm=auto} takes
+ * it where no library is there (the behaviour before 0.16), {@code =java}
+ * always. Both are named among the weakened settings.
  * {@link #implementation()} says which one a connection got.
  */
 public interface AesGcmCipher extends AutoCloseable {
@@ -55,21 +60,31 @@ public interface AesGcmCipher extends AutoCloseable {
         if (length != 16 && length != 32) {
             throw new IllegalArgumentException("AES-GCM takes a 16 or 32 byte key, not " + length);
         }
-        if (!"java".equals(System.getProperty("seclume.crypto.aesGcm"))) {
-            try {
-                if (Platform.isWindows()) {
-                    return new CngAesGcm(key, offset, length);
-                }
-                if (LibCrypto.available()) {
-                    return new OpenSslAesGcm(key, offset, length);
-                }
-                JavaAesGcm.warnOnce("there is no native AES-GCM here: " + LibCrypto.missing(),
-                        null);
-            } catch (LinkageError | RuntimeException unavailable) {
-                // no usable library - the constant-time Java version below
-                JavaAesGcm.warnOnce("the native AES-GCM could not be loaded", unavailable);
-            }
+        String mode = AesGcmMode.of(System.getProperty(AesGcmMode.PROPERTY));
+        if (mode.equals("java")) {
+            return new JavaAesGcm(key, offset, length);
         }
-        return new JavaAesGcm(key, offset, length);
+        String why;
+        Throwable cause = null;
+        try {
+            if (Platform.isWindows()) {
+                return new CngAesGcm(key, offset, length);
+            }
+            if (LibCrypto.available()) {
+                return new OpenSslAesGcm(key, offset, length);
+            }
+            why = "there is no native AES-GCM here: " + LibCrypto.missing();
+        } catch (LinkageError | RuntimeException unavailable) {
+            why = "the native AES-GCM could not be loaded";
+            cause = unavailable;
+        }
+        if (mode.equals("auto")) {
+            JavaAesGcm.warnOnce(why, cause);
+            return new JavaAesGcm(key, offset, length);
+        }
+        throw new IllegalStateException(why + ". seclume encrypts TLS records with OpenSSL 3 "
+                + "(Linux, macOS) or CNG (Windows): install OpenSSL 3, or name its libcrypto with "
+                + "-Dseclume.crypto.libcrypto=<path>. -D" + AesGcmMode.PROPERTY + "=auto accepts "
+                + "the slower Java implementation where there is none - a weakened setting", cause);
     }
 }

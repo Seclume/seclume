@@ -67,7 +67,8 @@ public final class OraDriver implements Driver {
 
     @Override
     public DriverPropertyInfo[] getPropertyInfo(String url, Properties properties) {
-        return new DriverPropertyInfo[] {
+        return space.seclume.internal.jdbc.DriverOptions.complete(
+            space.seclume.internal.jdbc.DriverOptions.Db.ORACLE,
             info("user", "the database user", true),
             info("provider", "where the password comes from: file, env-file, unix-socket, "
                     + "process, dpapi, credential-manager", true),
@@ -79,8 +80,7 @@ public final class OraDriver implements Driver {
             info("connectTimeout", "milliseconds to wait for the socket", false),
             info(OraUrl.J2EE13_COMPLIANT, "true: a FLOAT column is a Double to getObject and "
                     + "Types.FLOAT to the metadata, as in ojdbc; the system property of the same "
-                    + "name when not given", false),
-        };
+                    + "name when not given", false));
     }
 
     private static DriverPropertyInfo info(String name, String description, boolean required) {

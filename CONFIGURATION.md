@@ -1,0 +1,117 @@
+# Configuration reference
+
+Every option of the four JDBC drivers, in one place. Where the secret comes from - `provider`
+and its settings - is [PROVIDERS.md](PROVIDERS.md); the pool's settings are
+[FEATURES.md](FEATURES.md); the JVM-wide switches are at the end of this page.
+
+`ConfigurationReferenceTest` reads every option name the drivers read and fails when one is
+missing here, so this list is complete for the code it was built with.
+
+## Where an option goes
+
+The same option, three ways - pick one per data source:
+
+```
+jdbc:seclume:postgresql://db:5432/app?tls=verify-full&tlsRootCert=/etc/ssl/db-ca.pem&user=app&provider=file&path=/run/secrets/db
+```
+
+```java
+Properties properties = new Properties();
+properties.setProperty("tlsRootCert", "/etc/ssl/db-ca.pem");
+DriverManager.getConnection("jdbc:seclume:postgresql://db:5432/app", properties);
+```
+
+```properties
+# Spring Boot starter: in the URL, as above
+seclume.datasources.main.url=jdbc:seclume:postgresql://db:5432/app?tlsRootCert=/etc/ssl/db-ca.pem
+```
+
+Names are case-insensitive. A name close to an option and none itself is warned of at the first
+connection, once - it has no effect. **The secure value is the default**; every option that weakens it
+is named among the weakened settings at start-up and in `/actuator/seclume`.
+
+## All four databases
+
+| Option | Default | What it does |
+|---|---|---|
+| `user` | - | The database user. |
+| `connectTimeout` | `10000` | Milliseconds to open the socket. The whole login gets three times as long (`-Dseclume.loginBudgetFactor`). |
+| `applicationName` | `seclume` | Shown by the server: `pg_stat_activity`, `sys.dm_exec_sessions`, `program_name`. |
+| `maxResultRows` | `0` (none) | A result with more rows is refused while it is read, so one query cannot fill the heap. The Spring starter sets a limit by default. |
+| `maxResultBytes` | `0` (none) | The same, in bytes of row data. |
+| `tlsStack` | `seclume` | `seclume`: seclume's own TLS, keys in native memory. `jsse`: the JDK's - the traffic keys are then on the heap, and the connection cannot move. |
+
+## TLS: who the server is
+
+| Option | Default | What it does |
+|---|---|---|
+| `tls` | `verify-full` | `verify-full`: TLS, a certificate chaining to a trusted CA and naming the host. `require`: TLS, the certificate not checked (weakened). `prefer`: TLS if the server offers it (weakened). `off`: plain (weakened). `true` means `verify-full`. PostgreSQL, MySQL and Oracle. |
+| `tlsRootCert` | the JDK's trust store | A PEM file of CA certificates to trust instead; `aws-rds` for the RDS bundle that ships with the driver. |
+| `tlsPin` | - | `sha256/<base64>` of the server's public key: trusted by its key, whatever signed it. `seclume-verify --print-pin` prints it. Checked even with `trustServerCertificate`. |
+| `tlsNegotiation` | `postgres` | PostgreSQL 17+: `direct` starts TLS without the protocol's request first (one round trip less). libpq's `sslnegotiation` is accepted. |
+| `trustServerCertificate` | `false` | SQL Server: `true` accepts any certificate (weakened), as mssql-jdbc's option. |
+| `tds` | `7.4` | SQL Server: `7.4` puts TLS inside the login packets, as every SQL Server since 2016 speaks it; `8.0` (also `strict`) starts with TLS, as SQL Server 2022 offers - the only route to a client certificate. |
+| `nativeEncryption` | `accepted` | Oracle: Native Network Encryption on a listener without TCPS - `off`, `accepted` (if the server asks), `requested`, `required`. |
+
+## The login
+
+| Option | Default | What it does |
+|---|---|---|
+| `allowLegacyHashOverUnverifiedTls` | `false` | PostgreSQL `md5`, MySQL `mysql_native_password`: sent only to a server whose certificate was checked. `true` sends them anyway (weakened). |
+| `allowCleartextOverUnverifiedTls` | `false` | MySQL: the password itself (caching_sha2 full authentication, `sha256_password`, `mysql_clear_password`) only to a checked server. `true` relaxes it (weakened). |
+| `requireAuth` | any | PostgreSQL: the login methods the server may ask for, as libpq's `require_auth` (`scram-sha-256`, `!md5`, ...); also spelled `require_auth`. |
+| `disabledAuthenticationPlugins` | - | MySQL: plugins a login may never use, as Connector/J's option. |
+| `allowPublicKeyRetrieval` | `false` | MySQL: take the server's RSA key from the server itself for `caching_sha2_password` without TLS (weakened: a server in the middle hands out its own). |
+| `authentication` | `password` | SQL Server: `password`, `kerberos`, `integrated`, `token` (an Entra ID access token from the secret provider), `ActiveDirectoryManagedIdentity`, `ActiveDirectoryDefault`. Oracle: `kerberos` or `nts`. |
+| `integratedSecurity` | `false` | SQL Server: log in with the process's Kerberos ticket or Windows identity. |
+| `authenticationScheme` | `JavaKerberos` | SQL Server with `integratedSecurity`: `NativeAuthentication` for Windows' SSPI. |
+| `serverSpn` | `MSSQLSvc/<host>:<port>` | SQL Server: the service principal, if registered under another name. |
+| `legacyVerifier` | - | Oracle: `11g` for Oracle 11g's password verifier. |
+
+## Several servers
+
+| Option | Default | What it does |
+|---|---|---|
+| `targetServerType` | `any` | With a host list: `any`, `primary` or `secondary`, the names pgjdbc uses. |
+| `hostSelection` | in order | `quality`: the best-answering host first, from measured connects. |
+| `patroni` | - | A Patroni cluster: ask its REST API which member is the leader. |
+| `patroniHosts` | - | The networks Patroni's members may be in (`10.0.0.0/24,fd00::/8`); members elsewhere are not dialled. |
+| `aurora` | `false` | An Aurora cluster: learn the instances after the first login and fail over to the new writer. |
+| `auroraInstanceHost` | from the cluster endpoint | The instance host pattern, `?.id.region.rds.amazonaws.com`. |
+| `proxyMode` | - | `transaction`: behind PgBouncer in transaction mode - no session state kept between transactions. |
+
+## Behaviour the vendor drivers have
+
+Where a vendor driver behaves a certain way by default, seclume does the same; these options
+switch it as the vendor's option does ([MIGRATING.md](MIGRATING.md) lists every difference).
+
+| Option | Default | What it does |
+|---|---|---|
+| `currentSchema` | - | PostgreSQL: the search path to start with, as pgjdbc's. |
+| `stringtype` | `unspecified` | PostgreSQL: string parameters leave their type to the server; `varchar` is refused. |
+| `statementCacheSize` | `32` | PostgreSQL: prepared statements kept per connection. `0` turns the cache off. |
+| `rewriteBatchedInserts` | `false` | PostgreSQL and MySQL: a batch of inserts as one multi-row insert, as pgjdbc's and Connector/J's option. |
+| `useAffectedRows` | `false` | MySQL: an `UPDATE` counts the rows changed instead of the rows matched. |
+| `tinyInt1isBit` | `true` | MySQL: `TINYINT(1)` reads as a boolean. |
+| `zeroDateTimeBehavior` | `EXCEPTION` | MySQL: `CONVERT_TO_NULL` or `ROUND` for `0000-00-00`. |
+| `connectionTimeZone` | the JVM's zone | MySQL: the zone the server's times are taken to be in, as Connector/J's; its older name `serverTimezone` is read as well. |
+| `loadDataLocal` | `false` | MySQL: allow `LOAD DATA LOCAL INFILE` (the server then reads a file of this machine). |
+| `sendTimeAsDatetime` | `true` | SQL Server: a `java.sql.Time` goes as a date and time on 1970-01-01, as with mssql-jdbc. |
+| `oracle.jdbc.J2EE13Compliant` | the system property of that name, else `false` | Oracle: as ojdbc's - `true` makes a `FLOAT` column (`float(n)`, `real`, `double precision`) a `Double` to `getObject` and `Types.FLOAT` in the metadata. Anything but `true` or `false` is refused. |
+| `varcharParameters` | `auto` | SQL Server: string parameters as `varchar` where the column is one; `off` sends `nvarchar` always. |
+
+## JVM options
+
+Set with `-D` at start-up, because a URL - which some applications take from their users -
+must not be able to change them.
+
+| Option | Default | What it does |
+|---|---|---|
+| `seclume.secret.providers` | none | Providers that read this machine and may be chosen from a URL or Properties: `file,env-file,...` ([PROVIDERS.md](PROVIDERS.md)). |
+| `seclume.secretmem` | `true` | Linux: secrets in `memfd_secret` pages. `required` refuses without them; `false` uses locked pages only (weakened). |
+| `seclume.dumpable` | not set | `false`: the process cannot be read by others of its user (no `jcmd`, no `heapcheck --pid`). |
+| `seclume.crypto.aesGcm` | `native` | TLS records through OpenSSL or CNG; `auto` accepts the Java implementation where theirs cannot be used, `java` always (both weakened). The key exchange needs one of the two in any case. |
+| `seclume.crypto.libcrypto` | the system's | The absolute path of OpenSSL 3's libcrypto. |
+| `seclume.scram.minIterations` | `4096` | The fewest SCRAM iterations a server may ask for. Lower is weakened. |
+| `seclume.loginBudgetFactor` | `3` | A login may take this many times `connectTimeout`. |
+| `seclume.crac.holdSecrets` | `true` | CRaC: no secret in a checkpoint image ([FEATURES.md](FEATURES.md)). |
