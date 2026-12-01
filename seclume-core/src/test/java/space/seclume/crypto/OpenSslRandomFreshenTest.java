@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 /**
  * Every key made through OpenSSL is made after fresh operating-system entropy
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test;
  * passing through {@link OpenSslRandom#freshen()}, and that OpenSSL takes the
  * input.
  */
+@Isolated
 class OpenSslRandomFreshenTest {
 
     @Test

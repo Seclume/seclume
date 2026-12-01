@@ -16,6 +16,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import space.seclume.crypto.HashAlgorithm;
 
@@ -28,6 +29,7 @@ import space.seclume.crypto.HashAlgorithm;
  * enough that PIT timed their faults out on a slow runner and let them
  * survive on a fast one.
  */
+@Isolated
 class RecordProtectionEdgesTest {
 
     /** A refused cipher leaves no scope with the traffic secret in it behind. */
