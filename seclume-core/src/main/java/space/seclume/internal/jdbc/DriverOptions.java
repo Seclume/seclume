@@ -162,6 +162,11 @@ public final class DriverOptions {
         }
     }
 
+    /** Whether this key is known not to be misspelt, and is not looked at again - for the tests. */
+    static boolean remembered(String key) {
+        return FINE.contains(key);
+    }
+
     /** Keeps a key unless it is long or there are many already. */
     static void remember(Set<String> keys, String key) {
         if (key.length() <= 64 && keys.size() < 256) {

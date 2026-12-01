@@ -140,15 +140,27 @@ jobs:
           echo "status=$status" >> "$GITHUB_ENV"
           tail -5 anvil-client.log
 
+      # One comment per offer, brought up to date by each run. None from a run that was
+      # cancelled: what it has not run looks like a regression of every test.
       - name: Comment on the pull request
-        if: always() && github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPOSITORY: ${{ github.repository }}
+          OFFER: ${{ matrix.offer }}
         run: |
-          [ -s anvil-summary.md ] && gh pr comment "$PR_NUMBER" \
-            --repo "$REPOSITORY" --body-file anvil-summary.md || true
+          [ -s anvil-summary.md ] || exit 0
+          mark="<!-- tls-anvil $OFFER -->"
+          { echo "$mark"; echo "Offer: $OFFER"; echo; cat anvil-summary.md; } > anvil-comment.md
+          id=$(gh api "repos/$REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
+            --jq '.[] | [.id, .user.login, (.body | split("\n")[0])] | @tsv' \
+            | awk -F'\t' -v mark="$mark" '$2 == "github-actions[bot]" && $3 == mark {print $1; exit}')
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPOSITORY/issues/comments/$id" -F body=@anvil-comment.md --silent || true
+          else
+            gh pr comment "$PR_NUMBER" --repo "$REPOSITORY" --body-file anvil-comment.md || true
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

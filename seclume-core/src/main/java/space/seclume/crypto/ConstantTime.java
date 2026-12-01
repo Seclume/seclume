@@ -30,19 +30,17 @@ public final class ConstantTime {
     /** Equality of two ranges of the same length, without an early exit. */
     public static boolean equals(MemorySegment a, long aOffset,
                                  MemorySegment b, long bOffset, long length) {
-        if (length < 0 || aOffset < 0 || bOffset < 0
-                || aOffset > a.byteSize() - length || bOffset > b.byteSize() - length) {
-            throw new IndexOutOfBoundsException("a range outside its segment");
-        }
-        if (length > 0 && a.isNative() && b.isNative() && Native.MEMCMP != null) {
+        // A range outside its segment is refused here, before either comparison.
+        MemorySegment x = a.asSlice(aOffset, length);
+        MemorySegment y = b.asSlice(bOffset, length);
+        if (x.isNative() && y.isNative() && Native.MEMCMP != null) { // mutation-equivalent: the Java loop gives the same answer; only its timing differs, which ConstantTimeLeakageTest measures
             try {
-                return (int) Native.MEMCMP.invokeExact(a.asSlice(aOffset, length),
-                        b.asSlice(bOffset, length), length) == 0;
+                return (int) Native.MEMCMP.invokeExact(x, y, length) == 0;
             } catch (Throwable unexpected) {
                 throw new IllegalStateException("CRYPTO_memcmp failed", unexpected);
             }
         }
-        return javaEquals(a, aOffset, b, bOffset, length);
+        return javaEquals(x, 0, y, 0, length);
     }
 
     /** Equality of two segments - differing lengths are never equal. */
