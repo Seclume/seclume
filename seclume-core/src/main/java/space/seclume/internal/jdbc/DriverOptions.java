@@ -152,14 +152,20 @@ public final class DriverOptions {
                 continue;
             }
             String meant = meant(key);
-            if (meant == null && key.length() <= 64 && FINE.size() < 256) {
-                FINE.add(key);
-            }
-            if (meant != null && SAID.add(meant)) {
+            if (meant == null) {
+                remember(FINE, key);
+            } else if (SAID.add(meant)) {
                 LOG.log(System.Logger.Level.WARNING, "seclume: a connection option is spelt "
                         + "almost like " + meant + " and is not it - it has no effect. "
                         + "CONFIGURATION.md lists the options");
             }
+        }
+    }
+
+    /** Keeps a key unless it is long or there are many already. */
+    static void remember(Set<String> keys, String key) {
+        if (key.length() <= 64 && keys.size() < 256) {
+            keys.add(key);
         }
     }
 

@@ -25,7 +25,7 @@ class OpenSslRandomFreshenTest {
         for (NativeEcdh.Group group : NativeEcdh.Group.values()) {
             long before = OpenSslRandom.freshened();
             try (NativeEcdh _ = NativeEcdh.generate(group)) {
-                assertEquals(before + 1, OpenSslRandom.freshened(), group + " without fresh input");
+                assertEquals(before + 2, OpenSslRandom.freshened(), group + " without fresh input");
             } catch (UnsupportedOperationException notHere) {
                 // a group this OpenSSL does not have - nothing was made
             }
@@ -38,7 +38,7 @@ class OpenSslRandomFreshenTest {
         Assumptions.assumeTrue(OpenSslRandom.available(), "no OpenSSL here");
         long before = OpenSslRandom.freshened();
         try (PrivateSigningKey _ = SigningKeys.p256()) {
-            assertEquals(before + 1, OpenSslRandom.freshened());
+            assertEquals(before + 2, OpenSslRandom.freshened());
         }
     }
 
@@ -47,7 +47,7 @@ class OpenSslRandomFreshenTest {
         Assumptions.assumeTrue(OpenSslRandom.available(), "no OpenSSL here");
         long before = OpenSslRandom.freshened();
         try (HybridMlKem _ = HybridMlKem.generate()) {
-            assertEquals(before + 1, OpenSslRandom.freshened());
+            assertEquals(before + 2, OpenSslRandom.freshened());
         } catch (IllegalStateException noMlKem) {
             Assumptions.abort("no ML-KEM in this OpenSSL: " + noMlKem.getMessage());
         }
@@ -60,7 +60,7 @@ class OpenSslRandomFreshenTest {
         Thread other = Thread.ofPlatform().start(OpenSslRandom::freshen);
         other.join();
         OpenSslRandom.freshen();
-        assertEquals(before + 2, OpenSslRandom.freshened());
+        assertEquals(before + 4, OpenSslRandom.freshened());
     }
 
     @Test

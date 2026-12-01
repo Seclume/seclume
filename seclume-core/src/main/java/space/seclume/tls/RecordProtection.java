@@ -108,7 +108,7 @@ public final class RecordProtection implements AutoCloseable {
 
         MemorySegment material = all.asSlice(digest + 2L * AesGcm.NONCE, keyLength);
         Hkdf.expandLabel(hash, secret, "key", null, material, 0, keyLength);
-        this.key = cipher(material, keyLength);
+        this.key = cipher(arena, keys, material, keyLength);
         material.fill((byte) 0);
 
         this.iv = all.asSlice(digest, AesGcm.NONCE);
@@ -127,7 +127,7 @@ public final class RecordProtection implements AutoCloseable {
         this.secret = all.asSlice(0, keyLength + SALT);
         MemorySegment.copy(keyBlock, keyAt, secret, 0, keyLength);
         MemorySegment.copy(keyBlock, saltAt, secret, keyLength, SALT);
-        this.key = cipher(secret, keyLength);
+        this.key = cipher(arena, keys, secret, keyLength);
         this.iv = secret.asSlice(keyLength, SALT);
         this.nonce = all.asSlice(keyLength + SALT, AesGcm.NONCE);
         this.additional = arena.allocate(ADDITIONAL);
@@ -138,7 +138,8 @@ public final class RecordProtection implements AutoCloseable {
      * closed when the cipher is refused (no native library, a key the library
      * would not take), and the traffic secret is in {@link #keys} already.
      */
-    private AesGcmCipher cipher(MemorySegment material, int length) {
+    static AesGcmCipher cipher(Arena arena, space.seclume.secret.SecretScope keys,
+                               MemorySegment material, int length) {
         try {
             return AesGcmCipher.of(material, 0, length);
         } catch (RuntimeException | Error refused) {

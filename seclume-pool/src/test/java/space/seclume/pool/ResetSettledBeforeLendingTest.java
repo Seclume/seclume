@@ -340,4 +340,48 @@ class ResetSettledBeforeLendingTest {
         assertTrue(source.handedOut().get(0).closed.get(), "the connection outlived its pool");
         assertFalse(read.get(), "the answer was read from a closed session");
     }
+
+    /** An answer is read once: a borrower that ran nothing leaves no reset to be settled. */
+    @Test
+    void aSettledResetIsNotSettledAgain() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger reads =
+                new java.util.concurrent.atomic.AtomicInteger();
+        StubDataSource source = new StubDataSource();
+        source.beforeReturn((StubDataSource.StubConnection newest) ->
+                newest.sessionReset = new SessionReset() {
+                    @Override
+                    public boolean sessionStateChanged() {
+                        return false;
+                    }
+
+                    @Override
+                    public boolean resetSessionState() {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean resetOwed() {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean resetAnswered() {
+                        return true;
+                    }
+
+                    @Override
+                    public void settleReset() {
+                        reads.incrementAndGet();
+                    }
+                });
+        try (SeclumePool pool = new SeclumePool(source, settings(1))) {
+            try (Connection c = pool.getConnection(); Statement s = c.createStatement()) {
+                s.isClosed();
+            }
+            pool.getConnection().close();            // settles it, and runs nothing
+            assertEquals(1, reads.get());
+            pool.getConnection().close();
+            assertEquals(1, reads.get(), "the same answer was read twice");
+        }
+    }
 }

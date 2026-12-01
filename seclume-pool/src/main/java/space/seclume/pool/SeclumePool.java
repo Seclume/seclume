@@ -676,11 +676,10 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             // Said first, asked second, where close() does it the other way
             // round: either it sees this read and waits for it, or it is seen
             // here and nothing is read from a session it is closing.
-            if (closed) {
-                return false;
+            if (!closed) {
+                entry.owe(null);
+                owed.settleReset();
             }
-            entry.owe(null);
-            owed.settleReset();
             // Closed meanwhile: close() left this one to us - see close().
             return !closed;
         } catch (SQLException | RuntimeException refused) {
