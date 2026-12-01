@@ -293,3 +293,13 @@ Everything merged since the last release, in full - each pull request adds its e
   connection's to use: an AES-GCM nonce used twice. `freeze` and `snapshot` check their own
   preconditions under the lock as well. Ordinary connections, which nobody snapshots or freezes,
   were not affected. Found in review.
+- **seclume's TLS: a connection closed while it is being frozen is not handed on with its socket
+  closed.** A `close` or a refusal that found `freeze` holding the write lock does not wait for
+  it, and decided from a `frozen` it read before the freeze had set it: it closed the socket,
+  and the freeze then returned as if the connection had been handed on. Whose the socket is is
+  now decided in one step: such a freeze is refused, and the state it had written is wiped from
+  the caller's memory. Found in review.
+- **The nightly constant-time measurement** gives every buffer a cache line of its own and lets
+  the input's stores finish before the clock starts. The arena put one class's input in the
+  same cache line as the buffer it is copied into, and an operation that does not read the
+  input told the classes apart (t = 57 on an EPYC 7763).

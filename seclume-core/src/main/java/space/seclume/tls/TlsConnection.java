@@ -80,6 +80,14 @@ public final class TlsConnection implements Transport {
      * must see that nothing may be written from here any more.
      */
     private volatile boolean frozen;
+    /**
+     * Whose the socket is - the one that continues the connection, or this one to close -
+     * is decided once, under this: freeze sets {@link #frozen} only if nothing has closed,
+     * and close and a refusal set {@link #closed} and read {@code frozen} in one step. The
+     * write lock cannot decide it: a close that finds a writer there - a freeze among
+     * them - does not wait for it. Held for no more than a few fields, never over I/O.
+     */
+    private final Object fate = new Object();
 
     /**
      * Held for the length of a read and of a write. Reading and writing may
@@ -446,13 +454,15 @@ public final class TlsConnection implements Transport {
      * own memory.
      */
     private void abort(int alert) {
-        boolean handedOn = frozen;
-        closed = true;
+        boolean handedOn;
+        synchronized (fate) {
+            closed = true;
+            handedOn = frozen;
+        }
         pendingLength = 0;
         if (writing.tryLock()) {
             try {
-                handedOn = frozen;
-                if (!frozen && !copyOutstanding) {      // under the lock - see close()
+                if (!handedOn && !copyOutstanding) {      // under the lock - see close()
                     records.abort(alert);
                 }
             } finally {
@@ -561,8 +571,17 @@ public final class TlsConnection implements Transport {
             }
             int length = TlsMigration.encode(out, offset,
                     records.readProtection(), records.writeProtection());
-            frozen = true;
-            return length;
+            synchronized (fate) {
+                if (!closed) {
+                    frozen = true;
+                    return length;
+                }
+            }
+            // A close or a refusal came while the state was being written; it did not
+            // see a freeze and has closed the socket, so there is nothing to hand on -
+            // and no keys are left behind in a copy that is not one.
+            out.asSlice(offset, length).fill((byte) 0);
+            throw new IllegalStateException("this connection was closed while it was frozen");
         } finally {
             writing.unlock();
         }
@@ -708,28 +727,33 @@ public final class TlsConnection implements Transport {
      * already gone, and the new one is waiting for a ClientHello.
      */
     public void discard() {
-        if (closed) {
-            return;
+        synchronized (fate) {
+            if (closed) {
+                return;
+            }
+            closed = true;
         }
-        closed = true;
         releaseWhenIdle();
     }
 
     @Override
     public void close() {
-        if (closed) {
-            return;
+        boolean handedOn;
+        synchronized (fate) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            // Final from here: a freeze still under way sees closed and refuses.
+            handedOn = frozen;
         }
-        closed = true;
-        boolean handedOn = frozen;
         // The goodbye goes out only if no other thread is in the middle of a
         // record - otherwise it would interleave with one, and a close does not
         // wait on a peer that has stopped reading.
         if (writing.tryLock()) {
             try {
-                handedOn = frozen;
-                // Asked under the lock, where freeze and snapshot say it.
-                if (!frozen && !copyOutstanding) {
+                // copyOutstanding under the lock, where snapshot sets it.
+                if (!handedOn && !copyOutstanding) {
                     sayGoodbye();
                 }
             } finally {

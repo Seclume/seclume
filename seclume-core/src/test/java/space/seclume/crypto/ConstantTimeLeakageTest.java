@@ -3,6 +3,7 @@ package space.seclume.crypto;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.VarHandle;
 import java.util.Arrays;
 import java.util.Random;
 import java.util.SplittableRandom;
@@ -131,7 +132,7 @@ class ConstantTimeLeakageTest {
     void theNegativeControlLeaks() {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment a = random(arena, 64, 1);
-            MemorySegment b = arena.allocate(64);
+            MemorySegment b = line(arena, 64);
             MemorySegment[] inputs = differingAt(arena, a, 0, 63);
             seen("an early exit", ROUNDS, round -> measure(round, 16, klass -> install(inputs, klass, b),
                     klass -> sink ^= earlyExit(a, b, 64) ? 1 : 0));
@@ -149,7 +150,7 @@ class ConstantTimeLeakageTest {
     void thePreparationAloneIsQuiet() {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment a = random(arena, 64, 2);
-            MemorySegment b = arena.allocate(64);
+            MemorySegment b = line(arena, 64);
             MemorySegment[] inputs = differingAt(arena, a, 0, 63);
             quiet("installing the inputs", ROUNDS, round -> measure(round, 16,
                     klass -> install(inputs, klass, b), klass -> sink ^= 1));
@@ -165,7 +166,7 @@ class ConstantTimeLeakageTest {
             // Both unequal, so the result is the same; only where they differ
             // is not - which is exactly what an early exit gives away.
             MemorySegment a = random(arena, 64, 2);
-            MemorySegment b = arena.allocate(64);
+            MemorySegment b = line(arena, 64);
             MemorySegment[] inputs = differingAt(arena, a, 0, 63);
             quiet("ConstantTime.equals (" + ConstantTime.implementation() + ")", ROUNDS,
                     round -> measure(round, 16,
@@ -182,7 +183,7 @@ class ConstantTimeLeakageTest {
     void theJavaComparisonDoesNotDependOnWhereTheBytesDiffer() {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment a = random(arena, 64, 3);
-            MemorySegment b = arena.allocate(64);
+            MemorySegment b = line(arena, 64);
             MemorySegment[] inputs = differingAt(arena, a, 0, 63);
             quiet("ConstantTime.javaEquals", ROUNDS, round -> measure(round, 16,
                     klass -> install(inputs, klass, b),
@@ -200,11 +201,11 @@ class ConstantTimeLeakageTest {
             MemorySegment key = random(arena, 16, 3);
             MemorySegment nonce = random(arena, 12, 4);
             MemorySegment plain = random(arena, 64, 5);
-            MemorySegment sealed = arena.allocate(64 + 16);
-            MemorySegment out = arena.allocate(64);
+            MemorySegment sealed = line(arena, 64 + 16);
+            MemorySegment out = line(arena, 64);
             try (AesKey aes = new AesKey(key)) {
                 AesGcm.encrypt(aes, nonce, 0, MemorySegment.NULL, 0, 0, plain, 0, 64, sealed, 0);
-                MemorySegment forged = arena.allocate(64 + 16);
+                MemorySegment forged = line(arena, 64 + 16);
                 MemorySegment[] forgeries = differingAt(arena, sealed, 64, 79);
                 quiet("the GCM tag check", ROUNDS, round -> measure(round, 2,
                         klass -> install(forgeries, klass, forged),
@@ -219,7 +220,7 @@ class ConstantTimeLeakageTest {
     void anAesBlockTakesTheSameTimeWhateverItHolds() {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment key = random(arena, 32, 6);
-            MemorySegment fixed = arena.allocate(16);
+            MemorySegment fixed = line(arena, 16);
             // The random inputs made beforehand, not while the clock runs:
             // making them in the measured time was what the first version
             // of this test measured (t = -220, all of it the generator).
@@ -235,7 +236,7 @@ class ConstantTimeLeakageTest {
                 MemorySegment.copy(fixed, 0, pairs, 32L * i, 16);
                 MemorySegment.copy(randoms, 16L * i, pairs, 32L * i + 16, 16);
             }
-            MemorySegment state = arena.allocate(16);
+            MemorySegment state = line(arena, 16);
             int[] next = {0};
             try (AesKey aes = new AesKey(key)) {
                 // One block per sample: the next would encrypt the ciphertext.
@@ -271,6 +272,11 @@ class ConstantTimeLeakageTest {
             // classes: two buffers at two addresses differ in cache and
             // alignment, and at 200 000 samples that alone is significant.
             prepare.accept(klass);
+            // And finished before the clock starts: the clock is read without
+            // waiting for stores, so the copy's would drain inside the measured
+            // time - into memory that is the same for both classes, but only
+            // where it lies is, not how the stores go out.
+            VarHandle.fullFence();
             long start = System.nanoTime();
             for (int i = 0; i < batch; i++) {
                 operation.accept(klass);
@@ -305,7 +311,9 @@ class ConstantTimeLeakageTest {
     private static MemorySegment random(Arena arena, int length, long seed) {
         byte[] bytes = new byte[length];
         new SplittableRandom(seed).nextBytes(bytes);
-        return arena.allocateFrom(ValueLayout.JAVA_BYTE, bytes);
+        MemorySegment segment = line(arena, length);
+        MemorySegment.copy(bytes, 0, segment, ValueLayout.JAVA_BYTE, 0, length);
+        return segment;
     }
 
     /**
@@ -339,8 +347,22 @@ class ConstantTimeLeakageTest {
         MemorySegment.copy(inputs[klass], 0, into, 0, into.byteSize());
     }
 
+    /**
+     * Memory of its own, from the start of a cache line, for every buffer here. An arena
+     * hands out 64 bytes 16-aligned and 80 bytes apart, so the input of one class could
+     * share a line with the buffer it is copied into and the other not, and the two be
+     * read in lines split at different places - the classes told apart by where they lie.
+     * The nightly run of 1 December 2026 (EPYC 7763) timed an operation that does not
+     * read the input at all at t = 57, 62 and 35, class 0 three nanoseconds slower in
+     * eighty: the input that comes right after {@code b} in the arena was class 0's.
+     * Each buffer starting a line of its own, no two share one.
+     */
+    private static MemorySegment line(Arena arena, long length) {
+        return arena.allocate(length, 64);
+    }
+
     private static MemorySegment copy(Arena arena, MemorySegment from) {
-        MemorySegment to = arena.allocate(from.byteSize());
+        MemorySegment to = line(arena, from.byteSize());
         MemorySegment.copy(from, 0, to, 0, from.byteSize());
         return to;
     }
