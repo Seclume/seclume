@@ -120,14 +120,28 @@ class CopyDuringCloseTest {
     void ofTwoThatFreezeAtOnceOneIsRefused() throws Exception {
         before(() -> connection.freeze(out, 0));
         MemorySegment second = arena.allocate(256);
-        assertThrows(IllegalStateException.class, () -> connection.freeze(second, 0));
+        IllegalStateException refused =
+                assertThrows(IllegalStateException.class, () -> connection.freeze(second, 0));
         assertEquals(0, second.get(ValueLayout.JAVA_BYTE, 0), "the same state, written down twice");
+        assertEquals("this connection is already frozen", refused.getMessage());
     }
 
     @Test
     void frozenMeanwhileItCannotBeCopied() throws Exception {
         before(() -> connection.freeze(out, 0));
-        assertThrows(IllegalStateException.class, () -> connection.snapshot(arena.allocate(256), 0));
+        IllegalStateException refused =
+                assertThrows(IllegalStateException.class, () -> connection.snapshot(arena.allocate(256), 0));
+        assertEquals("this connection is frozen", refused.getMessage());
+    }
+
+    /** What a refusal says is what happened: closed, not frozen. */
+    @Test
+    void closedMeanwhileItIsNeitherFrozenNorCopied() throws Exception {
+        before(connection::close);
+        assertEquals("this connection is already closed",
+                assertThrows(IllegalStateException.class, () -> connection.freeze(out, 0)).getMessage());
+        assertEquals("this connection is closed",
+                assertThrows(IllegalStateException.class, () -> connection.snapshot(out, 0)).getMessage());
     }
 
     /**
