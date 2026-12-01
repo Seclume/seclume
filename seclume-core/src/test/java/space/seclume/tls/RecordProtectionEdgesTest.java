@@ -49,6 +49,12 @@ class RecordProtectionEdgesTest {
                         () -> RecordProtection.fromSecret(HashAlgorithm.SHA_256,
                                 block.asSlice(0, 32), 16));
             }
+            java.lang.foreign.Arena own = java.lang.foreign.Arena.ofShared();
+            space.seclume.secret.SecretScope keys = space.seclume.secret.SecretScope.allocate(16);
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                    () -> RecordProtection.cipher(own, keys, block, 16));
+            org.junit.jupiter.api.Assertions.assertFalse(own.scope().isAlive(),
+                    "the refused cipher's memory is still there");
             long left = space.seclume.secret.SecretScope.open() - open;
             org.junit.jupiter.api.Assertions.assertTrue(left < 50,
                     left + " traffic secrets were left open");

@@ -85,6 +85,37 @@ class DriverOptionsTest {
     }
 
     @Test
+    void onlySoManyKeysAreRememberedAndNoLongOne() {
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        DriverOptions.remember(keys, "x".repeat(65));
+        assertEquals(0, keys.size());
+        DriverOptions.remember(keys, "x".repeat(64));
+        assertEquals(1, keys.size());
+        for (int i = 0; i < 300; i++) {
+            DriverOptions.remember(keys, "key" + i);
+        }
+        assertEquals(256, keys.size());
+    }
+
+    /** Without choices it is null: a tool shows an empty array as a list with nothing in it. */
+    @Test
+    void theChoicesAreThereOrNull() {
+        int withChoices = 0;
+        int without = 0;
+        for (DriverOptions.Db database : DriverOptions.Db.values()) {
+            for (DriverPropertyInfo info : DriverOptions.complete(database)) {
+                if (info.choices == null) {
+                    without++;
+                } else {
+                    assertTrue(info.choices.length > 0, info.name);
+                    withChoices++;
+                }
+            }
+        }
+        assertTrue(withChoices > 0 && without > 0, withChoices + " with, " + without + " without");
+    }
+
+    @Test
     void theTopologyOptionsAreReadInAnySpelling() {
         assertEquals(TargetServer.PRIMARY, JdbcUrl.parse("jdbc:x://h/db?target-server-type=primary",
                 null, "jdbc:x:", 1).hosts().target());

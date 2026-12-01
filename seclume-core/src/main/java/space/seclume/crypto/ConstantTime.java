@@ -63,7 +63,7 @@ public final class ConstantTime {
                               long length) {
         long difference = 0;
         long i = 0;
-        for (; i + Long.BYTES <= length; i += Long.BYTES) {
+        for (; i + Long.BYTES <= length; i += Long.BYTES) { // mutation-equivalent: with < the last eight bytes go through the loop below
             difference |= a.get(ValueLayout.JAVA_LONG_UNALIGNED, aOffset + i)
                     ^ b.get(ValueLayout.JAVA_LONG_UNALIGNED, bOffset + i);
         }

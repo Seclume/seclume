@@ -111,7 +111,7 @@ public final class OpenSslRandom {
     private static final java.util.concurrent.atomic.AtomicLong FRESHENED =
             new java.util.concurrent.atomic.AtomicLong();
 
-    /** How often {@link #freshen()} mixed fresh entropy in - for the tests. */
+    /** How many generators took fresh entropy from {@link #freshen()}, two each time - for the tests. */
     static long freshened() {
         return FRESHENED.get();
     }
@@ -148,7 +148,6 @@ public final class OpenSslRandom {
                 space.seclume.internal.Entropy.fill(fresh);
                 addIn((MemorySegment) PUBLIC.invokeExact(MemorySegment.NULL), fresh, "public");
                 addIn((MemorySegment) PRIVATE.invokeExact(MemorySegment.NULL), fresh, "private");
-                FRESHENED.incrementAndGet();
             } catch (IllegalStateException e) {
                 throw e;
             } catch (Throwable t) {
@@ -170,6 +169,7 @@ public final class OpenSslRandom {
             throw new IllegalStateException("OpenSSL refused fresh input for its " + which
                     + " random generator");
         }
+        FRESHENED.incrementAndGet();
     }
 
     private static void reseed(MemorySegment drbg, String which) throws Throwable {
