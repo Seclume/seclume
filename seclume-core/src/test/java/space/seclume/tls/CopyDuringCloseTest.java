@@ -14,9 +14,14 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -125,11 +130,76 @@ class CopyDuringCloseTest {
         assertThrows(IllegalStateException.class, () -> connection.snapshot(arena.allocate(256), 0));
     }
 
+    /**
+     * The freeze already holds the write lock, past its own check, when the connection is
+     * closed or refuses: the close does not wait for it, so the two must still agree on
+     * whose the socket is. Either the freeze is refused, the socket closed and nothing of
+     * the state left in the caller's memory - or it is frozen and the socket left alone.
+     * Before, a close in that moment closed the socket of a connection that was then
+     * handed on: 128 of 30 000 rounds on a two-processor machine. No hook reaches inside
+     * the encoding, so this is many rounds of the two let go at once.
+     */
+    @Test
+    void closedWhileItIsFrozenItIsNeverHandedOnDead() throws Exception {
+        race(TlsConnection::close);
+    }
+
+    @Test
+    void abortedWhileItIsFrozenItIsNeverHandedOnDead() throws Exception {
+        race(it -> abort(it));
+    }
+
+    private void race(Consumer<TlsConnection> end) throws Exception {
+        byte[] blob = FrozenConnections.blob(new byte[] {0});
+        MemorySegment in = arena.allocate(blob.length);
+        MemorySegment.copy(blob, 0, in, ValueLayout.JAVA_BYTE, 0, blob.length);
+        MemorySegment nothing = arena.allocate(out.byteSize());
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 5_000; round++) {
+                Wire wire = new Wire();
+                TlsConnection connection = TlsConnection.thaw(wire, in, 0, blob.length);
+                out.fill((byte) 0);
+                CyclicBarrier go = new CyclicBarrier(2);
+                Future<Boolean> frozen = threads.submit(() -> {
+                    go.await();
+                    try {
+                        connection.freeze(out, 0);
+                        return true;
+                    } catch (IllegalStateException refused) {
+                        return false;
+                    }
+                });
+                Future<?> ended = threads.submit(() -> {
+                    go.await();
+                    end.accept(connection);
+                    return null;
+                });
+                boolean made = frozen.get(10, TimeUnit.SECONDS);
+                ended.get(10, TimeUnit.SECONDS);
+                if (made) {
+                    assertFalse(wire.closed, "round " + round + ": handed on with its socket closed");
+                    assertEquals(0, wire.written, "round " + round + ": a record after it was handed on");
+                } else {
+                    assertTrue(wire.closed, "round " + round + ": neither handed on nor closed");
+                    assertEquals(-1L, out.mismatch(nothing),
+                            "round " + round + ": a refused freeze left its state behind");
+                }
+            }
+        } finally {
+            threads.shutdownNow();
+        }
+    }
+
     private void abort() {
+        abort(connection);
+    }
+
+    private static void abort(TlsConnection it) {
         try {
             Method abort = TlsConnection.class.getDeclaredMethod("abort", int.class);
             abort.setAccessible(true);
-            abort.invoke(connection, TlsAlertException.BAD_RECORD_MAC);
+            abort.invoke(it, TlsAlertException.BAD_RECORD_MAC);
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
