@@ -85,6 +85,15 @@ class DriverOptionsTest {
     }
 
     @Test
+    void aKeyThatIsFineIsLookedAtOnceAndAMisspeltOneEveryTime() {
+        String fine = "a-key-of-this-test";
+        assertFalse(DriverOptions.remembered(fine));
+        DriverOptions.warnOfMisspelt(List.of(fine, "tlsPinn"));
+        assertTrue(DriverOptions.remembered(fine));
+        assertFalse(DriverOptions.remembered("tlsPinn"));
+    }
+
+    @Test
     void onlySoManyKeysAreRememberedAndNoLongOne() {
         java.util.Set<String> keys = new java.util.HashSet<>();
         DriverOptions.remember(keys, "x".repeat(65));
