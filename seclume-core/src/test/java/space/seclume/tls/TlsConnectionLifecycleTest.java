@@ -170,6 +170,29 @@ class TlsConnectionLifecycleTest {
         }
     }
 
+    /**
+     * The goodbye is written whole into memory the connection reuses: a {@code no_renegotiation}
+     * answered before it leaves 100 where close_notify's 0 goes. On fresh memory a goodbye that
+     * wrote only its level looked the same.
+     */
+    @Test
+    void aGoodbyeAfterAnotherAlertIsStillACloseNotify() throws Exception {
+        try (Ends ends = new Ends()) {
+            java.lang.reflect.Field field = TlsConnection.class.getDeclaredField("scratch");
+            field.setAccessible(true);
+            MemorySegment scratch = (MemorySegment) field.get(ends.connection);
+            scratch.set(ValueLayout.JAVA_BYTE, 0, (byte) TlsAlertException.FATAL);
+            scratch.set(ValueLayout.JAVA_BYTE, 1, (byte) TlsAlertException.NO_RENEGOTIATION);
+
+            ends.connection.close();
+
+            List<Opened> sent = records(ends.wire.written.toByteArray(), ends.peer);
+            assertEquals(1, sent.size(), "one close_notify");
+            assertArrayEquals(new byte[] {TlsAlertException.WARNING, TlsAlertException.CLOSE_NOTIFY},
+                    sent.get(0).content());
+        }
+    }
+
     @Test
     void aCloseLetsGoOfItsLocks() throws Exception {
         // Another thread that writes after the close is told it is closed -
