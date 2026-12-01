@@ -63,6 +63,10 @@ public final class SeclumePoolMetrics implements MeterBinder, AutoCloseable {
                     "connections waiting to be handed out", p -> p.statistics().idle());
             gauge(registry, "seclume.pool.connections.pending", tags, pool,
                     "threads waiting for a connection", p -> p.statistics().waiting());
+            // Idle connections whose session reset is not answered yet - on Oracle a
+            // login each. Near the idle count under load: raise minimumIdle.
+            gauge(registry, "seclume.pool.connections.resetting", tags, pool,
+                    "idle connections still waiting for their session reset", SeclumePool::resetsPending);
             // The configured maximum. It reported the connections held, so a
             // dashboard dividing active by max showed the wrong saturation.
             gauge(registry, "seclume.pool.connections.max", tags, pool,

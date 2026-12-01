@@ -32,7 +32,8 @@ A skipped security test is never counted as a passed one. Where a test may skip 
 platform for a stated reason, the manifest names the platform and the reason, and the job
 summary shows both. The result below is the gate's on the default branch, for linux-x64. The
 ARM64 and Windows runs of the `core` group are the `security-platforms` job; their first results
-are recorded in [TEST-STRATEGY-REPORT.md](TEST-STRATEGY-REPORT.md). A pull request that turns a
+are recorded in [TEST-STRATEGY-REPORT.md](TEST-STRATEGY-REPORT.md). On Linux ARM64 the
+PostgreSQL 18, MySQL 8.4 and Oracle jobs run the whole driver suite and their gate groups too. A pull request that turns a
 PASS into anything else fails before it can merge.
 
 ## Secrets in memory
@@ -106,7 +107,7 @@ What the protection is on each platform. "Supported" means the gate runs there i
 | Locked pages | `mlock` | `mlock` | `VirtualLock` | `mlock` |
 | Excluded from crash dumps | `MADV_DONTDUMP` | `MADV_DONTDUMP` | `WerRegisterExcludedMemoryBlock` (WER reports) | **not done** |
 | Private keys outside the JVM | OpenSSL 3 | OpenSSL 3 | CNG | **no** - the key operations need OpenSSL 3 on Linux or CNG |
-| Gated in CI | `core` job and the database jobs | `security-platforms` | `security-platforms` | **not gated** |
+| Gated in CI | `core` job and the database jobs | `security-platforms`; the PostgreSQL 18, MySQL 8.4 and Oracle jobs | `security-platforms` | **not gated** |
 
 On macOS the libraries load. The Java-only parts work there and pages are locked, but nothing
 keeps them out of a crash report. The private-key features need OpenSSL 3 on Linux or CNG, and

@@ -116,11 +116,7 @@ class OracleDecoderFuzzTest {
             + "000000000400010100000000000101012F001D";
 
     private static byte[] hex(String text) {
-        byte[] bytes = new byte[text.length() / 2];
-        for (int i = 0; i < bytes.length; i++) {
-            bytes[i] = (byte) Integer.parseInt(text.substring(i * 2, i * 2 + 2), 16);
-        }
-        return bytes;
+        return java.util.HexFormat.of().parseHex(text);
     }
 
     private static int version(boolean large) {

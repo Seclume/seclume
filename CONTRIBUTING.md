@@ -14,7 +14,10 @@ containing secrets to public issues or pull requests.
 Work on a dedicated branch and open a pull request against `main`. Explain the
 problem, the resulting behavior, and how the change was verified. Keep changes
 focused and preserve existing public API behavior unless an intentional change
-is described. Include relevant user-facing changes in [CHANGELOG.md](CHANGELOG.md).
+is described. Describe user-facing changes in full in
+[changelog/unreleased.md](changelog/unreleased.md); a change of behaviour goes under
+"Upgrading" there. [CHANGELOG.md](CHANGELOG.md) keeps a short summary per release and is
+written when the release is made.
 
 The repository requires successful CI and security checks before merging.
 Documentation-only pull requests also run the required checks. A change is
@@ -84,7 +87,9 @@ authentication and fail-closed behavior. Check [TLS.md](TLS.md) and
 ## Releases and vulnerability fixes
 
 Release versions and tags are unique and follow the numbering described in
-[CHANGELOG.md](CHANGELOG.md). Release notes describe behavior changes and their
+[CHANGELOG.md](CHANGELOG.md). At a release, `changelog/unreleased.md` becomes
+`changelog/<version>.md`, a new empty `unreleased.md` is started, and CHANGELOG.md gets a
+summary of ten to twenty lines. Release notes describe behavior changes and their
 effect on users. When a release fixes a publicly known vulnerability in seclume
 with an assigned CVE or advisory identifier, include that identifier and the
 affected and fixed versions in the release notes. Coordinate disclosure of

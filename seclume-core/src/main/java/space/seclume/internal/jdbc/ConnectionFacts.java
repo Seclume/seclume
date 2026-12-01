@@ -38,7 +38,8 @@ public record ConnectionFacts(boolean autoCommit, boolean readOnly, int isolatio
                               java.util.Map<String, String> options) {
 
     public ConnectionFacts {
-        options = options == null ? java.util.Map.of() : java.util.Map.copyOf(options);
+        options = options == null ? java.util.Map.of()
+                : java.util.Map.copyOf(new java.util.HashMap<>(options));
     }
 
     /** Without options: the connection taken up again has the defaults. */

@@ -160,8 +160,12 @@ Other JDKs and other platforms are not tested.
 
 - **No external audit.** No independent firm has audited seclume. The reviews so far are the
   project's own, each finding with its test and pull request in [REVIEWS.md](REVIEWS.md).
-- **Coverage of the Windows and macOS code** is not in the merged figures: those classes run in
-  the platform jobs, whose coverage is not recorded, and show as untested above.
+- **Coverage of the Windows and macOS code** is uploaded to the coverage job from December 2026 on; the figures
+  above are from before that: the
+  `security-platforms` jobs (all of `seclume-core` on Windows, macOS and Linux ARM64) and the
+  `postgresql-platforms`, `mysql-platforms` and `mongodb-platforms` jobs (the drivers against
+  servers on Windows and macOS) upload their execution data, and the coverage job measures it
+  against the classes the Linux jobs compiled. SQL Server and Oracle run on Linux only.
 - **Native code** is OpenSSL's and CNG's. OpenSSL runs under AddressSanitizer and
   UndefinedBehaviorSanitizer in every pull request and every night. CNG is part of Windows and
   cannot be built with a sanitizer, and MemorySanitizer is not run: it needs every library in

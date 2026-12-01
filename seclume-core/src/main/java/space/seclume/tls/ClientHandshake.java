@@ -492,6 +492,11 @@ public final class ClientHandshake {
                 throw new TlsVersionRefused(gone);
             }
             throw gone;
+        } catch (IllegalStateException unusable) {
+            // This machine's crypto library is missing or refused: nothing the
+            // server did, but a failed connect all the same - the drivers turn an
+            // IOException into an SQLException, and nothing else.
+            throw new IOException("TLS cannot be set up here: " + unusable.getMessage(), unusable);
         } catch (IndexOutOfBoundsException truncated) {
             // A length field that points past the message it is in. The
             // segment's bounds check stopped the read; what is left is to

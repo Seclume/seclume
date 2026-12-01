@@ -671,9 +671,15 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         if (owed == null) {
             return true;
         }
-        entry.owe(null);
         entry.settling(true);
         try {
+            // Said first, asked second, where close() does it the other way
+            // round: either it sees this read and waits for it, or it is seen
+            // here and nothing is read from a session it is closing.
+            if (closed) {
+                return false;
+            }
+            entry.owe(null);
             owed.settleReset();
             // Closed meanwhile: close() left this one to us - see close().
             return !closed;
@@ -1639,6 +1645,25 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         int count = 0;
         for (int logical = 0; logical <= slotMask; logical++) {
             if (free.get(indexOf(logical)) != null) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * How many idle connections are still waiting for the answer to their
+     * session reset - on Oracle, for the login on the same connection that the
+     * reset is. A borrower is lent one of the others first; when this stays
+     * near {@link #idleCount()} under load, the server cannot reset sessions
+     * as fast as they come back, and a few more connections than are busy
+     * ({@code minimumIdle}) keep a reset one ready.
+     */
+    public int resetsPending() {
+        int count = 0;
+        for (int logical = 0; logical <= slotMask; logical++) {
+            PoolEntry entry = free.get(indexOf(logical));
+            if (entry != null && !answered(entry)) {
                 count++;
             }
         }

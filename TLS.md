@@ -1,5 +1,11 @@
 # TLS
 
+> **In short.** Nothing to do when the server's certificate comes from a CA the JVM trusts:
+> `tls=verify-full` is the default. A private CA: `tlsRootCert=/etc/ssl/db-ca.pem`. RDS:
+> `tlsRootCert=aws-rds`. A self-signed server: `tlsPin=` with what
+> `seclume-verify --print-pin '<url>'` prints. Anything weaker (`tls=require`, `prefer`, `off`)
+> is a choice in the URL, and named among the weakened settings.
+
 Everything about encryption and server authentication: the four modes, trusting a CA the JVM
 does not know, the two TLS stacks, SQL Server's strict encryption, PostgreSQL 17's direct
 TLS, and client certificates with the key off the heap.
@@ -167,8 +173,11 @@ independent review. That is why it keeps the risky parts small:
 - The **key exchange** runs in the operating system's crypto library: P-256 and ML-KEM
   through OpenSSL on Linux and CNG on Windows.
 - **AES-GCM** for the records goes through the same libraries, which is constant time and
-  hardware-accelerated. A platform without them falls back to a constant-time Java AES,
-  which is much slower.
+  hardware-accelerated. A platform without them is refused, saying what to install: the
+  Java AES written here is branch- and table-free and measured to be constant time, but the JIT
+  promises nothing and it is hundreds of times slower. `-Dseclume.crypto.aesGcm=auto` accepts it
+  where the library's AES-GCM cannot be used, `=java` always; both are weakened settings. The
+  key exchange needs the library either way, so neither makes TLS work without one.
 
 **Key sizes.** The own stack's keys are fixed and none is below 128-bit security: key exchange
 on X25519, P-256 or P-384 (and the ML-KEM hybrid), records with AES-128-GCM or AES-256-GCM.

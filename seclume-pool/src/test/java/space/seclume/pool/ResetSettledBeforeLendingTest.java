@@ -119,6 +119,29 @@ class ResetSettledBeforeLendingTest {
         }
     }
 
+    /** resetsPending() counts an idle connection until its reset is answered, and no other. */
+    @Test
+    void theIdleConnectionsWaitingForTheirResetAreCounted() throws Exception {
+        StubDataSource source = new StubDataSource();
+        Deferred reset = new Deferred();
+        try (SeclumePool pool = new SeclumePool(source, settings(2))) {
+            Connection first = pool.getConnection();
+            Connection other = pool.getConnection();
+            source.handedOut().getFirst().sessionReset = reset;
+            other.close();                                   // idle, nothing owed
+            assertEquals(0, pool.resetsPending(), "nothing is owed yet");
+            try (Statement statement = first.createStatement()) {
+                assertFalse(statement.isClosed());
+            }
+            assertEquals(0, pool.resetsPending(), "a lent connection is not counted");
+            first.close();
+            assertEquals(1, pool.resetsPending(), "the reset is on its way");
+            assertEquals(2, pool.idleCount());
+            reset.answer.countDown();
+            assertEquals(0, pool.resetsPending(), "the answer has arrived");
+        }
+    }
+
     @Test
     void aBorrowerWithNothingElseWaitsForTheAnswer() throws Exception {
         StubDataSource source = new StubDataSource();
@@ -261,5 +284,60 @@ class ResetSettledBeforeLendingTest {
             }
             Thread.sleep(5);
         }
+    }
+
+    /**
+     * The pool closes between a borrower's choosing a connection and its reading
+     * the reset answer: the session is closed by then, and nothing may be read
+     * from it any more.
+     */
+    @Test
+    void nothingIsReadFromAConnectionThePoolClosedJustBefore() throws Exception {
+        StubDataSource source = new StubDataSource();
+        java.util.concurrent.atomic.AtomicReference<SeclumePool> pool =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicBoolean read =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        source.beforeReturn((StubDataSource.StubConnection newest) ->
+                newest.sessionReset = new SessionReset() {
+                    private boolean owed;
+
+                    @Override
+                    public boolean sessionStateChanged() {
+                        return false;
+                    }
+
+                    @Override
+                    public boolean resetSessionState() {
+                        owed = true;
+                        return true;
+                    }
+
+                    @Override
+                    public boolean resetOwed() {
+                        return owed;
+                    }
+
+                    @Override
+                    public boolean resetAnswered() {
+                        // Asked by the borrower, right before it reads.
+                        pool.get().close();
+                        return true;
+                    }
+
+                    @Override
+                    public void settleReset() {
+                        read.set(newest.closed.get());
+                        owed = false;
+                    }
+                });
+        pool.set(new SeclumePool(source, settings(1)));
+        try (Connection c = pool.get().getConnection(); Statement s = c.createStatement()) {
+            s.isClosed();
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(SQLException.class,
+                () -> pool.get().getConnection());
+        assertTrue(source.handedOut().get(0).closed.get(), "the connection outlived its pool");
+        assertFalse(read.get(), "the answer was read from a closed session");
     }
 }

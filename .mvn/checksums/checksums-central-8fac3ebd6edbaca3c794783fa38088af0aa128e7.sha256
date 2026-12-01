@@ -2374,6 +2374,8 @@ a158aabfbd760abd7d50ed352b46421affa46595321e09fe91bec048f2c3b54c  org/springfram
 d8965f25fc3c32f0f1fe79bcad20c0e171f39fbbae0c6c61946f3ee5f54ff715  org/springframework/spring-orm/7.0.10/spring-orm-7.0.10.pom
 3136676d0a434e02771976fb132e2935e7a417f4950f2461baadf8557869bf49  org/springframework/spring-oxm/7.0.10/spring-oxm-7.0.10.jar
 a738fa474483a03b7adae4eaa3796027a62f5df00be21fe4b4c647d4d0f0fd7c  org/springframework/spring-oxm/7.0.10/spring-oxm-7.0.10.pom
+c482fa0689c6dc963ee9f4f946d0ea90cbc039a7b82e86764dd83d8bdcce3752  org/springframework/spring-r2dbc/7.1.0/spring-r2dbc-7.1.0.jar
+c50a9f8226bc232cceada35182df9dd659f98e117e556e5afca00748ef68dec7  org/springframework/spring-r2dbc/7.1.0/spring-r2dbc-7.1.0.pom
 73c18292b63e814c415c1c470fcc47be1e21442b80ee31a0bcd949e53d0c49bd  org/springframework/spring-test/7.0.10/spring-test-7.0.10.jar
 79af2d7dc77330846db05f344cd8c46d94a7c0e11676d4ce92169d328521e6c7  org/springframework/spring-test/7.0.10/spring-test-7.0.10.pom
 9442610a8ed3d44e70fa97f49896ea810c831da62620101450f0feb522edb4cd  org/springframework/spring-tx/7.0.10/spring-tx-7.0.10.jar

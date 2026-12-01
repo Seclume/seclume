@@ -32,16 +32,7 @@ public final class JdbcUrl {
 
         /** A value, even when the URL spelled it with a hyphen. */
         public String option(String key) {
-            String direct = options.get(key);
-            if (direct != null) {
-                return direct;
-            }
-            for (Map.Entry<String, String> entry : options.entrySet()) {
-                if (entry.getKey().replace("-", "").equalsIgnoreCase(key.replace("-", ""))) {
-                    return entry.getValue();
-                }
-            }
-            return null;
+            return value(options, key);
         }
 
         public String option(String key, String fallback) {
@@ -83,6 +74,20 @@ public final class JdbcUrl {
     private JdbcUrl() {
     }
 
+    /** An option's value, in whatever case and with whatever hyphens it was spelt. */
+    private static String value(Map<String, String> options, String key) {
+        String direct = options.get(key);
+        if (direct != null) {
+            return direct;
+        }
+        for (Map.Entry<String, String> entry : options.entrySet()) {
+            if (entry.getKey().replace("-", "").equalsIgnoreCase(key.replace("-", ""))) {
+                return entry.getValue();
+            }
+        }
+        return null;
+    }
+
     /**
      * Takes URL and {@link Properties} apart.
      *
@@ -120,6 +125,8 @@ public final class JdbcUrl {
             }
         }
 
+        space.seclume.internal.jdbc.DriverOptions.warnOfMisspelt(options.keySet());
+
         String hostPort = rest;
         String database = "";
         int slash = rest.indexOf('/');
@@ -156,20 +163,20 @@ public final class JdbcUrl {
                 // it says which of these servers to take, and with one server
                 // it changes nothing and costs nothing.
                 .looking(space.seclume.internal.jdbc.TargetServer.of(
-                        options.get("targetServerType")))
+                        value(options, "targetServerType")))
                 // hostSelection=ordered|quality: the list as written, or the
                 // best measured server first - see HostQuality.
                 .selecting(space.seclume.internal.jdbc.HostSelection.of(
-                        options.get("hostSelection")))
+                        value(options, "hostSelection")))
                 // patroni=http://db1:8008,...: the cluster says where its leader
                 // is now - see PatroniTopology.
                 .discovering(space.seclume.internal.jdbc.PatroniTopology.of(
-                        options.get("patroni"), urlHosts, options.get("patroniHosts")));
+                        value(options, "patroni"), urlHosts, value(options, "patroniHosts")));
         // aurora=true: the instances an Aurora cluster reported, remembered
         // for the next connect - see AuroraTopology.
         space.seclume.internal.jdbc.AuroraTopology aurora =
-                space.seclume.internal.jdbc.AuroraTopology.of(options.get("aurora"),
-                        options.get("auroraInstanceHost"), hosts.hosts());
+                space.seclume.internal.jdbc.AuroraTopology.of(value(options, "aurora"),
+                        value(options, "auroraInstanceHost"), hosts.hosts());
         if (aurora != null) {
             hosts = hosts.discovering(aurora);
         }

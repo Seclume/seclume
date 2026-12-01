@@ -72,7 +72,8 @@ public final class SeclumeDriver implements Driver {
 
     @Override
     public DriverPropertyInfo[] getPropertyInfo(String url, Properties properties) {
-        return new DriverPropertyInfo[] {
+        return space.seclume.internal.jdbc.DriverOptions.complete(
+            space.seclume.internal.jdbc.DriverOptions.Db.POSTGRESQL,
             info("user", "the database user", true),
             info("provider", "where the password comes from: file, env-file, unix-socket, "
                     + "process, dpapi, credential-manager", true),
@@ -85,8 +86,7 @@ public final class SeclumeDriver implements Driver {
             info("connectTimeout", "milliseconds to wait for the socket", false),
             info("currentSchema", "the search path to start with, as pgjdbc's", false),
             info("stringtype", "unspecified, as seclume always sends a string parameter: its "
-                    + "type is left to the server; varchar is refused", false),
-        };
+                    + "type is left to the server; varchar is refused", false));
     }
 
     private static DriverPropertyInfo info(String name, String description, boolean required) {

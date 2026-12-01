@@ -1,6 +1,12 @@
 # Where the secret comes from
 
-Fourteen providers, and the README only names them without saying what separates them. The
+> **In short.** A secret is never a setting: name where it lives. In a Spring Boot application
+> that is `seclume.datasources.<name>.secret-uri=file:/run/secrets/db` (or `secret.provider=vault`
+> and its settings); in a JDBC URL `provider=file&path=/run/secrets/db`. A provider that reads
+> this machine (`file`, `env-file`, ...) also needs `-Dseclume.secret.providers=file` at
+> start-up. Which provider to pick: the table under [The providers](#the-providers).
+
+Twenty providers, and the README only names them without saying what separates them. The
 differences that decide which one you want are not "which store" but three others:
 
 - **does the credential expire**, because that is what the pool has to know about;

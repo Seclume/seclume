@@ -11,7 +11,9 @@ permissions:
 # difference that matters.
 #
 # One package per check: crypto, secret, field and audit; the own TLS client
-# (tls); native memory, locking and transports (internal); and the pool.
+# (tls); native memory, locking and transports (internal); the pool; and the
+# drivers' wire decoders and logins - the code that reads what a server sends,
+# which a hostile or impersonated server controls.
 # pit_report.py writes the score as a notice and the
 # survivors, class by class with line, mutator and what was changed, as
 # warnings - so a pull request shows which lines its tests leave unchecked.
@@ -36,6 +38,17 @@ on:
       - 'seclume-core/src/test/**'
       - 'seclume-pool/src/main/java/space/seclume/pool/**'
       - 'seclume-pool/src/test/**'
+      - 'seclume-postgresql/src/main/java/space/seclume/postgresql/wire/**'
+      - 'seclume-postgresql/src/main/java/space/seclume/postgresql/auth/**'
+      - 'seclume-postgresql/src/test/**'
+      - 'seclume-mysql/src/main/java/space/seclume/mysql/wire/**'
+      - 'seclume-mysql/src/main/java/space/seclume/mysql/auth/**'
+      - 'seclume-mysql/src/test/**'
+      - 'seclume-sqlserver/src/main/java/space/seclume/sqlserver/tds/**'
+      - 'seclume-sqlserver/src/test/**'
+      - 'seclume-oracle/src/main/java/space/seclume/oracle/net/**'
+      - 'seclume-oracle/src/main/java/space/seclume/oracle/auth/**'
+      - 'seclume-oracle/src/test/**'
       - '.github/workflows/mutation.yml'
       - '.github/scripts/pit_*.py'
   workflow_dispatch:
@@ -87,6 +100,18 @@ jobs:
           - {package: internal, module: seclume-core, shard: 3, shards: 3}
           - {package: pool, module: seclume-pool, shard: 1, shards: 2}
           - {package: pool, module: seclume-pool, shard: 2, shards: 2}
+          - {package: postgresql.wire, module: seclume-postgresql, shard: 1, shards: 1}
+          - {package: postgresql.auth, module: seclume-postgresql, shard: 1, shards: 1}
+          - {package: mysql.wire, module: seclume-mysql, shard: 1, shards: 1}
+          - {package: mysql.auth, module: seclume-mysql, shard: 1, shards: 1}
+          - {package: sqlserver.tds, module: seclume-sqlserver, shard: 1, shards: 3}
+          - {package: sqlserver.tds, module: seclume-sqlserver, shard: 2, shards: 3}
+          - {package: sqlserver.tds, module: seclume-sqlserver, shard: 3, shards: 3}
+          - {package: oracle.net, module: seclume-oracle, shard: 1, shards: 4}
+          - {package: oracle.net, module: seclume-oracle, shard: 2, shards: 4}
+          - {package: oracle.net, module: seclume-oracle, shard: 3, shards: 4}
+          - {package: oracle.net, module: seclume-oracle, shard: 4, shards: 4}
+          - {package: oracle.auth, module: seclume-oracle, shard: 1, shards: 1}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -169,6 +194,19 @@ jobs:
           - {package: tls, module: seclume-core, shards: 4, floor: '86'}
           - {package: internal, module: seclume-core, shards: 3, floor: '81'}
           - {package: pool, module: seclume-pool, shards: 2, floor: '80'}
+          # The drivers' decoders and logins, under mutation since 01.12.2026.
+          # postgresql.wire from a local run that day: 131 of 172 mutants with a
+          # test killed (76 %), floor 75. The others had no score yet and start at
+          # 0 - the check reports the score and every survivor, and a survivor on a
+          # changed line fails a pull request already; their floors are set from
+          # the first full run, as above (SECURITY-QUALITY.md).
+          - {package: postgresql.wire, module: seclume-postgresql, shards: 1, floor: '75'}
+          - {package: postgresql.auth, module: seclume-postgresql, shards: 1, floor: '0'}
+          - {package: mysql.wire, module: seclume-mysql, shards: 1, floor: '0'}
+          - {package: mysql.auth, module: seclume-mysql, shards: 1, floor: '0'}
+          - {package: sqlserver.tds, module: seclume-sqlserver, shards: 3, floor: '0'}
+          - {package: oracle.net, module: seclume-oracle, shards: 4, floor: '0'}
+          - {package: oracle.auth, module: seclume-oracle, shards: 1, floor: '0'}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

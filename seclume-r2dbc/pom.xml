@@ -95,6 +95,14 @@
       <version>7.1.0</version>
       <scope>test</scope>
     </dependency>
+    <!-- Spring's DatabaseClient over the pool, as WebFlux uses it
+         (LocalR2dbcDatabaseClientTest). -->
+    <dependency>
+      <groupId>org.springframework</groupId>
+      <artifactId>spring-r2dbc</artifactId>
+      <version>7.1.0</version>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>

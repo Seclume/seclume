@@ -30,6 +30,35 @@ import space.seclume.crypto.HashAlgorithm;
  */
 class RecordProtectionEdgesTest {
 
+    /** A refused cipher leaves no scope with the traffic secret in it behind. */
+    @Test
+    void aCipherThatIsRefusedLeavesNoSecretBehind() {
+        String before = System.getProperty("seclume.crypto.aesGcm");
+        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+            java.lang.foreign.MemorySegment block = arena.allocate(64);
+            long open = space.seclume.secret.SecretScope.open();
+            System.setProperty("seclume.crypto.aesGcm", "refused-by-this-test");
+            // Many, because the gauge is the whole JVM's: another test's scope may open or
+            // close meanwhile, and a leak of one each time is a hundred.
+            for (int i = 0; i < 50; i++) {
+                org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                        () -> RecordProtection.forTls12(HashAlgorithm.SHA_256, block, 0, 16, 32));
+                org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                        () -> RecordProtection.fromSecret(HashAlgorithm.SHA_256,
+                                block.asSlice(0, 32), 16));
+            }
+            long left = space.seclume.secret.SecretScope.open() - open;
+            org.junit.jupiter.api.Assertions.assertTrue(left < 50,
+                    left + " traffic secrets were left open");
+        } finally {
+            if (before == null) {
+                System.clearProperty("seclume.crypto.aesGcm");
+            } else {
+                System.setProperty("seclume.crypto.aesGcm", before);
+            }
+        }
+    }
+
     private static final int TAG = 16;
     /** RFC 8446 section 5.4: TLSInnerPlaintext - content, type, padding - is at most 2^14 + 1. */
     private static final int MAX_INNER = 16384 + 1;

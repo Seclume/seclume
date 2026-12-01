@@ -27,7 +27,9 @@ class PlainListenerHintTest {
             Thread plain = new Thread(() -> {
                 // A plain listener: reads what arrives, makes nothing of it, hangs up.
                 try (Socket socket = listener.accept(); InputStream in = socket.getInputStream()) {
-                    in.read(new byte[512]);
+                    if (in.read(new byte[512]) < 0) {
+                        return;
+                    }
                 } catch (Exception ignored) {
                     // the test reads the client's side
                 }

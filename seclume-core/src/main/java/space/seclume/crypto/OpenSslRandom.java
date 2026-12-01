@@ -105,6 +105,73 @@ public final class OpenSslRandom {
         }
     }
 
+    /** How many bytes of the operating system's entropy {@link #freshen()} mixes in. */
+    static final int FRESH_BYTES = 32;
+
+    private static final java.util.concurrent.atomic.AtomicLong FRESHENED =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** How often {@link #freshen()} mixed fresh entropy in - for the tests. */
+    static long freshened() {
+        return FRESHENED.get();
+    }
+
+    /**
+     * Mixes 32 bytes from the operating system into the calling thread's two
+     * generators, before a key is made from them.
+     *
+     * <p>{@link #reseed()} after a restore needs somebody to call it: the
+     * seclume-crac module does, on a CRaC restore. A process that was cloned
+     * without anyone being told - a Lambda SnapStart snapshot started many
+     * times, a VM image cloned, a container checkpointed by other means -
+     * would otherwise hand out the same key shares from every clone until
+     * OpenSSL reseeded on its own. So every key generation calls this first:
+     * the bytes come from {@code getrandom(2)} at that moment, which the kernel
+     * gives each clone afresh, and go in as additional input, so the next
+     * output differs between clones even where the generator's state was
+     * copied. No prediction resistance, so no extra entropy-source call inside
+     * OpenSSL: the cost is one system call and two reseeds of a DRBG.
+     *
+     * <p>Does nothing where there is no OpenSSL (CNG takes its randomness from
+     * the operating system, which reseeds on a VM generation change).
+     *
+     * @throws IllegalStateException if OpenSSL is present and refused - the key
+     *         must not then be made
+     */
+    public static void freshen() {
+        if (!available()) {
+            return;
+        }
+        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+            MemorySegment fresh = arena.allocate(FRESH_BYTES);
+            try {
+                space.seclume.internal.Entropy.fill(fresh);
+                addIn((MemorySegment) PUBLIC.invokeExact(MemorySegment.NULL), fresh, "public");
+                addIn((MemorySegment) PRIVATE.invokeExact(MemorySegment.NULL), fresh, "private");
+                FRESHENED.incrementAndGet();
+            } catch (IllegalStateException e) {
+                throw e;
+            } catch (Throwable t) {
+                throw new IllegalStateException("mixing fresh entropy into OpenSSL failed", t);
+            } finally {
+                fresh.fill((byte) 0);
+            }
+        }
+    }
+
+    private static void addIn(MemorySegment drbg, MemorySegment fresh, String which)
+            throws Throwable {
+        if (drbg.equals(MemorySegment.NULL)) {
+            throw new IllegalStateException("OpenSSL has no " + which + " random generator");
+        }
+        int ok = (int) RESEED.invokeExact(drbg, 0, MemorySegment.NULL, 0L, fresh,
+                fresh.byteSize());
+        if (ok != 1) {
+            throw new IllegalStateException("OpenSSL refused fresh input for its " + which
+                    + " random generator");
+        }
+    }
+
     private static void reseed(MemorySegment drbg, String which) throws Throwable {
         if (drbg.equals(MemorySegment.NULL)) {
             throw new IllegalStateException("OpenSSL has no " + which + " random generator");

@@ -1,5 +1,11 @@
 # Field encryption
 
+> **In short.** Build a `FieldKeys` from a key that never leaves a KMS (Vault transit, AWS KMS,
+> Cloud KMS, Azure Key Vault), encrypt the columns - with a converter extending
+> `EncryptedStringConverter` or `EncryptedBytesConverter` in JPA, or the `EncryptedColumn`
+> API - and search them by blind index. Only an application holding the key
+> reads them; the database sees ciphertext.
+
 Columns encrypted in the application, before they are bound and after they are read. The
 database, its backups, its replicas, its logs and whoever administers them see only
 ciphertext; the keys are in locked native memory of the application and never on its heap.

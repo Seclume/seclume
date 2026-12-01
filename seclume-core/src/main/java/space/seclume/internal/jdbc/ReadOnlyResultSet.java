@@ -993,7 +993,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         }
         int p = 19;
         int nanos = 0;
-        if (p < length && text.charAt(p) == '.') { // mutation-equivalent: p is 19 and length at least 22 here
+        if (text.charAt(p) == '.') {                  // length is at least 22 here
             p++;
             int scale = 100_000_000;
             int start = p;

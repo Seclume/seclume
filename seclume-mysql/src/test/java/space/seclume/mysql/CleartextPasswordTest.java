@@ -120,6 +120,39 @@ class CleartextPasswordTest {
         });
     }
 
+    /**
+     * A server that lets the login through on caching_sha2_password's fast path
+     * (the hash matched its cache) and then waits for the client to go.
+     */
+    private static CompletableFuture<Void> serveAndAccept(ServerSocket listener) {
+        return CompletableFuture.runAsync(() -> {
+            try (Socket plain = listener.accept()) {
+                plain.setSoTimeout(30_000);
+                OutputStream out = plain.getOutputStream();
+                sendHandshake(out);
+                readPacket(plain.getInputStream());               // the SSL request
+                SSLSocket tls = (SSLSocket) serverContext.getSocketFactory()
+                        .createSocket(plain, "127.0.0.1", plain.getPort(), true);
+                tls.setUseClientMode(false);
+                tls.startHandshake();
+                InputStream in = tls.getInputStream();
+                OutputStream secure = tls.getOutputStream();
+                readPacket(in);                                   // the login, a hash
+                writePacket(secure, new byte[] {0x01, 0x03}, 3);  // fast authentication
+                writePacket(secure, new byte[] {0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00}, 4);
+                try {
+                    while (true) {
+                        readPacket(in);                           // whatever follows, unanswered
+                    }
+                } catch (IOException gone) {
+                    // the client closed
+                }
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
+
     private static void sendHandshake(OutputStream out) throws IOException {
         ByteArrayOutputStream payload = new ByteArrayOutputStream();
         payload.write(10);
@@ -183,10 +216,40 @@ class CleartextPasswordTest {
     }
 
     private static MySession.Settings settings(int port, boolean allowCleartext) {
+        return settings(port, allowCleartext, TlsMode.PREFER);
+    }
+
+    private static MySession.Settings settings(int port, boolean allowCleartext, TlsMode mode) {
         return new MySession.Settings("127.0.0.1", port, "testdb", "app", password(), "seclume",
                 10_000, false, HostList.of("127.0.0.1", port), ResultLimit.NONE,
-                TlsMode.PREFER, TlsStack.SECLUME, null, true, java.util.Set.of(),
+                mode, TlsStack.SECLUME, null, true, java.util.Set.of(),
                 allowCleartext);
+    }
+
+    /**
+     * serverAuthenticated() through a real session: false where TLS checked
+     * nothing (tls=require), true where the server's key was checked (a pin
+     * under verify-full).
+     */
+    @Test
+    void theSessionSaysWhetherTheServerWasAuthenticated() throws Exception {
+        try (ServerSocket listener = listener()) {
+            CompletableFuture<Void> served = serveAndAccept(listener);
+            try (MySession session = MySession.open(settings(listener.getLocalPort(), false,
+                    TlsMode.REQUIRE))) {
+                assertEquals(Boolean.FALSE, session.serverAuthenticated(), "tls=require checked nothing");
+            }
+            served.get(30, TimeUnit.SECONDS);
+        }
+        try (ServerSocket listener = listener()) {
+            CompletableFuture<Void> served = serveAndAccept(listener);
+            TrustChoice.Choice pin = TrustChoice.of("jdbc:x://h/db?tlsPin=" + serverPin, null);
+            try (MySession session = TrustChoice.using(pin, () -> MySession.open(
+                    settings(listener.getLocalPort(), false, TlsMode.VERIFY_FULL)))) {
+                assertEquals(Boolean.TRUE, session.serverAuthenticated(), "the pinned key was checked");
+            }
+            served.get(30, TimeUnit.SECONDS);
+        }
     }
 
     private static ServerSocket listener() throws IOException {

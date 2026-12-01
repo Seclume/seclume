@@ -521,7 +521,9 @@ public final class SecretMemory {
                 }
                 return mapped.address();
             } finally {
-                int ignored = (int) CLOSE.invokeExact((int) fd);
+                if ((int) CLOSE.invokeExact((int) fd) != 0) {
+                    LOG.log(Level.DEBUG, "closing the memfd_secret descriptor failed");
+                }
             }
         } catch (Throwable t) {
             LOG.log(Level.DEBUG, "memfd_secret failed", t);
@@ -550,16 +552,25 @@ public final class SecretMemory {
         for (String line : limits) {
             if (line.startsWith("Max locked memory")) {
                 String soft = line.substring("Max locked memory".length()).trim().split("\\s+")[0];
-                limit = soft.equals("unlimited") ? Long.MAX_VALUE : Long.parseLong(soft);
+                limit = soft.equals("unlimited") ? Long.MAX_VALUE : number(soft);
             }
         }
         long locked = -1;
         for (String line : status) {
             if (line.startsWith("VmLck:")) {
-                locked = Long.parseLong(line.substring(6).trim().split("\\s+")[0]) * 1024;
+                locked = number(line.substring(6).trim().split("\\s+")[0]) * 1024;
             }
         }
         return limit < 0 || locked < 0 || limit == Long.MAX_VALUE || locked + length <= limit;
+    }
+
+    /** The number, or -1 where it is none: what cannot be read is left to the kernel. */
+    private static long number(String text) {
+        try {
+            return Long.parseLong(text);
+        } catch (NumberFormatException unreadable) {
+            return -1;
+        }
     }
 
     private static long errno(MemorySegment state) {
@@ -571,7 +582,9 @@ public final class SecretMemory {
             return;                                   // ordinary memory, the test's to keep
         }
         try {
-            int ignored = (int) MUNMAP.invokeExact(MemorySegment.ofAddress(base), length);
+            if ((int) MUNMAP.invokeExact(MemorySegment.ofAddress(base), length) != 0) {
+                LOG.log(Level.DEBUG, "munmap of secret pages failed");
+            }
         } catch (Throwable t) {
             LOG.log(Level.DEBUG, "munmap of secret pages failed", t);
         }

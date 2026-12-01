@@ -483,17 +483,25 @@ class SecretMemoryTest {
             if (line.startsWith("Max locked memory")) {
                 String soft = line.substring("Max locked memory".length()).trim().split(" +")[0];
                 Assumptions.assumeFalse(soft.equals("unlimited"), "no limit to meet");
-                limit = Long.parseLong(soft);
+                limit = number(soft);
             }
         }
         for (String line : java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/self/status"))) {
             if (line.startsWith("VmLck:")) {
-                locked = Long.parseLong(line.substring(6).trim().split(" +")[0]) * 1024;
+                locked = number(line.substring(6).trim().split(" +")[0]) * 1024;
             }
         }
         Assumptions.assumeTrue(limit > locked + 4096, "the limit is reached already");
         assertTrue(SecretMemory.memlockLeaves(limit - locked), "what is left does not fit");
         assertFalse(SecretMemory.memlockLeaves(limit - locked + 4096), "a page past the limit fits");
+    }
+
+    private static long number(String text) {
+        try {
+            return Long.parseLong(text);
+        } catch (NumberFormatException e) {
+            throw new AssertionError("not a number: " + text, e);
+        }
     }
 
     /** What is said for each errno. */
@@ -516,8 +524,8 @@ class SecretMemoryTest {
     void onLinuxSixFiveTheyAreInUse() {
         Assumptions.assumeTrue(Platform.isLinux(), "Linux only");
         String[] version = System.getProperty("os.version").split("[.-]");
-        int major = Integer.parseInt(version[0]);
-        int minor = Integer.parseInt(version[1]);
+        long major = number(version[0]);
+        long minor = number(version[1]);
         Assumptions.assumeTrue(major > 6 || (major == 6 && minor >= 5), "before 6.5 a boot option");
         Assumptions.assumeTrue(SecretMemory.MODE != SecretMemory.Mode.OFF, "opted out");
         assertTrue(SecretMemory.inUse(), "Linux " + System.getProperty("os.version")

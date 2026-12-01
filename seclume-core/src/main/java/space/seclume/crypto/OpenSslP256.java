@@ -48,6 +48,8 @@ final class OpenSslP256 implements NativeP256.Backend {
     }
 
     private static MemorySegment generate() {
+        // A cloned process must not make the same key as its siblings.
+        OpenSslRandom.freshen();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment context = context(arena);
             MemorySegment result = arena.allocate(ADDRESS);

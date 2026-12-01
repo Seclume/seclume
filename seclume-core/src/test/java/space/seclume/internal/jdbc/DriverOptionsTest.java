@@ -1,0 +1,103 @@
+package space.seclume.internal.jdbc;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.sql.DriverPropertyInfo;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+
+import org.junit.jupiter.api.Test;
+
+import space.seclume.internal.JdbcUrl;
+
+/** A misspelt option is said; a provider's setting, or a key that is an option, is not. */
+class DriverOptionsTest {
+
+    @Test
+    void aNameCloseToAnOptionIsRecognised() {
+        assertEquals("tlsPin", DriverOptions.meant("tlsPinn"));
+        assertEquals("tlsRootCert", DriverOptions.meant("tlsRootCrt"));
+        assertEquals("requireAuth", DriverOptions.meant("requrieAuth"));
+        assertEquals("hostSelection", DriverOptions.meant("host-selecton"));
+    }
+
+    @Test
+    void anOptionInAnySpellingIsNotMisspelt() {
+        for (String name : DriverOptions.names()) {
+            assertNull(DriverOptions.meant(name), name);
+            assertNull(DriverOptions.meant(name.toUpperCase(java.util.Locale.ROOT)), name);
+        }
+        assertNull(DriverOptions.meant("tls-pin"));
+    }
+
+    @Test
+    void whatTheSecretProvidersAndClientCertificatesReadIsNotMisspelt() {
+        for (String name : List.of("aad", "account", "address", "audience", "auth-method",
+                "auth-mount", "auth-role", "azure-client-id", "azure-resource", "cipher-provider",
+                "client-id", "command", "db-user", "entropy", "field", "gcp-account", "host",
+                "iam-server-id", "jwt-path", "jwt-provider", "key-path", "key-provider", "kms",
+                "max-length", "maxLength", "namespace", "password", "path", "port", "provider",
+                "region", "request", "scopes", "secret-id-path", "service", "session-token-path",
+                "socket", "spiffe-id", "sts-endpoint", "sts-region", "target", "timeout-millis",
+                "token-path", "token-provider", "transport", "verify", "version", "clientCert",
+                "clientKey", "database", "username", "databaseName")) {
+            assertNull(DriverOptions.meant(name), name);
+        }
+    }
+
+    @Test
+    void theWarningNamesTheOptionOnceAndNeverWhatWasWritten() {
+        List<String> said = new ArrayList<>();
+        Logger log = Logger.getLogger(DriverOptions.class.getName());
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord entry) {
+                said.add(entry.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        log.addHandler(handler);
+        try {
+            String url = "jdbc:x://h/db?auroraInstanceHostt=sesame";
+            JdbcUrl.parse(url, null, "jdbc:x:", 1);
+            JdbcUrl.parse(url, null, "jdbc:x:", 1);
+        } finally {
+            log.removeHandler(handler);
+        }
+        assertEquals(1, said.size(), said.toString());
+        assertTrue(said.getFirst().contains("auroraInstanceHost "), said.getFirst());
+        assertFalse(said.getFirst().contains("Hostt") || said.getFirst().contains("sesame"),
+                said.getFirst());
+    }
+
+    @Test
+    void theTopologyOptionsAreReadInAnySpelling() {
+        assertEquals(TargetServer.PRIMARY, JdbcUrl.parse("jdbc:x://h/db?target-server-type=primary",
+                null, "jdbc:x:", 1).hosts().target());
+    }
+
+    @Test
+    void aDriversOwnEntryStaysAndTheRestIsAdded() {
+        DriverPropertyInfo own = new DriverPropertyInfo("tls", "mine");
+        DriverPropertyInfo[] all = DriverOptions.complete(DriverOptions.Db.POSTGRESQL, own);
+        List<String> names = Arrays.stream(all).map(info -> info.name).toList();
+        assertEquals("mine", all[0].value);
+        assertEquals(1, names.stream().filter("tls"::equals).count());
+        assertTrue(names.containsAll(List.of("tlsPin", "tlsRootCert", "requireAuth")), names::toString);
+        assertFalse(names.contains("tds") || names.contains("password"), names::toString);
+    }
+}

@@ -184,7 +184,7 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
             String text = currentSql();
             connection.sessionState().note(text);
             parameters.preferVarchar(VarcharParameters.of(connection, text, parameters));
-            return session.pipelineExecute(text == sql ? prepared : listPrepared, text,
+            return session.pipelineExecute(text.equals(sql) ? prepared : listPrepared, text,
                     parameters);
         }
         run(ResultOrder.Method.UPDATE, false);

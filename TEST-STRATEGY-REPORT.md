@@ -127,6 +127,13 @@ The test suite was already unusually strong where seclume's claim lives:
    repositories.
 4. Grow the gate: every new security claim gets its manifest entry in the same pull request.
 
+Since this report:
+- **3** is done for PostgreSQL 18, MySQL 8.4 and Oracle: the whole driver suite and its gate
+  groups on Linux ARM64. SQL Server has no ARM64 server image; its client paths are the same
+  Java and the same OpenSSL calls the other three use there. The drivers also run against
+  servers on Windows and macOS (`postgresql-platforms`, `mysql-platforms`,
+  `mongodb-platforms`).
+
 ## 9. Rating
 
 **8 / 10** for quality, meaningfulness, reproducibility and security relevance - not for the

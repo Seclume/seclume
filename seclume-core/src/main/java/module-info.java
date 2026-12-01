@@ -22,6 +22,9 @@ module seclume.core {
     // SocketTransport.connect.
     requires jdk.net;
 
+    /** ProcessExposure reads the JVM's own start-up arguments. */
+    requires java.management;
+
     /** The small public surface every driver shares. */
     exports space.seclume;
     exports space.seclume.crypto;

@@ -121,6 +121,7 @@ class ReadOnlyResultSetContractTest {
                 new Class<?>[] {Statement.class}, (proxy, method, arguments) -> switch (method.getName()) {
                     case "getResultSetType" -> type;
                     case "getMaxFieldSize" -> 0;
+                    case "isClosed", "isCloseOnCompletion" -> false;
                     case "hashCode" -> 1;
                     case "equals" -> proxy == arguments[0];
                     case "toString" -> "statement";
@@ -166,22 +167,23 @@ class ReadOnlyResultSetContractTest {
 
     @Test
     void everyWayOfWritingIsRefusedAsReadOnly() throws SQLException {
-        Rows rows = new Rows(null, 2);
-        assertTrue(rows.next());
-        List<String> asked = new ArrayList<>();
-        for (Method method : ResultSet.class.getMethods()) {
-            if (!method.getName().startsWith("update") && !WRITING.contains(method.getName())) {
-                continue;
+        try (Rows rows = new Rows(null, 2)) {
+            assertTrue(rows.next());
+            List<String> asked = new ArrayList<>();
+            for (Method method : ResultSet.class.getMethods()) {
+                if (!method.getName().startsWith("update") && !WRITING.contains(method.getName())) {
+                    continue;
+                }
+                Throwable thrown = thrownBy(method, rows, arguments(method));
+                assertInstanceOf(SQLFeatureNotSupportedException.class, thrown,
+                        method + " did not refuse");
+                assertTrue(thrown.getMessage().contains("read-only"), method + ": " + thrown.getMessage());
+                asked.add(method.getName());
             }
-            Throwable thrown = thrownBy(method, rows, arguments(method));
-            assertInstanceOf(SQLFeatureNotSupportedException.class, thrown,
-                    method + " did not refuse");
-            assertTrue(thrown.getMessage().contains("read-only"), method + ": " + thrown.getMessage());
-            asked.add(method.getName());
+            assertTrue(asked.size() > 80, "ResultSet has more ways of writing than " + asked.size());
+            assertTrue(rows.next(), "a refused update moved the cursor");
+            assertEquals("2", rows.getString(1));
         }
-        assertTrue(asked.size() > 80, "ResultSet has more ways of writing than " + asked.size());
-        assertTrue(rows.next(), "a refused update moved the cursor");
-        assertEquals("2", rows.getString(1));
     }
 
     @Test
@@ -210,34 +212,35 @@ class ReadOnlyResultSetContractTest {
 
     @Test
     void aScrollableResultMovesWhereJdbcSays() throws SQLException {
-        Rows rows = new Rows(asking(ResultSet.TYPE_SCROLL_INSENSITIVE), 3);
-        assertTrue(rows.last());
-        assertEquals("3", rows.getString(1));
-        assertTrue(rows.first());
-        assertEquals("1", rows.getString(1));
-        assertFalse(rows.previous(), "before the first row there is no row");
-        assertTrue(rows.isBeforeFirst());
-        assertTrue(rows.absolute(-1), "minus one is the last row");
-        assertEquals("3", rows.getString(1));
-        assertTrue(rows.absolute(2));
-        assertEquals("2", rows.getString(1));
-        assertTrue(rows.relative(-1));
-        assertEquals("1", rows.getString(1));
-        assertFalse(rows.relative(10), "past the end");
-        assertTrue(rows.isAfterLast());
-        assertTrue(rows.previous(), "back from after the last row is the last row");
-        assertEquals("3", rows.getString(1));
-        assertFalse(rows.relative(-10), "past the start");
-        assertTrue(rows.isBeforeFirst());
-        assertFalse(rows.absolute(0), "zero is before the first row");
-        assertTrue(rows.isBeforeFirst());
-        rows.afterLast();
-        assertTrue(rows.isAfterLast());
-        rows.beforeFirst();
-        assertTrue(rows.next());
-        assertEquals("1", rows.getString(1));
-        assertFalse(rows.absolute(4), "past the last row");
-        assertTrue(rows.isAfterLast());
+        try (Rows rows = new Rows(asking(ResultSet.TYPE_SCROLL_INSENSITIVE), 3)) {
+            assertTrue(rows.last());
+            assertEquals("3", rows.getString(1));
+            assertTrue(rows.first());
+            assertEquals("1", rows.getString(1));
+            assertFalse(rows.previous(), "before the first row there is no row");
+            assertTrue(rows.isBeforeFirst());
+            assertTrue(rows.absolute(-1), "minus one is the last row");
+            assertEquals("3", rows.getString(1));
+            assertTrue(rows.absolute(2));
+            assertEquals("2", rows.getString(1));
+            assertTrue(rows.relative(-1));
+            assertEquals("1", rows.getString(1));
+            assertFalse(rows.relative(10), "past the end");
+            assertTrue(rows.isAfterLast());
+            assertTrue(rows.previous(), "back from after the last row is the last row");
+            assertEquals("3", rows.getString(1));
+            assertFalse(rows.relative(-10), "past the start");
+            assertTrue(rows.isBeforeFirst());
+            assertFalse(rows.absolute(0), "zero is before the first row");
+            assertTrue(rows.isBeforeFirst());
+            rows.afterLast();
+            assertTrue(rows.isAfterLast());
+            rows.beforeFirst();
+            assertTrue(rows.next());
+            assertEquals("1", rows.getString(1));
+            assertFalse(rows.absolute(4), "past the last row");
+            assertTrue(rows.isAfterLast());
+        }
     }
 
     /**
@@ -246,35 +249,36 @@ class ReadOnlyResultSetContractTest {
      */
     @Test
     void aColumnByItsLabelIsTheColumnByItsIndex() throws Exception {
-        Rows rows = new Rows(null, 1);
-        assertTrue(rows.next());
-        int compared = 0;
-        for (Method byLabel : ResultSet.class.getMethods()) {
-            Class<?>[] types = byLabel.getParameterTypes();
-            if (!byLabel.getName().startsWith("get") || types.length == 0 || types[0] != String.class
-                    || Modifier.isStatic(byLabel.getModifiers())) {
-                continue;
-            }
-            Class<?>[] indexed = types.clone();
-            indexed[0] = int.class;
-            Method byIndex;
-            try {
-                byIndex = ResultSet.class.getMethod(byLabel.getName(), indexed);
-            } catch (NoSuchMethodException none) {
-                continue;
-            }
-            Object[] labelArguments = arguments(byLabel);
-            Object[] indexArguments = arguments(byIndex);
-            Object fromLabel = valueOrThrown(byLabel, rows, labelArguments);
-            Object fromIndex = valueOrThrown(byIndex, rows, indexArguments);
-            assertSameAnswer(byLabel.getName(), fromIndex, fromLabel);
+        try (Rows rows = new Rows(null, 1)) {
+            assertTrue(rows.next());
+            int compared = 0;
+            for (Method byLabel : ResultSet.class.getMethods()) {
+                Class<?>[] types = byLabel.getParameterTypes();
+                if (!byLabel.getName().startsWith("get") || types.length == 0 || types[0] != String.class
+                        || Modifier.isStatic(byLabel.getModifiers())) {
+                    continue;
+                }
+                Class<?>[] indexed = types.clone();
+                indexed[0] = int.class;
+                Method byIndex;
+                try {
+                    byIndex = ResultSet.class.getMethod(byLabel.getName(), indexed);
+                } catch (NoSuchMethodException none) {
+                    continue;
+                }
+                Object[] labelArguments = arguments(byLabel);
+                Object[] indexArguments = arguments(byIndex);
+                Object fromLabel = valueOrThrown(byLabel, rows, labelArguments);
+                Object fromIndex = valueOrThrown(byIndex, rows, indexArguments);
+                assertSameAnswer(byLabel.getName(), fromIndex, fromLabel);
 
-            labelArguments[0] = "no such column";
-            Object unknown = valueOrThrown(byLabel, rows, labelArguments);
-            assertInstanceOf(SQLException.class, unknown, byLabel + " with an unknown label");
-            compared++;
+                labelArguments[0] = "no such column";
+                Object unknown = valueOrThrown(byLabel, rows, labelArguments);
+                assertInstanceOf(SQLException.class, unknown, byLabel + " with an unknown label");
+                compared++;
+            }
+            assertTrue(compared > 30, "only " + compared + " getters by label");
         }
-        assertTrue(compared > 30, "only " + compared + " getters by label");
     }
 
     private static Object valueOrThrown(Method method, Object target, Object[] values)
