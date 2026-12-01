@@ -92,6 +92,8 @@ class R2dbcAutoConfigurationTest {
         try (AnnotationConfigApplicationContext context = context()) {
             ConnectionFactory factory = context.getBean(ConnectionFactory.class);
             assertInstanceOf(SeclumeConnectionFactory.class, factory);
+            assertEquals("PostgreSQL", factory.getMetadata().getName(),
+                    "what Spring's DatabaseClient chooses its placeholders by");
 
             String pid = one(factory,
                     "set statement_timeout = '123s'",

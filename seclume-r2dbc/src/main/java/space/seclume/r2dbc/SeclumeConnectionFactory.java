@@ -248,9 +248,15 @@ public final class SeclumeConnectionFactory implements ConnectionFactory {
         }
     }
 
+    /**
+     * The database's name where it is known without a connection, as R2DBC has it:
+     * Spring's {@code DatabaseClient} and Spring Data choose their placeholders by it.
+     * {@code seclume} for a factory over a data source nobody named the database of.
+     */
     @Override
     public ConnectionFactoryMetadata getMetadata() {
-        return () -> "seclume";
+        String name = dialect == null ? "seclume" : dialect.product;
+        return () -> name;
     }
 
     /** DriverManager for one URL - the driver is found by its prefix. */

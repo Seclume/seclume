@@ -118,7 +118,8 @@ class ConnectionFactoryTest {
         jdbc.product = "something the name does not decide";
         Source source = new Source(jdbc);
         SeclumeConnectionFactory factory = SeclumeConnectionFactory.over(source, "sqlserver");
-        assertEquals("seclume", factory.getMetadata().getName());
+        assertEquals("Microsoft SQL Server", factory.getMetadata().getName());
+        assertEquals("seclume", SeclumeConnectionFactory.over(source).getMetadata().getName());
         Connection connection = factory.create().block(WAIT);
         assertInstanceOf(SeclumeConnection.class, connection);
         Flux.from(connection.createStatement("delete from t where id = @id").bind("id", 1).execute())
