@@ -30,6 +30,15 @@ the fix; for security checks, include a failing control where practical.
 Database behavior must also be exercised against the relevant real servers
 in CI. See [TESTING.md](TESTING.md) for the testing approach.
 
+A change to a hot path - the pool's borrow and return, a driver's session
+reset, what every statement or result passes through - gets the label
+`benchmarks`. The benchmark workflow then runs on the pull request, and a cost
+shows up as an annotation on the run, with the baseline line that would
+accept it. Remove a cost nobody meant. Accept a deliberate one, the price of a
+security fix for instance, in `seclume-bench/baseline.properties` in the same
+pull request, with a comment that names the change and the runs the value
+comes from.
+
 ## Building and checking a change
 
 Use Java 25 and the checked-in Maven wrapper:

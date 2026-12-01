@@ -9,12 +9,33 @@
 # Deliberately NOT part of the push build. A benchmark on a shared runner is
 # noisy, and a noisy gate teaches people to re-run it until it passes, which is
 # worse than having no gate at all.
+#
+# A pull request can ask for it: the label "benchmarks" runs every job on the
+# pull request, and again on each push to it while the label stays. For a
+# change to a hot path - the pool's borrow and return, a driver's reset, what
+# every statement passes through - so that a cost is seen, and either removed
+# or accepted in baseline.properties, before it is on main. Without the label
+# the nightly run finds it, a day later and on somebody else's desk: ac6610b
+# and 5b53c59e were three red nights before anyone read why.
 name: benchmarks
 
 on:
   schedule:
     - cron: '20 3 * * *'
   workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize]
+
+# A push to a labelled pull request makes the run for the push before it moot.
+# Only a run that measures shares the pull request's group: another label added
+# meanwhile starts a run whose jobs are all skipped, and that one must not
+# cancel the measurement.
+concurrency:
+  group: >-
+    benchmarks-${{ github.event_name == 'pull_request'
+    && (github.event.action == 'synchronize' || github.event.label.name == 'benchmarks')
+    && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -36,6 +57,10 @@ env:
 
 jobs:
   mysql:
+    if: >-
+      github.event_name != 'pull_request'
+      || (contains(github.event.pull_request.labels.*.name, 'benchmarks')
+          && (github.event.action != 'labeled' || github.event.label.name == 'benchmarks'))
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     services:
@@ -113,6 +138,10 @@ jobs:
   # beside r2dbc-postgresql and r2dbc-pool on Netty. The results are notices
   # on the run, each with the ratio, as well as the artefact.
   r2dbc:
+    if: >-
+      github.event_name != 'pull_request'
+      || (contains(github.event.pull_request.labels.*.name, 'benchmarks')
+          && (github.event.action != 'labeled' || github.event.label.name == 'benchmarks'))
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     services:
@@ -164,6 +193,10 @@ jobs:
   # run. Notices with the ratio on the run; no baseline gate yet - these
   # ratios are being measured for the first time on this runner.
   postgresql:
+    if: >-
+      github.event_name != 'pull_request'
+      || (contains(github.event.pull_request.labels.*.name, 'benchmarks')
+          && (github.event.action != 'labeled' || github.event.label.name == 'benchmarks'))
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     services:
@@ -217,6 +250,10 @@ jobs:
         run: rm -f .local-pg-password
 
   sqlserver:
+    if: >-
+      github.event_name != 'pull_request'
+      || (contains(github.event.pull_request.labels.*.name, 'benchmarks')
+          && (github.event.action != 'labeled' || github.event.label.name == 'benchmarks'))
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     services:
@@ -273,6 +310,10 @@ jobs:
         run: rm -f .local-mssql-password
 
   oracle:
+    if: >-
+      github.event_name != 'pull_request'
+      || (contains(github.event.pull_request.labels.*.name, 'benchmarks')
+          && (github.event.action != 'labeled' || github.event.label.name == 'benchmarks'))
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:

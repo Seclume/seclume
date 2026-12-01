@@ -769,11 +769,12 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
      * Back in its pool - see {@link space.seclume.internal.jdbc.Fronted#lent}:
      * what unwrap() returned during a borrow is refused after it.
      */
-    private volatile boolean parked;
+    private final space.seclume.internal.jdbc.LentFlag parked =
+            new space.seclume.internal.jdbc.LentFlag();
 
     @Override
     public void lent(boolean lent) {
-        parked = !lent;
+        parked.lent(lent);
     }
 
     /**
@@ -788,7 +789,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
 
     void checkOpen() throws SQLException {
         checkNotClosed();
-        if (parked) {
+        if (parked.parked()) {
             throw new SQLException("this connection is back in its pool: what unwrap() returned "
                     + "belongs to the borrow and is not to be used after it", "08003");
         }
