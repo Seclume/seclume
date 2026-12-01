@@ -195,18 +195,17 @@ jobs:
           - {package: internal, module: seclume-core, shards: 3, floor: '81'}
           - {package: pool, module: seclume-pool, shards: 2, floor: '80'}
           # The drivers' decoders and logins, under mutation since 01.12.2026.
-          # postgresql.wire from a local run that day: 131 of 172 mutants with a
-          # test killed (76 %), floor 75. The others had no score yet and start at
-          # 0 - the check reports the score and every survivor, and a survivor on a
-          # changed line fails a pull request already; their floors are set from
-          # the first full run, as above (SECURITY-QUALITY.md).
-          - {package: postgresql.wire, module: seclume-postgresql, shards: 1, floor: '75'}
-          - {package: postgresql.auth, module: seclume-postgresql, shards: 1, floor: '0'}
-          - {package: mysql.wire, module: seclume-mysql, shards: 1, floor: '0'}
-          - {package: mysql.auth, module: seclume-mysql, shards: 1, floor: '0'}
-          - {package: sqlserver.tds, module: seclume-sqlserver, shards: 3, floor: '0'}
-          - {package: oracle.net, module: seclume-oracle, shards: 4, floor: '0'}
-          - {package: oracle.auth, module: seclume-oracle, shards: 1, floor: '0'}
+          # From the first full run, two points below its score where one test more or
+          # less on a slow runner moves it: postgresql.wire 81, mysql.wire 70,
+          # mysql.auth 82, sqlserver.tds 80, oracle.net 82, oracle.auth 100.
+          # postgresql.auth was 22 - MD5 had no test of its own - and has one now.
+          - {package: postgresql.wire, module: seclume-postgresql, shards: 1, floor: '79'}
+          - {package: postgresql.auth, module: seclume-postgresql, shards: 1, floor: '75'}
+          - {package: mysql.wire, module: seclume-mysql, shards: 1, floor: '68'}
+          - {package: mysql.auth, module: seclume-mysql, shards: 1, floor: '79'}
+          - {package: sqlserver.tds, module: seclume-sqlserver, shards: 3, floor: '78'}
+          - {package: oracle.net, module: seclume-oracle, shards: 4, floor: '79'}
+          - {package: oracle.auth, module: seclume-oracle, shards: 1, floor: '97'}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

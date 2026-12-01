@@ -77,7 +77,7 @@ class LocalR2dbcDatabaseClientTest {
     void aRequestCancelledWhileWaitingLeavesTheConnection() throws Exception {
         try (SeclumePool pool = poolOfOne()) {
             ConnectionFactory factory = SeclumeConnectionFactory.over(pool, "postgresql");
-            DatabaseClient client = client(factory);
+            DatabaseClient client = DatabaseClient.create(factory);
             // Holds the one connection for a second.
             Disposable holding = client.sql("select pg_sleep(1)").fetch().rowsUpdated().subscribe();
             Thread.sleep(200);
@@ -97,7 +97,7 @@ class LocalR2dbcDatabaseClientTest {
     @Test
     void aStreamCutShortGivesTheConnectionBack() {
         try (SeclumePool pool = poolOfOne()) {
-            DatabaseClient client = client(
+            DatabaseClient client = DatabaseClient.create(
                     SeclumeConnectionFactory.over(pool, "postgresql"));
             for (int round = 0; round < 5; round++) {
                 Integer first = client.sql("select generate_series(1, 100000)")
@@ -115,7 +115,7 @@ class LocalR2dbcDatabaseClientTest {
     @Test
     void aRequestCancelledMidStreamGivesTheConnectionBack() throws Exception {
         try (SeclumePool pool = poolOfOne()) {
-            DatabaseClient client = client(
+            DatabaseClient client = DatabaseClient.create(
                     SeclumeConnectionFactory.over(pool, "postgresql"));
             Disposable streaming = client.sql("select generate_series(1, 2000000)")
                     .map(row -> row.get(0, Integer.class)).all()
@@ -126,13 +126,5 @@ class LocalR2dbcDatabaseClientTest {
                     .one().block(WAIT));
             assertEquals(0, pool.statistics().active(), "a connection is still lent");
         }
-    }
-
-    /** Spring does not know the placeholders of a driver it has not heard of: they are named. */
-    private static DatabaseClient client(io.r2dbc.spi.ConnectionFactory factory) {
-        return DatabaseClient.builder().connectionFactory(factory)
-                .bindMarkers(org.springframework.r2dbc.core.binding.BindMarkersFactory
-                        .indexed("$", 1))
-                .build();
     }
 }

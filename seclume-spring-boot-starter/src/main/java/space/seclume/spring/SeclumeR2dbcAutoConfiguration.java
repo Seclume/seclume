@@ -28,8 +28,10 @@ import space.seclume.r2dbc.SeclumeConnectionFactory;
  * would any other.
  *
  * <p>The placeholders are each database's own ({@code $1}, {@code ?},
- * {@code @name}, {@code :name}), read off the connection - a read-write split
- * over two databases works as well.
+ * {@code @name}, {@code :name}). Where all pools are of one kind of database, the
+ * factory is named after it, which is what {@code DatabaseClient} goes by. Where
+ * they are not, the placeholders are read off each connection, and a
+ * {@code DatabaseClient} has to be given its {@code BindMarkersFactory}.
  *
  * <p>The session context - a tenant for a row-level security policy - comes
  * from a {@link ReactiveSessionContext} bean, read off the Reactor context of
@@ -51,8 +53,11 @@ public class SeclumeR2dbcAutoConfiguration {
     @ConditionalOnMissingBean(ConnectionFactory.class)
     ConnectionFactory connectionFactory(DataSource dataSource,
             ObjectProvider<ReactiveSessionContext> reactive,
-            ObjectProvider<SeclumeSessionContext> blocking) {
-        SeclumeConnectionFactory factory = SeclumeConnectionFactory.over(dataSource);
+            ObjectProvider<SeclumeSessionContext> blocking, ObjectProvider<SeclumePool> pools) {
+        String database = database(poolsBehind(dataSource, pools));
+        SeclumeConnectionFactory factory = database == null
+                ? SeclumeConnectionFactory.over(dataSource)
+                : SeclumeConnectionFactory.over(dataSource, database);
         ReactiveSessionContext context = reactive.getIfAvailable();
         if (context != null) {
             return factory.withSessionContext(context);
@@ -64,5 +69,38 @@ public class SeclumeR2dbcAutoConfiguration {
                     + "cannot see the Reactor context. Declare a ReactiveSessionContext bean.");
         }
         return factory;
+    }
+
+    /**
+     * What the connections come from: the pool, or either of a split's. Of any
+     * other data source nothing is known, whatever pools there are beside it.
+     */
+    private static java.util.List<Class<?>> poolsBehind(DataSource dataSource,
+            ObjectProvider<SeclumePool> pools) {
+        if (dataSource instanceof SeclumePool pool) {
+            return java.util.List.of(pool.sourceType());
+        }
+        if (dataSource instanceof space.seclume.pool.ReadWriteSplit) {
+            return pools.stream().<Class<?>>map(SeclumePool::sourceType).toList();
+        }
+        return java.util.List.of();
+    }
+
+    /** The one database all the pools are for, or null: none, several, or not seclume's. */
+    static String database(java.util.List<? extends Class<?>> sources) {
+        String one = null;
+        for (Class<?> source : sources) {
+            String name = source.getPackageName();
+            if (!name.startsWith("space.seclume.") || !name.endsWith(".jdbc")) {
+                return null;
+            }
+            String database = name.substring("space.seclume.".length(),
+                    name.length() - ".jdbc".length());
+            if (one != null && !one.equals(database)) {
+                return null;
+            }
+            one = database;
+        }
+        return one;
     }
 }

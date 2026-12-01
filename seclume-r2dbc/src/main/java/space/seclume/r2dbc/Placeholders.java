@@ -28,7 +28,15 @@ final class Placeholders {
 
     /** The placeholder syntax of one database. */
     enum Dialect {
-        POSTGRESQL, MYSQL, SQLSERVER, ORACLE;
+        POSTGRESQL("PostgreSQL"), MYSQL("MySQL"), SQLSERVER("Microsoft SQL Server"),
+        ORACLE("Oracle Database");
+
+        /** The product's name, as the vendors' R2DBC drivers report it. */
+        final String product;
+
+        Dialect(String product) {
+            this.product = product;
+        }
 
         static Dialect of(String protocol) {
             return switch (protocol.toLowerCase(Locale.ROOT)) {

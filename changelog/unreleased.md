@@ -279,3 +279,17 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Code scanning:** a memlock limit that is no number, and a `munmap` or `close` of secret pages
   that fails, are handled where they were assumed away or ignored; the rest of the open findings
   were in tests.
+- **R2DBC: the connection factory says which database it is for** (`PostgreSQL`, `MySQL`,
+  `Microsoft SQL Server`, `Oracle Database`) where that is known without a connection, as the
+  vendors' do. It said `seclume`, and `DatabaseClient.create` and Spring Data refused it with "Cannot determine
+  a BindMarkersFactory". Through the starter it is known when the application's `DataSource` is
+  the pool or the read-write split. `SeclumePool.sourceType()` is new.
+- **Forms for issues**, which ask for what is needed and for no secrets, and point vulnerabilities
+  to the private form.
+- **Mutation floors for the drivers' decoders and logins**, and vectors for PostgreSQL's MD5 login.
+- **seclume's TLS: `close` and a refusal decide under the write lock whether a record may still be
+  sent.** They decided before taking it. Against `snapshot` or `freeze` on another thread at that
+  moment, the `close_notify` or the alert went out with a record number that was no longer this
+  connection's to use: an AES-GCM nonce used twice. `freeze` and `snapshot` check their own
+  preconditions under the lock as well. Ordinary connections, which nobody snapshots or freezes,
+  were not affected. Found in review.

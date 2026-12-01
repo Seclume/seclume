@@ -1,0 +1,69 @@
+name: Bug report
+description: Something does not work as documented, or not as with the vendor's driver.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This is public.** No passwords, tokens, keys or connection strings with credentials, and no heap dumps or packet captures - not in a private link either. Use made-up values in the reproduction.
+
+        Is it a vulnerability? Then please use the [private form](https://github.com/Seclume/seclume/security/advisories/new) instead.
+  - type: input
+    id: version
+    attributes:
+      label: seclume version
+      placeholder: 0.15.0
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where
+      options:
+        - PostgreSQL (JDBC)
+        - MySQL or MariaDB (JDBC)
+        - SQL Server (JDBC)
+        - Oracle (JDBC)
+        - R2DBC
+        - MongoDB
+        - Connection pool
+        - TLS
+        - Secret providers
+        - Spring Boot, Quarkus, Micronaut or Helidon
+        - Another module
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Server, JDK and operating system
+      placeholder: PostgreSQL 18, Temurin 25.0.5, Linux ARM64 (container)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what you expected
+      description: Say so if the vendor's driver behaves differently.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: The smallest code and SQL that show it, with made-up credentials.
+      render: java
+  - type: textarea
+    id: log
+    attributes:
+      label: Message and stack trace
+      description: Please read it through for secrets and host names before you post it.
+      render: text
+  - type: checkboxes
+    id: clean
+    attributes:
+      label: Before you send it
+      options:
+        - label: There is no real credential, key, token, dump or capture in this report.
+          required: true

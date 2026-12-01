@@ -449,9 +449,12 @@ public final class TlsConnection implements Transport {
         boolean handedOn = frozen;
         closed = true;
         pendingLength = 0;
-        if (!handedOn && !copyOutstanding && writing.tryLock()) {
+        if (writing.tryLock()) {
             try {
-                records.abort(alert);
+                handedOn = frozen;
+                if (!frozen && !copyOutstanding) {      // under the lock - see close()
+                    records.abort(alert);
+                }
             } finally {
                 writing.unlock();
             }
@@ -534,10 +537,6 @@ public final class TlsConnection implements Transport {
      * @return the number of bytes written
      */
     public int freeze(MemorySegment out, long offset) {
-        if (closed || frozen) {
-            throw new IllegalStateException("this connection is already "
-                    + (frozen ? "frozen" : "closed"));
-        }
         if (pendingLength > 0) {
             throw new IllegalStateException("there are still " + pendingLength + " bytes read "
                     + "from the peer that nobody has taken - freezing now would lose them; "
@@ -555,6 +554,11 @@ public final class TlsConnection implements Transport {
         // copy's first tag, which is safe.
         writing.lock();
         try {
+            // Under the lock: two that freeze at once must not both be given the state.
+            if (closed || frozen) {
+                throw new IllegalStateException("this connection is already "
+                        + (frozen ? "frozen" : "closed"));
+            }
             int length = TlsMigration.encode(out, offset,
                     records.readProtection(), records.writeProtection());
             frozen = true;
@@ -579,10 +583,6 @@ public final class TlsConnection implements Transport {
      * @return the number of bytes written
      */
     public int snapshot(MemorySegment out, long offset) {
-        if (closed || frozen) {
-            throw new IllegalStateException("this connection is "
-                    + (frozen ? "frozen" : "closed"));
-        }
         if (pendingLength > 0) {
             throw new IllegalStateException("there are still " + pendingLength + " bytes read "
                     + "from the peer that nobody has taken - a copy now would be wrong");
@@ -594,6 +594,10 @@ public final class TlsConnection implements Transport {
         // refusal to write after it are one step, with no record between.
         writing.lock();
         try {
+            if (closed || frozen) {
+                throw new IllegalStateException("this connection is "
+                        + (frozen ? "frozen" : "closed"));
+            }
             int length = TlsMigration.encode(out, offset, records.readProtection(),
                     records.writeProtection());
             copyOutstanding = true;
@@ -717,37 +721,39 @@ public final class TlsConnection implements Transport {
             return;
         }
         closed = true;
-        if (frozen) {
-            // Released, not ended: the socket and the peer's session belong to
-            // whoever continues them. A close_notify here would tear down the
-            // very connection that was just handed on.
-            releaseWhenIdle();
-            return;
-        }
-        if (copyOutstanding) {
-            // Not even a goodbye: a close_notify is a record under a nonce the
-            // copy may still use.
-            underlying.close();
-            releaseWhenIdle();
-            return;
-        }
+        boolean handedOn = frozen;
         // The goodbye goes out only if no other thread is in the middle of a
         // record - otherwise it would interleave with one, and a close does not
         // wait on a peer that has stopped reading.
         if (writing.tryLock()) {
             try {
-                MemorySegment goodbye = scratch.asSlice(0, 2);
-                goodbye.set(ValueLayout.JAVA_BYTE, 0, (byte) TlsAlertException.WARNING);
-                goodbye.set(ValueLayout.JAVA_BYTE, 1, (byte) TlsAlertException.CLOSE_NOTIFY);
-                records.write((byte) 21, goodbye, 0, 2);
-            } catch (IOException | RuntimeException ignored) {
-                // Saying goodbye is a courtesy; a peer that has already gone cannot be told.
+                handedOn = frozen;
+                // Asked under the lock, where freeze and snapshot say it.
+                if (!frozen && !copyOutstanding) {
+                    sayGoodbye();
+                }
             } finally {
                 writing.unlock();
             }
         }
-        underlying.close();
+        // A frozen connection is released, not ended: the socket and the peer's session
+        // belong to whoever continues them.
+        if (!handedOn) {
+            underlying.close();
+        }
         releaseWhenIdle();
+    }
+
+    /** Under the write lock, and with no copy anywhere. */
+    private void sayGoodbye() {
+        try {
+            MemorySegment goodbye = scratch.asSlice(0, 2);
+            goodbye.set(ValueLayout.JAVA_BYTE, 0, (byte) TlsAlertException.WARNING);
+            goodbye.set(ValueLayout.JAVA_BYTE, 1, (byte) TlsAlertException.CLOSE_NOTIFY);
+            records.write((byte) 21, goodbye, 0, 2);
+        } catch (IOException | RuntimeException ignored) {
+            // Saying goodbye is a courtesy; a peer that has already gone cannot be told.
+        }
     }
 
     /**

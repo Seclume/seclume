@@ -384,4 +384,11 @@ class ResetSettledBeforeLendingTest {
             assertEquals(1, reads.get(), "the same answer was read twice");
         }
     }
+
+    @Test
+    void aPoolSaysWhatItsConnectionsAreOpenedWith() {
+        try (SeclumePool pool = new SeclumePool(new StubDataSource(), settings(1))) {
+            assertSame(StubDataSource.class, pool.sourceType());
+        }
+    }
 }

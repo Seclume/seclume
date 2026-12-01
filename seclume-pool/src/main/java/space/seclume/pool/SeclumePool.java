@@ -1669,6 +1669,11 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         return count;
     }
 
+    /** The class of the data source connections are opened with: which database, not which server. */
+    public Class<?> sourceType() {
+        return source.getClass();
+    }
+
     /** How many there are in total. */
     public int totalCount() {
         return entries.size();

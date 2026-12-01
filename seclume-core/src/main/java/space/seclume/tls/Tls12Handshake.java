@@ -489,7 +489,7 @@ final class Tls12Handshake {
             try {
                 server = RecordProtection.forTls12(suite.hash(), bytes, keyLength, keyLength,
                         2L * keyLength + SALT);
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {
                 client.close();
                 throw e;
             }

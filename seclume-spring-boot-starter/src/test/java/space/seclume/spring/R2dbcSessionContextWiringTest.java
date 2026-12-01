@@ -36,7 +36,8 @@ class R2dbcSessionContextWiringTest {
                         Mono.error(new IllegalStateException("no tenant in this request"))));
         ConnectionFactory factory = new SeclumeR2dbcAutoConfiguration().connectionFactory(
                 UNREACHED, beans.getBeanProvider(ReactiveSessionContext.class),
-                beans.getBeanProvider(SeclumeSessionContext.class));
+                beans.getBeanProvider(SeclumeSessionContext.class),
+                beans.getBeanProvider(space.seclume.pool.SeclumePool.class));
         IllegalStateException refused = assertThrows(IllegalStateException.class,
                 () -> Mono.from(factory.create()).block());
         assertEquals("no tenant in this request", refused.getMessage());
@@ -73,7 +74,8 @@ class R2dbcSessionContextWiringTest {
                     "tenant", (SeclumeSessionContext) Map::of));
             new SeclumeR2dbcAutoConfiguration().connectionFactory(UNREACHED,
                     beans.getBeanProvider(ReactiveSessionContext.class),
-                    beans.getBeanProvider(SeclumeSessionContext.class));
+                    beans.getBeanProvider(SeclumeSessionContext.class),
+                beans.getBeanProvider(space.seclume.pool.SeclumePool.class));
             org.junit.jupiter.api.Assertions.assertTrue(said.stream().anyMatch(r ->
                     r.getLevel() == java.util.logging.Level.WARNING
                     && r.getMessage().contains("ReactiveSessionContext")),
@@ -81,7 +83,9 @@ class R2dbcSessionContextWiringTest {
             said.clear();
             new SeclumeR2dbcAutoConfiguration().connectionFactory(UNREACHED,
                     new StaticListableBeanFactory().getBeanProvider(ReactiveSessionContext.class),
-                    new StaticListableBeanFactory().getBeanProvider(SeclumeSessionContext.class));
+                    new StaticListableBeanFactory().getBeanProvider(SeclumeSessionContext.class),
+                    new StaticListableBeanFactory().getBeanProvider(
+                            space.seclume.pool.SeclumePool.class));
             org.junit.jupiter.api.Assertions.assertTrue(said.isEmpty(),
                     "a warning without any session context: " + said.size());
         } finally {

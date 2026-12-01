@@ -1,0 +1,14 @@
+name: Question
+description: How something works, or whether it is meant to.
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [GUIDES.md](https://github.com/Seclume/seclume/blob/main/GUIDES.md), [CONFIGURATION.md](https://github.com/Seclume/seclume/blob/main/CONFIGURATION.md) and [TROUBLESHOOTING.md](https://github.com/Seclume/seclume/blob/main/TROUBLESHOOTING.md) may have the answer. This is public: no credentials, please.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+    validations:
+      required: true

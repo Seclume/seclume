@@ -116,6 +116,6 @@ more connections than are busy (`minimumIdle`), so a reset session is always rea
 
 ## Still stuck
 
-Open an issue or a discussion at <https://github.com/Seclume/seclume> with the message, the
+Open an issue at <https://github.com/Seclume/seclume> with the message, the
 seclume version and the database version - never the password, and not the URL if it names
 one. Security problems go the private way in [SECURITY.md](SECURITY.md).

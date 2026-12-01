@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability (private)
+    url: https://github.com/Seclume/seclume/security/advisories/new
+    about: A secret that can be read, a check that can be passed, a session that crosses over. Never as a public issue.
+  - name: Troubleshooting
+    url: https://github.com/Seclume/seclume/blob/main/TROUBLESHOOTING.md
+    about: The usual messages and what to do about them.
