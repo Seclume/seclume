@@ -4,7 +4,7 @@
 
 [![Maven Central](https://img.shields.io/maven-central/v/space.seclume/seclume-core)](https://central.sonatype.com/namespace/space.seclume)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15186/badge)](https://www.bestpractices.dev/en/projects/15186)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Seclume/seclume/badge)](https://scorecard.dev/viewer/?uri=github.com/Seclume/seclume)
+[![OpenSSF Scorecard](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.scorecard.dev%2Fprojects%2Fgithub.com%2FSeclume%2Fseclume%3Fsource%3Dbadge&query=%24.score&label=openssf%20scorecard&color=green)](https://scorecard.dev/viewer/?uri=github.com/Seclume/seclume)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
 Every heap dump of a Java application contains the credentials it logs in with: the database

@@ -5,7 +5,7 @@
 [![codeql](https://github.com/Seclume/seclume/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Seclume/seclume/actions/workflows/codeql.yml?query=branch%3Amain)
 [![fuzz](https://github.com/Seclume/seclume/actions/workflows/fuzz.yml/badge.svg)](https://github.com/Seclume/seclume/actions/workflows/fuzz.yml)
 [![mutation](https://github.com/Seclume/seclume/actions/workflows/mutation.yml/badge.svg)](https://github.com/Seclume/seclume/actions/workflows/mutation.yml)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Seclume/seclume/badge)](https://scorecard.dev/viewer/?uri=github.com/Seclume/seclume)
+[![OpenSSF Scorecard](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.scorecard.dev%2Fprojects%2Fgithub.com%2FSeclume%2Fseclume%3Fsource%3Dbadge&query=%24.score&label=openssf%20scorecard&color=green)](https://scorecard.dev/viewer/?uri=github.com/Seclume/seclume)
 
 What the tests of seclume establish, and how much of the code they reach. The rules for this
 file:
