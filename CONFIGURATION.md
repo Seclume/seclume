@@ -107,7 +107,8 @@ must not be able to change them.
 
 | Option | Default | What it does |
 |---|---|---|
-| `seclume.secret.providers` | none | Providers that read this machine and may be chosen from a URL or Properties: `file,env-file,...` ([PROVIDERS.md](PROVIDERS.md)). |
+| `seclume.secret.providers` | none | Providers that read this machine, or use its identity, and may be chosen from a URL or Properties: `file,env-file,...,aws-instance,azure-managed-identity,gcp-metadata` ([PROVIDERS.md](PROVIDERS.md)). |
+| `seclume.secret.rds-iam.other-host.allowed` | false | Lets an `rds-iam` token be made for another `host`/`port` than the connection's - a tunnel or a proxy in front of RDS. |
 | `seclume.secretmem` | `true` | Linux: secrets in `memfd_secret` pages. `required` refuses without them; `false` uses locked pages only (weakened). |
 | `seclume.dumpable` | not set | `false`: the process cannot be read by others of its user (no `jcmd`, no `heapcheck --pid`). |
 | `seclume.crypto.aesGcm` | `native` | TLS records through OpenSSL or CNG; `auto` accepts the Java implementation where theirs cannot be used, `java` always (both weakened). The key exchange needs one of the two in any case. |

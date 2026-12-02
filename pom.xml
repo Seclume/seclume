@@ -230,7 +230,7 @@
                  operator does, the JVM is started to allow the providers with
                  local resources; the default refusal is tested on its own
                  (ProviderAllowlistTest). -->
-            <argLine>@{seclume.coverage.agent} --enable-native-access=ALL-UNNAMED --add-exports java.base/sun.security.tools.keytool=ALL-UNNAMED -Dseclume.mysql.allowCleartextOverUnverifiedTls=true -Dseclume.secret.providers=file,env-file,unix-socket,dpapi,credential-manager,libsecret,keychain,shamir,spiffe-jwt ${seclume.test.argLine}</argLine>
+            <argLine>@{seclume.coverage.agent} --enable-native-access=ALL-UNNAMED --add-exports java.base/sun.security.tools.keytool=ALL-UNNAMED -Dseclume.mysql.allowCleartextOverUnverifiedTls=true -Dseclume.secret.providers=file,env-file,unix-socket,dpapi,credential-manager,libsecret,keychain,shamir,spiffe-jwt,azure-managed-identity,gcp-metadata,aws-instance,aws-container,aws-web-identity ${seclume.test.argLine}</argLine>
           </configuration>
         </plugin>
         <plugin>

@@ -124,7 +124,13 @@ public final class AwsInstanceRole {
         if (kind == null || kind.isBlank() || "static".equalsIgnoreCase(kind.trim())) {
             return null;
         }
-        return switch (kind.trim().toLowerCase(Locale.ROOT)) {
+        String chosen = kind.trim().toLowerCase(Locale.ROOT);
+        if (chosen.equals("instance") || chosen.equals("container")
+                || chosen.equals("web-identity") || chosen.equals("webidentity")) {
+            // The machine's role, from settings that may be a URL's - see SecretProviders.LOCAL.
+            SecretProviders.requireChosenFromSettings("aws-" + chosen);
+        }
+        return switch (chosen) {
             case "instance" -> SHARED;
             case "container" -> containerFrom(settings);
             case "web-identity", "webidentity" -> webIdentityFrom(settings);
@@ -217,7 +223,7 @@ public final class AwsInstanceRole {
         String stsEndpoint = option(settings, "sts-endpoint");
         if (stsEndpoint == null || stsEndpoint.isBlank()) {
             stsEndpoint = region == null || region.isBlank()
-                    ? "sts.amazonaws.com" : "sts." + region.trim() + ".amazonaws.com";
+                    ? "sts.amazonaws.com" : AwsRegions.host("sts", region);
         }
         String verifySetting = option(settings, "verify");
         boolean verify = !"false".equalsIgnoreCase(verifySetting == null ? "true" : verifySetting);

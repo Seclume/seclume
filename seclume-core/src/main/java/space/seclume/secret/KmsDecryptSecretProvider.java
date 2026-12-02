@@ -218,7 +218,7 @@ public final class KmsDecryptSecretProvider implements SecretProvider {
                         + region);
             }
             String[] endpoint = KmsSigningKey.endpoint(settings.get("endpoint"),
-                    "kms." + region + ".amazonaws.com");
+                    AwsRegions.host("kms", region));
             this.call = new AwsJsonCall(endpoint[0], Integer.parseInt(endpoint[1]),
                     !"false".equalsIgnoreCase(settings.getOrDefault("verify", "true")),
                     KmsSigningKey.positive(settings, "timeout-millis", 10_000), region, "kms",

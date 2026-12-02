@@ -57,7 +57,7 @@ final class CredentialSources {
                     tokenFile(options, "web-identity-token-file", "AWS_WEB_IDENTITY_TOKEN_FILE"),
                     options.getOrDefault("role-session-name", "seclume"),
                     options.getOrDefault("sts-endpoint", region == null ? "sts.amazonaws.com"
-                            : "sts." + region + ".amazonaws.com"), trust);
+                            : space.seclume.secret.AwsRegions.host("sts", region)), trust);
             default -> throw new IllegalArgumentException("credentials= is static, instance, "
                     + "container or web-identity, not '" + kind + "'");
         };

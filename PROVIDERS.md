@@ -31,8 +31,10 @@ nested provider rather than a value.
 Whoever writes a URL also picks the host the secret goes to. A provider that reads something
 of this machine - `file`, `env-file`, `unix-socket`, `process`, `dpapi`, `credential-manager`,
 `libsecret`, `keychain`, `shamir`, `spiffe-jwt` - would have it read any file or local store it
-can and send that to the host as the password. So these are chosen from a URL or Properties
-only where the JVM names them:
+can and send that to the host as the password. The machine's identity is the same kind of
+thing: its metadata service hands a token to whatever asks, for a resource the URL picks -
+`aws-instance`, `aws-container`, `aws-web-identity`, `azure-managed-identity`, `gcp-metadata`.
+So these are chosen from a URL or Properties only where the JVM names them:
 
 ```
 -Dseclume.secret.providers=file,env-file
@@ -180,8 +182,16 @@ host=db.abc.eu-central-1.rds.amazonaws.com    port=5432    db-user=app   # defau
 
 No password exists anywhere: a fifteen-minute token is signed locally for each connection,
 and neither the AWS secret key nor the session token ever leaves native memory. `host`, `port`
-and `db-user` default to the connection's own URL and user; set them explicitly only when
-dialling through a local tunnel whose address differs from the RDS endpoint.
+and `db-user` default to the connection's own URL and user. A token is the password for its
+host, so a `host` or `port` other than the one the connection goes to is refused: through a
+local tunnel or a proxy whose address differs from the RDS endpoint, start the JVM with
+`-Dseclume.secret.rds-iam.other-host.allowed=true`.
+
+The machine's own identity (`credentials=instance`, `container` or `web-identity`, and the
+`azure-managed-identity` and `gcp-metadata` providers, also as a Vault login) is chosen from a
+URL or Properties only where `-Dseclume.secret.providers` names it (`aws-instance`,
+`aws-container`, `aws-web-identity`, `azure-managed-identity`, `gcp-metadata`). Built in
+code, it needs nothing.
 
 ### Vault
 
