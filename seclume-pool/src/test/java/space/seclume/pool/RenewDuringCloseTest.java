@@ -64,7 +64,7 @@ class RenewDuringCloseTest {
             assertSame(borrowed, source.handedOut().get(0).frontedBy);
             source.handedOut().get(0).broken = true;
 
-            borrowed.createStatement();
+            borrowed.createStatement().close();
 
             assertSame(borrowed, source.handedOut().get(1).frontedBy,
                     "the new connection's metadata and results named the driver's own connection");
