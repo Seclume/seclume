@@ -69,13 +69,14 @@ class OraTextScratchTest {
             }
             int following = first >= 0xf8 ? -1 : first >= 0xf0 ? 3 : first >= 0xe0 ? 2
                     : first >= 0xc0 ? 1 : -1;
-            if (following < 0 || i + following > length) {
+            int end = i + following;
+            if (following < 0 || end > length) {
                 text.append('�');
                 continue;
             }
             int point = first & (0x3f >> following);
-            for (int k = 0; k < following; k++) {
-                int next = bytes[i + k] & 0xff;
+            for (int at = i; at < end; at++) {
+                int next = bytes[at] & 0xff;
                 if ((next & 0xc0) != 0x80) {
                     point = -1;
                     break;

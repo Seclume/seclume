@@ -3,6 +3,7 @@ package space.seclume.pool;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -121,7 +122,11 @@ class ClaimedEntryFailureTest {
             try (Connection used = pool.getConnection()) {
                 used.createStatement().close();            // used: the reset is sent on return
             }
-            assertThrows(StackOverflowError.class, pool::getConnection);
+            assertThrows(StackOverflowError.class, () -> {
+                try (Connection never = pool.getConnection()) {
+                    fail("the reset failed before a connection was handed out: " + never);
+                }
+            });
             failing.set(false);
             try (Connection again = pool.getConnection()) {
                 assertTrue(again.isValid(1), "the permit of the connection whose reset threw was lost");
