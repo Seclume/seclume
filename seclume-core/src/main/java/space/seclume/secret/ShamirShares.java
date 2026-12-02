@@ -19,6 +19,7 @@ import space.seclume.crypto.Digest;
 import space.seclume.crypto.HashAlgorithm;
 import space.seclume.crypto.Shamir;
 import space.seclume.internal.Entropy;
+import space.seclume.internal.OffHeapIo;
 
 /**
  * Shares of a secret, any {@code k} of {@code n} of which give it back - the
@@ -196,10 +197,7 @@ public final class ShamirShares {
             if (!posix) {
                 ownerOnly(file);
             }
-            ByteBuffer view = text.asSlice(0, length).asByteBuffer();
-            while (view.hasRemaining()) {
-                channel.write(view);
-            }
+            OffHeapIo.writeFully(channel, text, length);
         } catch (IOException | RuntimeException e) {
             discard(file);
             throw e;
