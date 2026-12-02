@@ -1360,21 +1360,33 @@ public final class NsChannel implements AutoCloseable {
             // its own successor.
             return;
         }
-        if (tls != null) {
-            // Says goodbye and releases the keys. On the own stack those are
-            // native memory this layer allocated, so skipping it would leak
-            // an arena per connection.
-            tls.close();
+        // Each step whatever the one before it threw: a TLS goodbye failing on
+        // a dead socket left the native-encryption keys, the socket and both
+        // buffers to the collector.
+        try {
+            if (tls != null) {
+                // Says goodbye and releases the keys. On the own stack those are
+                // native memory this layer allocated, so skipping it would leak
+                // an arena per connection.
+                tls.close();
+            }
+        } finally {
+            try {
+                if (nativeEncryption != null) {
+                    nativeEncryption.close();
+                }
+            } finally {
+                try {
+                    if (sealed != null) {
+                        sealed.close();
+                    }
+                } finally {
+                    // The transport swallows its own close error - see Transport#close.
+                    channel.close();
+                    out.close();
+                    in.close();
+                }
+            }
         }
-        if (nativeEncryption != null) {
-            nativeEncryption.close();
-        }
-        if (sealed != null) {
-            sealed.close();
-        }
-        // The transport swallows its own close error - see Transport#close.
-        channel.close();
-        out.close();
-        in.close();
     }
 }

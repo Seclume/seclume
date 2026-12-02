@@ -123,16 +123,17 @@ class WireBufferBoundsTest {
 
     @Test
     void growthPreservesValidContentAndWipesOldMemory() {
+        java.util.List<Byte> firstLeft = new java.util.ArrayList<>();
         try (WireBuffer buffer = new WireBuffer(64); WireBuffer source = new WireBuffer(64)) {
+            buffer.leaving = segment -> firstLeft.add(segment.get(ValueLayout.JAVA_BYTE, 0));
             buffer.putByte((byte) 42);
-            MemorySegment old = buffer.segment();
             source.putZeroes(64);
             source.putByteAt(63, (byte) 7);
             buffer.putBytes(source.segment());
             assertEquals(65, buffer.position());
             assertEquals(42, buffer.getByte(0));
             assertEquals(7, buffer.getByte(64));
-            assertEquals(0, old.get(ValueLayout.JAVA_BYTE, 0));
+            assertEquals(java.util.List.of((byte) 0), firstLeft, "the old memory was not wiped");
             assertEquals(128, buffer.capacity());
         }
     }

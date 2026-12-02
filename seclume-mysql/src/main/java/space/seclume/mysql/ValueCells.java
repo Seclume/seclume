@@ -36,4 +36,13 @@ public interface ValueCells {
 
     /** A slice of text at an absolute position. */
     String textAt(int at, int length);
+
+    /**
+     * The floating-point number written at {@code at} as text. A DECIMAL comes
+     * as text in the binary protocol too, and the text in between was most of
+     * what a row with one allocated.
+     */
+    default double decimalDoubleAt(int at, int length) throws NumberFormatException {
+        return Double.parseDouble(textAt(at, length).trim());
+    }
 }

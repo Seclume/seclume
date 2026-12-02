@@ -53,10 +53,13 @@ final class StubDataSource implements DataSource {
         volatile boolean fronted;
         /** What the pool told it, in order. */
         final List<Boolean> lentSaid = new CopyOnWriteArrayList<>();
+        /** The handle the pool last put in front of it, or null. */
+        volatile Connection frontedBy;
         private final space.seclume.internal.jdbc.Fronted frontedView =
                 new space.seclume.internal.jdbc.Fronted() {
                     @Override
                     public void front(Connection handle) {
+                        frontedBy = handle;
                     }
 
                     @Override

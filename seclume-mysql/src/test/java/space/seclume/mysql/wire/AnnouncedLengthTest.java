@@ -1,0 +1,103 @@
+package space.seclume.mysql.wire;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import space.seclume.internal.WireBuffer;
+
+/**
+ * The receive buffer grows with the bytes that arrive, not with the length a
+ * header announces: a server saying "16 MB follow" and sending three bytes
+ * cost the client the 16 MB at once - and with every grow kept in the arena
+ * until the connection closed, three times that.
+ */
+@Timeout(30)
+class AnnouncedLengthTest {
+
+    private static WireBuffer in(MyChannel channel) throws Exception {
+        Field field = MyChannel.class.getDeclaredField("in");
+        field.setAccessible(true);
+        return (WireBuffer) field.get(channel);
+    }
+
+    private static void send(SocketChannel server, byte[] bytes) throws IOException {
+        ByteBuffer out = ByteBuffer.wrap(bytes);
+        while (out.hasRemaining()) {
+            server.write(out);
+        }
+    }
+
+    @Test
+    void anAnnouncementAloneDoesNotGrowTheBuffer() throws Exception {
+        try (ServerSocketChannel listener = ServerSocketChannel.open()) {
+            listener.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            try (SocketChannel client = SocketChannel.open(listener.getLocalAddress());
+                 SocketChannel server = listener.accept()) {
+                MyChannel channel = MyChannel.wrap(client);
+                int before = in(channel).capacity();
+                // 0xfffffe bytes announced, sequence 1, three bytes of payload, then the end.
+                send(server, new byte[] {(byte) 0xfe, (byte) 0xff, (byte) 0xff, 1, 'a', 'b', 'c'});
+                server.shutdownOutput();
+                assertThrows(IOException.class, channel::nextPacket);
+                assertEquals(before, in(channel).capacity(),
+                        "the buffer grew to the announcement before the bytes came");
+                channel.close();
+            }
+        }
+    }
+
+    /** A packet larger than the buffer still arrives whole, the buffer growing as it comes. */
+    @Test
+    void aLargePacketArrivesWhole() throws Exception {
+        try (ServerSocketChannel listener = ServerSocketChannel.open()) {
+            listener.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            try (SocketChannel client = SocketChannel.open(listener.getLocalAddress());
+                 SocketChannel server = listener.accept()) {
+                MyChannel channel = MyChannel.wrap(client);
+                int length = 300_000;
+                byte[] payload = new byte[length];
+                for (int i = 0; i < length; i++) {
+                    payload[i] = (byte) (i * 31 + 7);
+                }
+                byte[] packet = new byte[4 + length];
+                packet[0] = (byte) length;
+                packet[1] = (byte) (length >>> 8);
+                packet[2] = (byte) (length >>> 16);
+                packet[3] = 1;
+                System.arraycopy(payload, 0, packet, 4, length);
+                Thread writer = Thread.ofVirtual().start(() -> {
+                    try {
+                        send(server, packet);
+                        server.shutdownOutput();
+                    } catch (IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                });
+                assertEquals(payload[0] & 0xff, channel.nextPacket());
+                assertEquals(length, channel.packetRemaining());
+                byte[] read = new byte[length];
+                for (int i = 0; i < length; i++) {
+                    read[i] = channel.packet().getByte();
+                }
+                assertArrayEquals(payload, read);
+                assertTrue(in(channel).capacity() < 4 * length,
+                        "grew to " + in(channel).capacity() + " for a packet of " + length);
+                writer.join();
+                channel.close();
+            }
+        }
+    }
+}

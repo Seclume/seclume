@@ -318,8 +318,46 @@ public final class OracleNumber {
      */
     public static double toDouble(MemorySegment in, long at, int length)
             throws NumberFormatException {
-        return Double.parseDouble(toText(in, at, length));
+        if (isZero(in, at, length)) {
+            return 0.0;
+        }
+        // The digits as one integer and a power of ten: where the integer is
+        // below 2^53 and the power at most 10^22, both are exact doubles and
+        // one multiplication or division rounds once - the double the text
+        // would parse to, without the StringBuilder, the two Strings and the
+        // parse that cost 218 bytes a value. Anything else, a malformed digit
+        // among it, goes the way it always went.
+        boolean positive = (byteAt(in, at) & 0x80) != 0;
+        long mantissa = 0;
+        int count = 0;
+        for (int i = 1; i < length; i++) {
+            int b = byteAt(in, at + i);
+            if (!positive && b == NEGATIVE_TERMINATOR) {
+                break;
+            }
+            int digit = digitOf(b, positive);
+            if (digit < 0 || digit >= BASE || (count == 0 && digit == 0)
+                    || mantissa >= FAST_MANTISSA_LIMIT) {
+                return Double.parseDouble(toText(in, at, length));
+            }
+            mantissa = mantissa * BASE + digit;
+            count++;
+        }
+        int power = 2 * (exponentOf(in, at) + 1 - count);
+        if (count == 0 || mantissa >= 1L << 53 || power < -22 || power > 22) {
+            return Double.parseDouble(toText(in, at, length));
+        }
+        double value = power >= 0 ? mantissa * EXACT_POWERS[power]
+                : mantissa / EXACT_POWERS[-power];
+        return positive ? value : -value;
     }
+
+    /** Past this, one more base-100 digit could leave the exactly representable range. */
+    private static final long FAST_MANTISSA_LIMIT = (1L << 53) / BASE;
+
+    /** The powers of ten a double holds exactly: 10^0 to 10^22. */
+    private static final double[] EXACT_POWERS = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7,
+        1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
 
     /** The exponent: biased for positive numbers, complemented for negative. */
     private static int exponentOf(MemorySegment in, long at) {

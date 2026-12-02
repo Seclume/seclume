@@ -27,8 +27,8 @@ import java.nio.charset.StandardCharsets;
  * {@code putInt} is big-endian, {@code putIntLe} little-endian - so that the
  * order stays visible at the call site.
  *
- * <p>When the buffer grows, the old memory is <b>zeroed</b> before it is
- * released.
+ * <p>When the buffer grows, the old memory is <b>zeroed</b> and then
+ * released - each segment has an arena of its own for that.
  */
 public final class WireBuffer implements AutoCloseable {
 
@@ -58,7 +58,7 @@ public final class WireBuffer implements AutoCloseable {
      * not per query - and a connection that cannot be closed would be orders of
      * magnitude more expensive.
      */
-    private final Arena arena = Arena.ofShared();
+    private Arena arena = Arena.ofShared();
     private MemorySegment segment;
     /**
      * A view onto the same memory for {@code SocketChannel}. Cached, because
@@ -171,13 +171,39 @@ public final class WireBuffer implements AutoCloseable {
 
     private void grow(int needed) {
         int size = (int) Math.min(Integer.MAX_VALUE, Math.max(2L * capacity(), needed));
-        MemorySegment bigger = arena.allocate(size);
+        // Each segment in an arena of its own, closed when it is replaced: a
+        // shared arena frees nothing before it is closed, so with one arena for
+        // all of them every grow kept the old segment - a buffer grown to 64 MB
+        // held 127 MB of native memory until the connection closed.
+        Arena next = Arena.ofShared();
+        MemorySegment bigger;
+        try {
+            bigger = next.allocate(size);
+        } catch (RuntimeException | Error e) {
+            next.close();
+            throw e;
+        }
         MemorySegment.copy(segment, 0, bigger, 0, Math.max(position, limit));
         // The old buffer may have held the password.
         segment.fill((byte) 0);
+        Arena previous = arena;
+        MemorySegment left = segment;
         segment = bigger;
+        arena = next;
         view = segment.asByteBuffer();
+        if (leaving != null) {
+            leaving.accept(left);
+        }
+        previous.close();
     }
+
+    /**
+     * For the tests only: sees each segment a grow leaves, wiped, just before
+     * it is released - afterwards nobody can look at it any more, which is
+     * the point. Null, and never set outside a test; one per buffer, because
+     * tests run side by side and every other buffer grows too.
+     */
+    java.util.function.Consumer<MemorySegment> leaving;
 
     // ---- writing ---------------------------------------------------------
 
@@ -464,6 +490,27 @@ public final class WireBuffer implements AutoCloseable {
     public MemorySegment slice(int offset, int length) {
         requireAt(offset, length);
         return segment.asSlice(offset, length);
+    }
+
+    /**
+     * Copies {@code length} bytes from {@code offset} into the start of
+     * {@code into}, checked as {@link #slice} is - without a slice object for
+     * every value a decoder turns into text.
+     */
+    public void copyOut(int offset, byte[] into, int length) {
+        requireAt(offset, length);
+        MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, offset, into, 0, length);
+    }
+
+    /**
+     * Whether {@code length} bytes at {@code offset} are there, as
+     * {@link #slice} checks it - for a caller that has to know before it
+     * makes the array they go into.
+     *
+     * @throws Truncated if they are not
+     */
+    public void checkAt(int offset, int length) {
+        requireAt(offset, length);
     }
 
     /**

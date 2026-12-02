@@ -728,16 +728,21 @@ public final class TdsChannel implements AutoCloseable {
             // its own successor.
             return;
         }
-        if (tls != null) {
-            // The TLS layer first: it wipes the traffic keys. Closing only the
-            // socket under it left them in memory nobody freed, for every SQL
-            // Server connection ever closed.
-            tls.close();
+        try {
+            if (tls != null) {
+                // The TLS layer first: it wipes the traffic keys. Closing only the
+                // socket under it left them in memory nobody freed, for every SQL
+                // Server connection ever closed.
+                tls.close();
+            }
+        } finally {
+            // Whatever the TLS goodbye throws, the socket closes and the buffers
+            // are wiped. The transport swallows its own close error - see
+            // Transport#close.
+            channel.close();
+            out.close();
+            in.close();
+            packets.close();
         }
-        // The transport swallows its own close error - see Transport#close.
-        channel.close();
-        out.close();
-        in.close();
-        packets.close();
     }
 }

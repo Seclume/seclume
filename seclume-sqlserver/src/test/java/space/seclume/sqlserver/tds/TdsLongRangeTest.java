@@ -29,14 +29,14 @@ class TdsLongRangeTest {
             Double.POSITIVE_INFINITY}) {
             try (WireBuffer in = flt8(value)) {
                 assertThrows(ArithmeticException.class,
-                        () -> TdsValues.asLong(in, TdsTypes.FLT8, 0, 8), String.valueOf(value));
+                        () -> TdsValues.asLong(in, TdsTypes.FLT8, 0, 8, 0), String.valueOf(value));
             }
         }
         try (WireBuffer in = flt8(-0x1p63)) {
-            assertEquals(Long.MIN_VALUE, TdsValues.asLong(in, TdsTypes.FLT8, 0, 8));
+            assertEquals(Long.MIN_VALUE, TdsValues.asLong(in, TdsTypes.FLT8, 0, 8, 0));
         }
         try (WireBuffer in = flt8(12.9)) {
-            assertEquals(12, TdsValues.asLong(in, TdsTypes.FLT8, 0, 8), "truncated, as before");
+            assertEquals(12, TdsValues.asLong(in, TdsTypes.FLT8, 0, 8, 0), "truncated, as before");
         }
     }
 

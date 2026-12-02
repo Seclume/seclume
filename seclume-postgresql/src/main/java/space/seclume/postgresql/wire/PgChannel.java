@@ -667,17 +667,23 @@ public final class PgChannel implements AutoCloseable {
             // the very connection that was just handed over.
             return;
         }
-        if (tls != null) {
-            // Says goodbye and releases the keys. On the own stack those are
-            // native memory this layer allocated, so skipping it would leak
-            // an arena per connection - the JSSE layer forgave that, which is
-            // why it went unnoticed for as long as there was only one stack.
-            tls.close();
+        try {
+            if (tls != null) {
+                // Says goodbye and releases the keys. On the own stack those are
+                // native memory this layer allocated, so skipping it would leak
+                // an arena per connection - the JSSE layer forgave that, which is
+                // why it went unnoticed for as long as there was only one stack.
+                tls.close();
+            }
+        } finally {
+            // Whatever the goodbye did: a TLS close that threw on a dead socket
+            // left the socket open and both buffers - rows, and the password
+            // a moment ago - unwiped until the collector came round.
+            // The transport swallows its own close error - see Transport#close.
+            channel.close();
+            out.close();
+            in.close();
         }
-        // The transport swallows its own close error - see Transport#close.
-        channel.close();
-        out.close();
-        in.close();
     }
 
     public boolean isOpen() {

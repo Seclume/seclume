@@ -102,14 +102,19 @@ class WireBufferWipeTest {
 
     @Test
     void growingWipesTheMemoryItLeaves() {
+        java.util.List<byte[]> left = new java.util.ArrayList<>();
         try (WireBuffer buffer = new WireBuffer(64)) {
+            buffer.leaving = segment -> left.add(segment.toArray(ValueLayout.JAVA_BYTE));
             fill(buffer, 64);
             MemorySegment old = buffer.segment();
             buffer.putByte(SECRET);                    // the 65th byte does not fit
-            assertEquals(64, old.byteSize());
-            for (long i = 0; i < old.byteSize(); i++) {
-                assertEquals(0, old.get(ValueLayout.JAVA_BYTE, i), "old byte " + i);
+            assertEquals(1, left.size(), "the grow did not leave the old segment");
+            assertEquals(64, left.get(0).length);
+            for (int i = 0; i < left.get(0).length; i++) {
+                assertEquals(0, left.get(0)[i], "old byte " + i);
             }
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                    () -> old.get(ValueLayout.JAVA_BYTE, 0), "the old segment was not released");
             for (int i = 0; i < 65; i++) {
                 assertEquals(SECRET, at(buffer, i), "carried over: " + i);
             }

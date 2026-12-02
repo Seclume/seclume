@@ -110,8 +110,11 @@ public final class TdsResultSet extends ReadOnlyResultSet implements space.seclu
         TdsColumn description = block.column(column);
         return decoded(column, () -> TdsValues.asText(block.data(), description.type(),
                 block.offset(column), block.length(column), description.scale(),
-                description.textCharset()));
+                description.textCharset(), scratch));
     }
+
+    /** Where text passes on its way to a String - see {@link TdsValues.Scratch}. */
+    private final TdsValues.Scratch scratch = new TdsValues.Scratch();
 
     /**
      * A {@code datetime2}, {@code datetime} or {@code smalldatetime} from its
@@ -142,15 +145,17 @@ public final class TdsResultSet extends ReadOnlyResultSet implements space.seclu
     @Override
     protected long longAt(int column) throws SQLException {
         int type = block.column(column).type();
+        int scale = block.column(column).scale();
         return decoded(column, () -> TdsValues.asLong(block.data(), type, block.offset(column),
-                block.length(column)));
+                block.length(column), scale));
     }
 
     @Override
     protected double doubleAt(int column) throws SQLException {
         int type = block.column(column).type();
+        int scale = block.column(column).scale();
         return decoded(column, () -> TdsValues.asDouble(block.data(), type, block.offset(column),
-                block.length(column)));
+                block.length(column), scale));
     }
 
     @Override
@@ -162,8 +167,9 @@ public final class TdsResultSet extends ReadOnlyResultSet implements space.seclu
     @Override
     protected boolean booleanAt(int column) throws SQLException {
         int type = block.column(column).type();
+        int scale = block.column(column).scale();
         return decoded(column, () -> TdsValues.asBoolean(block.data(), type,
-                block.offset(column), block.length(column)));
+                block.offset(column), block.length(column), scale));
     }
 
     /**

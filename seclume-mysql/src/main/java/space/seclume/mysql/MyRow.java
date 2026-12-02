@@ -273,6 +273,11 @@ public final class MyRow implements ValueCells {
     }
 
     @Override
+    public double decimalDoubleAt(int at, int length) {
+        return space.seclume.internal.jdbc.TextNumber.decimalDouble(buffer, at, length);
+    }
+
+    @Override
     public long unsignedAt(int at, int length) {
         return unsigned(at, length);
     }
