@@ -90,6 +90,56 @@ class TdsTextScratchTest {
         }
     }
 
+    /** The array is kept while a value fits it, and grows to at least twice its size. */
+    @Test
+    void theScratchArrayGrowsSeldom() {
+        TdsValues.Scratch scratch = new TdsValues.Scratch();
+        byte[] first = scratch.take(64);
+        assertEquals(64, first.length);
+        assertTrue(first == scratch.take(64), "a value as long as the array fits it");
+        assertTrue(first == scratch.take(1));
+        assertEquals(128, scratch.take(65).length, "doubled, not one byte more");
+        assertEquals(1000, scratch.take(1000).length, "or as long as the value, if that is more");
+    }
+
+    /**
+     * A sql_variant holding single-byte text carries its own collation: the
+     * text is read in that, not in the column's code page.
+     */
+    @Test
+    void variantTextIsReadInItsOwnCollation() {
+        byte[] text = "Grüße €".getBytes(StandardCharsets.UTF_8);
+        try (WireBuffer in = new WireBuffer(64)) {
+            in.putByte((byte) TdsTypes.BIGVARCHAR);
+            in.putByte((byte) 7);                       // collation (5) and max length (2)
+            int utf8 = 1 << 26 | 0x0409;                // a UTF-8 collation, en-US
+            in.putByte((byte) utf8);
+            in.putByte((byte) (utf8 >>> 8));
+            in.putByte((byte) (utf8 >>> 16));
+            in.putByte((byte) (utf8 >>> 24));
+            in.putByte((byte) 0);                       // no sort id
+            in.putByte((byte) 100);
+            in.putByte((byte) 0);
+            in.putBytes(MemorySegment.ofArray(text));
+            for (TdsValues.Scratch with : new TdsValues.Scratch[] {new TdsValues.Scratch(), null}) {
+                assertEquals("Grüße €", TdsValues.asText(in, TdsTypes.SQLVARIANT, 0,
+                        in.position(), 0, StandardCharsets.ISO_8859_1, with));
+            }
+        }
+    }
+
+    /** A length no buffer holds is refused before an array is made for it, without scratch too. */
+    @Test
+    void aLengthPastTheBufferMakesNoArray() {
+        try (WireBuffer in = new WireBuffer(64)) {
+            put(in, "short", StandardCharsets.UTF_16LE);
+            assertThrows(WireBuffer.Truncated.class, () -> TdsValues.asText(in,
+                    TdsTypes.NVARCHAR, 0, Integer.MAX_VALUE - 1, 0, CP1252, null));
+            assertThrows(WireBuffer.Truncated.class, () -> TdsValues.asText(in,
+                    TdsTypes.BIGVARCHAR, 0, Integer.MAX_VALUE - 1, 0, CP1252, null));
+        }
+    }
+
     @Test
     void aValueCostsItsString() throws Exception {
         Object threads = java.lang.management.ManagementFactory.getThreadMXBean();

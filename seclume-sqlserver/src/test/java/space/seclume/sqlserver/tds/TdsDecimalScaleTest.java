@@ -95,6 +95,23 @@ class TdsDecimalScaleTest {
         }
     }
 
+    /** A zero with the sign byte of a negative number: the same double as its text. */
+    @Test
+    void aNegativeZeroIsWhatItsTextSays() {
+        for (int bytes : new int[] {4, 8, 12}) {
+            try (WireBuffer in = new WireBuffer(32)) {
+                in.putByte((byte) 0);
+                for (int i = 0; i < bytes; i++) {
+                    in.putByte((byte) 0);
+                }
+                String text = TdsValues.asText(in, TdsTypes.DECIMALN, 0, in.position(), 2);
+                assertEquals(Double.doubleToRawLongBits(Double.parseDouble(text)),
+                        Double.doubleToRawLongBits(TdsValues.asDouble(in, TdsTypes.DECIMALN, 0,
+                                in.position(), 2)), text);
+            }
+        }
+    }
+
     @Test
     void aDecimalBecomesADoubleWithoutText() throws Exception {
         Object threads = java.lang.management.ManagementFactory.getThreadMXBean();

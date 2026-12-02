@@ -133,9 +133,9 @@ public final class TdsValues {
     private static double decimalDouble(WireBuffer in, int at, int length, int scale) {
         boolean positive = in.getByte(at) != 0;
         int magnitudeBytes = length - 1;
-        if (magnitudeBytes <= 8 && scale >= 0 && scale < EXACT_POWERS.length) {
+        if (magnitudeBytes <= 8 && scale >= 0 && scale < EXACT_POWERS.length) { // mutation-equivalent: an eight-byte magnitude or a scale of 0 sent the text way comes to the same double
             long magnitude = unsigned(in, at + 1, magnitudeBytes);
-            if (magnitude > 0 && magnitude < 1L << 53) {
+            if (magnitude > 0 && magnitude < 1L << 53) { // mutation-equivalent: 2^53 itself is exact, so the direct way and the text agree on it
                 double value = magnitude / EXACT_POWERS[scale];
                 return positive ? value : -value;
             }
@@ -705,7 +705,7 @@ public final class TdsValues {
 
     private static boolean ascii(byte[] bytes, int length) {
         for (int i = 0; i < length; i++) {
-            if (bytes[i] < 0) {
+            if (bytes[i] < 0) { // mutation-equivalent: a NUL byte through the code page's decoder is the same NUL
                 return false;
             }
         }

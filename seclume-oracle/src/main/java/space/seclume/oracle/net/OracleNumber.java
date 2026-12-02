@@ -327,16 +327,16 @@ public final class OracleNumber {
         // would parse to, without the StringBuilder, the two Strings and the
         // parse that cost 218 bytes a value. Anything else, a malformed digit
         // among it, goes the way it always went.
-        boolean positive = (byteAt(in, at) & 0x80) != 0;
+        boolean positive = (byteAt(in, at) & 0x80) != 0; // mutation-equivalent: a negative number taken for positive meets its terminator, or holds more digits than the direct way, and goes the text way to the same double
         long mantissa = 0;
         int count = 0;
         for (int i = 1; i < length; i++) {
             int b = byteAt(in, at + i);
-            if (!positive && b == NEGATIVE_TERMINATOR) {
+            if (!positive && b == NEGATIVE_TERMINATOR) { // mutation-equivalent: not stopped there, the terminator is no digit and the number goes the text way to the same double
                 break;
             }
             int digit = digitOf(b, positive);
-            if (digit < 0 || digit >= BASE || (count == 0 && digit == 0)
+            if (digit < 0 || digit >= BASE || (count == 0 && digit == 0) // mutation-equivalent: a zero digit, a leading one or a mantissa at the limit sent the text way comes to the same double
                     || mantissa >= FAST_MANTISSA_LIMIT) {
                 return Double.parseDouble(toText(in, at, length));
             }
@@ -344,7 +344,7 @@ public final class OracleNumber {
             count++;
         }
         int power = 2 * (exponentOf(in, at) + 1 - count);
-        if (count == 0 || mantissa >= 1L << 53 || power < -22 || power > 22) {
+        if (count == 0 || mantissa >= 1L << 53 || power < -22 || power > 22) { // mutation-equivalent: the mantissa stays below 2^53 by FAST_MANTISSA_LIMIT, and a power of 22 or -22 sent the text way comes to the same double
             return Double.parseDouble(toText(in, at, length));
         }
         double value = power >= 0 ? mantissa * EXACT_POWERS[power]
