@@ -77,12 +77,7 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
     private String clobText(int column) throws SQLException {
         try (WireBuffer value = fetchLob(column)) {
             int bytes = value.position();
-            StringBuilder text = new StringBuilder(bytes / 2); // seclume-allow: user payload requested as text, not a secret
-            for (int i = 0; i + 1 < bytes; i += 2) {
-                text.append((char) (((value.getByte(i) & 0xff) << 8)
-                        | (value.getByte(i + 1) & 0xff)));
-            }
-            return text.toString();
+            return OraLob.utf16Text(value);
         }
     }
 
@@ -108,12 +103,7 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
     /** The contents of a LOB as bytes - for a BLOB, the value itself. */
     private byte[] lobBytes(int column) throws SQLException {
         try (WireBuffer value = fetchLob(column)) {
-            int bytes = value.position();
-            byte[] out = new byte[bytes]; // seclume-allow: user payload requested as bytes, not a secret
-            for (int i = 0; i < bytes; i++) {
-                out[i] = value.getByte(i);
-            }
-            return out;
+            return OraLob.bytesOf(value);
         }
     }
 
@@ -457,14 +447,25 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
      * fail over one bad byte.
      */
     private String utf16(int at, int length) {
-        StringBuilder text = new StringBuilder(length / 2); // seclume-allow: user payload requested as text, not a secret
-        for (int i = 0; i + 1 < length; i += 2) {
-            int high = block.data().getByte(at + i) & 0xff;
-            int low = block.data().getByte(at + i + 1) & 0xff;
-            text.append((char) ((high << 8) | low));
+        // Through a reused char[] and not a builder: the same chars, a lone
+        // surrogate kept as it came - which the JDK's UTF-16 decoder would not.
+        int chars = length / 2;
+        block.data().checkAt(at, chars * 2);
+        if (characters.length < chars) {
+            characters = new char[Math.max(chars, characters.length * 2)]; // seclume-allow: user payload on its way to a String, not a secret
         }
-        return text.toString();
+        java.lang.foreign.MemorySegment.copy(block.data().segment(), OraLob.CHAR_BIG_ENDIAN, at,
+                characters, 0, chars);
+        return new String(characters, 0, chars); // seclume-allow: user payload requested as text, not a secret
     }
+
+    /**
+     * Where text passes on its way to a String, as in the other three drivers:
+     * a value costs its String, not a builder and its array as well. Only for
+     * values asked for with getString, which become a String anyway.
+     */
+    private byte[] scratch = new byte[64]; // seclume-allow: user payload on its way to a String, not a secret
+    private char[] characters = new char[32]; // seclume-allow: user payload on its way to a String, not a secret
 
     /**
      * The bytes of a text column, decoded as UTF-8.
@@ -475,12 +476,27 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
      * "GrÃ¼ÃŸe", and only for the values that have such a character in them.
      *
      * <p>Written out rather than handed to {@code new String(bytes, UTF_8)}:
-     * that would need the bytes in a heap array first, which is the one
-     * thing this project does not do. A malformed sequence becomes the
-     * replacement character rather than throwing - a result set is no place
-     * to fail over one bad byte.
+     * a malformed sequence becomes one replacement character per bad lead
+     * byte, as it always has here, rather than whatever the JDK's decoder
+     * makes of it - and not an exception, a result set is no place to fail
+     * over one bad byte. Pure ASCII, by far the most text, takes the short
+     * way through the scratch array.
      */
     private String utf8(int at, int length) {
+        if (scratch.length < length) {
+            scratch = new byte[Math.max(length, scratch.length * 2)]; // seclume-allow: user payload on its way to a String, not a secret
+        }
+        block.data().copyOut(at, scratch, length);
+        boolean ascii = true;
+        for (int i = 0; i < length && ascii; i++) {
+            ascii = scratch[i] >= 0;
+        }
+        if (ascii) {
+            // Below 0x80 UTF-8 is ASCII, which is Latin-1, which the JDK takes
+            // as it is. Anything else goes through the decoder below, whose
+            // answer to a malformed sequence is this driver's own.
+            return new String(scratch, 0, length, java.nio.charset.StandardCharsets.ISO_8859_1); // seclume-allow: user payload requested as text, not a secret
+        }
         StringBuilder text = new StringBuilder(length); // seclume-allow: user payload requested as text, not a secret
         int i = 0;
         while (i < length) {
@@ -584,10 +600,9 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
         }
         int at = block.offset(column);
         int length = block.length(column);
+        block.data().checkAt(at, length);          // before the array, not after
         byte[] out = new byte[length]; // seclume-allow: user payload requested as bytes, not a secret
-        for (int i = 0; i < length; i++) {
-            out[i] = block.data().getByte(at + i);
-        }
+        block.data().copyOut(at, out, length);
         return out;
     }
 

@@ -59,7 +59,7 @@ class TdsValuesMalformedTest {
             org.junit.jupiter.api.Assertions.assertTrue(
                     text.getMessage().contains("holds a sql_variant"), text.getMessage());
             assertThrows(WireBuffer.Truncated.class,
-                    () -> TdsValues.asLong(in, TdsTypes.SQLVARIANT, 0, nested.length));
+                    () -> TdsValues.asLong(in, TdsTypes.SQLVARIANT, 0, nested.length, 0));
         }
     }
 

@@ -332,7 +332,7 @@ public final class TdsRow {
             return 0;
         }
         return TdsValues.asLong(in, columns.get(index).type(),
-                cells[index * 2], cells[index * 2 + 1]);
+                cells[index * 2], cells[index * 2 + 1], columns.get(index).scale());
     }
 
     /** The value as a floating-point number; 0 for SQL NULL. */
@@ -341,7 +341,7 @@ public final class TdsRow {
             return 0;
         }
         return TdsValues.asDouble(in, columns.get(index).type(),
-                cells[index * 2], cells[index * 2 + 1]);
+                cells[index * 2], cells[index * 2 + 1], columns.get(index).scale());
     }
 
     /** The value as a truth value; {@code false} for SQL NULL. */
@@ -350,7 +350,7 @@ public final class TdsRow {
             return false;
         }
         return TdsValues.asBoolean(in, columns.get(index).type(),
-                cells[index * 2], cells[index * 2 + 1]);
+                cells[index * 2], cells[index * 2 + 1], columns.get(index).scale());
     }
 
     /**

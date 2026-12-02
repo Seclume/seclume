@@ -207,11 +207,19 @@ final class PooledConnection implements Connection {
             return;      // JDBC requires a second close() to do nothing
         }
         set(CLOSED, true);
+        // An Error out of the restore - a StackOverflowError on a hostile
+        // rollback answer - is passed on, but only after the connection went
+        // back as broken: thrown from here, it left the entry borrowed with
+        // its permit for good, and a pool of one never lent again.
+        Error fatal = null;
         if (!is(BROKEN)) {
             try {
                 restore();
             } catch (SQLException | RuntimeException e) {
                 set(BROKEN, true);
+            } catch (Error e) {
+                set(BROKEN, true);
+                fatal = e;
             }
         }
         // Not asked when the driver was never reached: nothing can have closed it.
@@ -237,6 +245,9 @@ final class PooledConnection implements Connection {
         }
         pool.release(entry, is(BROKEN));
         settling = null;
+        if (fatal != null) {
+            throw fatal;
+        }
     }
 
     /** The reset sent by the last restore(), whose answer is read before lending. */
@@ -461,7 +472,8 @@ final class PooledConnection implements Connection {
     private boolean isDelegateGone() {
         try {
             return delegate.isClosed();
-        } catch (SQLException cannotEvenSay) {
+        } catch (SQLException | RuntimeException cannotEvenSay) {
+            // Unchecked too: thrown out of close(), it kept the entry borrowed.
             return true;
         }
     }
@@ -505,28 +517,17 @@ final class PooledConnection implements Connection {
         // as the login role. Once a statement was handed out, closed or not,
         // the session may hold what the borrower relies on - only a borrow
         // that has run nothing yet is renewed.
-        if (handedOut != null && !handedOut.isEmpty()) {
-            return false;
-        }
-        if (handedOut != null) {
-            for (Statement statement : handedOut) {
-                try {
-                    if (!statement.isClosed()) {
-                        return false;
-                    }
-                } catch (SQLException e) {
-                    // Cannot even be asked - then it counts as open.
-                    return false;
-                }
-            }
-        }
-        return true;
+        return handedOut == null || handedOut.isEmpty();
     }
 
     /** A new connection, set up the way this one was. */
     private void renew() throws SQLException {
         pool.renew(entry);
         delegate = entry.connection();
+        // The new connection names this handle too: unfronted, its metadata
+        // and results named the driver's own connection, which closed under
+        // the pool and outlived the borrow.
+        front(this);
         set(RENEWED_ONCE, true);
         if (handedOut != null) {
             handedOut.clear();

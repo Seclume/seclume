@@ -89,22 +89,46 @@ final class OraLob implements AutoCloseable {
         return value;
     }
 
-    /** Oracle sends character data as UTF-16, big-endian. */
+    /** A UTF-16 code unit as Oracle sends it: big-endian, wherever it starts. */
+    static final java.lang.foreign.ValueLayout.OfChar CHAR_BIG_ENDIAN =
+            java.lang.foreign.ValueLayout.JAVA_CHAR_UNALIGNED.withOrder(
+                    java.nio.ByteOrder.BIG_ENDIAN);
+
+    /** Chars moved per copy into the builder - see {@link #utf16Text}. */
+    private static final int CHUNK = 4096;
+
     private static String text(WireBuffer value) {
-        int bytes = value.position();
-        StringBuilder out = new StringBuilder(bytes / 2); // seclume-allow: user payload as text, not a secret
-        for (int i = 0; i + 1 < bytes; i += 2) {
-            out.append((char) (((value.getByte(i) & 0xff) << 8) | (value.getByte(i + 1) & 0xff)));
+        return utf16Text(value);
+    }
+
+    private static byte[] bytes(WireBuffer value) {
+        return bytesOf(value);
+    }
+
+    /**
+     * Oracle sends character data as UTF-16, big-endian: copied a chunk at a
+     * time rather than a byte at a time, into a builder that keeps Latin-1
+     * text at a byte a char. The same chars as before - a lone surrogate kept
+     * as it came, which the JDK's UTF-16 decoder would replace.
+     */
+    static String utf16Text(WireBuffer value) {
+        int chars = value.position() / 2;
+        StringBuilder out = new StringBuilder(chars); // seclume-allow: user payload as text, not a secret
+        char[] chunk = new char[Math.min(chars, CHUNK)]; // seclume-allow: user payload on its way to a String, not a secret
+        java.lang.foreign.MemorySegment from = value.segment();
+        for (int done = 0; done < chars; done += chunk.length) {
+            int now = Math.min(chunk.length, chars - done);
+            java.lang.foreign.MemorySegment.copy(from, CHAR_BIG_ENDIAN, 2L * done, chunk, 0, now);
+            out.append(chunk, 0, now);
         }
         return out.toString();
     }
 
-    private static byte[] bytes(WireBuffer value) {
+    /** The whole value as bytes, in one copy. */
+    static byte[] bytesOf(WireBuffer value) {
         int length = value.position();
         byte[] out = new byte[length]; // seclume-allow: user payload as bytes, not a secret
-        for (int i = 0; i < length; i++) {
-            out[i] = value.getByte(i);
-        }
+        value.copyOut(0, out, length);
         return out;
     }
 

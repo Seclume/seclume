@@ -488,7 +488,15 @@ public final class MyChannel implements AutoCloseable {
 
     private void fill(int needed) throws IOException {
         while (filled - in.position() < needed) {
-            in.ensureCapacity(Math.max(filled + needed, in.capacity()));
+            // Towards the announcement as the bytes arrive, never straight to
+            // it - as PgChannel.fill does: asked for filled + needed, a
+            // header announcing 16 MB and three bytes behind it had the client
+            // holding 48 MB of native memory for the life of the connection
+            // (each grow keeps the old segment in the arena until close).
+            if (filled >= in.capacity()) {
+                long wanted = Math.min((long) in.position() + needed, (long) in.capacity() * 2);
+                in.ensureCapacity((int) Math.max(wanted, filled + 1L));
+            }
             ByteBuffer view = in.view();
             view.clear().position(filled).limit(in.capacity());
             int read = tls != null ? tls.read(view) : channel.read(view);
@@ -536,14 +544,18 @@ public final class MyChannel implements AutoCloseable {
             // its own successor.
             return;
         }
-        // Neither of the two throws any more - the transport swallows its own
-        // close error, see Transport#close.
-        if (tls != null) {
-            tls.close();
+        // The transport swallows its own close error, see Transport#close; the
+        // TLS layer is not trusted to: whatever its goodbye throws, the socket
+        // closes and both buffers are wiped.
+        try {
+            if (tls != null) {
+                tls.close();
+            }
+        } finally {
+            channel.close();
+            out.close();
+            in.close();
         }
-        channel.close();
-        out.close();
-        in.close();
     }
 
     public boolean isOpen() {

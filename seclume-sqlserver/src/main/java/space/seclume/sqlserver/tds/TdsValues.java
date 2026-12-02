@@ -37,13 +37,14 @@ public final class TdsValues {
      * @param type   the column type
      * @param at     start of the value in the buffer
      * @param length its length, as the row framing found it
+     * @param scale  the column's scale: a decimal's digits after the point
      * @throws NumberFormatException if a textual value is not an integer
      */
-    public static long asLong(WireBuffer in, int type, int at, int length)
+    public static long asLong(WireBuffer in, int type, int at, int length, int scale)
             throws NumberFormatException {
         if (type == TdsTypes.SQLVARIANT) {
             Variant inner = unwrap(in, at, length);
-            return asLong(in, inner.type(), inner.at(), inner.length());
+            return asLong(in, inner.type(), inner.at(), inner.length(), inner.scale());
         }
         return switch (type) {
             case TdsTypes.BIT, TdsTypes.BITN -> in.getByte(at) != 0 ? 1 : 0;
@@ -58,7 +59,7 @@ public final class TdsValues {
                 default -> unsigned(in, at, 8);
             };
             case TdsTypes.FLT4, TdsTypes.FLT8, TdsTypes.FLTN -> {
-                double value = asDouble(in, type, at, length);
+                double value = asDouble(in, type, at, length, 0);
                 // A cast saturates: 1e30 became Long.MAX_VALUE, a wrong number
                 // that looks like one. Out of range is said as such.
                 if (Double.isNaN(value) || value >= 0x1p63 || value < -0x1p63) {
@@ -66,7 +67,8 @@ public final class TdsValues {
                 }
                 yield (long) value;
             }
-            default -> wholeNumber(asText(in, type, at, length, 0).trim());
+            // With the column's scale: at 0 a decimal(10,1) holding 1.5 read as 15.
+            default -> wholeNumber(asText(in, type, at, length, scale).trim());
         };
     }
 
@@ -95,13 +97,14 @@ public final class TdsValues {
 
     /**
      * The value as a floating-point number.
+     * @param scale the column's scale: a decimal's digits after the point
      * @throws NumberFormatException if a textual value is not a number
      */
-    public static double asDouble(WireBuffer in, int type, int at, int length)
+    public static double asDouble(WireBuffer in, int type, int at, int length, int scale)
             throws NumberFormatException {
         if (type == TdsTypes.SQLVARIANT) {
             Variant inner = unwrap(in, at, length);
-            return asDouble(in, inner.type(), inner.at(), inner.length());
+            return asDouble(in, inner.type(), inner.at(), inner.length(), inner.scale());
         }
         return switch (type) {
             case TdsTypes.FLT4 -> Float.intBitsToFloat((int) unsigned(in, at, 4));
@@ -110,9 +113,34 @@ public final class TdsValues {
                     ? Float.intBitsToFloat((int) unsigned(in, at, 4))
                     : Double.longBitsToDouble(unsigned(in, at, 8));
             case TdsTypes.BIT, TdsTypes.BITN, TdsTypes.INT1, TdsTypes.INT2, TdsTypes.INT4,
-                 TdsTypes.INT8, TdsTypes.INTN -> asLong(in, type, at, length);
-            default -> Double.parseDouble(asText(in, type, at, length, 0).trim());
+                 TdsTypes.INT8, TdsTypes.INTN -> asLong(in, type, at, length, 0);
+            case TdsTypes.DECIMAL, TdsTypes.DECIMALN, TdsTypes.NUMERIC, TdsTypes.NUMERICN ->
+                    decimalDouble(in, at, length, scale);
+            default -> Double.parseDouble(asText(in, type, at, length, scale).trim());
         };
+    }
+
+    /** The powers of ten a double holds exactly: 10^0 to 10^22. */
+    private static final double[] EXACT_POWERS = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7,
+        1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+
+    /**
+     * A decimal as a double, straight from its bytes. A magnitude under 2^53
+     * and a power of ten up to 10^22 are both exact, so one division rounds
+     * once - the same double {@code Double.parseDouble} makes of the text.
+     * Everything else goes through the text, scaled, as before.
+     */
+    private static double decimalDouble(WireBuffer in, int at, int length, int scale) {
+        boolean positive = in.getByte(at) != 0;
+        int magnitudeBytes = length - 1;
+        if (magnitudeBytes <= 8 && scale >= 0 && scale < EXACT_POWERS.length) {
+            long magnitude = unsigned(in, at + 1, magnitudeBytes);
+            if (magnitude > 0 && magnitude < 1L << 53) {
+                double value = magnitude / EXACT_POWERS[scale];
+                return positive ? value : -value;
+            }
+        }
+        return Double.parseDouble(decimal(in, at, length, scale));
     }
 
     /**
@@ -131,17 +159,43 @@ public final class TdsValues {
      */
     public static String asText(WireBuffer in, int type, int at, int length, int scale,
             java.nio.charset.Charset charset) {
+        return asText(in, type, at, length, scale, charset, null);
+    }
+
+    /**
+     * An array text passes through on its way to a String, kept by whoever
+     * reads many values - a result set - so that a value costs its String and
+     * not an array more. Its bytes are payload the caller asked for as text.
+     */
+    public static final class Scratch {
+        private byte[] bytes = new byte[64]; // seclume-allow: payload on its way to a String, not a secret
+
+        /** An empty one; it grows to the longest value read through it. */
+        public Scratch() {
+        }
+
+        byte[] take(int length) {
+            if (bytes.length < length) {
+                bytes = new byte[Math.max(length, bytes.length * 2)]; // seclume-allow: payload on its way to a String, not a secret
+            }
+            return bytes;
+        }
+    }
+
+    /** The same, text decoded through {@code scratch} where one is given. */
+    public static String asText(WireBuffer in, int type, int at, int length, int scale,
+            java.nio.charset.Charset charset, Scratch scratch) {
         if (type == TdsTypes.SQLVARIANT) {
             Variant inner = unwrap(in, at, length);
             return asText(in, inner.type(), inner.at(), inner.length(), inner.scale(),
-                    inner.charset() == null ? charset : inner.charset());
+                    inner.charset() == null ? charset : inner.charset(), scratch);
         }
         return switch (type) {
             case TdsTypes.BIT, TdsTypes.BITN -> in.getByte(at) != 0 ? "1" : "0";
             case TdsTypes.INT1, TdsTypes.INT2, TdsTypes.INT4, TdsTypes.INT8, TdsTypes.INTN ->
-                    Long.toString(asLong(in, type, at, length));
+                    Long.toString(asLong(in, type, at, length, 0));
             case TdsTypes.FLT4, TdsTypes.FLTN, TdsTypes.FLT8 -> {
-                double value = asDouble(in, type, at, length);
+                double value = asDouble(in, type, at, length, 0);
                 yield length == 4 ? Float.toString((float) value) : Double.toString(value);
             }
             case TdsTypes.DECIMAL, TdsTypes.DECIMALN, TdsTypes.NUMERIC, TdsTypes.NUMERICN ->
@@ -187,9 +241,9 @@ public final class TdsValues {
                  TdsTypes.BIGVARBINARY, TdsTypes.IMAGE, TdsTypes.UDT -> hex(in, at, length);
             default -> {
                 if (TdsTypes.isUnicodeText(type)) {
-                    yield utf16(in, at, length / 2);
+                    yield utf16(in, at, length / 2, scratch);
                 }
-                yield ascii(in, at, length, charset);
+                yield ascii(in, at, length, charset, scratch);
             }
         };
     }
@@ -265,10 +319,10 @@ public final class TdsValues {
     }
 
     /** Whether the value is true - {@code bit} and everything that counts as a number. */
-    public static boolean asBoolean(WireBuffer in, int type, int at, int length) {
+    public static boolean asBoolean(WireBuffer in, int type, int at, int length, int scale) {
         if (type == TdsTypes.SQLVARIANT) {
             Variant inner = unwrap(in, at, length);
-            return asBoolean(in, inner.type(), inner.at(), inner.length());
+            return asBoolean(in, inner.type(), inner.at(), inner.length(), inner.scale());
         }
         if (TdsTypes.isUnicodeText(type) || TdsTypes.isSingleByteText(type)) {
             String text = asText(in, type, at, length, 0).trim();
@@ -277,7 +331,7 @@ public final class TdsValues {
                         || text.charAt(0) == 'y' || text.charAt(0) == 'Y'
                         || !text.equals("false"));
         }
-        return asLong(in, type, at, length) != 0;
+        return asLong(in, type, at, length, scale) != 0;
     }
 
     // ---- the individual formats ------------------------------------------
@@ -604,19 +658,18 @@ public final class TdsValues {
     }
 
     /** UTF-16LE from the buffer; {@code chars} is the number of characters. */
-    private static String utf16(WireBuffer in, int at, int chars) {
+    private static String utf16(WireBuffer in, int at, int chars, Scratch scratch) {
         // One bulk copy and the JDK's decoder, which compacts to Latin-1 where
         // it can - rather than a char at a time into an array that the String
         // constructor then copies and compresses once more.
-        // Through slice, which checks the bounds as getByte does, and before
-        // the allocation: a length off a hostile wire ends as
+        // The bounds checked as getByte does, and before the allocation: a length off a hostile wire ends as
         // WireBuffer.Truncated, not as an IndexOutOfBoundsException from the
         // copy nor as a NegativeArraySizeException from the array.
-        java.lang.foreign.MemorySegment source = in.slice(at, chars * 2);
-        byte[] bytes = new byte[chars * 2]; // seclume-allow: payload the caller asked for, not a secret
-        java.lang.foreign.MemorySegment.copy(source,
-                java.lang.foreign.ValueLayout.JAVA_BYTE, 0, bytes, 0, bytes.length);
-        return new String(bytes, java.nio.charset.StandardCharsets.UTF_16LE); // seclume-allow: payload the caller asked for, not a secret
+        int length = chars * 2;
+        in.checkAt(at, length);
+        byte[] bytes = scratch != null ? scratch.take(length) : new byte[length]; // seclume-allow: payload the caller asked for, not a secret
+        in.copyOut(at, bytes, length);
+        return new String(bytes, 0, length, java.nio.charset.StandardCharsets.UTF_16LE); // seclume-allow: payload the caller asked for, not a secret
     }
 
     /**
@@ -628,12 +681,34 @@ public final class TdsValues {
      * default collations are Latin-1, was wrong too - they are code page 1252.
      */
     private static String ascii(WireBuffer in, int at, int length,
-            java.nio.charset.Charset charset) {
-        // The slice before the array, as in utf16.
-        java.lang.foreign.MemorySegment source = in.slice(at, length);
-        byte[] bytes = new byte[length]; // seclume-allow: payload the caller asked for, not a secret
-        java.lang.foreign.MemorySegment.copy(source,
-                java.lang.foreign.ValueLayout.JAVA_BYTE, 0, bytes, 0, length);
-        return new String(bytes, charset); // seclume-allow: payload the caller asked for, not a secret
+            java.nio.charset.Charset charset, Scratch scratch) {
+        // The check before the array, as in utf16.
+        in.checkAt(at, length);
+        byte[] bytes = scratch != null ? scratch.take(length) : new byte[length]; // seclume-allow: payload the caller asked for, not a secret
+        in.copyOut(at, bytes, length);
+        if (asciiCompatible(charset) && ascii(bytes, length)) {
+            // The JDK decodes the Windows code pages through a decoder and a
+            // char[] of their own - 136 bytes for an eight-letter value of
+            // the default collation, against 48. Below 0x80 every one of
+            // them is ASCII, which is Latin-1, which the JDK takes as it is.
+            return new String(bytes, 0, length, java.nio.charset.StandardCharsets.ISO_8859_1); // seclume-allow: payload the caller asked for, not a secret
+        }
+        return new String(bytes, 0, length, charset); // seclume-allow: payload the caller asked for, not a secret
+    }
+
+    /** The single-byte code pages a collation can name, all ASCII below 0x80. */
+    static boolean asciiCompatible(java.nio.charset.Charset charset) {
+        String name = charset.name();
+        return name.startsWith("windows-125") || name.equals("ISO-8859-1")
+                || name.equals("US-ASCII");
+    }
+
+    private static boolean ascii(byte[] bytes, int length) {
+        for (int i = 0; i < length; i++) {
+            if (bytes[i] < 0) {
+                return false;
+            }
+        }
+        return true;
     }
 }

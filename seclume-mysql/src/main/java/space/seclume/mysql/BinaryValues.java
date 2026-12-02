@@ -93,7 +93,7 @@ public final class BinaryValues {
             case MyTypes.DOUBLE -> Double.longBitsToDouble(row.unsignedAt(at, 8));
             case MyTypes.TINY, MyTypes.SHORT, MyTypes.YEAR, MyTypes.LONG,
                  MyTypes.INT24, MyTypes.LONGLONG, MyTypes.BIT -> toLong(row, column);
-            default -> Double.parseDouble(row.textAt(at, row.length(column)).trim());
+            default -> row.decimalDoubleAt(at, row.length(column));
         };
     }
 

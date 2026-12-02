@@ -40,6 +40,8 @@ final class MyResultBlock implements ValueCells, AutoCloseable {
     private final WireBuffer data;
     /** Reused by the BigDecimal path, which reads a char[] instead of a String. */
     private char[] characters = new char[64]; // seclume-allow: user payload on its way to a number, not a secret
+    /** Where text passes on its way to a String: one copy per value, not two. */
+    private byte[] scratch = new byte[64]; // seclume-allow: user payload on its way to a String, not a secret
     /** Two entries per cell: start within the block and length (-1 = SQL NULL). */
     private int[] cells;
     private int rowCount;
@@ -188,7 +190,8 @@ final class MyResultBlock implements ValueCells, AutoCloseable {
     }
 
     /** A double straight from the digits - see {@code TextNumber}. */
-    double decimalDoubleAt(int at, int length) {
+    @Override
+    public double decimalDoubleAt(int at, int length) {
         return space.seclume.internal.jdbc.TextNumber.decimalDouble(data, at, length);
     }
 
@@ -209,18 +212,25 @@ final class MyResultBlock implements ValueCells, AutoCloseable {
         return value;
     }
 
+    /**
+     * The text at {@code at}, through a reused array as PostgreSQL's result set
+     * does: a fresh one per value was a third of what a row of text allocated.
+     */
     @Override
     public String textAt(int at, int length) {
-        int savedPosition = data.position();
-        int savedLimit = data.limit();
-        try {
-            data.position(at);
-            data.limit(at + length);
-            return data.readString(length);
-        } finally {
-            data.position(savedPosition);
-            data.limit(savedLimit);
+        if (length == 0) {
+            return "";
         }
+        if (at < 0 || length < 0 || (long) at + length > data.position()) {
+            throw WireBuffer.malformed("a value of " + length + " bytes at " + at
+                    + ", past the rows' " + data.position());
+        }
+        if (scratch.length < length) {
+            scratch = new byte[Math.max(length, scratch.length * 2)]; // seclume-allow: user payload on its way to a String, not a secret
+        }
+        java.lang.foreign.MemorySegment.copy(data.segment(),
+                java.lang.foreign.ValueLayout.JAVA_BYTE, at, scratch, 0, length);
+        return new String(scratch, 0, length, java.nio.charset.StandardCharsets.UTF_8); // seclume-allow: user payload requested as text, not a secret
     }
 
     @Override

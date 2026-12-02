@@ -23,14 +23,20 @@ Full list: [changelog/unreleased.md](changelog/unreleased.md).
   `Instant` is written as the JVM's wall clock; PostgreSQL `currentSchema` sets the search
   path, `stringtype=varchar` is refused; Oracle `getDate` keeps the time of day.
 - A pooled MySQL connection's reset restores the login's roles, not the default roles.
+- The machine's identity (`aws-instance`, `azure-managed-identity`, `gcp-metadata`, ...)
+  is chosen from a URL only where `-Dseclume.secret.providers` names it; an `rds-iam`
+  token is made only for the host connected to.
 
 **Added**: secret pages on Linux (`memfd_secret`) by default, `-Dseclume.dumpable=false`
 (opt-in), Oracle implicit results, MySQL `zeroDateTimeBehavior`, vendor options compared
 against the vendor drivers, and [MIGRATING.md](MIGRATING.md) listing every remaining
 difference.
 
-**Fixed**: the pool's borrow and return back to its earlier cost, MySQL reset after a refusal,
-R2DBC transaction settings and row types, OUT parameters past a long's range, JWS ECDSA
+**Fixed**: **SQL Server `getDouble`/`getLong` on `DECIMAL` ignored the scale** (1.5 read
+as 15.0, every release up to 0.15.0); AWS regions checked before they become a host name;
+pool permits kept after an error; buffers wiped when the TLS goodbye fails and freed when
+they grow; fewer allocations per value in MySQL, SQL Server and Oracle; the pool's borrow
+and return back to its earlier cost, MySQL reset after a refusal, R2DBC transaction settings and row types, OUT parameters past a long's range, JWS ECDSA
 signatures taken only as OpenSSL writes them, TLS-Anvil failing on any worse result.
 
 ## [0.15.0] - 2026-11-28

@@ -213,6 +213,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
 
     private final Thread housekeeper;
     private volatile boolean closed;
+    /** Taken only to decide which close() closes. */
+    private final Object closing = new Object();
 
     public SeclumePool(DataSource source, PoolSettings settings) {
         this.source = source;
@@ -342,7 +344,14 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                     passedOver.add(candidate);
                     continue;
                 }
-                if (!settle(candidate)) {
+                boolean settled;
+                try {
+                    settled = settle(candidate);
+                } catch (Throwable failure) {
+                    retire(candidate);               // see lendable
+                    throw failure;
+                }
+                if (!settled) {
                     // The reset was refused: the session is not lent, whatever else.
                     retire(candidate);
                     continue;
@@ -623,7 +632,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                     waiting = entry;
                     continue;
                 }
-                if (settle(entry) && usable(entry, now)) {
+                if (lendable(entry, now)) {
                     return entry;
                 }
                 retire(entry);
@@ -635,7 +644,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             if (waiting != null) {
                 entry = waiting;
                 waiting = null;
-                if (settle(entry) && usable(entry, now)) {
+                if (lendable(entry, now)) {
                     return entry;
                 }
                 retire(entry);
@@ -807,8 +816,25 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         try {
             return entry.connection().isValid(
                     (int) Math.max(1, settings.getValidationTimeout().toSeconds()));
-        } catch (SQLException e) {
+        } catch (SQLException | RuntimeException e) {
+            // A foreign driver's unchecked failure is a "no" as well: passed
+            // up, it left the claimed connection with nobody, holding a permit.
             return false;
+        }
+    }
+
+    /**
+     * {@link #settle} and {@link #usable} for a connection taken out of the
+     * free slots. Whatever escapes them - an Error out of a hostile reset
+     * answer - retires it first: a claimed connection is nobody's until it is
+     * lent, parked or retired, and one left in between held its permit for good.
+     */
+    private boolean lendable(PoolEntry entry, long now) {
+        try {
+            return settle(entry) && usable(entry, now);
+        } catch (Throwable failure) {
+            retire(entry);
+            throw failure;
         }
     }
 
@@ -1213,6 +1239,19 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         } catch (SQLException e) {
             // Expected: this is the connection that just failed.
         }
+        if (closed || entry.state() == PoolEntry.State.CLOSED) {
+            // The pool closed, or a rotation's grace retired this entry, while
+            // the login ran: that sweep closed the old connection and missed
+            // the fresh one - an open session, with its keys, that nobody
+            // would ever close. Swapped first and checked after, as in
+            // newEntry: one of the two always sees the other.
+            try {
+                fresh.close();
+            } catch (SQLException ignored) {
+                // It is being thrown away either way.
+            }
+            throw new SQLException("this pool is closed", "08003");
+        }
     }
 
     /** How often a borrowed connection was rebuilt - for metrics and for tests. */
@@ -1334,7 +1373,10 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
         PoolEntry entry = null;
         try {
-            PoolEntry template = entries.isEmpty() ? null : entries.get(0);
+            // The first entry by iteration, not isEmpty() then get(0): a
+            // retire in between turned an adopt into an IndexOutOfBounds.
+            java.util.Iterator<PoolEntry> standing = entries.iterator();
+            PoolEntry template = standing.hasNext() ? standing.next() : null;
             PoolEntry made = template == null
                     ? new PoolEntry(connection, true, false, connection.getTransactionIsolation())
                     : new PoolEntry(connection, template.initialAutoCommit(),
@@ -1508,7 +1550,14 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             if (keepalive > 0 && entry.quietNanos(now) > keepalive) {
                 // Measured from the last keepalive, not the return: otherwise
                 // every round after the first would ask again.
-                if (!isAlive(entry)) {
+                boolean alive;
+                try {
+                    alive = isAlive(entry);
+                } catch (Throwable failure) {
+                    retire(entry);                   // see lendable
+                    throw failure;
+                }
+                if (!alive) {
                     retire(entry);
                     continue;
                 }
@@ -1866,10 +1915,14 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      * @param drain how long to wait for borrowed connections; zero cuts them at once
      */
     public void close(java.time.Duration drain) {
-        if (closed) {
-            return;
+        synchronized (closing) {
+            // Two closes at once - SIGTERM's hook and a framework's - both
+            // passed a plain check and drained and logged twice.
+            if (closed) {
+                return;
+            }
+            closed = true;
         }
-        closed = true;
         for (SecretWatch watch : watches) {
             watch.close();
         }

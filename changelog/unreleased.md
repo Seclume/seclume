@@ -114,6 +114,22 @@ Everything merged since the last release, in full - each pull request adds its e
   (`tlsRootCert=...`, `tlsPin=...`) or the URL says `tls=require` on purpose. `tls=false` stays
   `off`, `tls=allow` stays `prefer`.
 
+- **The machine's identity is chosen from a URL or Properties only where the JVM names it.**
+  `provider=azure-managed-identity`, `provider=gcp-metadata`, `credentials=instance`,
+  `container` or `web-identity` (for `rds-iam`, the AWS KMSs, Secrets Manager, MongoDB), and a
+  Vault login with `auth-method=gcp` or `azure` asked the machine's metadata service for a
+  token, and whoever wrote the URL chose the host it went to as the password - and the
+  resource or audience it was for, an Azure Resource Manager token, say. They are now treated
+  as the providers that read this machine already are: start the JVM with
+  `-Dseclume.secret.providers=aws-instance` (or `aws-container`, `aws-web-identity`,
+  `azure-managed-identity`, `gcp-metadata`, comma-separated). Built in code they need nothing;
+  `SeclumeAws.configure(builder, "credentials=...")` is code and unchanged.
+- **An `rds-iam` token is made for the host the connection goes to.** `host` and `port` in the
+  URL overrode the connection's own, so a URL to one host could have the machine sign a token
+  for the real RDS endpoint and send it there. A different `host` or `port` is refused now;
+  through a local tunnel or a proxy, start the JVM with
+  `-Dseclume.secret.rds-iam.other-host.allowed=true`.
+
 ## Added
 
 - **A misspelt connection option is warned of**, once, by the name that was probably meant
@@ -204,6 +220,38 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixed
 
+- **SQL Server: `getDouble`, `getFloat`, `getLong` (and `getInt`, `getShort`, `getByte`) and
+  `getBoolean` on a `DECIMAL` or `NUMERIC` column read the value as if its scale were 0.** `decimal(10,1)` 1.5 came back as
+  15.0, `numeric(9,3)` -12.345 as -12345.0, and `getLong` on 7.0 as 70; `getBigDecimal`,
+  `getString` and `getObject` were right. The same in R2DBC rows and in `sql_variant`. Every
+  release up to 0.15.0 had it. The scale is now a required argument of every conversion, so
+  none can leave it out; the values match mssql-jdbc's.
+- **AWS regions are checked before they become a host name.** Secrets Manager and STS put the
+  region into the host unchecked, and KMS took anything of letters, digits and hyphens: with
+  `region=s3`, `kms.s3.amazonaws.com` is an S3 bucket's virtual host, its certificate matches,
+  and the signed request with its session token went to whoever owns the bucket. A region must
+  have the form `eu-central-1` now.
+- **Pool: an exception or error at the wrong moment no longer keeps a permit.** A
+  `RuntimeException` from a driver's `isValid`, an `Error` while settling a reset, or an
+  `Error` from the rollback at return left the connection with no owner and its permit taken,
+  until a pool of one never lent again. Such a connection is retired, and the error passed on.
+- **Pool: a connection renewed while the pool closes is closed too**, rather than left open
+  with a fresh login; and a renewed connection names the pool's handle as its connection, as
+  the first one did.
+- **The driver channels wipe their buffers when the TLS goodbye fails.** In all four drivers
+  an exception from closing TLS left the socket open and the buffers - the login's password
+  among them - unwiped until the collector came.
+- **A grown buffer gives its old memory back.** Every segment a wire buffer had grown through
+  stayed allocated until the connection closed: one that had reached 64 MB held 127 MB. Each
+  is wiped and freed when the buffer moves on.
+- **MySQL: a packet's announced length no longer sizes the buffer before its bytes arrive.**
+  A server announcing 16 MB and sending three bytes had the buffer grow to 16 MB at once.
+- **Fewer allocations per value.** MySQL `getDouble` on a binary `DECIMAL`, SQL Server
+  `getDouble` on `DECIMAL`, and Oracle `getDouble` on `NUMBER` compute the double from the
+  wire's digits where that is exact (bit for bit what `Double.parseDouble` gives), instead of
+  through text. Text values reuse one array per result set in MySQL, SQL Server and Oracle,
+  and pure ASCII takes the JDK's direct path. 1000 rows: SQL Server 228 KB -> 52 KB, Oracle
+  314 KB -> 73 KB, MySQL 200 KB -> 49 KB.
 - **`targetServerType`, `hostSelection`, `patroni`, `patroniHosts`, `aurora` and
   `auroraInstanceHost` are read in any case and with hyphens**, as every other option is. Spelt
   otherwise they were ignored.
