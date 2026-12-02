@@ -347,7 +347,7 @@ public final class OracleNumber {
         if (count == 0 || mantissa >= 1L << 53 || power < -22 || power > 22) { // mutation-equivalent: the mantissa stays below 2^53 by FAST_MANTISSA_LIMIT, and a power of 22 or -22 sent the text way comes to the same double
             return Double.parseDouble(toText(in, at, length));
         }
-        double value = power >= 0 ? mantissa * EXACT_POWERS[power]
+        double value = power >= 0 ? mantissa * EXACT_POWERS[power] // mutation-equivalent: at a power of 0 both ways multiply or divide by 1
                 : mantissa / EXACT_POWERS[-power];
         return positive ? value : -value;
     }
