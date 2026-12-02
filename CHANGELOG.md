@@ -12,6 +12,10 @@ named in both places.
 
 Full list: [changelog/unreleased.md](changelog/unreleased.md).
 
+## [0.16.0] - 2026-12-02
+
+Full list: [changelog/0.16.0.md](changelog/0.16.0.md).
+
 **Upgrading** - results now match the vendor drivers where seclume differed:
 - `tls=true` means `verify-full`; it meant `prefer`.
 - JDBC metadata: PostgreSQL `boolean` and SQL Server `bit` are `Types.BIT` in the catalogue
@@ -23,9 +27,15 @@ Full list: [changelog/unreleased.md](changelog/unreleased.md).
   `Instant` is written as the JVM's wall clock; PostgreSQL `currentSchema` sets the search
   path, `stringtype=varchar` is refused; Oracle `getDate` keeps the time of day.
 - A pooled MySQL connection's reset restores the login's roles, not the default roles.
+- seclume's TLS needs OpenSSL 3 or Windows CNG for its records; the fallback to AES-GCM in
+  Java is refused (`-Dseclume.crypto.aesGcm=auto` restores it, named as a weakened setting).
 - The machine's identity (`aws-instance`, `azure-managed-identity`, `gcp-metadata`, ...)
   is chosen from a URL only where `-Dseclume.secret.providers` names it; an `rds-iam`
   token is made only for the host connected to.
+
+**Security**: seclume's TLS - a `close` or a refusal racing `freeze` or `snapshot` on another
+thread could send a record under a record number already given away, an AES-GCM nonce used
+twice; only connections being moved or copied (seclume Mobility) were exposed.
 
 **Added**: secret pages on Linux (`memfd_secret`) by default, `-Dseclume.dumpable=false`
 (opt-in), Oracle implicit results, MySQL `zeroDateTimeBehavior`, vendor options compared
