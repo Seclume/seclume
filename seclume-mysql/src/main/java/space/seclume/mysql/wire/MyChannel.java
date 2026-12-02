@@ -493,9 +493,9 @@ public final class MyChannel implements AutoCloseable {
             // header announcing 16 MB and three bytes behind it had the client
             // holding 48 MB of native memory for the life of the connection
             // (each grow keeps the old segment in the arena until close).
+            // One byte more than it holds: WireBuffer doubles its capacity.
             if (filled >= in.capacity()) {
-                long wanted = Math.min((long) in.position() + needed, (long) in.capacity() * 2);
-                in.ensureCapacity((int) Math.max(wanted, filled + 1L));
+                in.ensureCapacity(filled + 1);
             }
             ByteBuffer view = in.view();
             view.clear().position(filled).limit(in.capacity());

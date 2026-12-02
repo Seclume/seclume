@@ -74,7 +74,10 @@ class OracleNumberDoubleTest {
     void malformedDigitsGoTheWayTheyAlwaysWent() {
         for (byte[] bytes : new byte[][] {
                 {(byte) 193, 0}, {(byte) 193, (byte) 200}, {(byte) 193, 1, 2},
-                {62, (byte) 102}, {62, (byte) 150, (byte) 102}, {(byte) 193}}) {
+                {62, (byte) 102}, {62, (byte) 150, (byte) 102}, {(byte) 193},
+                // A digit of 100 - one past the last - either way round.
+                {(byte) 193, (byte) 101}, {(byte) 193, 5, (byte) 101}, {62, 1, (byte) 102},
+                {62, 90, 1, (byte) 102}}) {
             MemorySegment value = MemorySegment.ofArray(bytes);
             String text;
             try {
