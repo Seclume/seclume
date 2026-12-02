@@ -162,9 +162,14 @@ def main(report, source_root, package, floor=None, changed_path=None):
     killed, covered, uncovered, total = score(mutations)
     percent = 100.0 * killed / covered if covered else 0.0
     overall = 100.0 * killed / total if total else 0.0
+    timed_out = sum(1 for m in mutations if m["status"] == "TIMED_OUT")
+    # What the score would be if no timeout counted: a score that rests on
+    # timeouts moves with the runner's speed, and this says by how much.
+    strict = 100.0 * (killed - timed_out) / covered if covered else 0.0
     print(f"::notice title=mutation ({package})::{killed} of {covered} mutants with a test killed "
           f"({percent:.1f}%), {covered - killed} survived; {uncovered} of {total} on lines no test ran"
-          f" - {killed} of all {total} killed ({overall:.1f}%)")
+          f" - {killed} of all {total} killed ({overall:.1f}%); {timed_out} by a timeout"
+          f" - {strict:.1f}% without them")
     grouped = survivors_by_class(mutations)
     for path, line, title, text in annotations(grouped, source_root):
         print(f"::warning file={path},line={line},title={escape(title)}::{escape(text)}")

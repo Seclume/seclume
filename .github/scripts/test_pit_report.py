@@ -134,6 +134,7 @@ class PitReportTest(unittest.TestCase):
         text = printed.getvalue()
         self.assertIn("3 of 4 mutants with a test killed (75.0%)", text)
         self.assertIn("3 of all 5 killed (60.0%)", text)
+        self.assertIn("0 by a timeout - 75.0% without them", text)
         self.assertIn("below the floor of 75.1%", text)
         self.assertIn("::group::every survivor in tls (1)", text)
         self.assertIn("survivor src/space/seclume/tls/A.java:4 ", text)
@@ -152,6 +153,8 @@ class PitReportTest(unittest.TestCase):
         self.assertIn("survivor src/space/seclume/tls/A.java:4 check NegateConditionalsMutator: "
                       "negated conditional [7 tests ran]", text)
         self.assertIn("::group::every timeout in tls (2)", text)
+        self.assertIn("3 of 4 mutants with a test killed (75.0%)", text)
+        self.assertIn("2 by a timeout - 25.0% without them", text)
         self.assertIn("timeout src/space/seclume/tls/A.java:2 check NegateConditionalsMutator: "
                       "negated conditional - in no test named", text)
         self.assertIn("timeout src/space/seclume/tls/RecordStream.java:160 check NegateConditionalsMutator: "
