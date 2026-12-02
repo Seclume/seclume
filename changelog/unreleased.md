@@ -220,6 +220,13 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixed
 
+- **A secret file on a 9p, FUSE or direct-I/O file system is read again with secret pages.**
+  Since secret pages (`memfd_secret`) became the default on Linux, a file system that pins the
+  pages a read goes into - 9p, as Docker Desktop's bind mounts and Compose secrets on Windows
+  are, FUSE, NFS with direct I/O - could not pin them and failed with "Bad address": the
+  secret was not read. File, env-file, process and DPAPI secrets now go through a page of
+  ordinary native memory in between, wiped after each call, and Shamir shares are written the
+  same way.
 - **SQL Server: `getDouble`, `getFloat`, `getLong` (and `getInt`, `getShort`, `getByte`) and
   `getBoolean` on a `DECIMAL` or `NUMERIC` column read the value as if its scale were 0.** `decimal(10,1)` 1.5 came back as
   15.0, `numeric(9,3)` -12.345 as -12345.0, and `getLong` on 7.0 as 70; `getBigDecimal`,
