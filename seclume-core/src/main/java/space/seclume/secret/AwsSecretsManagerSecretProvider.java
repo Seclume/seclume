@@ -98,7 +98,7 @@ public final class AwsSecretsManagerSecretProvider implements SecretProvider {
             SecretProvider sessionToken, String accessKeyId, String region, String secretId,
             String field, int maxLength) {
         this(awsSecretKey, sessionToken, accessKeyId, region, secretId, field,
-                SERVICE + "." + region + ".amazonaws.com", 443, true, 10_000, maxLength,
+                AwsRegions.host(SERVICE, region), 443, true, 10_000, maxLength,
                 Clock.systemUTC());
     }
 

@@ -129,7 +129,22 @@ public final class SecretProviders {
             Map.entry("credentialmanager", "credential-manager"),
             Map.entry("libsecret", "libsecret"), Map.entry("secret-service", "libsecret"),
             Map.entry("keychain", "keychain"), Map.entry("shamir", "shamir"),
-            Map.entry("spiffe-jwt", "spiffe-jwt"), Map.entry("spiffejwt", "spiffe-jwt"));
+            Map.entry("spiffe-jwt", "spiffe-jwt"), Map.entry("spiffejwt", "spiffe-jwt"),
+            // The machine's identity is a resource of the machine too: its
+            // metadata service hands a token to whatever asks, and a URL that
+            // named it chose where that token went - as the password to its own
+            // host, for a resource or audience of its choosing.
+            Map.entry("azure-managed-identity", "azure-managed-identity"),
+            Map.entry("azuremanagedidentity", "azure-managed-identity"),
+            Map.entry("gcp-metadata", "gcp-metadata"), Map.entry("gcpmetadata", "gcp-metadata"),
+            Map.entry("aws-instance", "aws-instance"), Map.entry("aws-container", "aws-container"),
+            Map.entry("aws-web-identity", "aws-web-identity"),
+            Map.entry("aws-webidentity", "aws-web-identity"));
+
+    /** The identities among {@link #LOCAL}: they are used, not read, and say so. */
+    private static final java.util.Set<String> IDENTITIES = java.util.Set.of(
+            "azure-managed-identity", "gcp-metadata", "aws-instance", "aws-container",
+            "aws-web-identity");
 
     /**
      * Whether {@code kind} may be chosen from settings, given the property's
@@ -153,6 +168,15 @@ public final class SecretProviders {
         return false;
     }
 
+    /**
+     * Refuses {@code kind} - a provider or an identity of this machine - unless
+     * the JVM was started to allow it from settings. For the other classes of
+     * this package that read such a thing from settings of their own.
+     */
+    static void requireChosenFromSettings(String kind) {
+        checkChosenFromSettings(kind);
+    }
+
     private static void checkChosenFromSettings(String kind) {
         if (chosenFromSettings(kind, System.getProperty(PROVIDERS_PROPERTY))) {
             return;
@@ -161,6 +185,13 @@ public final class SecretProviders {
             return;                             // its own switch, from before this list
         }
         String main = LOCAL.get(kind);
+        if (IDENTITIES.contains(main)) {
+            throw new IllegalArgumentException(main + " uses this machine's identity, and is "
+                    + "chosen from a URL or Properties only where the JVM allows it: start it with "
+                    + "-D" + PROVIDERS_PROPERTY + "=" + main + " (a comma-separated list), or "
+                    + "build the provider in code. Whoever writes a URL also picks the host the "
+                    + "token goes to");
+        }
         if (main.equals("process")) {
             throw new IllegalArgumentException("provider=process runs a program and is chosen "
                     + "from a URL or Properties only where the JVM is started to allow it: "
@@ -221,6 +252,7 @@ public final class SecretProviders {
             // "key-provider" (with an optional "session-token-provider"), or
             // from the workload's role via credentials=instance|container|web-identity.
             case "rds-iam", "rdsiam" -> {
+                requireConnectionTarget(settings);
                 AwsInstanceRole role = AwsInstanceRole.of(settings);
                 yield role != null
                         ? new RdsIamSecretProvider(role,
@@ -411,12 +443,14 @@ public final class SecretProviders {
                         value(aws, "iam-server-id"), namespace, verify, timeout);
             }
             case GCP -> {
+                checkChosenFromSettings("gcp-metadata");
                 return VaultLogin.gcp(address, mount,
                         required(settings, "auth-role", "vault with auth-method=gcp"),
                         value(settings, "gcp-account"), value(settings, "gcp-audience"),
                         namespace, verify, timeout);
             }
             case AZURE -> {
+                checkChosenFromSettings("azure-managed-identity");
                 return VaultLogin.azure(address, mount,
                         required(settings, "auth-role", "vault with auth-method=azure"),
                         value(settings, "azure-resource"), value(settings, "azure-client-id"),
@@ -575,6 +609,41 @@ public final class SecretProviders {
 
     private static Path path(Map<String, String> settings, String kind) {
         return Path.of(required(settings, "path", kind));
+    }
+
+    /** The system property that lets an RDS token be made for another host than the one connected to. */
+    public static final String RDS_IAM_OTHER_HOST_PROPERTY = "seclume.secret.rds-iam.other-host.allowed";
+
+    /** Where a driver says it connects to - set by the driver, never taken from the URL. */
+    public static final String CONNECTION_HOST = "connection-host";
+    /** The port of that - see {@link #CONNECTION_HOST}. */
+    public static final String CONNECTION_PORT = "connection-port";
+
+    /**
+     * An RDS token is a password for one host and port, and the host it is
+     * sent to is the one the connection goes to. A URL naming another
+     * {@code host} had the machine make a token for that database - the real
+     * one - and send it to the URL's host. Refused where a driver said where
+     * it connects, unless the JVM allows it: a tunnel or a proxy in front of
+     * RDS is a reason, and one decided where the application starts.
+     */
+    private static void requireConnectionTarget(Map<String, String> settings) {
+        String connected = settings.get(CONNECTION_HOST);
+        if (connected == null || Boolean.getBoolean(RDS_IAM_OTHER_HOST_PROPERTY)) {
+            return;                             // built in code, or allowed at start-up
+        }
+        String host = value(settings, "host");
+        String port = value(settings, "port");
+        String connectedPort = settings.get(CONNECTION_PORT);
+        boolean sameHost = host == null || host.trim().equalsIgnoreCase(connected.trim());
+        boolean samePort = port == null || connectedPort == null
+                || port.trim().equals(connectedPort.trim());
+        if (!sameHost || !samePort) {
+            throw new IllegalArgumentException("rds-iam would make a token for " + host + ":"
+                    + port + " and send it to " + connected + ":" + connectedPort + ", where "
+                    + "the connection goes. A token is a password for its host; through a tunnel "
+                    + "or a proxy, start the JVM with -D" + RDS_IAM_OTHER_HOST_PROPERTY + "=true");
+        }
     }
 
     /**

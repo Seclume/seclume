@@ -49,7 +49,7 @@ final class AwsKmsKey implements KmsSigningKey.Service {
                     + region);
         }
         String[] endpoint = KmsSigningKey.endpoint(settings.get("endpoint"),
-                SERVICE + "." + region + ".amazonaws.com");
+                AwsRegions.host(SERVICE, region));
         this.call = new AwsJsonCall(endpoint[0], Integer.parseInt(endpoint[1]),
                 !"false".equalsIgnoreCase(settings.getOrDefault("verify", "true")),
                 KmsSigningKey.positive(settings, "timeout-millis", 10_000), region, SERVICE,

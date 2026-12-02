@@ -71,18 +71,35 @@ class DriverDiscoveryTest {
                 "mydb.cluster.eu-central-1.rds.amazonaws.com:5432/?Action=connect&DBUser=app_user"),
                 directToken);
 
-        var tunneled = SeclumeUrl.settings(
-                "jdbc:seclume:postgresql://127.0.0.1:15432/app"
+        String tunnelUrl = "jdbc:seclume:postgresql://127.0.0.1:15432/app"
                 + "?user=app_user&provider=rds-iam&region=eu-central-1"
                 + "&host=mydb.cluster.eu-central-1.rds.amazonaws.com&port=5432&db-user=iam_user"
-                + "&access-key-id=AKIAIOSFODNN7EXAMPLE&key-provider=file&key-path=" + key,
-                null);
-        assertEquals("127.0.0.1", tunneled.host());
-        assertEquals(15432, tunneled.port());
-        String tunneledToken = readSecret(tunneled.secret());
-        assertTrue(tunneledToken.startsWith(
-                "mydb.cluster.eu-central-1.rds.amazonaws.com:5432/?Action=connect&DBUser=iam_user"),
-                tunneledToken);
+                + "&access-key-id=AKIAIOSFODNN7EXAMPLE&key-provider=file&key-path=" + key;
+        // The token is the RDS endpoint's password, sent to 127.0.0.1: allowed
+        // where the JVM is started to allow it, never by the URL alone.
+        java.sql.SQLException refused = org.junit.jupiter.api.Assertions.assertThrows(
+                java.sql.SQLException.class, () -> SeclumeUrl.settings(tunnelUrl, null));
+        assertTrue(refused.getMessage().contains(
+                space.seclume.secret.SecretProviders.RDS_IAM_OTHER_HOST_PROPERTY),
+                refused.getMessage());
+        String property = space.seclume.secret.SecretProviders.RDS_IAM_OTHER_HOST_PROPERTY;
+        String before = System.getProperty(property);
+        System.setProperty(property, "true");
+        try {
+            var tunneled = SeclumeUrl.settings(tunnelUrl, null);
+            assertEquals("127.0.0.1", tunneled.host());
+            assertEquals(15432, tunneled.port());
+            String tunneledToken = readSecret(tunneled.secret());
+            assertTrue(tunneledToken.startsWith(
+                    "mydb.cluster.eu-central-1.rds.amazonaws.com:5432/?Action=connect&DBUser=iam_user"),
+                    tunneledToken);
+        } finally {
+            if (before == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, before);
+            }
+        }
     }
 
     private static String readSecret(space.seclume.secret.SecretProvider provider) {

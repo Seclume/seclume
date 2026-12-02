@@ -31,7 +31,8 @@ class ProviderAllowlistTest {
     void aProviderWithALocalResourceNeedsToBeNamed() {
         for (String kind : new String[] {"file", "env-file", "envfile", "unix-socket", "process",
                 "dpapi", "credential-manager", "libsecret", "secret-service", "keychain",
-                "shamir", "spiffe-jwt"}) {
+                "shamir", "spiffe-jwt", "azure-managed-identity", "gcp-metadata",
+                "aws-instance", "aws-container", "aws-web-identity"}) {
             assertFalse(SecretProviders.chosenFromSettings(kind, null), kind);
             assertFalse(SecretProviders.chosenFromSettings(kind, ""), kind);
             assertFalse(SecretProviders.chosenFromSettings(kind, "vault"), kind);
@@ -47,7 +48,7 @@ class ProviderAllowlistTest {
     void aRemoteProviderIsChosenAsBefore() {
         for (String kind : new String[] {"vault", "vault-transit", "aws-secrets-manager",
                 "azure-key-vault", "gcp-secret-manager", "kms-decrypt", "rds-iam", "encrypted",
-                "gcp-metadata", "azure-managed-identity", "none"}) {
+                "none"}) {
             assertTrue(SecretProviders.chosenFromSettings(kind, null), kind);
         }
     }
@@ -73,6 +74,119 @@ class ProviderAllowlistTest {
                 System.clearProperty(SecretProviders.PROVIDERS_PROPERTY);
             } else {
                 System.setProperty(SecretProviders.PROVIDERS_PROPERTY, before);
+            }
+        }
+    }
+
+    /** Runs {@code body} with the property set to {@code value}, or cleared for null. */
+    private static void with(String value, Runnable body) {
+        String before = System.getProperty(SecretProviders.PROVIDERS_PROPERTY);
+        if (value == null) {
+            System.clearProperty(SecretProviders.PROVIDERS_PROPERTY);
+        } else {
+            System.setProperty(SecretProviders.PROVIDERS_PROPERTY, value);
+        }
+        try {
+            body.run();
+        } finally {
+            if (before == null) {
+                System.clearProperty(SecretProviders.PROVIDERS_PROPERTY);
+            } else {
+                System.setProperty(SecretProviders.PROVIDERS_PROPERTY, before);
+            }
+        }
+    }
+
+    private static void refusedNaming(String name,
+            org.junit.jupiter.api.function.Executable choice) {
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, choice);
+        assertTrue(refused.getMessage().contains("-Dseclume.secret.providers=" + name),
+                refused.getMessage());
+    }
+
+    /**
+     * The identity of the machine from a URL: the metadata service hands its
+     * token to whatever asks, and the URL chose the host it went to as the
+     * password, and the resource or audience it was for - an ARM token, say.
+     */
+    @Test
+    void theMachineIdentityIsChosenFromSettingsOnlyWhereNamed() {
+        with(null, () -> {
+            refusedNaming("azure-managed-identity", () -> SecretProviders.of(Map.of(
+                    "provider", "azure-managed-identity",
+                    "resource", "https://management.azure.com/")));
+            refusedNaming("gcp-metadata", () -> SecretProviders.of(Map.of(
+                    "provider", "gcp-metadata")));
+            refusedNaming("aws-instance", () -> SecretProviders.of(Map.of(
+                    "provider", "rds-iam", "credentials", "instance", "region", "eu-central-1",
+                    "host", "db.example", "port", "5432", "db-user", "app")));
+            refusedNaming("aws-web-identity", () -> AwsInstanceRole.of(Map.of(
+                    "credentials", "web-identity", "role-arn", "arn:aws:iam::1:role/r",
+                    "web-identity-token-file", "/var/run/token")));
+            refusedNaming("aws-container", () -> AwsInstanceRole.of(Map.of(
+                    "credentials", "container")));
+            // As the token of something else, too.
+            refusedNaming("azure-managed-identity", () -> SecretProviders.of(Map.of(
+                    "provider", "azure-key-vault", "vault-uri", "https://v.vault.azure.net",
+                    "name", "db", "token-provider", "azure-managed-identity",
+                    "token-resource", "https://vault.azure.net")));
+            // And a Vault login that asks the metadata service.
+            refusedNaming("gcp-metadata", () -> SecretProviders.of(Map.of(
+                    "provider", "vault", "address", "https://vault.example:8200",
+                    "path", "secret/data/db", "auth-method", "gcp", "auth-role", "app")));
+            refusedNaming("azure-managed-identity", () -> SecretProviders.of(Map.of(
+                    "provider", "vault", "address", "https://vault.example:8200",
+                    "path", "secret/data/db", "auth-method", "azure", "auth-role", "app")));
+            // Static keys are no identity of the machine: chosen as before.
+            assertEquals(null, AwsInstanceRole.of(Map.of("credentials", "static")));
+        });
+        with("azure-managed-identity,gcp-metadata,aws-instance", () -> {
+            assertEquals(AzureManagedIdentitySecretProvider.class, SecretProviders.of(Map.of(
+                    "provider", "azure-managed-identity",
+                    "resource", "https://ossrdbms-aad.database.windows.net")).getClass());
+            assertEquals(GcpMetadataSecretProvider.class, SecretProviders.of(Map.of(
+                    "provider", "gcp-metadata")).getClass());
+            assertTrue(AwsInstanceRole.of(Map.of("credentials", "instance")) != null);
+        });
+    }
+
+    /**
+     * An RDS token is the password for one host. A URL connecting to a host
+     * of its own with {@code host=} the real database had the machine make
+     * the real database's token and send it there.
+     */
+    @Test
+    void anRdsTokenIsMadeForTheHostTheConnectionGoesTo() {
+        String before = System.getProperty(SecretProviders.RDS_IAM_OTHER_HOST_PROPERTY);
+        System.clearProperty(SecretProviders.RDS_IAM_OTHER_HOST_PROPERTY);
+        try {
+            with("aws-instance", () -> {
+                java.util.function.BiFunction<String, String, Map<String, String>> url =
+                        (host, port) -> new java.util.HashMap<>(Map.of("provider", "rds-iam",
+                                "credentials", "instance", "region", "eu-central-1",
+                                "host", host, "port", port, "db-user", "app",
+                                SecretProviders.CONNECTION_HOST, "attacker.example",
+                                SecretProviders.CONNECTION_PORT, "5432"));
+                IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                        () -> SecretProviders.of(url.apply("prod.abc.rds.amazonaws.com", "5432")));
+                assertTrue(refused.getMessage().contains(
+                        SecretProviders.RDS_IAM_OTHER_HOST_PROPERTY), refused.getMessage());
+                assertThrows(IllegalArgumentException.class,
+                        () -> SecretProviders.of(url.apply("attacker.example", "5433")),
+                        "another port is another database");
+                assertEquals(RdsIamSecretProvider.class,
+                        SecretProviders.of(url.apply("ATTACKER.example", "5432")).getClass(),
+                        "the same host, whatever its case");
+                System.setProperty(SecretProviders.RDS_IAM_OTHER_HOST_PROPERTY, "true");
+                assertEquals(RdsIamSecretProvider.class,
+                        SecretProviders.of(url.apply("prod.abc.rds.amazonaws.com", "5432"))
+                                .getClass(), "a tunnel, allowed at start-up");
+            });
+        } finally {
+            if (before == null) {
+                System.clearProperty(SecretProviders.RDS_IAM_OTHER_HOST_PROPERTY);
+            } else {
+                System.setProperty(SecretProviders.RDS_IAM_OTHER_HOST_PROPERTY, before);
             }
         }
     }

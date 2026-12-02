@@ -152,6 +152,9 @@ final class SecretProviderFactory {
                     space.seclume.internal.JdbcUrl.parse(url, null, prefix, defaultPort);
             settings.putIfAbsent("host", parsed.host());
             settings.putIfAbsent("port", String.valueOf(parsed.port()));
+            settings.put(space.seclume.secret.SecretProviders.CONNECTION_HOST, parsed.host());
+            settings.put(space.seclume.secret.SecretProviders.CONNECTION_PORT,
+                    String.valueOf(parsed.port()));
         } catch (IllegalArgumentException ignored) {
             // Reported by SeclumeDataSources when building the driver DataSource.
         }
