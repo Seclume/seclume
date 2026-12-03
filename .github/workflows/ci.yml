@@ -19,13 +19,10 @@ permissions:
 # fork can run the same suite without being given anything.
 
 on:
-  # Pushes to main, and pull requests. A push to a pull request's branch is
-  # already covered by the pull_request run; running both doubled every
-  # Dependabot update into two full matrices. Documentation alone changes no
-  # test result.
-  push:
-    branches: [main]
-    paths-ignore: ['**.md', 'docs/**', 'test-reports/**', 'LICENSE', 'NOTICE']
+  # Pull requests; a push to main comes through ci-main.yml, which calls this
+  # unless the commit is the very tree a pull request's green run tested. A
+  # push to a pull request's branch is already covered by the pull_request
+  # run; running both doubled every Dependabot update into two full matrices.
   pull_request:
     # Required checks must also exist for documentation-only pull requests.
   # The flake hunt (flake-hunt.yml) runs this whole file several times at
@@ -2588,3 +2585,15 @@ jobs:
           && needs.mysql.result == 'success' && needs.sqlserver.result == 'success'
           && needs.oracle.result == 'success'
         run: python3 "$COVERAGE_GATE" coverage-merged.json "$COVERAGE_FLOORS"
+
+  # Mutation testing (mutation.yml), on every pull request that touches the
+  # code under it - queued once core is done, so that CI's own jobs have
+  # their runners first: the repository gets 20 at a time, and the mutants
+  # took 363 runner-minutes of a pull request against CI's 153. It runs
+  # whatever core's outcome; only a newer push cancels it, as all of CI.
+  mutation:
+    needs: core
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mutation.yml

@@ -173,8 +173,11 @@ def maven_distribution(text):
 def maven_wrapper_jar(text):
     """The wrapper jar itself: without wrapperSha256Sum mvnw runs whatever the
     server sends, and a wrapperUrl of another version than wrapperVersion says
-    the version was changed without the checksum that goes with it."""
+    the version was changed without the checksum that goes with it. With
+    distributionType=only-script there is no jar: mvnw fetches Maven itself."""
     if "wrapperUrl=" not in text and "wrapperVersion=" not in text:
+        return []
+    if re.search(r"^distributionType=only-script\s*$", text, re.M) and "wrapperUrl=" not in text:
         return []
     found = []
     url = re.search(r"^wrapperUrl=(\S+)", text, re.M)

@@ -1089,7 +1089,9 @@ podman exec -e PGPASSWORD=yugabyte seclume-yb bin/ysqlsh -h 10.88.200.50 -U yuga
 
 ## CI
 
-`.github/workflows/ci.yml` runs the same tests against real servers on every push —
+`.github/workflows/ci.yml` runs the same tests against real servers on every pull request,
+and on a push to main whose files are not exactly those a pull request's green run has just
+tested (`ci-main.yml`, `ci_tested.py`: same tree or the whole run) —
 PostgreSQL 15 and 18, MySQL 8.4 and MariaDB 11.4, SQL Server 2022, Oracle Free 23ai, and
 CockroachDB 24.1 and YugabyteDB 2024.1 for the claim that the PostgreSQL driver serves them
 too. Those two demand a password like the rest, and the tests assert which method the server
@@ -1107,16 +1109,15 @@ run as an error. The list is worked through: the cause is found and fixed, the t
 retried until it passes.
 
 The one thing that is retried is the runner, not the code: `mvnw-retry.sh` runs Maven again,
-up to three more times, when it fails before it has built anything - a wrapper or plugin
-download that did not come through - and says so in a warning with Maven's last lines. The
+up to three more times, when it fails before it has built anything, or when its errors are a
+transfer that did not come through - HTTP 429 or 5xx, a reset or timed-out connection - and
+nothing else: beside a failing test or a compiler error the failure is passed on the first time,
+as is an artifact that does not exist. Each retry says so in a warning with Maven's errors. The
 pauses grow and carry a random part, so that the three copies of a job the flake hunt starts at
-once do not ask Maven Central again in the same second. A failure after the build has started is
-passed on the first time. The wrapper's jar, which setup-java's cache does not hold, is kept in
-`~/.m2/repository`, which it does, and taken from there when its SHA-256 is the one
-`maven-wrapper.properties` names; a jar that is not kept is fetched by the script itself, from
-Maven Central and then from Google's mirror of it, under the same check. The first flake hunt
-failed three jobs only because Maven Central would not hand one runner the jar three times in a
-row.
+once do not ask Maven Central again in the same second, and from the second attempt on the
+wrapper fetches Maven from Google's mirror of Maven Central. The wrapper is a script without a
+jar, and the Maven it fetches is checked against the SHA-256 `maven-wrapper.properties` names,
+wherever it comes from.
 
 ## The boundary to OpenSSL, under sanitizers
 
@@ -1160,6 +1161,20 @@ as warnings on the pull request. The own TLS client (`tls`), native memory, lock
 transports (`internal`) and the pool (`seclume-pool`) are under it too since 8 November 2026.
 A package with a measured score has a floor in `mutation.yml` - its score then, rounded down,
 less a point for the variation between runs - and a run below it fails.
+
+On a pull request CI calls `mutation.yml` itself (job `mutation` in `ci.yml`) once its `core`
+job is done, so that CI's own jobs get their runners first; `pit_trigger.py` decides, from the
+same paths the workflow's own trigger used to name, whether the pull request touches anything
+under mutation, and `pit_inputs.py`, as before, which packages. A long package runs in shards:
+`pit_shard.py` gives each class to the shard with the least so far, by the minutes it cost in a
+past run (`.github/pit-shards.json`, from `pit_weights.py`), and a class without such a figure
+by its size. A class too long for one shard - `SeclumePool`, `ClientHandshake` - is split by
+mutator into three shards, whose mutators together are PIT's defaults, each mutant in exactly
+one of them. The weights only move classes between shards: every class is mutated in every run,
+with every default mutator, and `test_pit_shard.py` checks that against the repository's
+`mutation.yml`. When a class grows slow the shards grow uneven, not incomplete; the weights
+are refreshed from a weekly run with
+`pit_weights.py <downloaded artifacts> <minutes per shard> .github/pit-shards.json`.
 
 Mutants on lines no test runs are counted apart: those are mostly paths that need a server, a
 KMS or Windows, which run in their own CI jobs and not under PIT. The survivors are the list:

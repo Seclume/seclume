@@ -160,6 +160,16 @@ class PinnedInputsTest(unittest.TestCase):
         self.assertTrue(any("no wrapperSha256Sum" in what for _, what in short), short)
         self.assertEqual([], pinned_inputs.maven_wrapper_jar("distributionType=bin\n"))
 
+    def test_only_script_has_no_jar_to_pin_but_its_maven_is_pinned(self):
+        url = "distributionUrl=https://repo.example/apache-maven/3.10.2/apache-maven-3.10.2-bin.zip\n"
+        only = "wrapperVersion=3.3.3\ndistributionType=only-script\n" + url
+        self.assertEqual([], pinned_inputs.maven_wrapper_jar(only))
+        self.assertIn("no distributionSha256Sum", pinned_inputs.maven_distribution(only)[0][1])
+        self.assertEqual([], pinned_inputs.maven_distribution(only + "distributionSha256Sum=" + "cd" * 32 + "\n"))
+        # A wrapperUrl left behind still names a jar that would run.
+        self.assertTrue(pinned_inputs.maven_wrapper_jar(
+            only + "wrapperUrl=https://repo.example/maven-wrapper/3.3.3/maven-wrapper-3.3.3.jar\n"))
+
     def test_the_repository_has_no_input_its_ratchet_does_not_list(self):
         root = os.path.join(os.path.dirname(__file__), "..", "..")
         new, done = pinned_inputs.check(root)

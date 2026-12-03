@@ -13,6 +13,8 @@ on:
       - '.mvn/**'
       - '.github/workflows/maven-repository.yml'
       - '.github/actions/maven-repository/**'
+      # framework-compat's versions are read from there.
+      - '.github/workflows/ci.yml'
   pull_request:
     paths:
       - '.github/workflows/maven-repository.yml'
@@ -80,6 +82,29 @@ jobs:
             .github/scripts/mvnw-retry.sh -B -q -f "examples/$example/pom.xml" package \
               -DskipTests -Dseclume.version="$version"
           done
+      # framework-compat builds the modules against the next framework
+      # versions, whose BOMs no other build imports: Micronaut 5.2.4 and
+      # Helidon 27.0.1 came from Maven Central on every run, and were a 429
+      # in six of its failures between 28.11. and 02.12.2026. The versions
+      # are read from ci.yml's matrix, so the two cannot drift apart.
+      - name: The framework-compat versions' dependencies
+        if: matrix.os == 'ubuntu-26.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > "$RUNNER_TEMP/compat"
+          import re
+          text = open(".github/workflows/ci.yml", encoding="utf-8").read()
+          job = text[text.index("\n  framework-compat:"):]
+          job = job[:job.index("\n    steps:")]
+          for module, args in re.findall(r"module: (\S+)\n\s+args: (.+)", job):
+              print(module, args.strip())
+          PY
+          test -s "$RUNNER_TEMP/compat"
+          while read -r module args; do
+            # shellcheck disable=SC2086 # args holds several -D options
+            .github/scripts/mvnw-retry.sh -B -pl "$module" -am dependency:go-offline $args </dev/null
+          done < "$RUNNER_TEMP/compat"
       - name: Nothing of seclume's own in the cache
         shell: bash
         run: rm -rf ~/.m2/repository/space/seclume
