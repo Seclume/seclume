@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-BUILD = ("pom.xml", ".mvn/", ".github/workflows/mutation.yml", ".github/scripts/pit_")
+BUILD = ("pom.xml", ".mvn/", ".github/workflows/mutation.yml", ".github/scripts/pit_", ".github/pit-shards.json")
 
 
 def dependencies(module, root=Path(".")):

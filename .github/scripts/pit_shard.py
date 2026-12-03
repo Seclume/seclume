@@ -1,16 +1,31 @@
-"""The classes of one shard of a package, as PIT's targetClasses.
+"""The classes - and mutators - of one shard of a package, for PIT.
 
-  pit_shard.py <source root> <package> <shard> <shards>
+  pit_shard.py <source root> <package> <shard> <shards> [<shards file>]
+
+Prints two lines for $GITHUB_OUTPUT: targets=<-DtargetClasses> and
+mutators=<-Dmutators>, the latter empty when the shard uses PIT's defaults.
 
 Every top-level class of the package and its subpackages - one source file
-each - goes to exactly one of <shards> shards (1-based <shard>), the largest
-files first, each to the shard with the fewest bytes so far: the shards come
-out within a few per cent of each other, and a class added later is in one of
-them without anyone listing it. A class's nested classes go with it
-(Outer and Outer$*). Printed comma-separated, for -DtargetClasses.
+each - is mutated in exactly one shard, or, when the shards file
+(.github/pit-shards.json) splits it, in as many shards as it has parts: one
+part per shard, by mutator, and the parts together are PIT's DEFAULTS - every
+mutant of the class in exactly one of them. A split class's parts come first,
+shard by shard; the other classes share the shards after them. A class's
+nested classes go with it (Outer and Outer$*).
+
+The classes are spread by what they cost: the shards file's weights, the
+minutes each class took in a mutation run (pit_weights.py), largest first,
+each to the shard with the least so far. A class without a weight - new since
+that run, or in a package that run did not have - is counted by its size,
+at the minutes per byte of the package's weighed classes (or bytes alone when
+none is weighed). The weights move classes between shards; they never decide
+whether a class is mutated.
 """
+import json
 import os
 import sys
+
+DEFAULTS = "DEFAULTS"
 
 
 def classes(source_root, package):
@@ -27,29 +42,78 @@ def classes(source_root, package):
     return sorted(found, key=lambda entry: (-entry[0], entry[1]))
 
 
-def shards(source_root, package, count):
-    bins = [[0, []] for _ in range(count)]
-    for size, name in classes(source_root, package):
-        smallest = min(range(count), key=lambda i: (bins[i][0], i))
-        bins[smallest][0] += size
+def load(path):
+    if not path or not os.path.isfile(path):
+        return {"split": {}, "weights": {}}
+    with open(path, encoding="utf-8") as f:
+        config = json.load(f)
+    config.setdefault("split", {})
+    config.setdefault("weights", {})
+    for name, entry in config["split"].items():
+        check_parts(name, entry["mutators"])
+    return config
+
+
+def check_parts(name, parts):
+    """The parts of a split class must make DEFAULTS once: one part is
+    DEFAULTS less every mutator the others name, and the others name one
+    mutator each and no other part twice."""
+    rest = [p for p in parts if p.split(",")[0] == DEFAULTS]
+    named = [p for p in parts if p.split(",")[0] != DEFAULTS]
+    if len(rest) != 1 or len(parts) < 2:
+        raise ValueError(f"{name}: one part must be DEFAULTS less the others, got {parts}")
+    if any("," in p or p.startswith("-") or p == DEFAULTS for p in named):
+        raise ValueError(f"{name}: the other parts name one mutator each, got {parts}")
+    removed = rest[0].split(",")[1:]
+    if sorted("-" + p for p in named) != sorted(removed) or len(set(named)) != len(named):
+        raise ValueError(f"{name}: the DEFAULTS part must leave out exactly {named}, got {rest[0]}")
+
+
+def shards(source_root, package, count, config=None):
+    """[(class names, mutators or None)] for each of <count> shards."""
+    config = config or {"split": {}, "weights": {}}
+    found = classes(source_root, package)
+    names = {name for _, name in found}
+    split = [(name, part) for name in sorted(config["split"]) if name in names
+             for part in config["split"][name]["mutators"]]
+    whole = [(size, name) for size, name in found if name not in config["split"]]
+    regular = count - len(split)
+    if regular < (1 if whole else 0):
+        raise ValueError(f"{package}: {count} shards for {len(split)} parts of split classes"
+                         f" and {len(whole)} other classes")
+    weights = config["weights"]
+    weighed = [(size, weights[name]) for size, name in whole if name in weights and size > 0]
+    per_byte = (sum(w for _, w in weighed) / sum(s for s, _ in weighed)) if weighed else None
+
+    def cost(size, name):
+        if name in weights:
+            return weights[name]
+        return size * per_byte if per_byte is not None else float(size)
+
+    result = [([name], part) for name, part in split]
+    bins = [[0.0, []] for _ in range(regular)]
+    for size, name in sorted(whole, key=lambda e: (-cost(*e), e[1])):
+        smallest = min(range(regular), key=lambda i: (bins[i][0], i))
+        bins[smallest][0] += cost(size, name)
         bins[smallest][1].append(name)
-    return [sorted(names) for _, names in bins]
+    return result + [(sorted(names_), None) for _, names_ in bins]
 
 
 def target_classes(names):
     return ",".join(f"{name},{name}$*" for name in names)
 
 
-def main(source_root, package, shard, count):
+def main(source_root, package, shard, count, shards_file=None):
     shard, count = int(shard), int(count)
     if not 1 <= shard <= count:
         raise ValueError(f"shard {shard} of {count}")
-    names = shards(source_root, package, count)[shard - 1]
+    names, mutators = shards(source_root, package, count, load(shards_file))[shard - 1]
     if not names:
         raise ValueError(f"shard {shard} of {count} of {package} has no class")
-    print(target_classes(names))
+    print("targets=" + target_classes(names))
+    print("mutators=" + (mutators or ""))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(*sys.argv[1:5]))
+    sys.exit(main(*sys.argv[1:6]))

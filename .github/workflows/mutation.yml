@@ -19,38 +19,20 @@ permissions:
 # warnings - so a pull request shows which lines its tests leave unchecked.
 #
 # The long packages run in shards: pit_shard.py gives each top-level class to
-# one shard, by size, and the check of the package scores the shards'
+# one shard, by what it cost in a past run (.github/pit-shards.json) - a class
+# too long for one shard is split by mutator - and the check of the package scores the shards'
 # mutants together against its floor - the same mutants against the same
 # tests as one job, in a quarter of the time for tls (1.4 to 2.6 hours
 # alone). On a pull request a package runs only when something it depends on
 # differs from main (pit_inputs.py: its module and the modules that module
 # depends on, sources and tests, and the build); otherwise the pull request
 # cannot change its result. The weekly run and a manual one run everything.
+# On a pull request CI calls this (ci.yml, job mutation) once its core job is
+# done: CI's own jobs are queued first and answer in minutes, and the mutants
+# run after them on every pull request that pit_trigger.py says touches them -
+# the paths this workflow's own pull_request trigger had until 03.12.2026.
 on:
-  pull_request:
-    paths:
-      - 'seclume-core/src/main/java/space/seclume/crypto/**'
-      - 'seclume-core/src/main/java/space/seclume/secret/**'
-      - 'seclume-core/src/main/java/space/seclume/field/**'
-      - 'seclume-core/src/main/java/space/seclume/audit/**'
-      - 'seclume-core/src/main/java/space/seclume/tls/**'
-      - 'seclume-core/src/main/java/space/seclume/internal/**'
-      - 'seclume-core/src/test/**'
-      - 'seclume-pool/src/main/java/space/seclume/pool/**'
-      - 'seclume-pool/src/test/**'
-      - 'seclume-postgresql/src/main/java/space/seclume/postgresql/wire/**'
-      - 'seclume-postgresql/src/main/java/space/seclume/postgresql/auth/**'
-      - 'seclume-postgresql/src/test/**'
-      - 'seclume-mysql/src/main/java/space/seclume/mysql/wire/**'
-      - 'seclume-mysql/src/main/java/space/seclume/mysql/auth/**'
-      - 'seclume-mysql/src/test/**'
-      - 'seclume-sqlserver/src/main/java/space/seclume/sqlserver/tds/**'
-      - 'seclume-sqlserver/src/test/**'
-      - 'seclume-oracle/src/main/java/space/seclume/oracle/net/**'
-      - 'seclume-oracle/src/main/java/space/seclume/oracle/auth/**'
-      - 'seclume-oracle/src/test/**'
-      - '.github/workflows/mutation.yml'
-      - '.github/scripts/pit_*.py'
+  workflow_call:
   workflow_dispatch:
   schedule:
     - cron: '41 20 * * 6'
@@ -75,8 +57,33 @@ env:
     -Daether.trustedChecksumsSource.summaryFile.basedir=${{ github.workspace }}/.mvn/checksums
 
 jobs:
+  # Whether this pull request touches anything under mutation; the weekly and
+  # a manual run always run everything.
+  trigger:
+    runs-on: ubuntu-26.04
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: decide
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            python3 .github/scripts/pit_trigger.py "$BASE_SHA" "$HEAD_SHA" | tee "$RUNNER_TEMP/trigger"
+            echo "run=$(head -1 "$RUNNER_TEMP/trigger")" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=run" >> "$GITHUB_OUTPUT"
+          fi
+
   pit:
     name: mutation (${{ matrix.package }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: trigger
+    if: needs.trigger.outputs.run == 'run'
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     strategy:
@@ -84,22 +91,36 @@ jobs:
       matrix:
         # A shard count follows a package's time in one job (13 November
         # 2026): tls 1.4-2.6 h, internal 85 min, crypto 46, pool 31, secret 16,
-        # field 11, audit 6.
+        # field 11, audit 6. Since 03.12.2026 the shards are weighed by what
+        # each class cost in run 46212078528 (.github/pit-shards.json): the
+        # longest shard there was 55 minutes of analysis, by these counts it
+        # is about 20. SeclumePool and ClientHandshake - 47 and 27 minutes on
+        # their own - are split by mutator, three shards each, and those
+        # shards come first in their package.
         include:
-          - {package: crypto, module: seclume-core, shard: 1, shards: 2}
-          - {package: crypto, module: seclume-core, shard: 2, shards: 2}
+          - {package: crypto, module: seclume-core, shard: 1, shards: 5}
+          - {package: crypto, module: seclume-core, shard: 2, shards: 5}
+          - {package: crypto, module: seclume-core, shard: 3, shards: 5}
+          - {package: crypto, module: seclume-core, shard: 4, shards: 5}
+          - {package: crypto, module: seclume-core, shard: 5, shards: 5}
           - {package: secret, module: seclume-core, shard: 1, shards: 1}
           - {package: field, module: seclume-core, shard: 1, shards: 1}
           - {package: audit, module: seclume-core, shard: 1, shards: 1}
-          - {package: tls, module: seclume-core, shard: 1, shards: 4}
-          - {package: tls, module: seclume-core, shard: 2, shards: 4}
-          - {package: tls, module: seclume-core, shard: 3, shards: 4}
-          - {package: tls, module: seclume-core, shard: 4, shards: 4}
-          - {package: internal, module: seclume-core, shard: 1, shards: 3}
-          - {package: internal, module: seclume-core, shard: 2, shards: 3}
-          - {package: internal, module: seclume-core, shard: 3, shards: 3}
-          - {package: pool, module: seclume-pool, shard: 1, shards: 2}
-          - {package: pool, module: seclume-pool, shard: 2, shards: 2}
+          - {package: tls, module: seclume-core, shard: 1, shards: 6}
+          - {package: tls, module: seclume-core, shard: 2, shards: 6}
+          - {package: tls, module: seclume-core, shard: 3, shards: 6}
+          - {package: tls, module: seclume-core, shard: 4, shards: 6}
+          - {package: tls, module: seclume-core, shard: 5, shards: 6}
+          - {package: tls, module: seclume-core, shard: 6, shards: 6}
+          - {package: internal, module: seclume-core, shard: 1, shards: 5}
+          - {package: internal, module: seclume-core, shard: 2, shards: 5}
+          - {package: internal, module: seclume-core, shard: 3, shards: 5}
+          - {package: internal, module: seclume-core, shard: 4, shards: 5}
+          - {package: internal, module: seclume-core, shard: 5, shards: 5}
+          - {package: pool, module: seclume-pool, shard: 1, shards: 4}
+          - {package: pool, module: seclume-pool, shard: 2, shards: 4}
+          - {package: pool, module: seclume-pool, shard: 3, shards: 4}
+          - {package: pool, module: seclume-pool, shard: 4, shards: 4}
           - {package: postgresql.wire, module: seclume-postgresql, shard: 1, shards: 1}
           - {package: postgresql.auth, module: seclume-postgresql, shard: 1, shards: 1}
           - {package: mysql.wire, module: seclume-mysql, shard: 1, shards: 1}
@@ -141,25 +162,46 @@ jobs:
         id: classes
         if: steps.inputs.outputs.state == 'changed'
         run: >-
-          echo "targets=$(python3 .github/scripts/pit_shard.py ${{ matrix.module }}/src/main/java
-          space.seclume.${{ matrix.package }} ${{ matrix.shard }} ${{ matrix.shards }})" >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/pit_shard.py ${{ matrix.module }}/src/main/java
+          space.seclume.${{ matrix.package }} ${{ matrix.shard }} ${{ matrix.shards }}
+          .github/pit-shards.json | tee -a "$GITHUB_OUTPUT"
+      # A split class's shard names its part of PIT's mutators; any other
+      # shard leaves them to PIT's defaults. A part may have no mutant at all
+      # - a class without a void call has no VOID_METHOD_CALLS - and that is
+      # its whole result, not a failure.
       - name: Mutants in space.seclume.${{ matrix.package }}, shard ${{ matrix.shard }} of ${{ matrix.shards }}
+        id: pit
         if: steps.inputs.outputs.state == 'changed'
         env:
           TARGETS: ${{ steps.classes.outputs.targets }}
+          MUTATORS: ${{ steps.classes.outputs.mutators }}
         run: >-
           .github/scripts/mvnw-retry.sh -B -Pmutation -pl ${{ matrix.module }} test-compile
           org.pitest:pitest-maven:mutationCoverage
           "-DtargetClasses=$TARGETS"
+          ${MUTATORS:+"-Dmutators=$MUTATORS" -DfailWhenNoMutations=false}
           -DtargetTests='space.seclume.*'
       # In a directory named for the shard: download-artifact puts a single
       # artifact's files straight into its path and several into one directory
       # each, so the report would look in two places for one shard and four.
       - name: The shard's report, where the package's check looks for it
         if: always() && steps.inputs.outputs.state == 'changed'
+        env:
+          MUTATORS: ${{ steps.classes.outputs.mutators }}
+          OUTCOME: ${{ steps.pit.outcome }}
         run: |
-          mkdir -p "pit-out/pit-${{ matrix.package }}-${{ matrix.shard }}"
-          cp ${{ matrix.module }}/target/pit-reports/mutations.xml "pit-out/pit-${{ matrix.package }}-${{ matrix.shard }}/" || true
+          out="pit-out/pit-${{ matrix.package }}-${{ matrix.shard }}"
+          mkdir -p "$out"
+          report=${{ matrix.module }}/target/pit-reports/mutations.xml
+          if [ -f "$report" ]; then
+            cp "$report" "$out/"
+          elif [ -n "$MUTATORS" ] && [ "$OUTCOME" = success ]; then
+            # A part of a split class that PIT finished without a mutant:
+            # none is its result. A run that failed leaves no report, and the
+            # package's check fails on the missing one.
+            echo '<?xml version="1.0" encoding="UTF-8"?><mutations/>' > "$out/mutations.xml"
+            echo "::notice title=mutation (${{ matrix.package }}, ${{ matrix.shard }})::no $MUTATORS mutant in this part"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.inputs.outputs.state == 'changed'
         with:
@@ -170,8 +212,8 @@ jobs:
 
   report:
     name: mutation (${{ matrix.package }})
-    needs: pit
-    if: always()
+    needs: [trigger, pit]
+    if: always() && needs.trigger.outputs.run == 'run'
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -183,7 +225,7 @@ jobs:
         # less one point - a mutant that times out on one run and not on the
         # next moves a score by a few tenths. Below it the check fails.
         include:
-          - {package: crypto, module: seclume-core, shards: 2, floor: '91'}
+          - {package: crypto, module: seclume-core, shards: 5, floor: '91'}
           - {package: secret, module: seclume-core, shards: 1, floor: '86'}
           - {package: field, module: seclume-core, shards: 1, floor: '96'}
           - {package: audit, module: seclume-core, shards: 1, floor: '90'}
@@ -191,9 +233,9 @@ jobs:
           # its socket tests time a mutant out on a slow runner and not on a
           # fast one - 81 timeouts in one run, 116 in another - and a timeout
           # counts as killed.
-          - {package: tls, module: seclume-core, shards: 4, floor: '86'}
-          - {package: internal, module: seclume-core, shards: 3, floor: '81'}
-          - {package: pool, module: seclume-pool, shards: 2, floor: '80'}
+          - {package: tls, module: seclume-core, shards: 6, floor: '86'}
+          - {package: internal, module: seclume-core, shards: 5, floor: '81'}
+          - {package: pool, module: seclume-pool, shards: 4, floor: '80'}
           # The drivers' decoders and logins, under mutation since 01.12.2026.
           # From the first full run, two points below its score where one test more or
           # less on a slow runner moves it: postgresql.wire 81, mysql.wire 70,

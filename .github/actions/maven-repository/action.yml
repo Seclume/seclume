@@ -24,3 +24,25 @@ runs:
         restore-keys: |
           m2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}-
           m2-${{ runner.os }}-${{ runner.arch }}-
+    # In a job with a container the cache does not come back where Maven
+    # looks. actions/cache keeps a path relative to the workspace - the fill's
+    # ~/.m2 as ../../../.m2 from /home/runner/work/seclume/seclume - and
+    # unpacks it from the container's workspace, /__w/seclume/seclume: at
+    # /.m2, while Maven and the wrapper look in $HOME/.m2, /github/home/.m2.
+    # post-quantum restored 563 MB on 01.12.2026 and then asked Maven Central
+    # for its Maven anyway: a 429, three runs in a row.
+    - name: The restored repository where Maven looks
+      shell: bash
+      run: |
+        set -eu
+        for restored in "$GITHUB_WORKSPACE/../../../.m2" /home/runner/.m2; do
+          [ -d "$restored" ] || continue
+          restored=$(cd "$restored" && pwd -P)
+          [ "$restored" != "$(mkdir -p "$HOME/.m2" && cd "$HOME/.m2" && pwd -P)" ] || continue
+          for part in repository wrapper; do
+            if [ -d "$restored/$part" ] && [ ! -e "$HOME/.m2/$part" ]; then
+              ln -s "$restored/$part" "$HOME/.m2/$part"
+              echo "maven-repository: $HOME/.m2/$part is $restored/$part"
+            fi
+          done
+        done

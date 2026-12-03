@@ -1,0 +1,54 @@
+name: CI on main
+
+# CI for a push to main - unless that commit is, tree for tree, what a pull
+# request's green CI has just tested. Pull requests are merged by rebase: when
+# main had not moved, the commit on main has the same files as the pull
+# request's head, byte for byte, and CI would build and test the same thing a
+# second time - 59 jobs, about 150 runner-minutes, in a queue of 20 runners.
+# When main had moved, or anything is unsure, ci_tested.py says so and the
+# whole CI runs (ci.yml, called as it is for a pull request).
+#
+# Timing-dependent tests are what a second run on main used to catch now and
+# then; the flake hunt (flake-hunt.yml) runs CI three times over every week for that.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'test-reports/**', 'LICENSE', 'NOTICE']
+
+permissions:
+  contents: read
+
+jobs:
+  tested:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.check.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/scripts/ci_tested.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+          reason=$(sed -n 's/^reason=//p' "$GITHUB_OUTPUT" | tail -1)
+          if grep -q '^tested=true' "$GITHUB_OUTPUT"; then
+            echo "::notice title=CI on main::not run again - $reason"
+          else
+            echo "::notice title=CI on main::runs - $reason"
+          fi
+
+  # Runs unless the check said "tested" - also when the check itself failed.
+  ci:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
