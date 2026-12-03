@@ -39,7 +39,7 @@ class DatasourceTest {
 
     @RegisterExtension
     static final QuarkusExtensionTest APP = new QuarkusExtensionTest()
-            .overrideConfigKey("quarkus.datasource.devservices.enabled", "false")
+            .overrideConfigKey("quarkus.devservices.enabled", "false")
             .overrideConfigKey("quarkus.datasource.\"pg\".db-kind", "seclume-postgresql")
             .overrideConfigKey("quarkus.datasource.\"pg\".jdbc.url",
                     "jdbc:seclume:postgresql://" + TestHosts.postgres() + ":"
