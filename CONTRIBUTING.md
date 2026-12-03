@@ -101,3 +101,10 @@ effect on users. When a release fixes a publicly known vulnerability in seclume
 with an assigned CVE or advisory identifier, include that identifier and the
 affected and fixed versions in the release notes. Coordinate disclosure of
 non-public reports through the private reporting process first.
+
+A release is built where anybody can build it again: `.github/scripts/release-in-linux.sh
+<tag> deploy` clones the tag in a Linux container with the Temurin build named in
+`.github/release-jdk`, signs and deploys from there (`check` builds the same without
+signing). `reproducible.yml` then rebuilds the tag the same way and compares every jar
+with Maven Central; a difference fails it, and `jar_entries_diff.py` says where - an
+entry, a timestamp, the order, or an entry's file mode.

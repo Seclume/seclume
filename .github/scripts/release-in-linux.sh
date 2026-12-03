@@ -1,0 +1,88 @@
+#!/bin/bash
+# Builds a release the way reproducible.yml rebuilds it: on Linux, from a fresh
+# clone of the tag, with the Temurin release .github/release-jdk names - so that
+# what goes to Maven Central is byte for byte what anybody rebuilds from the tag.
+#
+# Why not on the maintainer's machine: a jar records each entry's Unix mode,
+# and a build on Windows marks every file it takes straight from the source
+# tree executable (LICENSE, NOTICE, the license texts, pom.xml, every file of a
+# sources jar). The contents of 0.16.0 rebuilt identically; 68 of its jars did
+# not, for that bit alone.
+#
+#   release-in-linux.sh <tag> check    build without signing; the jars land in
+#                                      release-<tag>/ to compare (the default)
+#   release-in-linux.sh <tag> deploy   sign and deploy (-Prelease,central)
+#
+# deploy needs, each mounted read-only and never printed:
+#   GNUPG_DIR            the signing key's GnuPG home (copied inside, so the
+#                        agent can write its sockets)
+#   GPG_PASSPHRASE_FILE  its passphrase
+#   MAVEN_SETTINGS       a settings.xml with the "central" server's token
+# Docker on the machine running it; nothing else of the machine is used.
+set -euo pipefail
+
+tag="${1:?a tag, like v0.17.0}"
+mode="${2:-check}"
+case "$tag" in
+  v[0-9]*.[0-9]*.[0-9]*) ;;
+  *) echo "not a release tag: $tag"; exit 1 ;;
+esac
+case "$mode" in
+  check | deploy) ;;
+  *) echo "check or deploy, not $mode"; exit 1 ;;
+esac
+repo="${REPO:-https://github.com/Seclume/seclume.git}"
+out="${OUT:-$PWD/release-$tag}"
+
+# The JDK the tag names, as Temurin's image of exactly that build. The image is
+# taken by its tag; what it built is held to account afterwards - reproducible.yml
+# rebuilds with the tarball Adoptium's checksum vouches for, and every jar has to
+# be the same.
+jdk="$(git show "$tag:.github/release-jdk" | tr -d '[:space:]')"
+case "$jdk" in
+  jdk-[0-9]*+[0-9]*) ;;
+  *) echo "$tag names no Temurin release in .github/release-jdk"; exit 1 ;;
+esac
+image="eclipse-temurin:${jdk#jdk-}"
+image="${image/+/_}-jdk"
+
+mkdir -p "$out"
+mounts=(-v "$out:/out")
+if [ "$mode" = deploy ]; then
+  for need in GNUPG_DIR GPG_PASSPHRASE_FILE MAVEN_SETTINGS; do
+    [ -e "${!need:-}" ] || { echo "deploy needs $need"; exit 1; }
+  done
+  mounts+=(-v "$GNUPG_DIR:/run/gnupg:ro" -v "$GPG_PASSPHRASE_FILE:/run/passphrase:ro"
+           -v "$MAVEN_SETTINGS:/run/settings.xml:ro")
+fi
+
+echo "building $tag in $image ($mode)"
+# MSYS_NO_PATHCONV: Git Bash would rewrite the container's paths.
+MSYS_NO_PATHCONV=1 docker run --rm "${mounts[@]}" -e TAG="$tag" -e MODE="$mode" -e REPO="$repo" \
+  "$image" bash -euo pipefail -c '
+    apt-get update -qq >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git gnupg >/dev/null
+    git clone --quiet --depth 1 --branch "$TAG" "$REPO" /build
+    cd /build
+    version="$(./mvnw -q -B help:evaluate -Dexpression=project.version -DforceStdout)"
+    [ "v$version" = "$TAG" ] || { echo "the tag builds $version, not ${TAG#v}"; exit 1; }
+    export MAVEN_ARGS="--strict-checksums \
+      -Daether.artifactResolver.postProcessor.trustedChecksums=true \
+      -Daether.artifactResolver.postProcessor.trustedChecksums.checksumAlgorithms=SHA-256 \
+      -Daether.trustedChecksumsSource.summaryFile=true \
+      -Daether.trustedChecksumsSource.summaryFile.basedir=/build/.mvn/checksums"
+    if [ "$MODE" = check ]; then
+      ./mvnw -B -ntp -Prelease -DskipTests -Dgpg.skip=true package
+    else
+      mkdir -m 700 /root/.gnupg
+      cp -r /run/gnupg/. /root/.gnupg/
+      chmod -R go-rwx /root/.gnupg
+      MAVEN_GPG_PASSPHRASE="$(cat /run/passphrase)" ./mvnw -B -ntp -s /run/settings.xml \
+        -Prelease,central -DskipTests deploy
+    fi
+    for jar in */target/*-"$version".jar */target/*-"$version"-sources.jar \
+               */target/*-"$version"-javadoc.jar; do
+      [ -f "$jar" ] && cp "$jar" /out/
+    done
+    ls /out | wc -l | sed "s/$/ jars in the output/"
+  '
