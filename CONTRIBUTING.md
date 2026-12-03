@@ -60,6 +60,13 @@ Follow the surrounding Java style. The build enables compiler warnings and
 treats them as errors. Address warnings and confirmed findings from CodeQL,
 Semgrep and the dependency checks rather than broadly suppressing them.
 
+No credential goes into a commit, not even one that is revoked. CI runs
+[gitleaks](https://github.com/gitleaks/gitleaks) over every pull request's
+commits; to have it refuse such a commit before it is made, install gitleaks and
+run `git config core.hooksPath .githooks` once in your clone. A key or token made
+only for a test is listed in `.gitleaksignore`, or marked on its line with a
+`gitleaks:allow` comment.
+
 Keep credentials and traffic secrets out of Java heap objects. Use the existing
 secret-handling APIs, keep bounds checks and cleanup intact, and do not add a
 runtime dependency to a driver without discussing the effect on its design.

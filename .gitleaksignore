@@ -1,0 +1,34 @@
+# Findings of gitleaks that are no credentials, each checked by hand (02.12.2026).
+# Test keys and tokens made for the tests and used nowhere else; in main code the
+# PEM and OpenSSH header lines a key parser looks for; a test report naming the
+# tlsRootCert option. A new one is added here only after the same check - or
+# marked on its own line with a gitleaks:allow comment.
+
+7bad5c2a14dd893e040544e261af2b17c1d5637e:seclume-aws/src/test/java/space/seclume/aws/SessionCredentialsTest.java:aws-access-token:48
+d4f4d478aabd36d93b74d911f66ccabee20e4c3a:seclume-core/src/main/java/space/seclume/crypto/EcPrivateKeyFile.java:private-key:27
+7bad5c2a14dd893e040544e261af2b17c1d5637e:seclume-core/src/main/java/space/seclume/crypto/OpenSshPrivateKey.java:private-key:31
+8f358487d55772de3103e5de21ddc8be2961452c:seclume-core/src/test/java/space/seclume/crypto/CryptoFormatEdgesTest.java:private-key:148
+8f358487d55772de3103e5de21ddc8be2961452c:seclume-core/src/test/java/space/seclume/crypto/CryptoFormatEdgesTest.java:private-key:195
+ecd52e80d20da0f260b8351002664d31c01548f2:seclume-core/src/test/java/space/seclume/crypto/KeyFilesFuzzTest.java:private-key:42
+ecd52e80d20da0f260b8351002664d31c01548f2:seclume-core/src/test/java/space/seclume/crypto/KeyFilesFuzzTest.java:private-key:47
+8f358487d55772de3103e5de21ddc8be2961452c:seclume-core/src/test/java/space/seclume/crypto/OpenSshKeyEdgesTest.java:private-key:85
+56ef37976623c5f028856328940aba9addac8892:seclume-core/src/test/java/space/seclume/crypto/OpenSshPrivateKeyTest.java:private-key:24
+60559955ef174b5612e7f3ca96f126a9c22a3e0b:seclume-core/src/test/java/space/seclume/crypto/OpenSshPrivateKeyTest.java:private-key:24
+0c3f70d08830fef4d8a5508becd2c18b729ab0ef:seclume-core/src/test/java/space/seclume/crypto/OpenSslSigningKeyTest.java:private-key:40
+911a55183edc3779e4459c48a43da8be41ebf8fa:seclume-core/src/test/java/space/seclume/secret/VaultCloudLoginTest.java:jwt:336
+4eb42ea25ed1cb8d5c33612b3d8cf9cd193ed7b9:seclume-core/src/test/java/space/seclume/tls/CertificateReloadTest.java:private-key:253
+adc3e93e2946c1b737dc327cba7c8a18c3016f79:seclume-core/src/test/java/space/seclume/tls/ClientIdentitiesTest.java:private-key:157
+d4f4d478aabd36d93b74d911f66ccabee20e4c3a:seclume-core/src/test/java/space/seclume/tls/MutualTlsTest.java:private-key:191
+2f22b4a31bf84b3aa156ccbcb5eb3a2501911cf8:seclume-core/src/test/java/space/seclume/tls/P384ProfileTest.java:private-key:173
+59a2ba5dfba9a049f66e434274543f4c9d8a32b0:seclume-core/src/test/java/space/seclume/tls/Pkcs11ClientIdentityTest.java:private-key:89
+6d0c22d82fab1a66a27f78882a55495bde07525d:seclume-heapcheck/src/test/java/space/seclume/heapcheck/DiscoveryReportTest.java:private-key:31
+853980e7b7bb743b7a02d4b563444ac1bfed9e5e:seclume-heapcheck/src/test/java/space/seclume/heapcheck/DiscoveryTest.java:private-key:32
+853980e7b7bb743b7a02d4b563444ac1bfed9e5e:seclume-heapcheck/src/test/java/space/seclume/heapcheck/DiscoveryTest.java:jwt:184
+0c3f70d08830fef4d8a5508becd2c18b729ab0ef:seclume-http/src/test/java/space/seclume/http/OAuthClientCredentialsTest.java:private-key:179
+9a6229fff2e734927019a66c40980fde6307b850:seclume-http/src/test/java/space/seclume/http/SelfSignedJwtTest.java:private-key:51
+ce11eafb039dd575d29c62f12a200cfce12f38c5:seclume-jpa/src/test/java/space/seclume/jpa/ConvertersTest.java:github-pat:210
+0d1be58def13c2047a18b028b5f011fa7a7091d6:seclume-jwt/src/test/java/space/seclume/jwt/CheckpointSigningKeyTest.java:private-key:39
+0c3f70d08830fef4d8a5508becd2c18b729ab0ef:seclume-jwt/src/test/java/space/seclume/jwt/KeyMakerMain.java:private-key:60
+0c3f70d08830fef4d8a5508becd2c18b729ab0ef:seclume-jwt/src/test/java/space/seclume/jwt/SeclumeJwtTest.java:private-key:170
+ecd52e80d20da0f260b8351002664d31c01548f2:seclume-mongodb/src/test/java/space/seclume/mongodb/internal/MongoOidcTest.java:jwt:37
+7913b5bdbd50a47a4edeccf19610535a8bf97a0e:test-reports/aws-2026-09-26.md:generic-api-key:39
