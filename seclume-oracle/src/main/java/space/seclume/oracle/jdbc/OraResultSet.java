@@ -76,7 +76,6 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
      */
     private String clobText(int column) throws SQLException {
         try (WireBuffer value = fetchLob(column)) {
-            int bytes = value.position();
             return OraLob.utf16Text(value);
         }
     }

@@ -1,12 +1,14 @@
 package space.seclume.pool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -64,7 +66,9 @@ class RenewDuringCloseTest {
             assertSame(borrowed, source.handedOut().get(0).frontedBy);
             source.handedOut().get(0).broken = true;
 
-            borrowed.createStatement().close();
+            try (Statement statement = borrowed.createStatement()) {
+                assertNotNull(statement);
+            }
 
             assertSame(borrowed, source.handedOut().get(1).frontedBy,
                     "the new connection's metadata and results named the driver's own connection");
