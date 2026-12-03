@@ -10,6 +10,8 @@
 # (the drivers themselves have none beyond the JDK), checked against the
 # vulnerability databases. It fails on HIGH and CRITICAL.
 #
+# gitleaks: credentials in any commit, the history included.
+#
 # CodeQL runs in its own workflow; Dependabot keeps the versions current.
 name: security
 
@@ -40,6 +42,36 @@ env:
     -Daether.trustedChecksumsSource.summaryFile.basedir=${{ github.workspace }}/.mvn/checksums
 
 jobs:
+  # Credentials in a commit: gitleaks over a pull request's own commits, and
+  # over the whole history on main and weekly - at a fixed release, checked by
+  # its SHA-256 before it runs. The rules are its own and .gitleaks.toml; the
+  # test fixtures it would take for credentials are in .gitleaksignore, each
+  # checked by hand. .githooks/pre-commit runs the same before a commit.
+  gitleaks:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: gitleaks over the commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tar.gz" \
+            | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          range=()
+          if [ -n "${BASE:-}" ]; then
+            range=(--log-opts "$BASE..HEAD")
+          fi
+          "$RUNNER_TEMP/gitleaks" git . --config .gitleaks.toml --gitleaks-ignore-path .gitleaksignore \
+            --redact --no-banner --exit-code 1 "${range[@]}"
+
   # The workflows themselves: template injection, credentials left in the
   # checkout, caches a release could be poisoned through, excessive
   # permissions. zizmor at a fixed version, its wheel checked by hash.

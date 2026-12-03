@@ -1,0 +1,27 @@
+# gitleaks: credentials in a commit. Run by the security workflow over a pull
+# request's commits, and over the whole history on main and weekly; locally by
+# .githooks/pre-commit before each commit.
+#
+# Its own rules, plus what is below. The tests are full of credentials made for
+# them - keys generated once, passwords a test server is started with, tokens
+# shaped like the real ones. The generic rule ("something key = something") is
+# kept out of the tests: it would fire on most of them. The rules for real
+# formats - private keys, GitHub, AWS and other providers' tokens, JWTs - still
+# read the tests; a fixture they find is listed in .gitleaksignore, or carries a
+# gitleaks:allow comment on its line, so that every one is there on purpose.
+
+title = "seclume"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "the generic rule in tests"
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)src/test/''']
+
+[[allowlists]]
+description = "the name of a key exchange, not a key"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = ['''key exchange: X25519MLKEM768''']

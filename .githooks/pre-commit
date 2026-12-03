@@ -1,0 +1,13 @@
+#!/bin/sh
+# Refuses a commit that adds a credential: gitleaks over the staged changes,
+# with the rules and the known test fixtures of .gitleaks.toml and .gitleaksignore.
+# Once per clone:  git config core.hooksPath .githooks
+# gitleaks from the PATH, or wherever  git config seclume.gitleaks <path>  says.
+gl=$(git config --get seclume.gitleaks || command -v gitleaks || true)
+if [ -z "$gl" ]; then
+    echo "pre-commit: gitleaks not found - install it, or: git config seclume.gitleaks <path>" >&2
+    exit 1
+fi
+cd "$(git rev-parse --show-toplevel)" || exit 1
+exec "$gl" git --pre-commit --staged --config .gitleaks.toml --redact --no-banner \
+    --log-level warn --exit-code 1 .
