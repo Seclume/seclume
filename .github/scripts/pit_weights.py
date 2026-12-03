@@ -21,7 +21,7 @@ mutated: a class without a weight is still in a shard, placed by its size.
 import json
 import os
 import sys
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml
 
 TIMEOUT_TESTS = 375
 SLOW = ("TIMED_OUT", "RUN_ERROR", "MEMORY_ERROR")

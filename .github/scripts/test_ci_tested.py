@@ -2,7 +2,7 @@ import contextlib
 import io
 import unittest
 
-from ci_tested import main, tested
+from ci_tested import github, main, tested
 
 REPO = "Seclume/seclume"
 MAIN = "a" * 40
@@ -28,6 +28,11 @@ GREEN = {"head_sha": HEAD, "status": "completed", "conclusion": "success", "html
 
 
 class CiTestedTest(unittest.TestCase):
+
+    def test_only_api_paths_are_fetched(self):
+        for path in ("https://example.com/x", "file:///etc/passwd", "/repos/a/b"):
+            with self.assertRaises(ValueError):
+                github(path)
 
     def test_the_same_tree_with_green_ci_is_tested(self):
         ok, why = tested(api_for({MAIN: "t1", HEAD: "t1"}, [PULL], {HEAD: [GREEN]}), REPO, MAIN)

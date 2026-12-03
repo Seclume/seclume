@@ -24,12 +24,16 @@ API = "https://api.github.com/"
 
 
 def github(path):
+    # Only ever GitHub's API over https: the paths are built here from the
+    # repository and commit names the workflow passes, never a whole URL.
+    if "://" in path or path.startswith("/"):
+        raise ValueError("not an API path: " + path)
     request = urllib.request.Request(API + path, headers={
         "Accept": "application/vnd.github+json",
         "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
         "X-GitHub-Api-Version": "2022-11-28",
     })
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=30) as response:  # nosemgrep - https://api.github.com/ only, see above
         return json.load(response)
 
 
