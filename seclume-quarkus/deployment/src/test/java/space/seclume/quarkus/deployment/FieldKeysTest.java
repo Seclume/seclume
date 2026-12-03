@@ -51,7 +51,7 @@ class FieldKeysTest {
 
     @RegisterExtension
     static final QuarkusExtensionTest APP = new QuarkusExtensionTest()
-            .overrideConfigKey("quarkus.datasource.devservices.enabled", "false")
+            .overrideConfigKey("quarkus.devservices.enabled", "false")
             .overrideConfigKey("seclume.field-encryption.keys.1.provider", "file")
             .overrideConfigKey("seclume.field-encryption.keys.1.path", ONE.toString())
             .overrideConfigKey("seclume.field-encryption.keys.2.uri", "file:" + TWO)

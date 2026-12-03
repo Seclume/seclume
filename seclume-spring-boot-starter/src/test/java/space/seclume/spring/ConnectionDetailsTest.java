@@ -56,6 +56,9 @@ class ConnectionDetailsTest {
 
     @Test
     void aContainersConnectionDetailsBecomeTheApplicationsPool() throws Exception {
+        // Here and not in the bean: Spring wraps what a bean method throws, and
+        // a missing database would fail the test instead of skipping it.
+        Container.passwordFile();
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             context.register(Container.class, SeclumeAutoConfiguration.class,
                     SeclumeConnectionDetailsAutoConfiguration.class);
@@ -75,8 +78,8 @@ class ConnectionDetailsTest {
     @Configuration
     static class Container {
 
-        @Bean
-        JdbcConnectionDetails postgres() throws IOException {
+        /** The password file of a PostgreSQL that answers, or the test is skipped. */
+        static Path passwordFile() {
             Path password = null;
             for (Path candidate : List.of(Path.of(TestHosts.postgresPasswordFile()),
                     Path.of("..", TestHosts.postgresPasswordFile()))) {
@@ -91,6 +94,12 @@ class ConnectionDetailsTest {
             } catch (IOException e) {
                 Assumptions.abort("no PostgreSQL on " + TestHosts.postgres());
             }
+            return password;
+        }
+
+        @Bean
+        JdbcConnectionDetails postgres() throws IOException {
+            Path password = passwordFile();
             // As Testcontainers reports it: a String. The test never prints it.
             String secret = Files.readString(password, StandardCharsets.UTF_8).strip(); // seclume-allow: a test database's password, handed over the way a container does
             String url = "jdbc:postgresql://" + TestHosts.postgres() + ":"
