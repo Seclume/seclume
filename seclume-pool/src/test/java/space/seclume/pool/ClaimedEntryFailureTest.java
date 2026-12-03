@@ -1,6 +1,7 @@
 package space.seclume.pool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -9,6 +10,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -119,8 +121,9 @@ class ClaimedEntryFailureTest {
             }
         });
         try (SeclumePool pool = new SeclumePool(stub, onlyOne())) {
-            try (Connection used = pool.getConnection()) {
-                used.createStatement().close();            // used: the reset is sent on return
+            try (Connection used = pool.getConnection();
+                 Statement statement = used.createStatement()) {   // used: the reset is sent on return
+                assertNotNull(statement);
             }
             assertThrows(StackOverflowError.class, () -> {
                 try (Connection never = pool.getConnection()) {
