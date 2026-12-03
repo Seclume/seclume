@@ -24,6 +24,22 @@ class JarEntriesDiffTest(unittest.TestCase):
         compare(a, b, said.append)
         return said
 
+    def test_file_modes_are_named_grouped(self):
+        def moded(name, modes):
+            path = os.path.join(self.dir.name, name)
+            with zipfile.ZipFile(path, "w") as out:
+                for entry, mode in modes:
+                    info = zipfile.ZipInfo(entry, (2026, 11, 28, 0, 0, 0))
+                    info.external_attr = (0o100000 | mode) << 16
+                    out.writestr(info, b"same")
+            return path
+        a = moded("a.jar", [("META-INF/LICENSE", 0o644), ("META-INF/NOTICE", 0o644),
+                            ("A.class", 0o644)])
+        b = moded("b.jar", [("META-INF/LICENSE", 0o755), ("META-INF/NOTICE", 0o755),
+                            ("A.class", 0o644)])
+        self.assertEqual(["  file mode: 2 entries 0o644 built, 0o755 Central - e.g. "
+                          "META-INF/LICENSE, META-INF/NOTICE"], self.lines(a, b))
+
     def test_the_same_jar_says_nothing(self):
         a = jar(self.dir.name, "a.jar", [("A.class", b"\xca\xfe"), ("x.txt", b"1\n")])
         b = jar(self.dir.name, "b.jar", [("A.class", b"\xca\xfe"), ("x.txt", b"1\n")])

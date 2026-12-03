@@ -62,6 +62,20 @@ def compare(ours_path, theirs_path, out=print):
             say(f"  timestamp: {name} {a.date_time} built, {b.date_time} Central")
     if differing > LIMIT:
         say(f"  ... {differing - LIMIT} more entries differ")
+    # The Unix mode in each entry's header: a jar built on Windows marks the
+    # files it takes straight from the source tree executable (0755), and a
+    # Linux checkout of the same tag gives 0644 - the same bytes in a jar that
+    # is not the same (0.16.0's rebuild, 03.12.2026). Grouped, not per entry.
+    modes = {}
+    for name in sorted(set(mine) & set(other)):
+        a, b = mine[name][0], other[name][0]
+        built, central = a.external_attr >> 16, b.external_attr >> 16
+        if built != central:
+            modes.setdefault((built, central), []).append(name)
+    for (built, central), names in sorted(modes.items()):
+        say(f"  file mode: {len(names)} entr{'y' if len(names) == 1 else 'ies'} "
+            f"{oct(built & 0o7777)} built, {oct(central & 0o7777)} Central - e.g. "
+            + ", ".join(names[:3]))
     common = [n for n in (i.filename for i, _ in ours) if n in other]
     order = [n for n in (i.filename for i, _ in theirs) if n in mine]
     if common != order:
