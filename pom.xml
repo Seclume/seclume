@@ -134,7 +134,7 @@
       <dependency>
         <groupId>at.yawk.lz4</groupId>
         <artifactId>lz4-java</artifactId>
-        <version>1.14.1</version>
+        <version>1.15.0</version>
       </dependency>
       <!-- Pinned for CVE-2026-93451 (buffer overflow on malformed input) and
            CVE-2026-108106 (unbounded allocation while decompressing), fixed
@@ -551,7 +551,7 @@
           <plugin>
             <groupId>com.github.siom79.japicmp</groupId>
             <artifactId>japicmp-maven-plugin</artifactId>
-            <version>0.27.0</version>
+            <version>0.28.0</version>
             <configuration>
               <oldVersion>
                 <dependency>
