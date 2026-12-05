@@ -2500,6 +2500,28 @@ public final class PgSession implements AutoCloseable {
         }
     }
 
+    /**
+     * Plans a giving connection left idle on this session's backend, to be
+     * released with the next block - nothing is sent now.
+     *
+     * <p>A connection taken up again on a handed-over session starts with an
+     * empty cache, and the plans the giver kept were never closed: each
+     * hand-over left up to a cache's worth behind on the backend, for as
+     * long as the session lived (found with MySQL under load, 05.12.2026;
+     * PostgreSQL had the same gap). Only names this driver gives its plans
+     * are taken.
+     *
+     * @throws IllegalArgumentException for a name that is not one of ours
+     */
+    public void releaseInheritedPlans(java.util.Collection<String> names) {
+        for (String name : names) {
+            if (!name.matches("seclume_[0-9]{1,19}")) {
+                throw new IllegalArgumentException("not a plan name of this driver");
+            }
+        }
+        pendingCloses.addAll(names);
+    }
+
     /** Releases a prepared plan in the server again. */
     public void closeStatement(String name) throws SQLException {
         try {

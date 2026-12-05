@@ -317,6 +317,7 @@ public final class TdsSession implements AutoCloseable {
     private void recoverIfGone() throws SQLException {
         if (recovering == null || settings == null || recovery == null
                 || !recovery.recoverable() || transactionDescriptor != 0 || handlesHeld != 0
+                || cursorsOpen != 0
                 || pipelining || pendingTokens != null || !channel.isIdle()
                 || !channel.raw().goneWhileQuiet(recoveryQuietMillis)) {
             return;
@@ -365,12 +366,20 @@ public final class TdsSession implements AutoCloseable {
      * no explicit transaction, every statement commits on its own.
      */
     private long transactionDescriptor;
+    /** Joined to a distributed transaction by TM_PROPAGATE_XACT, until it is left again. */
+    private boolean enlisted;
     /** A session setting waiting for a statement to ride along with. */
     private String pending;
     /** A session context waiting for the next statement - see contextLater. */
     private String pendingContext;
     /** The columns of the open cursor - only the open reports them. */
     private java.util.List<TdsColumn> cursorColumns = java.util.List.of();
+    /**
+     * Cursors the server holds for this session: opened and not yet closed.
+     * The columns above stay after a close - they describe the last cursor,
+     * not whether one is open.
+     */
+    private int cursorsOpen;
     private long updateCount = -1;
 
     /**
@@ -380,17 +389,29 @@ public final class TdsSession implements AutoCloseable {
      * derive: the packet size the two sides agreed on - write a larger one and
      * the server closes the connection - the database the session is in, and
      * the server's name and version, which decide how some types are read.
+     * And the transaction descriptor: inside an explicit transaction every
+     * request has to quote it, and the server refuses one that does not
+     * (error 3989) - so whoever continues the session is told it.
      *
      * @param stream the socket, still logged in, at a packet boundary
+     * @param transactionDescriptor the open transaction's descriptor, zero
+     *            outside one
      */
     public record Detached(space.seclume.internal.Transport stream, int packetSize,
                            String database, String serverName, int serverVersion,
-                           space.seclume.internal.TlsLayer tls) {
+                           space.seclume.internal.TlsLayer tls, long transactionDescriptor) {
+
+        /** Outside a transaction. */
+        public Detached(space.seclume.internal.Transport stream, int packetSize,
+                        String database, String serverName, int serverVersion,
+                        space.seclume.internal.TlsLayer tls) {
+            this(stream, packetSize, database, serverName, serverVersion, tls, 0);
+        }
 
         /** A stream that was in the clear, and therefore carries no encryption. */
         public Detached(space.seclume.internal.Transport stream, int packetSize,
                         String database, String serverName, int serverVersion) {
-            this(stream, packetSize, database, serverName, serverVersion, null);
+            this(stream, packetSize, database, serverName, serverVersion, null, 0);
         }
     }
 
@@ -404,13 +425,14 @@ public final class TdsSession implements AutoCloseable {
      * encryption on seclume's own stack is the route that makes it possible at
      * all.
      *
-     * <p>TDS adds one condition the others do not have. An explicit
-     * transaction is not a state of the connection here but a <b>descriptor
-     * the server hands out</b>, which every following request has to quote -
-     * so a stream handed over in the middle of one would be useless to
-     * whoever receives it: they would have to quote a number they were never
-     * told. Handing it over is therefore refused, rather than discovered
-     * later by a server complaining about a transaction that does not exist.
+     * <p>TDS adds one thing the others do not have. An explicit transaction
+     * is not a state of the connection here but a <b>descriptor the server
+     * hands out</b>, which every following request has to quote - so it goes
+     * along in {@link Detached#transactionDescriptor()}, and the receiving
+     * session quotes it. The descriptor is no credential: the server takes it
+     * only on the session it belongs to. What is refused is a session enlisted
+     * in a distributed transaction: its coordinator talks to the XA resource
+     * in this process, which does not go along.
      */
     public Detached detach() throws SQLException {
         drainPending();                      // a paused answer is read in first
@@ -424,13 +446,13 @@ public final class TdsSession implements AutoCloseable {
                     + "handed to another session. Open it on seclume's own TLS stack, or "
                     + "terminate TLS where the login happens", "0A000");
         }
-        if (!cursorColumns.isEmpty()) {
+        if (cursorsOpen != 0) {
             throw new SQLException("a cursor is open on this session - whoever receives the "
                     + "stream would be reading rows it never asked for", "25000");
         }
-        if (transactionDescriptor != 0) {
-            throw new SQLException("this session is inside an explicit transaction, and its "
-                    + "descriptor cannot be handed over - commit or roll back first", "25000");
+        if (enlisted) {
+            throw new SQLException("this session is enlisted in a distributed transaction, "
+                    + "whose coordinator talks to this process - end the branch first", "25000");
         }
         // A setting waiting to ride along with the next statement goes now,
         // as on the other three drivers. This used to refuse the hand-over
@@ -439,7 +461,7 @@ public final class TdsSession implements AutoCloseable {
         flushPending();
         space.seclume.internal.TlsLayer tls = channel.tlsLayer();
         Detached detached = new Detached(channel.transport(), channel.packetSize(),
-                database, serverName, serverVersion, tls);
+                database, serverName, serverVersion, tls, transactionDescriptor);
         channel.release(tls != null);
         return detached;
     }
@@ -471,16 +493,16 @@ public final class TdsSession implements AutoCloseable {
             throw new SQLException("this session is encrypted on the JDK's TLS, whose keys "
                     + "cannot leave the SSLEngine that holds them", "0A000");
         }
-        if (!cursorColumns.isEmpty()) {
+        if (cursorsOpen != 0) {
             throw new SQLException("a cursor is open on this session", "25000");
         }
-        if (transactionDescriptor != 0) {
-            throw new SQLException("this session is inside an explicit transaction, whose "
-                    + "descriptor another process could not quote", "25000");
+        if (enlisted) {
+            throw new SQLException("this session is enlisted in a distributed transaction, "
+                    + "whose coordinator talks to this process", "25000");
         }
         flushPending();
         return new Detached(channel.transport(), channel.packetSize(), database, serverName,
-                serverVersion, channel.tlsLayer());
+                serverVersion, channel.tlsLayer(), transactionDescriptor);
     }
 
     /**
@@ -513,6 +535,18 @@ public final class TdsSession implements AutoCloseable {
                 ? TdsChannel.over(stream)
                 : TdsChannel.over(stream, tls), database, serverName, serverVersion);
         session.channel.packetSize(packetSize);
+        return session;
+    }
+
+    /**
+     * Continues what {@link #detach()} or {@link #snapshot()} described, the
+     * open transaction included: its descriptor is quoted from the first
+     * request on.
+     */
+    public static TdsSession resume(Detached detached) {
+        TdsSession session = resume(detached.stream(), detached.packetSize(), detached.database(),
+                detached.serverName(), detached.serverVersion(), detached.tls());
+        session.transactionDescriptor = detached.transactionDescriptor();
         return session;
     }
 
@@ -1062,6 +1096,7 @@ public final class TdsSession implements AutoCloseable {
                         + "without one the rows cannot be fetched in blocks");
             }
             cursorColumns = answer.columns();
+            cursorsOpen++;
             return handle;
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
@@ -1108,7 +1143,10 @@ public final class TdsSession implements AutoCloseable {
             TdsParameters.writeInt(out, "", handle);
             channel.send(Tds.TYPE_RPC);
             readAnswer(null);
-            handlesHeld = Math.max(0, handlesHeld - 1);
+            // A cursor, not a compiled statement: counting it off the
+            // statements' handles let a session with one still prepared be
+            // put on a new connection, where the handle means nothing.
+            cursorsOpen = Math.max(0, cursorsOpen - 1);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
         }
@@ -1339,6 +1377,12 @@ public final class TdsSession implements AutoCloseable {
                 }
             }
             channel.send(Tds.TYPE_TRANSACTION_MANAGER);
+            if (requestType == Tds.TM_PROPAGATE_XACT) {
+                // A cookie joins a branch, an empty one leaves it. Counted as
+                // joined from the request on: should the answer fail, the
+                // session may be in it all the same.
+                enlisted = payload != null && payload.length > 0;
+            }
             return readAnswer(handler);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);

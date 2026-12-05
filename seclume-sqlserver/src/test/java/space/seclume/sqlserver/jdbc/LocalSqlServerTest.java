@@ -204,6 +204,56 @@ class LocalSqlServerTest {
     }
 
     /**
+     * A cursor goes back to the server when its rows are done with: a result
+     * set closed early, one read to the end, a statement closed, a statement
+     * run again. The server keeps every cursor it was not told to close for as
+     * long as the session lives - with its rows, a pool's connection
+     * collected them - and a session holding one cannot be handed over.
+     * Counted by the server ({@code sys.dm_exec_cursors}).
+     */
+    @Test
+    void aCursorIsGivenBackWhenItsRowsAreDoneWith() throws Exception {
+        try (Connection connection = connect()) {
+            fillBlockTable(connection);
+            try {
+                try (PreparedStatement query = connection.prepareStatement(
+                        "select n from zl_blocks order by n")) {
+                    query.setFetchSize(100);
+                    try (ResultSet rows = query.executeQuery()) {
+                        assertTrue(rows.next());          // closed after one row
+                    }
+                    assertEquals(0, cursorsOn(connection), "a result set closed early");
+                    try (ResultSet rows = query.executeQuery()) {
+                        while (rows.next()) {
+                            assertTrue(rows.getInt(1) > 0);
+                        }
+                    }
+                    assertEquals(0, cursorsOn(connection), "a result set read to the end");
+                    query.executeQuery().next();          // left open, run again
+                    try (ResultSet rows = query.executeQuery()) {
+                        assertTrue(rows.next());
+                    }
+                    assertEquals(0, cursorsOn(connection), "a statement run again");
+                    query.executeQuery().next();          // left open, statement closed
+                }
+                assertEquals(0, cursorsOn(connection), "a statement closed");
+                connection.unwrap(space.seclume.sqlserver.tds.TdsSession.class).snapshot();
+            } finally {
+                dropBlockTable(connection);
+            }
+        }
+    }
+
+    private static int cursorsOn(Connection connection) throws SQLException {
+        try (java.sql.Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery(
+                     "select count(*) from sys.dm_exec_cursors(@@spid)")) {
+            assertTrue(rows.next());
+            return rows.getInt(1);
+        }
+    }
+
+    /**
      * With bind values the rows come in blocks as well.
      *
      * <p>This used to fall back to reading everything: an attempt with

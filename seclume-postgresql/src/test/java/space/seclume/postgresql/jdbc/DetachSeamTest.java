@@ -115,6 +115,65 @@ class DetachSeamTest {
         }
     }
 
+    /**
+     * A session handed over twenty times keeps no more plans on its backend
+     * than one that was never handed over: the giver's idle plans go by name in
+     * the facts and are closed with the taker's first statement. Each
+     * hand-over used to leave the whole plan cache behind for the life of
+     * the session (found with MySQL under load, 05.12.2026). Counted by
+     * the backend itself - {@code pg_prepared_statements} is the session's
+     * own and needs no privilege.
+     */
+    @Test
+    void aSessionHandedOverManyTimesLeavesNoPlansBehind() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        try {
+            for (int round = 0; round < 20; round++) {
+                for (int i = 0; i < 6; i++) {
+                    try (java.sql.PreparedStatement ps = connection.prepareStatement(
+                            "select ?::int + " + i)) {
+                        ps.setInt(1, round);
+                        try (java.sql.ResultSet rs = ps.executeQuery()) {
+                            assertTrue(rs.next());
+                            assertEquals(round + i, rs.getInt(1));
+                        }
+                    }
+                }
+                ConnectionFacts facts = connection.unwrap(PgConnection.class).facts();
+                assertEquals(6, facts.option("idlePlans").split(",").length,
+                        "the facts name the idle plans: " + facts.option("idlePlans"));
+                PgSession.Detached detached = connection.unwrap(PgSession.class).detach();
+                connection = PgConnection.resume(PgSession.resume(detached.stream(),
+                        detached.parameters(), detached.backendProcessId(),
+                        detached.backendSecretKey()), facts);
+            }
+            long held;
+            try (java.sql.Statement s = connection.createStatement();
+                 java.sql.ResultSet rs = s.executeQuery(
+                         "select count(*) from pg_prepared_statements")) {
+                assertTrue(rs.next());
+                held = rs.getLong(1);
+            }
+            assertTrue(held <= 6, held + " plans on the backend after 20 hand-overs - at most "
+                    + "the last 6");
+        } finally {
+            connection.close();
+        }
+    }
+
+    /** A name that is not one of this driver's plans is refused, not sent as a Close. */
+    @Test
+    void anInheritedPlanThatIsNotOursIsRefused() throws Exception {
+        try (Connection connection = DriverManager.getConnection(url)) {
+            PgSession session = connection.unwrap(PgSession.class);
+            for (String name : new String[] {"S_1", "seclume_", "seclume_1;x", "", "seclume_12345678901234567890"}) {
+                org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                        () -> session.releaseInheritedPlans(List.of(name)), name);
+            }
+            assertFalse(session.hasPending(), "nothing was queued");
+        }
+    }
+
     /** What the connection knew about itself goes into facts() and back out of resume(). */
     @Test
     void factsCarryWhatTheConnectionKnew() throws Exception {

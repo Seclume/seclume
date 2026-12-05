@@ -40,6 +40,14 @@ Everything merged since the last release, in full - each pull request adds its e
 - **MongoDB: `srvMaxHosts` together with `replicaSet` or `loadBalanced=true` is refused**, as
   the seedlist specification says; a negative value too.
 
+- **SQL Server: `TdsSession.detach()` and `snapshot()` take a session inside an explicit
+  transaction.** They used to refuse it. The transaction's descriptor, which every request in it
+  has to quote, is now part of `TdsSession.Detached` (`transactionDescriptor()`), and
+  `TdsSession.resume(Detached)` continues the session in the same transaction. A resume that
+  leaves the descriptor out is refused by the server (error 3989), so nothing runs outside the
+  transaction by mistake. Still refused: a session enlisted in a distributed (XA) transaction,
+  whose coordinator talks to the process that enlisted it.
+
 ## Security
 
 - **SQL Server: a 2 GB allocation before the login.** A `FEATUREEXTACK` or `SESSIONSTATE` token
@@ -82,6 +90,24 @@ Everything merged since the last release, in full - each pull request adds its e
   the buffer `maxDerLength` sized (now one and a half times the file plus 256).
 - **SQL Server:** a login refused for its certificate (or any I/O failure during the login)
   said only "the login to <host> failed"; it now gives the reason, as the other drivers do.
+- **A session handed over left its prepared statements on the server.** The taker of a
+  detached or snapshotted session starts with an empty plan cache, and nobody closed the plans
+  the giver held. MySQL: up to 64 statements per hand-over, and `max_prepared_stmt_count` is one
+  limit for the whole server - found under load, where after a few minutes no client
+  of that server could prepare anything. PostgreSQL: the connection's idle plans stayed on the
+  backend for the life of the session. Now `MySession.Detached.plans()` and the `idlePlans`
+  option of `ConnectionFacts` name them, and the taker closes them with its first command (no
+  extra round trip). Oracle: `detach()` and `snapshot()` also refuse while cursors are only
+  waiting to be given back - `releaseCursors()` sends them. SQL Server keeps no plans between
+  statements and was not affected.
+- **SQL Server: a server cursor was never given back.** A fetch size makes the server keep the
+  rows behind a cursor; closing the result set, closing the statement or running it again did not
+  send `sp_cursorclose`, so the server kept every such cursor, with its rows, until the session
+  ended - on a pooled connection, until the pool closed it. Each is now closed when its rows are
+  done with (one round trip, as for a prepared handle at statement close). The same session also
+  counted a closed cursor as still open and could never be handed over again, and counted it off
+  its prepared handles, which could let a session with one still prepared be put on a new
+  connection by the automatic recovery.
 - **AWS Secrets Manager:** a secret whose `SecretString` is a JSON object, read without
   `field=`, went to the database whole - username and password as one password. It is refused
   now, with a pointer to `field=` (usually `field=password`), naming nothing of the secret.

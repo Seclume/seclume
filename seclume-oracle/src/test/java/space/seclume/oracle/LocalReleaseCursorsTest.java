@@ -64,6 +64,35 @@ class LocalReleaseCursorsTest {
                 5_000, HostList.of(HOST, PORT), ResultLimit.NONE, TlsMode.OFF));
     }
 
+    /**
+     * A cursor only waiting to be given back still holds the hand-over: it
+     * rides on the next call, which a successor never makes for it. Refused
+     * by detach() and snapshot() until releaseCursors() has sent it.
+     */
+    @Test
+    void aCursorWaitingToBeGivenBackHoldsTheHandOver() throws Exception {
+        try (OracleSession session = open()) {
+            session.releaseCursors();
+            session.query("select 1 from dual", row -> { });
+            session.releaseCursors();
+            assertEquals(0, session.cursorsWaitingToClose());
+            session.query("select 2 from dual", row -> { });
+            int id = session.openCursor();
+            org.junit.jupiter.api.Assertions.assertNotEquals(0, id, "the query left no cursor");
+            session.releaseCursors();                 // nothing open, nothing waiting
+            assertNotNull(session.snapshot());
+            session.releaseCursor(id);                // waiting only - it was given back already
+            assertEquals(1, session.cursorsWaitingToClose());
+            java.sql.SQLException refused = org.junit.jupiter.api.Assertions.assertThrows(
+                    java.sql.SQLException.class, session::snapshot);
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    refused.getMessage().contains("waiting to be given back"), refused.getMessage());
+            session.releaseCursors();
+            assertEquals(0, session.cursorsWaitingToClose());
+            assertNotNull(session.snapshot());
+        }
+    }
+
     @Test
     void anOpenTransactionSurvivesGivingTheCursorsBack() throws Exception {
         try (OracleSession session = open()) {
