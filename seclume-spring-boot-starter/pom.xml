@@ -20,13 +20,13 @@
     <spring-framework.version>7.1.0</spring-framework.version>
     <tomcat.version>11.0.29</tomcat.version>
     <spring-cloud-aws.version>4.2.2</spring-cloud-aws.version>
-    <aws-sdk.version>2.59.9</aws-sdk.version>
+    <aws-sdk.version>2.59.15</aws-sdk.version>
     <spring-ldap.version>4.2.0</spring-ldap.version>
     <sshd-core.version>2.20.1</sshd-core.version>
     <spring-integration.version>7.2.0</spring-integration.version>
     <jakarta.mail-api.version>2.1.5</jakarta.mail-api.version>
     <angus-mail.version>2.0.5</angus-mail.version>
-    <elasticsearch-client.version>9.5.6</elasticsearch-client.version>
+    <elasticsearch-client.version>9.5.7</elasticsearch-client.version>
     <opensearch-client.version>3.11.0</opensearch-client.version>
     <spring-amqp.version>4.2.0</spring-amqp.version>
     <jnats.version>2.27.0</jnats.version>
