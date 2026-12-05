@@ -1049,22 +1049,22 @@ servers in Docker (MySQL 8.4, SQL Server 2022, Oracle 23).
 
 | # | Area | Finding | Severity | Fixed in |
 |---|------|---------|----------|----------|
-| 1 | SQL Server | `FEATUREEXTACK` and `SESSIONSTATE` lengths in the login answer were trusted: up to 2 GB allocated before any authentication, by the server or anybody in front of an unchecked one. | high | #TBD |
-| 2 | MySQL | The fast path of `caching_sha2_password` - and `client_ed25519` - answered a server that had not proved who it is: the same offline guess `mysql_native_password` was refused for. Refused now, opt-out `allowLegacyHashOverUnverifiedTls`. | medium | #TBD |
-| 3 | Oracle | `AUTH_PBKDF2_VGEN_COUNT` had no floor: a server in the middle of a connection without TCPS could ask for one round. At least 4096 now, `seclume.oracle.minVerifierRounds`. | medium | #TBD |
-| 4 | SQL Server | The measuring pass over a `MAX` value walked every chunk again at every packet - quadratic (80,000 chunks: 5.3 s, now 0.3 s). | medium (performance) | #TBD |
-| 5 | MongoDB, Kafka | The seed-domain rule admitted hosts under a public suffix (`db.co.uk` admitted `attacker.co.uk`, also `duckdns.org` from the private section, and every EC2 public name beside a seed that is one, by the wildcard `*.compute-1.amazonaws.com`). | medium | #TBD |
-| 6 | TLS | A TLS 1.3 client certificate was signed in its key's scheme whether or not the CertificateRequest listed it. | medium | #TBD |
-| 7 | OAuth | A token answer that broke after `access_token` left the token off-heap, unreleased: CRaC blocked, the token fetched again in a loop. | low-medium | #TBD |
-| 8 | SQL Server | `trustServerCertificate=true` sent a SQL login's password, merely scrambled, into TLS that ended at whoever answered. Refused now, opt-out `allowCleartextOverUnverifiedTls`, or `tlsPin`. | low (documented opt-in before) | #TBD |
-| 9 | Oracle | Native Network Encryption: the server's algorithms were not checked against the offer - AES without a checksum under `nativeEncryption=required`. | low | #TBD |
-| 10 | MySQL | `LOCAL INFILE` requested again and again: recursion into a `StackOverflowError`, the session open. | low | #TBD |
-| 11 | TLS | A HelloRetryRequest cookie over one record: `IllegalArgumentException` from the record layer; no cookie bound. Fragmented now, at most 32 KiB. | low | #TBD |
-| 12 | TLS | Wrong or missing alerts: a bad server Finished (now `decrypt_error`), records after the handshake that are not application data, data inside a fragmented post-handshake message, an overlong peer message (now `unexpected_message`). | low | #TBD |
-| 13 | MongoDB | `maxWriteBatchSize` 0 - or a fraction, NaN - looped every write for ever; `srvMaxHosts` ignored on rescans and with `replicaSet`/`loadBalanced`. | low | #TBD |
-| 14 | Keys | OpenSSH RSA: a prime of 0 or 1, and large primes that wrote past the `maxDerLength` buffer - an `IndexOutOfBoundsException`, not the refusal the API promises. | low | #TBD |
-| 15 | MongoDB | A cursor namespace without a dot (`StringIndexOutOfBoundsException`); the set of refused members unbounded. | nit | #TBD |
-| 16 | MySQL | A switch to `mysql_clear_password` on an unencrypted line was answered with an empty packet instead of the refusal the first answer gives. | nit | #TBD |
+| 1 | SQL Server | `FEATUREEXTACK` and `SESSIONSTATE` lengths in the login answer were trusted: up to 2 GB allocated before any authentication, by the server or anybody in front of an unchecked one. | high | #399 |
+| 2 | MySQL | The fast path of `caching_sha2_password` - and `client_ed25519` - answered a server that had not proved who it is: the same offline guess `mysql_native_password` was refused for. Refused now, opt-out `allowLegacyHashOverUnverifiedTls`. | medium | #399 |
+| 3 | Oracle | `AUTH_PBKDF2_VGEN_COUNT` had no floor: a server in the middle of a connection without TCPS could ask for one round. At least 4096 now, `seclume.oracle.minVerifierRounds`. | medium | #399 |
+| 4 | SQL Server | The measuring pass over a `MAX` value walked every chunk again at every packet - quadratic (80,000 chunks: 5.3 s, now 0.3 s). | medium (performance) | #399 |
+| 5 | MongoDB, Kafka | The seed-domain rule admitted hosts under a public suffix (`db.co.uk` admitted `attacker.co.uk`, also `duckdns.org` from the private section, and every EC2 public name beside a seed that is one, by the wildcard `*.compute-1.amazonaws.com`). | medium | #399 |
+| 6 | TLS | A TLS 1.3 client certificate was signed in its key's scheme whether or not the CertificateRequest listed it. | medium | #399 |
+| 7 | OAuth | A token answer that broke after `access_token` left the token off-heap, unreleased: CRaC blocked, the token fetched again in a loop. | low-medium | #399 |
+| 8 | SQL Server | `trustServerCertificate=true` sent a SQL login's password, merely scrambled, into TLS that ended at whoever answered. Refused now, opt-out `allowCleartextOverUnverifiedTls`, or `tlsPin`. | low (documented opt-in before) | #399 |
+| 9 | Oracle | Native Network Encryption: the server's algorithms were not checked against the offer - AES without a checksum under `nativeEncryption=required`. | low | #399 |
+| 10 | MySQL | `LOCAL INFILE` requested again and again: recursion into a `StackOverflowError`, the session open. | low | #399 |
+| 11 | TLS | A HelloRetryRequest cookie over one record: `IllegalArgumentException` from the record layer; no cookie bound. Fragmented now, at most 32 KiB. | low | #399 |
+| 12 | TLS | Wrong or missing alerts: a bad server Finished (now `decrypt_error`), records after the handshake that are not application data, data inside a fragmented post-handshake message, an overlong peer message (now `unexpected_message`). | low | #399 |
+| 13 | MongoDB | `maxWriteBatchSize` 0 - or a fraction, NaN - looped every write for ever; `srvMaxHosts` ignored on rescans and with `replicaSet`/`loadBalanced`. | low | #399 |
+| 14 | Keys | OpenSSH RSA: a prime of 0 or 1, and large primes that wrote past the `maxDerLength` buffer - an `IndexOutOfBoundsException`, not the refusal the API promises. | low | #399 |
+| 15 | MongoDB | A cursor namespace without a dot (`StringIndexOutOfBoundsException`); the set of refused members unbounded. | nit | #399 |
+| 16 | MySQL | A switch to `mysql_clear_password` on an unencrypted line was answered with an empty packet instead of the refusal the first answer gives. | nit | #399 |
 
 ### Reviewed, nothing found
 
