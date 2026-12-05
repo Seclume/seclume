@@ -61,7 +61,8 @@ class DisabledPluginsTest {
         int port = server == null ? 3306 : server.port();
         return new MySession.Settings("127.0.0.1", port, "testdb", USER, secret(), "seclume",
                 10_000, false, HostList.of("127.0.0.1", port), ResultLimit.NONE, TlsMode.OFF,
-                space.seclume.internal.jdbc.TlsStack.AUTO, null, true, disabled);
+                space.seclume.internal.jdbc.TlsStack.AUTO, null, true, disabled)
+                .allowingLegacyHash();    // tls=off: what is disabled decides, nothing else
     }
 
     private static SecretProvider secret() {

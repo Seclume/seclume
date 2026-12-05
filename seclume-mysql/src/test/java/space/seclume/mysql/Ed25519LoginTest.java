@@ -37,7 +37,10 @@ class Ed25519LoginTest {
 
     private static MySession.Settings settings(FakeMySqlServer server, String password) {
         return new MySession.Settings("127.0.0.1", server.port(), "testdb", USER,
-                secret(password)).withTls(space.seclume.internal.jdbc.TlsMode.PREFER);
+                secret(password)).withTls(space.seclume.internal.jdbc.TlsMode.PREFER)
+                // The signatures themselves are tested here; that client_ed25519
+                // goes to no unchecked server has LegacyHashOverUnverifiedTlsTest.
+                .allowingLegacyHash();
     }
 
     @Test

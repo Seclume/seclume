@@ -219,11 +219,16 @@ class CleartextPasswordTest {
         return settings(port, allowCleartext, TlsMode.PREFER);
     }
 
+    /**
+     * The fast-hash answer allowed, so that the login gets as far as the
+     * full path: that one, and its own opt-out, is what this class is about.
+     * The fast hash has LegacyHashOverUnverifiedTlsTest.
+     */
     private static MySession.Settings settings(int port, boolean allowCleartext, TlsMode mode) {
         return new MySession.Settings("127.0.0.1", port, "testdb", "app", password(), "seclume",
                 10_000, false, HostList.of("127.0.0.1", port), ResultLimit.NONE,
                 mode, TlsStack.SECLUME, null, true, java.util.Set.of(),
-                allowCleartext);
+                allowCleartext).allowingLegacyHash();
     }
 
     /**

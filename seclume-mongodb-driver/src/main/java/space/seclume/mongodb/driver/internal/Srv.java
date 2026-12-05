@@ -77,22 +77,25 @@ public final class Srv {
         }
         Map<String, String> query = query(path);
         String service = query.getOrDefault("srvservicename", "mongodb");
-        List<String> hosts = new ArrayList<>(seeds(host, service, resolver));
-        if (query.containsKey("srvmaxhosts")) {
-            int max;
-            try {
-                max = Integer.parseInt(query.get("srvmaxhosts"));
-            } catch (NumberFormatException e) {
-                throw new MongoConfigurationException("srvMaxHosts is not a number: "
-                        + query.get("srvmaxhosts"));
+        int max = maxHostsOf(query);
+        Map<String, String> txt = txtOptions(host, resolver);
+        if (max > 0) {
+            // The seedlist specification: a subset of the hosts is no replica
+            // set's member list, and a load balancer is one address.
+            String replicaSet = query.getOrDefault("replicaset", txt.get("replicaset"));
+            String balanced = query.getOrDefault("loadbalanced", txt.get("loadbalanced"));
+            if (replicaSet != null) {
+                throw new MongoConfigurationException("srvMaxHosts and replicaSet together: a "
+                        + "replica set is all its members, not some of them");
             }
-            if (max > 0 && hosts.size() > max) {
-                Collections.shuffle(hosts);
-                hosts = hosts.subList(0, max);
+            if ("true".equalsIgnoreCase(balanced)) {
+                throw new MongoConfigurationException("srvMaxHosts and loadBalanced=true "
+                        + "together: behind a load balancer there is one host");
             }
         }
+        List<String> hosts = limited(seeds(host, service, resolver), Set.of(), max);
         StringBuilder options = new StringBuilder();
-        for (Map.Entry<String, String> option : txtOptions(host, resolver).entrySet()) {
+        for (Map.Entry<String, String> option : txt.entrySet()) {
             if (!query.containsKey(option.getKey())) {           // the URL's own win
                 append(options, option.getKey() + "=" + option.getValue());
             }
@@ -110,8 +113,11 @@ public final class Srv {
         return "mongodb://" + userInfo + String.join(",", hosts) + database + "?" + options;
     }
 
-    /** The host and the service name of a {@code mongodb+srv://} URL, for asking again. */
-    public record Name(String host, String service) {
+    /**
+     * The host, the service name and {@code srvMaxHosts} (0: all) of a
+     * {@code mongodb+srv://} URL, for asking again.
+     */
+    public record Name(String host, String service, int maxHosts) {
 
         public static Name of(String url) {
             String rest = url.substring("mongodb+srv://".length());
@@ -119,9 +125,52 @@ public final class Srv {
             String authority = slash < 0 ? rest : rest.substring(0, slash);
             String host = authority.substring(authority.lastIndexOf('@') + 1)
                     .toLowerCase(Locale.ROOT);
-            return new Name(host, query(slash < 0 ? "/" : rest.substring(slash))
-                    .getOrDefault("srvservicename", "mongodb"));
+            Map<String, String> query = query(slash < 0 ? "/" : rest.substring(slash));
+            return new Name(host, query.getOrDefault("srvservicename", "mongodb"),
+                    maxHostsOf(query));
         }
+    }
+
+    private static int maxHostsOf(Map<String, String> query) {
+        String said = query.get("srvmaxhosts");
+        if (said == null) {
+            return 0;
+        }
+        int max;
+        try {
+            max = Integer.parseInt(said);
+        } catch (NumberFormatException e) {
+            throw new MongoConfigurationException("srvMaxHosts is not a number: " + said);
+        }
+        if (max < 0) {
+            throw new MongoConfigurationException("srvMaxHosts is negative: " + said);
+        }
+        return max;
+    }
+
+    /**
+     * At most {@code max} of the hosts DNS {@code found} (all for 0): those
+     * already in use first, the rest at random - the polling specification's
+     * rule, so that a rescan neither grows past the limit nor swaps hosts
+     * that are still there.
+     */
+    public static <T> List<T> limited(List<T> found, Set<T> current, int max) {
+        if (max <= 0 || found.size() <= max) {
+            return new ArrayList<>(found);
+        }
+        List<T> kept = new ArrayList<>();
+        List<T> fresh = new ArrayList<>();
+        for (T host : found) {
+            (current.contains(host) ? kept : fresh).add(host);
+        }
+        Collections.shuffle(fresh);
+        for (T host : fresh) {
+            if (kept.size() >= max) {
+                break;
+            }
+            kept.add(host);
+        }
+        return kept.size() > max ? new ArrayList<>(kept.subList(0, max)) : kept;
     }
 
     /** The SRV targets of {@code host}, each checked to lie within its domain. */

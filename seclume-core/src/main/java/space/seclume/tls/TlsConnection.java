@@ -315,6 +315,12 @@ public final class TlsConnection implements Transport {
         try {
             switch (record.contentType()) {
                 case RecordProtection.APPLICATION_DATA -> {
+                    if (postHandshake.buffered() > 0) {
+                        // RFC 8446 section 5.1: the pieces of a handshake message follow
+                        // each other with no other record in between.
+                        throw new TlsProtocolException(TlsAlertException.UNEXPECTED_MESSAGE,
+                                "application data arrived inside a post-handshake message");
+                    }
                     pending = record.data();
                     pendingOffset = record.offset();
                     pendingLength = record.length();

@@ -77,6 +77,12 @@ final class BatchCursor<T> implements MongoCursor<T> {
         this.id = cursor.getNumber("id").longValue();
         String namespace = cursor.getString("ns").getValue();
         int dot = namespace.indexOf('.');
+        if (dot <= 0) {
+            // "db.collection" - a server answer without the dot ended in a
+            // StringIndexOutOfBoundsException, outside the driver's errors.
+            throw new com.mongodb.MongoInternalException("the server named the cursor's "
+                    + "namespace '" + namespace + "', which is no database.collection");
+        }
         this.database = namespace.substring(0, dot);
         this.collection = namespace.substring(dot + 1);
         this.batch = cursor.getArray("firstBatch");

@@ -259,4 +259,21 @@ class HandshakeReassemblerTest {
         assertThrows(IllegalStateException.class, () -> buffer.get(ValueLayout.JAVA_BYTE, 0),
                 "the memory is gone, not merely forgotten");
     }
+
+    /**
+     * Bytes from the peer past the limit are a TLS alert the peer is sent -
+     * unexpected_message - not the IllegalStateException of an internal
+     * error, which said nothing to the server and looked like a bug here.
+     */
+    @Test
+    void thePeersBytesPastTheLimitAreATlsAlert() throws Exception {
+        try (Arena arena = Arena.ofConfined(); HandshakeReassembler r = new HandshakeReassembler(64)) {
+            MemorySegment msg = message(arena, Handshake.CERTIFICATE, body(100, 3));
+            r.appendFromPeer(msg, 0, 40);
+            TlsProtocolException refused = org.junit.jupiter.api.Assertions.assertThrows(
+                    TlsProtocolException.class, () -> r.appendFromPeer(msg, 40, 40));
+            assertEquals(TlsAlertException.UNEXPECTED_MESSAGE, refused.alert());
+            r.appendFromPeer(msg, 40, 0);                // nothing is never too much
+        }
+    }
 }

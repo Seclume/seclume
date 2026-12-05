@@ -52,8 +52,8 @@ public final class LoginResponse {
                 case Tds.TOKEN_ENVCHANGE -> at = readEnvChange(in, at);
                 case Tds.TOKEN_ERROR -> at = readError(in, at, true);
                 case Tds.TOKEN_INFO -> at = readError(in, at, false);
-                case Tds.TOKEN_FEATURE_EXT_ACK -> at = readFeatureExtAck(in, at);
-                case Tds.TOKEN_SESSION_STATE -> at = readSessionState(in, at);
+                case Tds.TOKEN_FEATURE_EXT_ACK -> at = readFeatureExtAck(in, at, length);
+                case Tds.TOKEN_SESSION_STATE -> at = readSessionState(in, at, length);
                 case Tds.TOKEN_SSPI -> at = readSspi(in, at, length);
                 case Tds.TOKEN_DONE, Tds.TOKEN_DONE_PROC, Tds.TOKEN_DONE_IN_PROC -> at += 12;
                 default -> throw new IOException(
@@ -155,7 +155,7 @@ public final class LoginResponse {
         return end;
     }
 
-    private int readFeatureExtAck(WireBuffer in, int at) throws IOException {
+    private int readFeatureExtAck(WireBuffer in, int at, int limit) throws IOException {
         int p = at;
         while (true) {
             int feature = in.getByte(p) & 0xff;
@@ -164,8 +164,11 @@ public final class LoginResponse {
                 return p;
             }
             int dataLength = readInt(in, p);
-            if (dataLength < 0) {
-                throw new IOException("a FEATUREEXTACK entry of " + dataLength + " bytes");
+            // As a long: a length near 2^31 must not wrap round past the check and
+            // become a two-gigabyte array before the login has even finished.
+            if (dataLength < 0 || (long) p + 4 + dataLength > limit) {
+                throw new IOException("a FEATUREEXTACK entry of " + dataLength
+                        + " bytes runs past the end of the login answer");
             }
             if (feature == RecoveryState.FEATURE) {
                 recoveryAcknowledged = bytes(in, p + 4, dataLength);
@@ -175,10 +178,11 @@ public final class LoginResponse {
     }
 
     /** SESSIONSTATE in the login answer - the state a recovering login put back. */
-    private int readSessionState(WireBuffer in, int at) throws IOException {
+    private int readSessionState(WireBuffer in, int at, int limit) throws IOException {
         int tokenLength = readInt(in, at);
-        if (tokenLength < 5) {
-            throw new IOException("a SESSIONSTATE token of " + tokenLength + " bytes");
+        if (tokenLength < 5 || (long) at + 4 + tokenLength > limit) {
+            throw new IOException("a SESSIONSTATE token of " + tokenLength
+                    + " bytes, in a login answer of " + limit);
         }
         sessionStates.add(new TokenStream.SessionState(readInt(in, at + 4) & 0xffffffffL,
                 (in.getByte(at + 8) & 0x01) != 0, bytes(in, at + 9, tokenLength - 5)));

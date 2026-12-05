@@ -87,13 +87,13 @@ class LocalR2dbcFourDatabasesTest {
                         "drop table if exists %s",
                         "select generate_series(1, 1000)::bigint"),
                 new Db("MySQL", "mysql", 3307, "seclume_test", "seclume_test",
-                        ".local-mysql-password", "&options=allowPublicKeyRetrieval%3Dtrue&tls=prefer",
+                        ".local-mysql-password", "&allowPublicKeyRetrieval=true&allowLegacyHashOverUnverifiedTls=true&tls=prefer",
                         "?", "?", "id int auto_increment primary key, name varchar(40), n int",
                         "drop table if exists %s",
                         "with recursive s(n) as (select 1 union all select n + 1 from s "
                                 + "where n < 1000) select n from s"),
                 new Db("SQL Server", "sqlserver", 1433, "master", "sa",
-                        ".local-mssql-password", "&trustServerCertificate=true",
+                        ".local-mssql-password", "&trustServerCertificate=true&allowCleartextOverUnverifiedTls=true",
                         "@a", "@b", "id int identity primary key, name nvarchar(40), n int",
                         "drop table if exists %s",
                         "select top 1000 row_number() over (order by (select null)) "

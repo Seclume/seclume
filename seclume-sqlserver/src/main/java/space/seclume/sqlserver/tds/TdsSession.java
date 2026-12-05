@@ -106,6 +106,30 @@ public final class TdsSession implements AutoCloseable {
     private static final int BATCH_ROWS = 16_384;
     /** A bound on the part of a message still in the buffer - one huge row at most. */
     private static final int BATCH_BYTES = 60 * 1024;
+    /**
+     * A SQL login's password goes only to a server that has proved who it is.
+     * LOGIN7 carries it in the clear but for a nibble swap and an XOR with
+     * 0xA5 (MS-TDS 2.2.6.4) - inside TLS, and under trustServerCertificate=true
+     * that TLS ends at whoever answered: a server in the middle reads the
+     * password itself. {@code allowCleartextOverUnverifiedTls} (or
+     * {@code -Dseclume.sqlserver.allowCleartextOverUnverifiedTls}) sends it
+     * anyway, for a test server with a self-signed certificate; a pinned key
+     * (tlsPin) is a check and needs no opt-out.
+     */
+    static void refuseUncheckedPassword(Settings settings)
+            throws java.sql.SQLInvalidAuthorizationSpecException {
+        if (!settings.trustServerCertificate() || settings.allowCleartextOverUnverifiedTls()
+                || space.seclume.internal.TrustChoice.pinned()) {
+            return;
+        }
+        throw new java.sql.SQLInvalidAuthorizationSpecException("a SQL login sends the password "
+                + "itself, merely scrambled, and trustServerCertificate=true checks nothing - a "
+                + "server in the middle would read it. Leave trustServerCertificate off (with "
+                + "tlsRootCert for your own CA) or name the server's key with tlsPin; "
+                + "allowCleartextOverUnverifiedTls=true sends it anyway. Nothing was sent",
+                "28000");
+    }
+
     /** Connection settings. Not the password, only its source. */
     public record Settings(String host, int port, String database, String user,
                            SecretProvider secret, String applicationName,
@@ -113,7 +137,42 @@ public final class TdsSession implements AutoCloseable {
                            HostList hosts, ResultLimit resultLimit,
                            TdsVersion tdsVersion,
                            space.seclume.internal.jdbc.TlsStack tlsStack,
-                           space.seclume.tls.ClientIdentity identity) {
+                           space.seclume.tls.ClientIdentity identity,
+                           boolean allowCleartextOverUnverifiedTls) {
+
+        /**
+         * The process-wide default of {@code allowCleartextOverUnverifiedTls}:
+         * {@code -Dseclume.sqlserver.allowCleartextOverUnverifiedTls=true}. Off.
+         */
+        public static final String CLEARTEXT_PROPERTY =
+                "seclume.sqlserver.allowCleartextOverUnverifiedTls";
+
+        public static boolean cleartextByDefault() {
+            return Boolean.getBoolean(CLEARTEXT_PROPERTY);
+        }
+
+        /** With the process-wide default for sending the password over unchecked TLS. */
+        public Settings(String host, int port, String database, String user,
+                        SecretProvider secret, String applicationName,
+                        int connectTimeoutMillis, boolean trustServerCertificate,
+                        HostList hosts, ResultLimit resultLimit, TdsVersion tdsVersion,
+                        space.seclume.internal.jdbc.TlsStack tlsStack,
+                        space.seclume.tls.ClientIdentity identity) {
+            this(host, port, database, user, secret, applicationName, connectTimeoutMillis,
+                    trustServerCertificate, hosts, resultLimit, tdsVersion, tlsStack, identity,
+                    cleartextByDefault());
+        }
+
+        /**
+         * The same settings, the password allowed into TLS that checked no
+         * certificate (trustServerCertificate=true): the explicit opt-out from
+         * {@link TdsSession#refuseUncheckedPassword}.
+         */
+        public Settings allowingCleartext() {
+            return new Settings(host, port, database, user, secret, applicationName,
+                    connectTimeoutMillis, trustServerCertificate, hosts, resultLimit, tdsVersion,
+                    tlsStack, identity, true);
+        }
 
         /**
          * With everything but the TDS version, which almost nobody sets.
@@ -165,7 +224,7 @@ public final class TdsSession implements AutoCloseable {
         Settings at(HostList.Host server) {
             return new Settings(server.host(), server.port(), database, user, secret,
                     applicationName, connectTimeoutMillis, trustServerCertificate, hosts,
-                    resultLimit, tdsVersion, tlsStack, identity);
+                    resultLimit, tdsVersion, tlsStack, identity, allowCleartextOverUnverifiedTls);
         }
 
     }
@@ -543,6 +602,11 @@ public final class TdsSession implements AutoCloseable {
      * empty array asks for the feature only.
      */
     public static TdsSession open(Settings settings, byte[] recoveryData) throws SQLException {
+        // Before any server is dialled: a login that would be refused after
+        // the handshake has no business making one.
+        if (!AccessToken.is(settings.secret()) && !Kerberos.is(settings.secret())) {
+            refuseUncheckedPassword(settings);
+        }
         // One server: a plain connect. Several: the next one when a server
         // cannot be reached - and only then, see HostList.
         // With several servers and a preference in the URL, each one is asked

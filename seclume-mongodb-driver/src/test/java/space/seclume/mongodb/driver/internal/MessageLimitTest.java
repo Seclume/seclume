@@ -157,4 +157,27 @@ class MessageLimitTest {
                 refused.getMessage());
         assertTrue(session.isClosed(), "a connection that announced it is not used again");
     }
+
+    /**
+     * The same for the batch: a hello naming 0, a fraction or a negative
+     * number would have every write loop for ever over empty batches.
+     */
+    @Test
+    void theWriteBatchIsAtLeastOneAndAtMostAHundredThousand() {
+        assertEquals(1, MongoSession.writeBatchLimit(new BsonDocument("maxWriteBatchSize",
+                new BsonInt32(0))));
+        assertEquals(1, MongoSession.writeBatchLimit(new BsonDocument("maxWriteBatchSize",
+                new org.bson.BsonDouble(0.5))));
+        assertEquals(1, MongoSession.writeBatchLimit(new BsonDocument("maxWriteBatchSize",
+                new BsonInt32(-5))));
+        assertEquals(100_000, MongoSession.writeBatchLimit(new BsonDocument("maxWriteBatchSize",
+                new BsonInt64(1L << 40))));
+        assertEquals(100_000, MongoSession.writeBatchLimit(new BsonDocument()));
+        assertEquals(1, MongoSession.writeBatchLimit(new BsonDocument("maxWriteBatchSize",
+                new org.bson.BsonDouble(Double.NaN))));
+        assertEquals(100_000, MongoSession.writeBatchLimit(new BsonDocument("maxWriteBatchSize",
+                new BsonString("many"))));
+        assertEquals(500, MongoSession.writeBatchLimit(new BsonDocument("maxWriteBatchSize",
+                new BsonInt32(500))));
+    }
 }

@@ -92,6 +92,10 @@ public final class TdsDriver implements Driver {
                     "accept any TLS certificate - for a test server with a self-signed "
                     + "one. It makes encryption worthless against a man in the middle, "
                     + "which is why the name says so", false),
+            info("allowCleartextOverUnverifiedTls",
+                    "send a SQL login's password even under trustServerCertificate=true - off "
+                    + "by default: LOGIN7 only scrambles it, and that TLS ends at whoever "
+                    + "answered", false),
             info("sendTimeAsDatetime", "send a java.sql.Time as a datetime on 1970-01-01, as "
                     + "mssql-jdbc does - on by default; false sends a time", false));
     }

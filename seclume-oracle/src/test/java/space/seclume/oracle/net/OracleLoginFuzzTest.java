@@ -165,6 +165,10 @@ class OracleLoginFuzzTest {
      * search has to walk past.
      */
     private static byte[] challenge(int sessionKeyBytes, int verifierType) {
+        return challenge(sessionKeyBytes, verifierType, "4096");
+    }
+
+    private static byte[] challenge(int sessionKeyBytes, int verifierType, String rounds) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         // The protocol and data-type answers, which the reader skips.
         out.writeBytes(new byte[] {0x01, 0x06, 0x00, 'O', 'r', 'a', 'c', 'l', 'e', 0,
@@ -174,7 +178,7 @@ class OracleLoginFuzzTest {
         pair(pairs, "AUTH_SESSKEY", hex(sessionKeyBytes, 0x11), 1);
         pair(pairs, "AUTH_VFR_DATA", hex(16, 0x40), verifierType);
         pair(pairs, "AUTH_PBKDF2_CSK_SALT", hex(16, 0x70), 0);
-        pair(pairs, "AUTH_PBKDF2_VGEN_COUNT", "4096", 0);
+        pair(pairs, "AUTH_PBKDF2_VGEN_COUNT", rounds, 0);
         pair(pairs, "AUTH_PBKDF2_SDER_COUNT", "3", 0);
         pair(pairs, "AUTH_GLOBALLY_UNIQUE_DBID", hex(16, 0x90), 0);
         number(out, 6);
@@ -325,6 +329,48 @@ class OracleLoginFuzzTest {
                 report.append("\n... and ").append(breaches.size() - 8).append(" more");
             }
             throw new AssertionError(report.toString());
+        }
+    }
+
+    /**
+     * A server - or whoever sits between, where TLS does not prove the server -
+     * that asks for one verifier round makes each offline guess against
+     * AUTH_PASSWORD 4096 times cheaper: refused before that is sent, unless
+     * lowered by name.
+     */
+    @Test
+    void fewerVerifierRoundsThanOraclesOwnAreRefusedBeforeThePasswordIsUsed() throws Exception {
+        for (String rounds : new String[] {"1", "4095"}) {
+            NsChannel channel = NsChannel.over(HostileTransport.of(join(
+                    data(challenge(32, VERIFIER_12C, rounds), true),
+                    data(sessionParameters(false), true))), NsPacket.VERSION_DESIRED);
+            try {
+                TtcAuth.Challenge answer = TtcFastAuth.open(channel, "seclume", USER);
+                Exception refused = org.junit.jupiter.api.Assertions.assertThrows(Exception.class,
+                        () -> TtcLogin.phaseTwo(channel, USER, secret(), answer, CONNECT_STRING));
+                assertTrue(String.valueOf(refused.getMessage()).contains(
+                        TtcLogin.MIN_GENERATION_ROUNDS_PROPERTY), rounds + ": " + refused);
+            } finally {
+                channel.close();
+            }
+        }
+        // Lowered by name, the same server gets as far as the happy path does.
+        System.setProperty(TtcLogin.MIN_GENERATION_ROUNDS_PROPERTY, "1");
+        try {
+            NsChannel channel = NsChannel.over(HostileTransport.of(join(
+                    data(challenge(32, VERIFIER_12C, "1"), true),
+                    data(sessionParameters(false), true))), NsPacket.VERSION_DESIRED);
+            try {
+                TtcAuth.Challenge answer = TtcFastAuth.open(channel, "seclume", USER);
+                SQLException refused = org.junit.jupiter.api.Assertions.assertThrows(
+                        SQLException.class,
+                        () -> TtcLogin.phaseTwo(channel, USER, secret(), answer, CONNECT_STRING));
+                assertTrue(refused.getMessage().contains("AUTH_SVR_RESPONSE"), refused.getMessage());
+            } finally {
+                channel.close();
+            }
+        } finally {
+            System.clearProperty(TtcLogin.MIN_GENERATION_ROUNDS_PROPERTY);
         }
     }
 

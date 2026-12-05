@@ -63,7 +63,10 @@ class ReadWriteSplitMySqlTest {
         } catch (IOException e) {
             Assumptions.abort("no primary on " + host + ":" + primary);
         }
-        String options = "&tls=off&allowPublicKeyRetrieval=true&provider=file&path="
+        // Without TLS: the fast hash of caching_sha2_password and the key
+        // exchange of its full path both need their opt-out.
+        String options = "&tls=off&allowPublicKeyRetrieval=true"
+                + "&allowLegacyHashOverUnverifiedTls=true&provider=file&path="
                 + password.toString().replace('\\', '/');
         primaryUrl = "jdbc:seclume:mysql://" + host + ":" + primary + "/seclume_test?user=seclume_test" + options;
         replicaUrl = "jdbc:seclume:mysql://" + host + ":" + replica + "/seclume_test?user=seclume_test" + options;

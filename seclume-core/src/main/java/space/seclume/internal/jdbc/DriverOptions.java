@@ -74,10 +74,11 @@ public final class DriverOptions {
         add(Set.of(Db.POSTGRESQL, Db.MYSQL), "rewriteBatchedInserts",
                 "send a batch of inserts as multi-row inserts", "true", "false");
         add(Set.of(Db.POSTGRESQL, Db.MYSQL), "allowLegacyHashOverUnverifiedTls",
-                "answer md5 or mysql_native_password to a server that was not checked",
+                "answer md5, mysql_native_password, caching_sha2_password or client_ed25519 "
+                + "to a server that was not checked",
                 "true", "false");
 
-        add(MY, "allowCleartextOverUnverifiedTls",
+        add(Set.of(Db.MYSQL, Db.SQLSERVER), "allowCleartextOverUnverifiedTls",
                 "send the password itself to a server that was not checked", "true", "false");
         add(MY, "allowPublicKeyRetrieval",
                 "take the RSA key from a server that was not checked", "true", "false");

@@ -394,6 +394,14 @@ final class OAuthToken implements BearerSource {
             throw new IOException("the token endpoint issued a token of type '" + type
                     + "'; only Bearer tokens are sent");
         }
+        // Read before the token is: an answer that breaks after access_token must
+        // not leave a copy in native memory that nobody closes.
+        long lifetime;
+        try {
+            lifetime = lifetime(json, length);
+        } catch (RuntimeException e) {   // JsonOff.NotFound among them
+            throw new IOException("the token endpoint's answer is not well-formed JSON", e);
+        }
         SecretScope fresh = SecretScope.allocateShared(MAX_TOKEN);
         try {
             int written = JsonOff.string(json, length, fresh.segment(), "access_token");
@@ -416,7 +424,6 @@ final class OAuthToken implements BearerSource {
             fresh.close();
             throw e;
         }
-        long lifetime = lifetime(json, length);
         long margin = Math.min(60, lifetime / 10);
         refreshAt = System.nanoTime() + Math.max(1, lifetime - margin) * 1_000_000_000L;
         token = fresh;

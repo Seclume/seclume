@@ -51,6 +51,8 @@ public final class TdsRow {
         this.columns = columns;
         this.cells = new int[columns.size() * 2]; // seclume-allow: offsets into the buffer, not content
         this.hasPlp = columns.stream().anyMatch(TdsColumn::plp);
+        this.measuredAt = new int[columns.size()]; // seclume-allow: offsets into the buffer, not content
+        this.measuredSum = new long[columns.size()]; // seclume-allow: byte counts, not content
     }
 
     /**
@@ -67,6 +69,10 @@ public final class TdsRow {
             // a packet is read again from its start once the rest is in - so
             // nothing may move until the whole row is known to be there: one
             // pass that only measures, and checks the last byte.
+            if (measuredRow != at) {
+                measuredRow = at;
+                java.util.Arrays.fill(measuredAt, -1);
+            }
             measuring = true;
             try {
                 int end = pass(at, nullBitCompressed);
@@ -76,6 +82,7 @@ public final class TdsRow {
             } finally {
                 measuring = false;
             }
+            measuredRow = -1;                              // the whole row is there
         }
         return pass(at, nullBitCompressed);
     }
@@ -84,6 +91,17 @@ public final class TdsRow {
     private boolean measuring;
     /** Whether any column arrives chunked. */
     private final boolean hasPlp;
+    /**
+     * Where the measuring of a row cut short by the end of what had arrived
+     * got to, per MAX cell: the next chunk's length and the bytes before it.
+     * The row is measured again as every packet arrives, and a value of n
+     * chunks walked from its first chunk each time was n squared over a
+     * large value (seclume review loop, 05.12.2026). Valid for the row at
+     * {@link #measuredRow} only.
+     */
+    private final int[] measuredAt;
+    private final long[] measuredSum;
+    private int measuredRow = -1;
 
     private int pass(int at, boolean nullBitCompressed) throws IOException {
         int p = at;
@@ -228,7 +246,14 @@ public final class TdsRow {
             // Only where it ends - see read: nothing moves until the whole
             // row is known to be there.
             long sum = 0;
-            for (int q = p; ; ) {
+            int q = p;
+            if (measuredAt[index] > p) {                   // on from where the last pass stopped
+                q = measuredAt[index];
+                sum = measuredSum[index];
+            }
+            while (true) {
+                measuredAt[index] = q;
+                measuredSum[index] = sum;
                 int chunk = in.getIntLe(q);
                 q += 4;
                 if (chunk == 0) {

@@ -49,7 +49,7 @@ is named among the weakened settings at start-up and in `/actuator/seclume`.
 | `tlsRootCert` | the JDK's trust store | A PEM file of CA certificates to trust instead; `aws-rds` for the RDS bundle that ships with the driver. |
 | `tlsPin` | - | `sha256/<base64>` of the server's public key: trusted by its key, whatever signed it. `seclume-verify --print-pin` prints it. Checked even with `trustServerCertificate`. |
 | `tlsNegotiation` | `postgres` | PostgreSQL 17+: `direct` starts TLS without the protocol's request first (one round trip less). libpq's `sslnegotiation` is accepted. |
-| `trustServerCertificate` | `false` | SQL Server: `true` accepts any certificate (weakened), as mssql-jdbc's option. |
+| `trustServerCertificate` | `false` | SQL Server: `true` accepts any certificate (weakened), as mssql-jdbc's option. A SQL login then also needs `allowCleartextOverUnverifiedTls=true` (since 0.17.0); `tlsPin` keeps the check instead. |
 | `tds` | `7.4` | SQL Server: `7.4` puts TLS inside the login packets, as every SQL Server since 2016 speaks it; `8.0` (also `strict`) starts with TLS, as SQL Server 2022 offers - the only route to a client certificate. |
 | `nativeEncryption` | `accepted` | Oracle: Native Network Encryption on a listener without TCPS - `off`, `accepted` (if the server asks), `requested`, `required`. |
 
@@ -57,8 +57,8 @@ is named among the weakened settings at start-up and in `/actuator/seclume`.
 
 | Option | Default | What it does |
 |---|---|---|
-| `allowLegacyHashOverUnverifiedTls` | `false` | PostgreSQL `md5`, MySQL `mysql_native_password`: sent only to a server whose certificate was checked. `true` sends them anyway (weakened). |
-| `allowCleartextOverUnverifiedTls` | `false` | MySQL: the password itself (caching_sha2 full authentication, `sha256_password`, `mysql_clear_password`) only to a checked server. `true` relaxes it (weakened). |
+| `allowLegacyHashOverUnverifiedTls` | `false` | A fast hash of the password - PostgreSQL `md5`; MySQL `mysql_native_password`, the `caching_sha2_password` answer, MariaDB `client_ed25519` - sent only to a server whose certificate was checked (`verify-full`) or whose key is pinned. `true` sends it anyway (weakened); a MySQL URL with `tls=prefer`, `require` or `off` needs it since 0.17.0. |
+| `allowCleartextOverUnverifiedTls` | `false` | The password itself only to a checked server - MySQL: caching_sha2 full authentication, `sha256_password`, `mysql_clear_password`; SQL Server: a SQL login under `trustServerCertificate=true` (LOGIN7 only scrambles it). `true` relaxes it (weakened). |
 | `requireAuth` | any | PostgreSQL: the login methods the server may ask for, as libpq's `require_auth` (`scram-sha-256`, `!md5`, ...); also spelled `require_auth`. |
 | `disabledAuthenticationPlugins` | - | MySQL: plugins a login may never use, as Connector/J's option. |
 | `allowPublicKeyRetrieval` | `false` | MySQL: take the server's RSA key from the server itself for `caching_sha2_password` without TLS (weakened: a server in the middle hands out its own). |
@@ -114,5 +114,8 @@ must not be able to change them.
 | `seclume.crypto.aesGcm` | `native` | TLS records through OpenSSL or CNG; `auto` accepts the Java implementation where theirs cannot be used, `java` always (both weakened). The key exchange needs one of the two in any case. |
 | `seclume.crypto.libcrypto` | the system's | The absolute path of OpenSSL 3's libcrypto. |
 | `seclume.scram.minIterations` | `4096` | The fewest SCRAM iterations a server may ask for. Lower is weakened. |
+| `seclume.oracle.minVerifierRounds` | `4096` | Oracle: the fewest PBKDF2 rounds (`AUTH_PBKDF2_VGEN_COUNT`) a server may name for the 12c verifier - Oracle's own lowest is 4096; a server in the middle asking for 1 makes the answer cheap to guess against. Lower is weakened. |
+| `seclume.mysql.allowLegacyHashOverUnverifiedTls`, `seclume.postgresql.…` | `false` | The process-wide default of the URL option above. |
+| `seclume.mysql.allowCleartextOverUnverifiedTls`, `seclume.sqlserver.…` | `false` | The process-wide default of the URL option above. |
 | `seclume.loginBudgetFactor` | `3` | A login may take this many times `connectTimeout`. |
 | `seclume.crac.holdSecrets` | `true` | CRaC: no secret in a checkpoint image ([FEATURES.md](FEATURES.md)). |

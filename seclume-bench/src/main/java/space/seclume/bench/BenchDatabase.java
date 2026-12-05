@@ -141,6 +141,9 @@ public final class BenchDatabase {
                 source.setUser(user);
                 source.setSecretProvider(secret);
                 source.setTrustServerCertificate(true);
+                // What mssql-jdbc does with trustServerCertificate=true: the
+                // password into TLS that checked nothing - seclume only when told.
+                source.setAllowCleartextOverUnverifiedTls(true);
                 yield source;
             }
             case ORACLE -> {
@@ -228,6 +231,9 @@ public final class BenchDatabase {
                 // that only when told to - and is told to here, against a
                 // container on the same machine, so that both sides log in.
                 source.setAllowCleartextOverUnverifiedTls(true);
+                // The same for the fast path's hash, which seclume sends to no
+                // unchecked server unless told to - Connector/J sends it.
+                source.setAllowLegacyHashOverUnverifiedTls(true);
                 source.setTls(tls ? "require" : "off");
                 yield source;
             }
@@ -239,6 +245,9 @@ public final class BenchDatabase {
                 source.setUser(user);
                 source.setSecretProvider(secret);
                 source.setTrustServerCertificate(true);
+                // What mssql-jdbc does with trustServerCertificate=true: the
+                // password into TLS that checked nothing - seclume only when told.
+                source.setAllowCleartextOverUnverifiedTls(true);
                 yield source;
             }
             case ORACLE -> {

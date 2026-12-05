@@ -274,18 +274,22 @@ public final class Topology implements AutoCloseable {
         }
         nextScan = System.nanoTime() + RESCAN_NANOS;
         List<String> seeds;
+        Srv.Name name;
         try {
-            Srv.Name name = Srv.Name.of(srv);
+            name = Srv.Name.of(srv);
             seeds = Srv.seeds(name.host(), name.service(), resolver);
         } catch (RuntimeException failed) {
             return;                      // DNS down or empty: keep what is known, as specified
         }
-        Set<ServerAddress> wanted = new HashSet<>();
+        List<ServerAddress> found = new ArrayList<>();
         for (String seed : seeds) {
-            wanted.add(new ServerAddress(seed));
+            found.add(new ServerAddress(seed));
         }
         lock.lock();
         try {
+            // srvMaxHosts holds for every scan, not only the first.
+            Set<ServerAddress> wanted = new HashSet<>(Srv.limited(found,
+                    new HashSet<>(servers.keySet()), name.maxHosts()));
             for (ServerAddress address : wanted) {
                 servers.computeIfAbsent(address, a -> new Server(pool(a)));
             }
@@ -553,7 +557,9 @@ public final class Topology implements AutoCloseable {
             ServerAddress address = new ServerAddress(host);
             if (mayJoin(address.getHost(), seedHosts, EXTRA_ALLOWED)) {
                 members.add(address);
-            } else if (refusedMembers.add(host)) {
+            } else if (refusedMembers.size() < 1_000 && refusedMembers.add(host)) {
+                // Bounded: a hostile member announcing new names on every
+                // hello would otherwise grow this set, and the log, for ever.
                 LOG.log(System.Logger.Level.WARNING, "seclume: a member announced " + host
                         + ", outside the domains of the seeds " + seedHosts + " - no connection "
                         + "and no credential goes there. -Dseclume.mongodb.allowedHosts=<suffix> "

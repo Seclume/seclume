@@ -100,8 +100,10 @@ public class SeclumeConnectionDetailsAutoConfiguration {
                     database = part.substring(equals + 1).trim();
                 }
             }
+            // The same for SQL Server: the container's certificate is its
+            // own, and LOGIN7's password goes into that TLS only when told to.
             return "jdbc:seclume:sqlserver:" + parts[0] + "/" + database
-                    + "?trustServerCertificate=true";
+                    + "?trustServerCertificate=true&allowCleartextOverUnverifiedTls=true";
         }
         if (lower.startsWith("jdbc:oracle:thin:@")) {
             String address = url.substring("jdbc:oracle:thin:@".length());

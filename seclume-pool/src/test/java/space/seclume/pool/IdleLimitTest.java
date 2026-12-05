@@ -70,7 +70,8 @@ class IdleLimitTest {
                         ".local-mysql-password", "set session wait_timeout = " + LIMIT,
                         Duration.ofSeconds(LIMIT)),
                 new Db("SQL Server", "jdbc:seclume:sqlserver://" + host
-                        + ":1433/master?user=sa&trustServerCertificate=true",
+                        + ":1433/master?user=sa&trustServerCertificate=true"
+                        + "&allowCleartextOverUnverifiedTls=true",
                         ".local-mssql-password", null, null),
                 new Db("Oracle", "jdbc:seclume:oracle://" + host + ":1521/FREEPDB1"
                         + "?tls=off&user=seclume_test", ".local-oracle-password", null, null));

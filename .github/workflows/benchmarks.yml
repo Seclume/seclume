@@ -107,7 +107,7 @@ jobs:
         run: >
           java
           -Dseclume.secret.providers=file
-          -Dbench.url="jdbc:seclume:mysql://127.0.0.1:3306/seclume_test?user=seclume_test&provider=file&path=.local-mysql-password&tls=require&allowCleartextOverUnverifiedTls=true"
+          -Dbench.url="jdbc:seclume:mysql://127.0.0.1:3306/seclume_test?user=seclume_test&provider=file&path=.local-mysql-password&tls=require&allowCleartextOverUnverifiedTls=true&allowLegacyHashOverUnverifiedTls=true"
           -cp seclume-bench/target/seclume-bench.jar
           space.seclume.bench.BenchRecord
           seclume-bench/target/BENCHMARKS.md seclume-bench/target/jmh.json

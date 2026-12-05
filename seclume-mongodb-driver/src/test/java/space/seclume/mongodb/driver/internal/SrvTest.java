@@ -145,8 +145,10 @@ class SrvTest {
                 "mongodb+srv://cluster0.example.com/?srvServiceName=db&srvMaxHosts=2", many);
         assertEquals(2, new ConnectionString(expanded).getHosts().size());
         assertTrue(!expanded.contains("srvMaxHosts") && !expanded.contains("srvServiceName"));
-        assertEquals(new Srv.Name("cluster0.example.com", "db"),
+        assertEquals(new Srv.Name("cluster0.example.com", "db", 0),
                 Srv.Name.of("mongodb+srv://cluster0.example.com/?srvServiceName=db"));
+        assertEquals(2, Srv.Name.of("mongodb+srv://cluster0.example.com/?srvMaxHosts=2")
+                .maxHosts());
     }
 
     @Test
@@ -159,5 +161,40 @@ class SrvTest {
         MongoConfigurationException refused = assertThrows(MongoConfigurationException.class,
                 () -> Srv.expand("mongodb+srv://cluster0.example.com/?srvMaxHosts=two", CLUSTER));
         assertTrue(refused.getMessage().contains("srvMaxHosts"), refused.getMessage());
+    }
+
+    /**
+     * A rescan keeps to srvMaxHosts as well: the hosts in use stay while DNS
+     * still names them, a gone one is replaced from the rest, never more than
+     * the limit. The first scan used to be the only one limited.
+     */
+    @Test
+    void aRescanKeepsToTheLimitAndToTheHostsInUse() {
+        List<String> found = List.of("a:1", "b:2", "c:3", "d:4", "e:5");
+        assertEquals(List.of("b:2", "d:4"), Srv.limited(found, java.util.Set.of("b:2", "d:4"), 2));
+        List<String> replaced = Srv.limited(found, java.util.Set.of("b:2", "x:9"), 2);
+        assertEquals(2, replaced.size());
+        assertEquals("b:2", replaced.get(0), "the host still named stays");
+        assertEquals(found, Srv.limited(found, java.util.Set.of(), 0), "0 is all");
+        assertEquals(3, Srv.limited(found, java.util.Set.of("a:1", "b:2", "c:3", "d:4"), 3).size());
+    }
+
+    /** The seedlist specification: srvMaxHosts with a replica set or a load balancer is an error. */
+    @Test
+    void srvMaxHostsWithReplicaSetOrLoadBalancedIsRefused() {
+        assertThrows(MongoConfigurationException.class,
+                () -> Srv.expand("mongodb+srv://cluster0.example.com/?srvMaxHosts=1", CLUSTER),
+                "replicaSet from the TXT record");
+        Srv.Resolver plain = dns(Map.of("_mongodb._tcp.cluster0.example.com", List.of(
+                "a.cluster0.example.com:1", "b.cluster0.example.com:2")), Map.of());
+        assertThrows(MongoConfigurationException.class, () -> Srv.expand(
+                "mongodb+srv://cluster0.example.com/?srvMaxHosts=1&replicaSet=rs0", plain));
+        assertThrows(MongoConfigurationException.class, () -> Srv.expand(
+                "mongodb+srv://cluster0.example.com/?srvMaxHosts=1&loadBalanced=true", plain));
+        assertThrows(MongoConfigurationException.class, () -> Srv.expand(
+                "mongodb+srv://cluster0.example.com/?srvMaxHosts=-1", plain));
+        assertEquals(1, new ConnectionString(Srv.expand(
+                "mongodb+srv://cluster0.example.com/?srvMaxHosts=1", plain)).getHosts().size());
+        Srv.expand("mongodb+srv://cluster0.example.com/?srvMaxHosts=0", CLUSTER);    // 0: no limit
     }
 }

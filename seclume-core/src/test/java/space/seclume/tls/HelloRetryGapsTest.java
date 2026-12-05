@@ -62,6 +62,139 @@ class HelloRetryGapsTest {
         assertEquals(1, peer.hellos());
     }
 
+    /**
+     * A cookie the client must echo, larger than one record can carry: the
+     * second ClientHello was written as one record over 16 KiB, which the
+     * record layer refused with an IllegalArgumentException - a server could
+     * make the client fail outside the TLS contract. Now it goes out in
+     * fragments, the cookie whole.
+     */
+    @Test
+    void aCookieLargerThanARecordIsEchoedInFragments() {
+        byte[] cookie = new byte[20_000];
+        Arrays.fill(cookie, (byte) 0x5c);
+        RecordingPeer peer = new RecordingPeer(id -> fragmented(retry(id, 0x1301,
+                concat(keyShare(0x0018), extension(44, concat(
+                        new byte[] {(byte) (cookie.length >>> 8), (byte) cookie.length},
+                        cookie))))));
+        // The line goes quiet after the second ClientHello: an I/O error, not
+        // an IllegalArgumentException out of the record layer.
+        assertThrows(java.io.IOException.class,
+                () -> ClientHandshake.connectWithoutAuthenticating(peer, "db.example.com"));
+        byte[] second = peer.secondHello();
+        assertTrue(second.length > 16_384, "the second ClientHello is " + second.length + " bytes");
+        assertTrue(contains(second, cookie), "the cookie was not echoed whole");
+        assertTrue(peer.largestRecord() <= 16_384, "a record of " + peer.largestRecord());
+    }
+
+    /** A cookie past 32 KiB is no cookie a server needs: refused before a second ClientHello. */
+    @Test
+    void aCookieOfMoreThan32KibIsRefused() {
+        byte[] cookie = new byte[40_000];
+        RecordingPeer peer = new RecordingPeer(id -> fragmented(retry(id, 0x1301,
+                concat(keyShare(0x0018), extension(44, concat(
+                        new byte[] {(byte) (cookie.length >>> 8), (byte) cookie.length},
+                        cookie))))));
+        TlsProtocolException refused = assertThrows(TlsProtocolException.class,
+                () -> ClientHandshake.connectWithoutAuthenticating(peer, "db.example.com"));
+        assertEquals(TlsAlertException.ILLEGAL_PARAMETER, refused.alert(), refused.getMessage());
+        assertEquals(null, peer.secondHello(), "a second ClientHello went out");
+    }
+
+    /** One handshake record re-cut into records of at most 16 KiB. */
+    private static byte[] fragmented(byte[] record) {
+        byte[] message = Arrays.copyOfRange(record, 5, record.length);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (int at = 0; at < message.length; at += 16_384) {
+            int n = Math.min(16_384, message.length - at);
+            out.writeBytes(new byte[] {22, 3, 3, (byte) (n >>> 8), (byte) n});
+            out.write(message, at, n);
+        }
+        return out.toByteArray();
+    }
+
+    /**
+     * Answers the first ClientHello and records every handshake record after
+     * it, reassembled: the second ClientHello, however it was cut.
+     */
+    private static final class RecordingPeer implements Transport {
+
+        private final Function<byte[], byte[]> answer;
+        private final ByteArrayOutputStream written = new ByteArrayOutputStream();
+        private ByteBuffer toClient = ByteBuffer.allocate(0);
+        private boolean answered;
+
+        RecordingPeer(Function<byte[], byte[]> answer) {
+            this.answer = answer;
+        }
+
+        /** The handshake bytes of every record after the first, or null if none came. */
+        byte[] secondHello() {
+            byte[] all = written.toByteArray();
+            ByteArrayOutputStream handshake = new ByteArrayOutputStream();
+            int records = 0;
+            for (int at = 0; at + 5 <= all.length; ) {
+                int length = ((all[at + 3] & 0xff) << 8) | (all[at + 4] & 0xff);
+                if (all[at] == 22 && records > 0) {
+                    handshake.write(all, at + 5, Math.min(length, all.length - at - 5));
+                }
+                if (all[at] == 22) {
+                    records++;
+                }
+                at += 5 + length;
+            }
+            return records > 1 ? handshake.toByteArray() : null;
+        }
+
+        int largestRecord() {
+            byte[] all = written.toByteArray();
+            int largest = 0;
+            for (int at = 0; at + 5 <= all.length; ) {
+                int length = ((all[at + 3] & 0xff) << 8) | (all[at + 4] & 0xff);
+                largest = Math.max(largest, length);
+                at += 5 + length;
+            }
+            return largest;
+        }
+
+        @Override
+        public int read(ByteBuffer into) {
+            if (!toClient.hasRemaining()) {
+                return -1;
+            }
+            int n = Math.min(into.remaining(), toClient.remaining());
+            ByteBuffer slice = toClient.slice().limit(n);
+            into.put(slice);
+            toClient.position(toClient.position() + n);
+            return n;
+        }
+
+        @Override
+        public int write(ByteBuffer from) {
+            int n = from.remaining();
+            byte[] bytes = new byte[n];
+            from.get(bytes);
+            if (!answered && bytes.length > 44 && bytes[0] == 22 && bytes[5] == 1) {
+                answered = true;
+                written.writeBytes(bytes);
+                int length = bytes[43] & 0xff;
+                toClient = ByteBuffer.wrap(answer.apply(Arrays.copyOfRange(bytes, 44, 44 + length)));
+                return n;
+            }
+            written.writeBytes(bytes);
+            return n;
+        }
+
+        @Override
+        public boolean isOpen() {
+            return true;
+        }
+
+        @Override
+        public void close() {
+        }
+    }
+
     private static byte[] retryWithVersion(byte[] sessionId, byte[] version, byte[] extensions) {
         byte[] all = concat(extension(43, version), extensions);
         byte[] body = concat(new byte[] {3, 3}, HRR_RANDOM,

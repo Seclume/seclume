@@ -120,10 +120,11 @@ public final class CertificateMessage {
      * authentication, which this client does not offer), then exactly one
      * extensions block filling the rest of the message, with a well-formed,
      * non-empty {@code signature_algorithms} in it. Other extensions are left
-     * alone - the client "MUST ignore unrecognized extensions" here.
+     * alone - the client "MUST ignore unrecognized extensions" here. Returns
+     * the signature schemes the server accepts for the client's CertificateVerify.
      */
-    static void checkCertificateRequest(MemorySegment body, long offset, int length)
-            throws TlsProtocolException {
+    static java.util.Set<Integer> checkCertificateRequest(MemorySegment body, long offset,
+            int length) throws TlsProtocolException {
         if (length < 1) {
             throw StrictExtensions.decodeError("an empty CertificateRequest");
         }
@@ -138,6 +139,7 @@ public final class CertificateMessage {
                             + "context, which only post-handshake authentication uses");
         }
         boolean[] signatureAlgorithms = {false};
+        java.util.Set<Integer> schemes = new java.util.LinkedHashSet<>();
         StrictExtensions.list(body, offset + 1, length - 1, "the CertificateRequest",
                 (type, at, extensionLength) -> {
                     if (type != SIGNATURE_ALGORITHMS) {
@@ -150,11 +152,15 @@ public final class CertificateMessage {
                                 + "signature_algorithms is not a list of two-byte schemes");
                     }
                     signatureAlgorithms[0] = true;
+                    for (int i = 0; i < listLength; i += 2) {
+                        schemes.add(u16(body, at + 2 + i));
+                    }
                 });
         if (!signatureAlgorithms[0]) {
             throw new TlsProtocolException(TlsAlertException.MISSING_EXTENSION,
                     "the CertificateRequest has no signature_algorithms, which it must carry");
         }
+        return schemes;
     }
 
     /** RFC 8446's extension type 13. */

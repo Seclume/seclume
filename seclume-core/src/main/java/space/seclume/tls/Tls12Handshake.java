@@ -309,7 +309,7 @@ final class Tls12Handshake {
                                 + "server's handshake flight, where " + expect[0].wanted
                                 + " was due");
             }
-            flight.append(record.data(), record.offset(), record.length());
+            flight.appendFromPeer(record.data(), record.offset(), record.length());
         }
         if (flight.buffered() > 0) {
             throw new TlsProtocolException(TlsAlertException.UNEXPECTED_MESSAGE,
@@ -431,7 +431,7 @@ final class Tls12Handshake {
                                     "more handshake bytes under the server's new keys than its "
                                             + "Finished");
                         }
-                        finishedFlight.append(record.data(), record.offset(), record.length());
+                        finishedFlight.appendFromPeer(record.data(), record.offset(), record.length());
                         if (finishedFlight.buffered() >= Handshake.HEADER
                                 && (Handshake.type(finishedFlight.segment(), 0) != Handshake.FINISHED
                                         || Handshake.length(finishedFlight.segment(), 0)

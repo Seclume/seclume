@@ -261,6 +261,9 @@ class TlsNeverFallsBackTest {
         });
         return new MySession.Settings("127.0.0.1", port, "testdb", "app", password, "seclume",
                 10_000, false, HostList.of("127.0.0.1", port), ResultLimit.NONE, mode, stack,
-                null, true, java.util.Set.of(), false);
+                null, true, java.util.Set.of(), false)
+                // The weak modes are to go on - the login's own refusal of a
+                // fast hash to an unchecked server is not what is tested here.
+                .allowingLegacyHash();
     }
 }

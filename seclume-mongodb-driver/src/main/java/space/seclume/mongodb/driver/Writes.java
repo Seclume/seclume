@@ -63,8 +63,8 @@ final class Writes {
     static Outcome run(Topology topology, LogicalSession session, String database,
             BsonDocument command, String field, List<BsonDocument> items, boolean ordered,
             boolean retryable, int offset, Outcome into) {
-        int maxBatch = topology.writableHello().getNumber("maxWriteBatchSize",
-                new org.bson.BsonInt32(100_000)).intValue();
+        int maxBatch = space.seclume.mongodb.driver.internal.MongoSession.writeBatchLimit(
+                topology.writableHello());
         boolean acknowledged = acknowledged(command);
         int at = 0;
         // As many per command as fitted last time: after a batch had to be

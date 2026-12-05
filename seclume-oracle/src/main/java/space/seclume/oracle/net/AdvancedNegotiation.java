@@ -242,15 +242,21 @@ public final class AdvancedNegotiation {
                 throw new IOException("the server did not take up " + authService + " - is "
                         + "SQLNET.AUTHENTICATION_SERVICES set to " + authService + " on it?");
             }
-            boolean kerberosChosen = loginChosen && KERBEROS5.equals(authService);
-            boolean ntsChosen = loginChosen && NTS.equals(authService);
-            boolean encrypted = chosenEncryption != 0 || chosenIntegrity != 0;
+            // What the server chose has to be among what was offered: under
+            // nativeEncryption=required no "0" was, and AES without a checksum
+            // is CBC anybody on the path can flip bits in.
+            // The plainer message first, for the plainest case.
             if (insist && chosenEncryption == 0) {
                 throw new IOException(chosenIntegrity == 0
                         ? "the server agreed to no native encryption, and nativeEncryption=required"
                         : "the server agreed to checksums but not to encryption, and "
                                 + "nativeEncryption=required");
             }
+            requireOffered("encryption", chosenEncryption, encryption);
+            requireOffered("checksum", chosenIntegrity, integrity);
+            boolean kerberosChosen = loginChosen && KERBEROS5.equals(authService);
+            boolean ntsChosen = loginChosen && NTS.equals(authService);
+            boolean encrypted = chosenEncryption != 0 || chosenIntegrity != 0;
             if (encrypted && (prime == null || generator == null || serverPublic == null)) {
                 throw new IOException("the server chose encryption but sent no Diffie-Hellman "
                         + "group to key it with");
@@ -554,6 +560,17 @@ public final class AdvancedNegotiation {
     static DiffieHellman keyPair(MemorySegment prime, MemorySegment generator) {
         return DiffieHellman.generate(prime, 0, (int) prime.byteSize(), generator, 0,
                 (int) generator.byteSize(), EXPONENT_BYTES);
+    }
+
+    /** Refuses an algorithm the server chose although the client did not offer it. */
+    static void requireOffered(String what, int chosen, byte[] offered) throws IOException {
+        for (byte candidate : offered) {
+            if ((candidate & 0xff) == chosen) {
+                return;
+            }
+        }
+        throw new IOException("the server chose " + what + " algorithm " + chosen
+                + (chosen == 0 ? " (none)" : "") + ", which this connection did not offer");
     }
 
     private static void header(WireBuffer out, int length, int services) {

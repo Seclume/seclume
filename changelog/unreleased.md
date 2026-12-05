@@ -2,6 +2,85 @@
 
 Everything merged since the last release, in full - each pull request adds its entry here. At a release this file becomes `<version>.md` and [CHANGELOG.md](../CHANGELOG.md) gets the summary.
 
+## Upgrading: what changes behaviour
+
+- **MySQL: no fast hash of the password to a server that has not proved who it is.** The first
+  answer of every MySQL 8 login - `caching_sha2_password`'s fast path - is three SHA-256 over
+  the password and a scramble the server chooses; MariaDB's `client_ed25519` is one SHA-512.
+  A server in the middle of `tls=prefer`, `require` or `off` took the answer and guessed the
+  password offline at billions of tries a second, as with `mysql_native_password`, which was
+  refused there already. All three now go only to a server checked by `verify-full` (the
+  default) or `tlsPin`; otherwise the login is refused with SQLSTATE 28000 before anything
+  derived from the password is sent, and the message names the way out. To learn the
+  account's plugin without such an answer, the first one is empty, under a plugin name no
+  server has, and the server names the account's own - one round trip more, only over
+  unchecked TLS. A URL that weakens TLS on purpose needs `allowLegacyHashOverUnverifiedTls=true`
+  (or `-Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true`). Not affected: `parsec`
+  (salted PBKDF2, shown against MariaDB 11.8), `mysql_clear_password` for RDS IAM (it has its
+  own rule), Kerberos, an empty password, and the Spring Boot
+  connection details for MySQL/MariaDB containers, which set the opt-out already.
+- **SQL Server: no SQL login under `trustServerCertificate=true` without a second yes.** LOGIN7
+  carries the password scrambled, not hashed - a nibble swap and an XOR with 0xA5 - and that
+  TLS ends at whoever answered: a server in the middle read the password itself. A SQL login
+  under it is refused with SQLSTATE 28000 before a server is even dialled, unless
+  `allowCleartextOverUnverifiedTls=true` says otherwise (URL, `TdsDataSource`, or
+  `-Dseclume.sqlserver.allowCleartextOverUnverifiedTls=true`) or the server's key is pinned
+  with `tlsPin` (`seclume-verify --print-pin`). Kerberos and Entra tokens are not affected;
+  the Spring Boot connection details for SQL Server containers set the opt-out,
+  and `seclume-verify migrate` says when a migrated URL needs it.
+- **Oracle: at least 4096 PBKDF2 rounds for the 12c verifier.** A server - or one in the middle
+  of a connection without TCPS - could name a single round and get an answer that is cheap to
+  guess against. Fewer than Oracle's own lowest, 4096, are refused before the password is used;
+  `-Dseclume.oracle.minVerifierRounds=<n>` lowers the floor (named as weakened).
+- **R2DBC: the login opt-outs are options of their own.** `allowPublicKeyRetrieval`,
+  `allowCleartextOverUnverifiedTls` and `allowLegacyHashOverUnverifiedTls` are passed on by
+  name, like `tls`, and refused inside the raw `options` string, where an application might
+  put tuning it takes from elsewhere: `?allowPublicKeyRetrieval=true` instead of
+  `?options=allowPublicKeyRetrieval%3Dtrue`.
+- **MongoDB: `srvMaxHosts` together with `replicaSet` or `loadBalanced=true` is refused**, as
+  the seedlist specification says; a negative value too.
+
+## Security
+
+- **SQL Server: a 2 GB allocation before the login.** A `FEATUREEXTACK` or `SESSIONSTATE` token
+  in the login answer had its length trusted: a server - or anybody in front of an unchecked
+  one - made the client allocate up to 2 GB before any authentication. Lengths are now checked
+  against the answer, and a session state is at most 1 MiB.
+- **MongoDB and Kafka: a member under a public suffix admitted its neighbours.** A seed such as
+  `db.co.uk` or `mydb.duckdns.org` let every host under `co.uk` or `duckdns.org` - anybody can
+  register one, with a valid certificate - join the cluster and receive the login. The rule
+  that admits the seed's domain stops at public suffixes now, the private section of the list
+  (dynamic DNS, hosting platforms) included; a suffix named in `allowedHosts` stays allowed.
+- **TLS 1.3: a client certificate only in a scheme the server asked for.** The client signed its
+  CertificateVerify with its key's scheme whether or not the CertificateRequest listed it; it is
+  refused now with `handshake_failure`, before anything is signed.
+- **Oracle Native Network Encryption: the server's choice is checked against the offer.** Under
+  `nativeEncryption=required` a server that chose AES without a checksum was taken at its word -
+  CBC without integrity, open to bit flips on the path. A choice that was not offered is refused.
+- **MySQL `LOCAL INFILE`: one file per statement.** A server asking again and again (only with
+  `loadDataLocal`) drove a recursion into a `StackOverflowError` with the session left open; the
+  second request now closes the connection.
+
+## Fixed
+
+- **TLS:** a HelloRetryRequest cookie larger than one record had the second ClientHello written
+  as one record over 16 KiB, an `IllegalArgumentException`; handshake messages are fragmented
+  now, and a cookie over 32 KiB is refused with `illegal_parameter`. A server Finished that does
+  not verify is answered with `decrypt_error`, a non-application record after the handshake and
+  application data inside a fragmented post-handshake message with `unexpected_message`, an
+  overlong handshake message from the peer with a TLS alert instead of an internal error.
+- **SQL Server:** a `MAX` value arriving in many packets was measured from its first chunk at
+  every packet - quadratic: 80,000 chunks took 5.3 s, now 0.3 s.
+- **OAuth (seclume-http):** a token answer that broke after `access_token` left the token in
+  native memory, unreleased - it blocked a CRaC checkpoint and was fetched again in a loop.
+- **MongoDB:** a `maxWriteBatchSize` of 0 (or a fraction, a negative number, NaN) in the hello
+  had every write loop for ever; it is kept between 1 and 100,000. `srvMaxHosts` holds for the
+  SRV rescans of a sharded cluster too, keeping the hosts in use. A cursor namespace without a
+  dot is a driver error, not a `StringIndexOutOfBoundsException`; the members refused for being
+  outside the seeds' domains are remembered up to 1,000, not without bound.
+- **OpenSSH RSA keys:** a prime of 0 or 1 is refused; a key of large primes no longer writes past
+  the buffer `maxDerLength` sized (now one and a half times the file plus 256).
+
 ## Build
 
 - **Releases are built on Linux from a fresh clone of the tag** (`release-in-linux.sh`), so

@@ -150,7 +150,7 @@ jobs:
         run: >-
           .github/scripts/mvnw-retry.sh -B -pl seclume-diff -am test
           -Dtest='space/seclume/diff/**/*' -Dsurefire.failIfNoSpecifiedTests=false
-          -Dseclume.mysql.port=3306
+          -Dseclume.mysql.port=3306 -Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true
       - name: No test skipped for want of this job's server
         if: success() || failure()
         run: python3 .github/scripts/require_servers.py mysql seclume-diff
@@ -207,6 +207,7 @@ jobs:
         run: >-
           .github/scripts/mvnw-retry.sh -B -pl seclume-diff -am test
           -Dtest='space/seclume/diff/**/*' -Dsurefire.failIfNoSpecifiedTests=false
+          -Dseclume.sqlserver.allowCleartextOverUnverifiedTls=true
       - name: No test skipped for want of this job's server
         if: success() || failure()
         run: python3 .github/scripts/require_servers.py sqlserver seclume-diff
@@ -398,17 +399,17 @@ jobs:
           else
             mysql -h 127.0.0.1 -P 3306 -u root -e "SET PERSIST log_bin_trust_function_creators = 1"
           fi
-      # MariaDB logs the test user in with mysql_native_password, which
-      # seclume sends only to a server whose certificate it checked; the
-      # tests do not check it. The opt-out an operator of such a server sets,
-      # set for MariaDB only, as in ci.yml.
+      # A fast hash of the password - MariaDB's mysql_native_password, MySQL's
+      # caching_sha2_password answer - goes only to a server whose certificate
+      # seclume checked; the tests do not check it. The opt-out an operator of
+      # such a server sets, as in ci.yml.
       - name: seclume against Connector/J
         run: >-
           .github/scripts/mvnw-retry.sh -B -pl seclume-diff -am test
           -Dtest='space/seclume/diff/**/*' -Dsurefire.failIfNoSpecifiedTests=false
           -Dseclume.mysql.port=3306 $LEGACY_HASH
         env:
-          LEGACY_HASH: ${{ startsWith(matrix.server, 'mariadb') && '-Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true' || '' }}
+          LEGACY_HASH: -Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true
       - name: No test skipped for want of this job's server
         if: success() || failure()
         run: python3 .github/scripts/require_servers.py mysql seclume-diff
@@ -482,6 +483,7 @@ jobs:
         run: >-
           .github/scripts/mvnw-retry.sh -B -pl seclume-diff -am test
           -Dtest='space/seclume/diff/**/*' -Dsurefire.failIfNoSpecifiedTests=false
+          -Dseclume.sqlserver.allowCleartextOverUnverifiedTls=true
       - name: No test skipped for want of this job's server
         if: success() || failure()
         run: python3 .github/scripts/require_servers.py sqlserver seclume-diff

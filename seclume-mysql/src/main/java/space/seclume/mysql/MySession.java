@@ -177,9 +177,10 @@ public final class MySession implements AutoCloseable {
         }
 
         /**
-         * The same settings, with {@code mysql_native_password} allowed over a
-         * connection whose server is not authenticated - the explicit opt-out
-         * from {@link MySession#refuseLegacyHash}.
+         * The same settings, with the fast hashes - {@code mysql_native_password},
+         * {@code caching_sha2_password}'s answer, {@code client_ed25519} - allowed
+         * over a connection whose server is not authenticated: the explicit
+         * opt-out from {@link MySession#refuseFastHash}.
          */
         public Settings allowingLegacyHash() {
             return new Settings(host, port, database, user, secret, applicationName,
@@ -715,7 +716,8 @@ public final class MySession implements AutoCloseable {
             // recorded as a login that succeeded.
             boolean loggedIn = false;
             try {
-                writeHandshakeResponse(channel, settings, clientCapabilities, plugin, scramble);
+                plugin = writeHandshakeResponse(channel, settings, clientCapabilities, plugin,
+                        scramble);
 
                 session = new MySession(channel, clientCapabilities, greeting.version(),
                         greeting.connectionId(), plugin);
@@ -903,7 +905,7 @@ public final class MySession implements AutoCloseable {
      * the plugin into the send buffer, which is zeroed afterwards. No
      * {@code String}, no {@code char[]}, no {@code byte[]}.
      */
-    private static void writeHandshakeResponse(MyChannel channel, Settings settings,
+    private static String writeHandshakeResponse(MyChannel channel, Settings settings,
                                                int clientCapabilities, String plugin,
                                                MemorySegment scramble) throws SQLException {
         try {
@@ -919,8 +921,21 @@ public final class MySession implements AutoCloseable {
 
             int lengthAt = out.position();
             out.putByte((byte) 0);                 // a placeholder for the length
+            boolean authenticated = authenticatedServer(channel, settings);
             int written = writeAuthResponse(settings, plugin, scramble, out,
-                    channel.isEncrypted(), authenticatedServer(channel, settings));
+                    channel.isEncrypted(), authenticated);
+            String named = plugin;
+            if (written == NO_ANSWER) {
+                // No fast hash for this server: an empty answer under a name
+                // no account uses, and the server switches to the account's
+                // own plugin - parsec, mysql_clear_password, ... - which is
+                // judged on its own. A fast hash it switches to is refused there.
+                if (!MyCapabilities.has(clientCapabilities, MyCapabilities.PLUGIN_AUTH)) {
+                    refuseFastHash(settings, authenticated, plugin);
+                }
+                written = 0;
+                named = NO_FAST_HASH;
+            }
             if (written > 250) {
                 throw new SQLException(
                         "the authentication response is " + written + " bytes; seclume writes "
@@ -932,13 +947,14 @@ public final class MySession implements AutoCloseable {
                 out.putCString(handshakeValue("database", settings.database()));
             }
             if (MyCapabilities.has(clientCapabilities, MyCapabilities.PLUGIN_AUTH)) {
-                out.putCString(plugin);
+                out.putCString(named);
             }
             if (MyCapabilities.has(clientCapabilities, MyCapabilities.CONNECT_ATTRS)) {
                 writeConnectAttributes(out, settings.applicationName());
             }
             channel.end();
             channel.flush();
+            return named;
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw new SQLNonTransientConnectionException(
                     "the connection broke while sending the login"
@@ -946,7 +962,20 @@ public final class MySession implements AutoCloseable {
         }
     }
 
-    /** Computes the answer of the respective plugin - in the buffer, not beside it. */
+    /**
+     * The plugin named in a first answer that is no answer: no server has it,
+     * so the server asks for the account's own plugin by an AuthSwitch.
+     */
+    static final String NO_FAST_HASH = "seclume_no_fast_hash";
+
+    /** What {@link #writeAuthResponse} returns when it computed nothing - see {@link #NO_FAST_HASH}. */
+    private static final int NO_ANSWER = -1;
+
+    /**
+     * Computes the answer of the respective plugin - in the buffer, not beside
+     * it - or nothing ({@link #NO_ANSWER}) where that answer would be a fast
+     * hash for a server that has not proved who it is.
+     */
     private static int writeAuthResponse(Settings settings, String plugin,
                                          MemorySegment scramble, WireBuffer out,
                                          boolean encrypted, boolean authenticated)
@@ -958,6 +987,9 @@ public final class MySession implements AutoCloseable {
             // fixed 256 broke every IAM login (found against RDS, 26.09.2026).
             out.putZeroes(Math.max(256, password.length() + 1));
             out.position(at);
+            if (password.length() > 0 && fastHash(plugin) && legacyRefused(settings, authenticated)) {
+                return NO_ANSWER;              // nothing computed, nothing in the buffer
+            }
             int written = switch (plugin) {
                 case "mysql_native_password" -> NativePassword.response(
                         password.secret(), 0, password.length(), scramble, 0,
@@ -1080,6 +1112,11 @@ public final class MySession implements AutoCloseable {
                         throw failure;
                     }
                     case MyPackets.AUTH_MORE_DATA -> {
+                        if (NO_FAST_HASH.equals(currentPlugin)) {
+                            throw new SQLException("the server answered a login without an "
+                                    + "answer as if it had one, instead of naming the account's "
+                                    + "plugin", "08P01");
+                        }
                         in.skip(1);
                         currentPlugin = handleAuthMoreData(settings, currentPlugin, scramble,
                                 in, arena);
@@ -1088,9 +1125,6 @@ public final class MySession implements AutoCloseable {
                         in.skip(1);
                         currentPlugin = in.readCString();
                         refuseDisabled(settings, currentPlugin);
-                        if ("mysql_native_password".equals(currentPlugin)) {
-                            refuseLegacyHash(settings, authenticatedServer(settings));
-                        }
                         if (KERBEROS_PLUGIN.equals(currentPlugin)) {
                             String principal = in.readCString();
                             channel.endPacket();
@@ -1188,6 +1222,9 @@ public final class MySession implements AutoCloseable {
             int at = out.position();
             out.putZeroes(Ed25519Login.PARSEC_RESPONSE_LENGTH);
             try (SecretScope password = SecretScope.fromProvider(settings.secret())) {
+                if (password.length() > 0) {
+                    refuseFastHash(settings, authenticatedServer(settings), plugin);
+                }
                 int written = extSalt == null
                         ? Ed25519Login.ed25519Response(password.secret(), 0, password.length(),
                                 scramble, 0, out.segment(), at)
@@ -1386,15 +1423,17 @@ public final class MySession implements AutoCloseable {
      * it is. {@code mysql_native_password} is not computed for one that has
      * not: its answer is a fast hash of the password over the server's
      * scramble, and a server in the middle of unverified TLS collects it to
-     * guess against. {@code caching_sha2_password} is offered instead - an
-     * account that only has a native hash switches back, and is refused there
-     * ({@link #refuseLegacyHash}).
+     * guess against. {@code caching_sha2_password} is offered instead - whose
+     * answer is a fast hash as well: unless the password is empty, nothing of
+     * it is computed, and the first answer is an empty one under
+     * {@link #NO_FAST_HASH}, so that the server names the account's plugin
+     * (see writeHandshakeResponse).
      */
     static String firstPlugin(Settings settings, String proposed, boolean authenticated)
             throws SQLException {
         if ("mysql_native_password".equals(proposed) && legacyRefused(settings, authenticated)) {
             if (settings.disabledAuthenticationPlugins().contains("caching_sha2_password")) {
-                refuseLegacyHash(settings, authenticated);
+                refuseFastHash(settings, authenticated, proposed);
             }
             return "caching_sha2_password";
         }
@@ -1406,23 +1445,39 @@ public final class MySession implements AutoCloseable {
     }
 
     /**
-     * {@code mysql_native_password} only to a server that has proved who it
-     * is: tls=verify-full or tlsPin. {@code allowLegacyHashOverUnverifiedTls}
-     * (or {@code -Dseclume.mysql.allowLegacyHashOverUnverifiedTls}) allows it
-     * anyway - for an account that cannot move to caching_sha2_password yet.
+     * The plugins whose answer is a fast, unsalted hash of the password over
+     * the server's scramble: {@code mysql_native_password} (SHA-1),
+     * {@code caching_sha2_password} (three SHA-256), {@code client_ed25519}
+     * (one SHA-512). Whoever chose the scramble tests a guess with a few
+     * hashes. {@code parsec} is not among them: PBKDF2 with a salt and at
+     * least 1,024 rounds, like SCRAM.
      */
-    static void refuseLegacyHash(Settings settings, boolean authenticated)
+    static boolean fastHash(String plugin) {
+        return "mysql_native_password".equals(plugin) || "caching_sha2_password".equals(plugin)
+                || "client_ed25519".equals(plugin);
+    }
+
+    /**
+     * A fast hash of the password ({@link #fastHash}) goes only to a server
+     * that has proved who it is: tls=verify-full or tlsPin. Under tls=prefer,
+     * require or off a server in the middle asks for it, takes the answer and
+     * guesses the password offline at billions of tries a second.
+     * {@code allowLegacyHashOverUnverifiedTls} (or
+     * {@code -Dseclume.mysql.allowLegacyHashOverUnverifiedTls}) sends it
+     * anyway. An empty password has nothing to guess and is not refused.
+     */
+    static void refuseFastHash(Settings settings, boolean authenticated, String plugin)
             throws java.sql.SQLInvalidAuthorizationSpecException {
-        if (!legacyRefused(settings, authenticated)) {
+        if (!fastHash(plugin) || !legacyRefused(settings, authenticated)) {
             return;
         }
         throw new java.sql.SQLInvalidAuthorizationSpecException("the server asks for "
-                + "mysql_native_password, whose answer a server in the middle can take and guess "
-                + "the password against - it goes only to a server whose certificate was checked, "
+                + plugin + ", whose answer a server in the middle can take and guess the "
+                + "password against - it goes only to a server whose certificate was checked, "
                 + "and this connection does not check it (tls=" + settings.tls().name()
                         .toLowerCase(java.util.Locale.ROOT).replace('_', '-') + "). Use "
-                + "tls=verify-full or tlsPin, or move the account to caching_sha2_password; "
-                + "allowLegacyHashOverUnverifiedTls=true allows it anyway. Nothing was sent",
+                + "tls=verify-full (with tlsRootCert for your own CA) or tlsPin; "
+                + "allowLegacyHashOverUnverifiedTls=true sends it anyway. Nothing was sent",
                 "28000");
     }
 
@@ -1467,12 +1522,23 @@ public final class MySession implements AutoCloseable {
             // fixed 256 broke every IAM login (found against RDS, 26.09.2026).
             out.putZeroes(Math.max(256, password.length() + 1));
             out.position(at);
+            if (password.length() > 0) {
+                refuseFastHash(settings, authenticatedServer(settings), plugin);
+            }
             int written = switch (plugin) {
                 case "mysql_native_password" -> NativePassword.response(
                         password.secret(), 0, password.length(), scramble, 0, out.segment(), at);
                 case "caching_sha2_password" -> CachingSha2Password.response(
                         password.secret(), 0, password.length(), scramble, 0, out.segment(), at);
                 case "sha256_password", "mysql_clear_password" -> {
+                    if (!channel.isEncrypted() && plugin.equals("mysql_clear_password")) {
+                        // No key exchange for this one, as for the first answer:
+                        // an empty answer would only end in "access denied".
+                        throw new SQLException(
+                                "the server asked for mysql_clear_password, which sends the "
+                                + "password in the clear - seclume refuses that on an "
+                                + "unencrypted connection. Use tls=verify-full.", "28000");
+                    }
                     if (!channel.isEncrypted()) {
                         yield 0;     // the key exchange follows, see handleAuthMoreData
                     }
@@ -2613,8 +2679,15 @@ public final class MySession implements AutoCloseable {
             // during loadData, with an empty file at any other time.
             channel.endPacket();
             sendLocalData();
-            readResult(handler, binary);
-            return;
+            first = channel.nextPacket();
+            in = channel.packet();
+            if (first == MyPackets.NULL_LENGTH) {
+                // One statement, one file: a server that asks again and again
+                // would otherwise recurse until the stack ran out.
+                channel.close();
+                throw new SQLException("the server asked for a second local file for one "
+                        + "statement - the connection is closed", "08S01");
+            }
         }
         if (first == MyPackets.ERR) {
             SQLException failure = serverError(in, "the statement failed");

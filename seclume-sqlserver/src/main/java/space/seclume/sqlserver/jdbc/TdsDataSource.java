@@ -42,6 +42,8 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
     private String applicationName = "seclume";
     private int connectTimeoutMillis = 10_000;
     private boolean trustServerCertificate;
+    /** The password into TLS that checked nothing - see allowCleartextOverUnverifiedTls. */
+    private boolean allowCleartextOverUnverifiedTls = TdsSession.Settings.cleartextByDefault();
     private SecretProvider secret;
     private space.seclume.tls.ClientIdentity identity;
     /**
@@ -134,6 +136,19 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
         this.trustServerCertificate = trust;
     }
 
+    /**
+     * Sends a SQL login's password even under trustServerCertificate=true,
+     * where TLS checks nothing and LOGIN7's scrambling is all that is left.
+     * Off; for a test server only, as its name says.
+     */
+    public void setAllowCleartextOverUnverifiedTls(boolean allow) {
+        this.allowCleartextOverUnverifiedTls = allow;
+    }
+
+    public boolean isAllowCleartextOverUnverifiedTls() {
+        return allowCleartextOverUnverifiedTls;
+    }
+
     /** The provider directly, when the application builds it itself. */
     public void setSecretProvider(SecretProvider secret) {
         this.secret = secret;
@@ -223,6 +238,11 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
      * exist when this was written: a {@code tls=verify-full} that the driver
      * honoured and this method dropped would connect without checking the
      * server, through exactly the door Spring Boot uses.
+     *
+     * <p>The other way round as well: what the URL does not say is set back
+     * to its default, so a {@code setTrustServerCertificate(true)} or
+     * {@code setAllowCleartextOverUnverifiedTls(true)} made before is gone -
+     * call those after this.
      */
     public void setUrl(String url) throws SQLException {
         setUrl(url, null);
@@ -249,6 +269,7 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
         this.database = settings.database();
         this.applicationName = settings.applicationName();
         this.trustServerCertificate = settings.trustServerCertificate();
+        this.allowCleartextOverUnverifiedTls = settings.allowCleartextOverUnverifiedTls();
         this.tdsVersion = settings.tdsVersion();
         this.varcharParameters = TdsUrl.varcharParameters(url, properties);
         this.sendTimeAsDatetime = TdsUrl.sendTimeAsDatetime(url, properties);
@@ -265,7 +286,7 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
                 provider, applicationName, connectTimeoutMillis, trustServerCertificate,
                 hosts != null ? hosts : HostList.of(host, port),
                 ResultLimit.of(maxResultBytes, maxResultRows), tdsVersion, tlsStack,
-                resolvedIdentity());
+                resolvedIdentity(), allowCleartextOverUnverifiedTls);
         TdsSession session = space.seclume.internal.TrustChoice.using(
                 trust, () -> space.seclume.internal.Transports.using(transport,
                         () -> TdsSession.open(settings)));

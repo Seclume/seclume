@@ -167,8 +167,19 @@ final class FakeMySqlServer implements AutoCloseable {
      * that only has a native hash - and record what comes after.
      */
     FakeMySqlServer switchBackToNative() {
+        return switchTo("mysql_native_password");
+    }
+
+    /** The same, to another plugin: the one the account has. */
+    FakeMySqlServer switchTo(String plugin) {
         this.switchBack = true;
+        this.switchPlugin = plugin;
         return this;
+    }
+
+    /** How many bytes the first answer's auth response had, with switchTo. */
+    int firstAnswerLength() {
+        return firstAnswerLength;
     }
 
     /** The plugin the client's first answer named, with switchBackToNative. */
@@ -182,6 +193,8 @@ final class FakeMySqlServer implements AutoCloseable {
     }
 
     private volatile boolean switchBack;
+    private volatile String switchPlugin = "mysql_native_password";
+    private volatile int firstAnswerLength = -1;
     private volatile String firstAnswerPlugin;
     private volatile byte[] answerToSwitchBack;
 
@@ -354,9 +367,10 @@ final class FakeMySqlServer implements AutoCloseable {
             loginAnswers.incrementAndGet();
             if (switchBack) {
                 firstAnswerPlugin = pluginOf(login);
+                firstAnswerLength = answerLengthOf(login);
                 ByteArrayOutputStream request = new ByteArrayOutputStream();
                 request.write(0xfe);                                // AuthSwitchRequest
-                request.writeBytes("mysql_native_password\0".getBytes(StandardCharsets.US_ASCII));
+                request.writeBytes((switchPlugin + "\0").getBytes(StandardCharsets.US_ASCII));
                 request.writeBytes(SCRAMBLE);
                 request.write(0);
                 writePacket(out, request.toByteArray(), 2);
@@ -556,6 +570,14 @@ final class FakeMySqlServer implements AutoCloseable {
     }
 
     /** The plugin name at the end of a HandshakeResponse41. */
+    private static int answerLengthOf(byte[] packet) {
+        int at = 4 + 4 + 1 + 23;
+        while (packet[at] != 0) {
+            at++;                                               // the user
+        }
+        return packet[at + 1] & 0xff;
+    }
+
     private static String pluginOf(byte[] packet) {
         int capabilities = (packet[0] & 0xff) | (packet[1] & 0xff) << 8
                 | (packet[2] & 0xff) << 16 | (packet[3] & 0xff) << 24;
