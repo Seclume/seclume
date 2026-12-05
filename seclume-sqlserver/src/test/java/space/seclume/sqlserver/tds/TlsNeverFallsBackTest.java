@@ -158,6 +158,10 @@ class TlsNeverFallsBackTest {
             if (asked[0] != 0) {
                 return "the password was read for a connection that was refused";
             }
+            if (behaviour != null && !String.valueOf(failure.getMessage()).contains(": ")) {
+                // A certificate refused says why, not only that the login failed.
+                return "the refusal does not say why: " + failure.getMessage();
+            }
             return null;
         }
     }
@@ -264,8 +268,11 @@ class TlsNeverFallsBackTest {
             MemorySegment.copy(bytes, 0, target, ValueLayout.JAVA_BYTE, 0, bytes.length);
             return bytes.length;
         });
+        // The opt-out: this test is about TLS falling back, and under
+        // trustServerCertificate=true a SQL login is refused before any of it
+        // (UncheckedPasswordTest).
         return new TdsSession.Settings("127.0.0.1", port, "app", "app", password, "seclume-test",
                 10_000, trust, HostList.of("127.0.0.1", port), ResultLimit.NONE, version, stack,
-                null);
+                null).allowingCleartext();
     }
 }

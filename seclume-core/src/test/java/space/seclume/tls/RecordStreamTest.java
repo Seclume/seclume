@@ -177,6 +177,56 @@ class RecordStreamTest {
         }
     }
 
+    /**
+     * A handshake message of exactly 16 KiB is one record, one byte more is
+     * two - the split must not recurse on a message that already fits.
+     */
+    @Test
+    void aHandshakeMessageIsSplitOnlyPastOneRecord() throws IOException {
+        for (int length : new int[] {RecordStream.MAX_PLAINTEXT, RecordStream.MAX_PLAINTEXT + 1,
+                2 * RecordStream.MAX_PLAINTEXT}) {
+            java.util.List<Integer> records = new java.util.ArrayList<>();
+            java.io.ByteArrayOutputStream wire = new java.io.ByteArrayOutputStream();
+            try (Arena arena = Arena.ofConfined();
+                 RecordStream writer = new RecordStream(new Transport() {
+                     @Override
+                     public int read(ByteBuffer into) {
+                         return -1;
+                     }
+
+                     @Override
+                     public int write(ByteBuffer from) {
+                         int n = from.remaining();
+                         byte[] b = new byte[n];
+                         from.get(b);
+                         wire.writeBytes(b);
+                         return n;
+                     }
+
+                     @Override
+                     public boolean isOpen() {
+                         return true;
+                     }
+
+                     @Override
+                     public void close() {
+                     }
+                 })) {
+                MemorySegment message = arena.allocate(length);
+                writer.write((byte) 22, message, 0, length);
+            }
+            byte[] all = wire.toByteArray();
+            for (int at = 0; at + 5 <= all.length; ) {
+                int size = ((all[at + 3] & 0xff) << 8) | (all[at + 4] & 0xff);
+                records.add(size);
+                at += 5 + size;
+            }
+            int expected = (length + RecordStream.MAX_PLAINTEXT - 1) / RecordStream.MAX_PLAINTEXT;
+            assertEquals(expected, records.size(), length + " bytes went out as " + records);
+            assertEquals(length, records.stream().mapToInt(Integer::intValue).sum());
+        }
+    }
+
     @Test
     void anEncryptedTls12RecordMayBeLongerStill() {
         // Past the TLS 1.3 limit, within TLS 1.2's: the header is accepted and

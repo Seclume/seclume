@@ -673,9 +673,12 @@ public final class TdsSession implements AutoCloseable {
             channel.close();
             throw e;
         } catch (IOException e) {
+            // With the reason: a refused certificate said only "failed" and
+            // left the why to the cause chain, which a log line rarely shows.
+            // The reason is the TLS stack's or the socket's - never a secret.
             channel.close();
             throw new SQLNonTransientConnectionException(
-                    "the login to " + settings.host() + " failed", "08001", e);
+                    "the login to " + settings.host() + " failed: " + e.getMessage(), "08001", e);
         }
     }
 

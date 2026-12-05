@@ -26,8 +26,9 @@ import space.seclume.mysql.MySession;
 /**
  * Against a real MySQL, over TLS that checks nothing: the first answer is no
  * fast hash but an empty one under a plugin no server has, and the server
- * answers it by naming the account's own plugin - caching_sha2_password
- * here, which is then refused, nothing of it sent. With the opt-out the same
+ * answers it by naming the account's own plugin - caching_sha2_password on
+ * MySQL, mysql_native_password on MariaDB - which is then refused, nothing of
+ * it sent. With the opt-out the same
  * login goes through.
  */
 @Timeout(120)
@@ -76,9 +77,13 @@ class LocalNoFastHashTest {
         SQLException refused = assertThrows(SQLException.class,
                 () -> DriverManager.getConnection(base).close());
         assertEquals("28000", refused.getSQLState(), refused.getMessage());
-        assertTrue(refused.getMessage().contains("caching_sha2_password")
-                && refused.getMessage().contains("allowLegacyHashOverUnverifiedTls"),
-                refused.getMessage());
+        // MySQL 8 names caching_sha2_password, MariaDB mysql_native_password:
+        // whichever the account has, the server named it and it was refused.
+        String message = refused.getMessage();
+        assertTrue((message.contains("caching_sha2_password")
+                || message.contains("mysql_native_password")
+                || message.contains("client_ed25519"))
+                && message.contains("allowLegacyHashOverUnverifiedTls"), message);
     }
 
     @Test

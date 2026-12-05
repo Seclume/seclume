@@ -101,6 +101,41 @@ class HelloRetryGapsTest {
         assertEquals(null, peer.secondHello(), "a second ClientHello went out");
     }
 
+    /**
+     * The cookie's bounds: one byte and exactly 32 KiB are sent back whole,
+     * 32 KiB and one is refused with illegal_parameter, and a cookie whose
+     * own length disagrees with its extension's is a decode_error.
+     */
+    @Test
+    void theCookieIsTakenUpTo32KibExactly() throws Exception {
+        for (int size : new int[] {1, ClientHandshake.MAX_COOKIE}) {
+            byte[] cookie = new byte[size];
+            Arrays.fill(cookie, (byte) 0x3c);
+            RecordingPeer peer = new RecordingPeer(id -> fragmented(retry(id, 0x1301,
+                    concat(keyShare(0x0018), extension(44, concat(
+                            new byte[] {(byte) (size >>> 8), (byte) size}, cookie))))));
+            assertThrows(java.io.IOException.class,
+                    () -> ClientHandshake.connectWithoutAuthenticating(peer, "db.example.com"));
+            byte[] second = peer.secondHello();
+            assertTrue(second != null && contains(second, concat(new byte[] {0, 44,
+                    (byte) ((size + 2) >>> 8), (byte) (size + 2), (byte) (size >>> 8),
+                    (byte) size}, cookie)), "a cookie of " + size + " bytes was not echoed");
+        }
+        int over = ClientHandshake.MAX_COOKIE + 1;
+        RecordingPeer refusedPeer = new RecordingPeer(id -> fragmented(retry(id, 0x1301,
+                concat(keyShare(0x0018), extension(44, concat(
+                        new byte[] {(byte) (over >>> 8), (byte) over}, new byte[over]))))));
+        TlsProtocolException tooLong = assertThrows(TlsProtocolException.class,
+                () -> ClientHandshake.connectWithoutAuthenticating(refusedPeer, "db.example.com"));
+        assertEquals(TlsAlertException.ILLEGAL_PARAMETER, tooLong.alert(), tooLong.getMessage());
+        RecordingPeer wrongPeer = new RecordingPeer(id -> fragmented(retry(id, 0x1301,
+                concat(keyShare(0x0018), extension(44, new byte[] {0, 3, 1, 2})))));
+        TlsProtocolException wrong = assertThrows(TlsProtocolException.class,
+                () -> ClientHandshake.connectWithoutAuthenticating(wrongPeer, "db.example.com"));
+        assertEquals(TlsAlertException.DECODE_ERROR, wrong.alert(), wrong.getMessage());
+        assertEquals(null, wrongPeer.secondHello());
+    }
+
     /** One handshake record re-cut into records of at most 16 KiB. */
     private static byte[] fragmented(byte[] record) {
         byte[] message = Arrays.copyOfRange(record, 5, record.length);

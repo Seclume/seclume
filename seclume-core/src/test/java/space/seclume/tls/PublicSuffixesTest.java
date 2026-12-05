@@ -88,6 +88,59 @@ class PublicSuffixesTest {
         assertFalse(isPublicSuffixWith(bytes, "commented.zone"), "a commented-out rule");
     }
 
+    /**
+     * isSharedSuffix: the ICANN and the private section, nothing outside
+     * them - and only a list read to the end of the private section counts;
+     * one cut short makes every name shared (fail closed), while the ICANN
+     * rules for certificates still stand.
+     */
+    @Test
+    void theSharedSuffixesAreBothSectionsAndOnlyWhenBothAreWhole() throws Exception {
+        String whole = String.join("\n",
+                "pre.zone",
+                "// ===BEGIN ICANN DOMAINS===",
+                "ex.zone",
+                "// ===END ICANN DOMAINS===",
+                "between.zone",
+                "// ===BEGIN PRIVATE DOMAINS===",
+                "dyn.zone",
+                "*.cloud.zone",
+                "// ===END PRIVATE DOMAINS===",
+                "after.zone",
+                "");
+        byte[] bytes = whole.getBytes(StandardCharsets.UTF_8);
+        assertTrue(with(bytes, "isSharedSuffix", "ex.zone"), "the ICANN section");
+        assertTrue(with(bytes, "isSharedSuffix", "dyn.zone"), "the private section");
+        assertTrue(with(bytes, "isSharedSuffix", "host.cloud.zone"), "a private wildcard");
+        assertFalse(with(bytes, "isSharedSuffix", "my.dyn.zone"), "a name under a suffix");
+        assertFalse(with(bytes, "isSharedSuffix", "pre.zone"), "a rule before the sections");
+        assertFalse(with(bytes, "isSharedSuffix", "between.zone"), "a rule between them");
+        assertFalse(with(bytes, "isSharedSuffix", "after.zone"), "a rule after them");
+        assertFalse(with(bytes, "isPublicSuffix", "dyn.zone"), "certificates: ICANN only");
+        byte[] cut = whole.substring(0, whole.indexOf("// ===END PRIVATE"))
+                .getBytes(StandardCharsets.UTF_8);
+        assertTrue(with(cut, "isSharedSuffix", "my.dyn.zone"), "a list cut short");
+        assertFalse(with(cut, "isPublicSuffix", "a.ex.zone"), "the ICANN rules still stand");
+    }
+
+    private static boolean with(byte[] data, String method, String domain) throws Exception {
+        URL classes = PublicSuffixes.class.getProtectionDomain().getCodeSource().getLocation();
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes}, null) {
+            @Override
+            public InputStream getResourceAsStream(String name) {
+                if (name.endsWith("public_suffix_list.dat")) {
+                    return new ByteArrayInputStream(data);
+                }
+                return super.getResourceAsStream(name);
+            }
+        }) {
+            Class<?> suffixes = loader.loadClass("space.seclume.tls.PublicSuffixes");
+            var check = suffixes.getDeclaredMethod(method, String.class);
+            check.setAccessible(true);
+            return (boolean) check.invoke(null, domain);
+        }
+    }
+
     private static boolean isPublicSuffixWith(byte[] data, String domain) throws Exception {
         URL classes = PublicSuffixes.class.getProtectionDomain().getCodeSource().getLocation();
         try (URLClassLoader loader = new URLClassLoader(new URL[] {classes}, null) {
