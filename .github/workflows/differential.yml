@@ -165,7 +165,7 @@ jobs:
     timeout-minutes: 60
     services:
       sqlserver:
-        image: mcr.microsoft.com/mssql/server:2022-latest@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f
+        image: mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd
         env:
           ACCEPT_EULA: 'Y'
           MSSQL_SA_PASSWORD: ${{ secrets.MSSQL_TEST_PASSWORD || 'seclume-CI-password-1' }}
@@ -186,7 +186,7 @@ jobs:
       # No health check in the image: creating the database is the first login that has to work.
       - name: Wait for SQL Server and create the test database
         run: |
-          id=$(docker ps -q --filter "ancestor=mcr.microsoft.com/mssql/server:2022-latest@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f" | head -1)
+          id=$(docker ps -q --filter "ancestor=mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd" | head -1)
           if [ -z "$id" ]; then echo "::error title=sqlserver::no SQL Server container found"; exit 1; fi
           pw="$S_MSSQL_TEST_PASSWORD"
           for i in $(seq 1 40); do
@@ -430,9 +430,9 @@ jobs:
       matrix:
         include:
           - version: '2019'
-            image: 'mcr.microsoft.com/mssql/server:2019-latest@sha256:debdc21628cddd1a4433371c601c8dee9bad3533ae8b18fe9dc8c5596368b10d'
+            image: 'mcr.microsoft.com/mssql/server:2019-CU32-GDR8-ubuntu-20.04@sha256:5b89fce40832a459ad4d634e9d588ae1e4496e664d9a4a9f8baeed6949b53fef'
           - version: '2025'
-            image: 'mcr.microsoft.com/mssql/server:2025-latest@sha256:05644dad1266ca3d445d1e8f6d2ebb9a6a03df9a39376e0f7b48917356dca9d9'
+            image: 'mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04@sha256:05644dad1266ca3d445d1e8f6d2ebb9a6a03df9a39376e0f7b48917356dca9d9'
     services:
       sqlserver:
         image: ${{ matrix.image }}

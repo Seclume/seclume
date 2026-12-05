@@ -147,6 +147,55 @@ class PinnedInputsTest(unittest.TestCase):
             self.assertNotIn("postgres:18", left)
             self.assertNotIn(mock.call("local-tool:ci"), asked.call_args_list)
 
+    def test_a_moving_tag_with_a_digest_is_refused(self):
+        # What 2022-latest pointed to was deleted a week after it was pinned.
+        with tempfile.TemporaryDirectory() as root:
+            self.tree(root)
+            everything = [{"file": f, "input": i} for f, i in pinned_inputs.unpinned(root)]
+            self.assertEqual(0, self.check(root, everything)[0])
+            write(root, ".github/workflows/db.yml",
+                  "jobs:\n  db:\n    services:\n      s:\n        image: mcr.microsoft.com/mssql/server:"
+                  "2022-latest" + DIGEST + "\n      t:\n        image: redis:latest" + DIGEST
+                  + "\n      u:\n        image: mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04"
+                  + DIGEST + "\n")
+            code, out = self.check(root, everything)
+            self.assertEqual(1, code)
+            self.assertIn("pinned under a moving tag: .github/workflows/db.yml: "
+                          "mcr.microsoft.com/mssql/server:2022-latest", out)
+            self.assertIn("redis:latest", out)
+            self.assertNotIn("2022-CU27", out, "a version tag is no moving one")
+
+    def test_verify_fails_only_on_an_image_the_registry_says_is_gone(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.tree(root)
+            answers = {"mysql:8.4" + DIGEST: False}
+            with mock.patch.object(pinned_inputs, "served",
+                                   side_effect=lambda image: answers.get(image, True)):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = pinned_inputs.main(["--verify", "--root", root])
+            self.assertEqual(1, code)
+            self.assertIn("no longer served: .github/workflows/ci.yml: mysql:8.4" + DIGEST, out.getvalue())
+            # The registry not answering is no finding: the job warns and stays green.
+            with mock.patch.object(pinned_inputs, "served", return_value=None), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, pinned_inputs.main(["--verify", "--root", root]))
+
+    def test_refresh_pins_what_is_gone_to_its_tag_now_and_leaves_the_rest(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.tree(root)
+            new = "sha256:" + "cd" * 32
+            gone = "mysql:8.4" + DIGEST
+            with mock.patch.object(pinned_inputs, "served", side_effect=lambda image: image != gone), \
+                    mock.patch.object(pinned_inputs, "digest", return_value=new) as asked, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                pinned_inputs.main(["--refresh", "--root", root])
+            with open(os.path.join(root, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("image: mysql:8.4@" + new + "\n", text)
+            self.assertIn("edoburu/pgbouncer" + DIGEST, text, "what is served stays as it is")
+            self.assertEqual([mock.call("mysql:8.4")], asked.call_args_list)
+
     def test_the_wrapper_jar_needs_its_checksum_and_a_matching_version(self):
         url = "wrapperUrl=https://repo.example/maven-wrapper/3.3.3/maven-wrapper-3.3.3.jar\n"
         good = "wrapperVersion=3.3.3\n" + url + "wrapperSha256Sum=" + "ab" * 32 + "\n"

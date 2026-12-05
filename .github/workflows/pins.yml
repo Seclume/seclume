@@ -1,0 +1,52 @@
+name: pins
+
+permissions:
+  contents: read
+
+# Every image the workflows pull is pinned by digest (pinned_inputs.py --check
+# in ci.yml). A digest lasts only as long as the registry keeps it: SQL
+# Server's 2022-latest@sha256:4525e3... was deleted a week after it was
+# pinned, and the nightly differential job failed on the pull. This asks
+# every registry each morning, before the nightly jobs, whether it still
+# serves every pinned image - one short job without a pull - and, when one is
+# gone, shows the change that pins it anew (pinned_inputs.py --refresh) in the
+# job summary, ready to be made in a pull request. A registry that does not
+# answer is a warning, not a finding.
+
+on:
+  schedule:
+    - cron: '50 1 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/scripts/pinned_inputs.py'
+      - '.github/workflows/pins.yml'
+
+concurrency:
+  group: pins-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  served:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every pinned image is still served
+        id: verify
+        run: python3 .github/scripts/pinned_inputs.py --verify
+      - name: The change that pins what is gone anew
+        if: failure() && steps.verify.outcome == 'failure'
+        run: |
+          python3 .github/scripts/pinned_inputs.py --refresh
+          {
+            echo '### Pinned images the registry no longer serves'
+            echo
+            echo 'Run `python3 .github/scripts/pinned_inputs.py --refresh` and open a pull request, or apply:'
+            echo
+            echo '```diff'
+            git diff
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
