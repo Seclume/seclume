@@ -136,6 +136,63 @@ class MvnwRetryTest(unittest.TestCase):
         self.assertEqual(0, result.returncode)
         self.assertEqual(["https://own.example", "https://own.example"], seen)
 
+    # ---- where the dependencies come from
+
+    def settings_seen(self, attempts):
+        """Per attempt, the mirror URL of the global settings ./mvnw was given, or "central"."""
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for i, (code, output) in enumerate(attempts, start=1):
+                (work / f"attempt-{i}").write_text(f"{code}\n{output}\n")
+            mvnw = work / "mvnw"
+            mvnw.write_text(
+                "#!/usr/bin/env bash\n"
+                "n=$(( $(cat count 2>/dev/null || echo 0) + 1 )); echo $n > count\n"
+                "gs=$(printf '%s' \"$MAVEN_ARGS\" | sed -n 's/.*-gs \\([^ ]*\\).*/\\1/p')\n"
+                "if [ -n \"$gs\" ]; then echo \"deps: $(sed -n 's:.*<url>\\(.*\\)</url>.*:\\1:p' \"$gs\")\"; "
+                "else echo 'deps: central'; fi\n"
+                "echo \"other: $MAVEN_ARGS\"\n"
+                "tail -n +2 attempt-$n\n"
+                "exit $(head -1 attempt-$n)\n")
+            mvnw.chmod(mvnw.stat().st_mode | stat.S_IEXEC)
+            env = {k: v for k, v in os.environ.items() if k != "MVNW_REPOURL"}
+            result = subprocess.run(["bash", str(WRAPPER), "-B", "test"], cwd=work, capture_output=True, text=True,
+                                    env={**env, "MVNW_RETRY_PAUSE": "0", "MVNW_MIRROR": "https://mirror.example",
+                                         "MAVEN_ARGS": "--strict-checksums"}, timeout=60)
+            seen = [line.split(": ", 1)[1] for line in result.stdout.splitlines() if line.startswith("deps: ")]
+            other = [line for line in result.stdout.splitlines() if line.startswith("other: ")]
+            return result, seen, other
+
+    def test_every_second_attempt_takes_the_dependencies_from_the_mirror(self):
+        result, seen, other = self.settings_seen([(1, self.CENTRAL_429)] * 3 + [(0, "BUILD SUCCESS")])
+        self.assertEqual(0, result.returncode, result.stdout)
+        self.assertEqual(["central", "https://mirror.example", "central", "https://mirror.example"], seen)
+        self.assertTrue(all("--strict-checksums" in line for line in other), "the caller's MAVEN_ARGS are kept")
+
+    def test_the_settings_file_is_gone_afterwards(self):
+        result, seen, other = self.settings_seen([(1, self.CENTRAL_429), (0, "BUILD SUCCESS")])
+        self.assertEqual(0, result.returncode)
+        path = other[1].split("-gs ", 1)[1].split()[0]
+        self.assertFalse(Path(path).exists())
+
+    NOT_FOUND = ("[INFO] Reactor Build Order:\n"
+                 "[ERROR] Failed to execute goal on project x: Could not resolve dependencies\n"
+                 "[ERROR] \tThe following artifacts could not be resolved: io.quarkus:quarkus-bom:pom:4.0.1: "
+                 "io.quarkus:quarkus-bom:pom:4.0.1 was not found in https://mirror.example\n"
+                 "[ERROR] BUILD FAILURE")
+
+    def test_an_artifact_the_mirror_lacks_is_asked_of_central_next(self):
+        result, seen, _ = self.settings_seen([(1, self.CENTRAL_429), (1, self.NOT_FOUND), (0, "BUILD SUCCESS")])
+        self.assertEqual(0, result.returncode, result.stdout)
+        self.assertEqual(["central", "https://mirror.example", "central"], seen)
+        self.assertIn("::warning title=mvnw attempt 2::the mirror lacked an artifact", result.stdout)
+
+    def test_an_artifact_central_lacks_is_final(self):
+        result, seen, _ = self.settings_seen([(1, self.CENTRAL_429), (1, self.NOT_FOUND), (1, self.NOT_FOUND),
+                                              (0, "BUILD SUCCESS")])
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(["central", "https://mirror.example", "central"], seen)
+
 
 if __name__ == "__main__":
     unittest.main()
