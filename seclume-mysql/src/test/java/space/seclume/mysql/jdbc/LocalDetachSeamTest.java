@@ -55,6 +55,54 @@ class LocalDetachSeamTest {
                 + "&provider=file&path=" + path;
     }
 
+    /**
+     * A session handed over twenty times holds no more statements on the
+     * server than one that was never handed over. Each hand-over used to leave the plan
+     * cache behind - the successor never learnt the ids - and the server's
+     * {@code max_prepared_stmt_count} is shared by all its clients (found
+     * under load, 05.12.2026: after a few minutes of hand-overs nobody on that
+     * server could prepare). A snapshot names the same plans as a detach.
+     */
+    @Test
+    void aSessionHandedOverManyTimesLeavesNoStatementsBehind() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        long id = -1;
+        try (Connection watcher = DriverManager.getConnection(url)) {
+            long before = preparedOnTheServer(watcher);
+            for (int round = 0; round < 20; round++) {
+                for (int i = 0; i < 6; i++) {
+                    try (java.sql.PreparedStatement ps = connection.prepareStatement("select ? + " + i)) {
+                        ps.setInt(1, round);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            assertTrue(rs.next());
+                            assertEquals(round + i, rs.getInt(1));
+                        }
+                    }
+                }
+                MySession session = connection.unwrap(MySession.class);
+                if (round == 0) {
+                    assertEquals(6, session.snapshot().plans().size(), "a snapshot names the plans");
+                }
+                ConnectionFacts facts = connection.unwrap(MyConnection.class).facts();
+                MySession.Detached detached = session.detach();
+                assertEquals(6, detached.plans().size(), "a detach names the plans");
+                id = detached.connectionId();
+                connection = MyConnection.resume(MySession.resume(detached.stream(),
+                        detached.capabilities(), detached.connectionId(), detached.tls(),
+                        detached.plans()), facts);
+            }
+            assertEquals("1", ask(connection, "select 1"));   // the closes go out with it
+            // The server's own count, which needs no privilege - the test
+            // classes of this module run one after another, so what changes
+            // it meanwhile is this test.
+            long held = preparedOnTheServer(watcher) - before;
+            assertTrue(held <= 6, held + " more statements on the server after 20 hand-overs "
+                    + "of a session - at most its last 6 (" + id + ")");
+        } finally {
+            connection.close();
+        }
+    }
+
     /** The connection whose session was handed over says it is closed, in JDBC's words. */
     @Test
     void aConnectionWhoseSessionWasHandedOverIsClosed() throws Exception {
@@ -145,6 +193,14 @@ class LocalDetachSeamTest {
                      "select cast('2026-07-01 10:00:00' as datetime)")) {
             rows.next();
             return rows.getTimestamp(1);
+        }
+    }
+
+    private static long preparedOnTheServer(Connection connection) throws SQLException {
+        try (Statement s = connection.createStatement();
+             ResultSet rs = s.executeQuery("show global status like 'Prepared_stmt_count'")) {
+            assertTrue(rs.next(), "the server reports no Prepared_stmt_count");
+            return rs.getLong(2);
         }
     }
 

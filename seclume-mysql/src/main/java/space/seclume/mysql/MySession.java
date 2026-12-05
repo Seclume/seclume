@@ -304,16 +304,49 @@ public final class MySession implements AutoCloseable {
      * EOF's header is a negotiated fact, and whoever reads the stream has to
      * know which. The connection id is what a {@code KILL QUERY} needs.
      *
+     * <p>And the statements the server still holds for this session: the
+     * plan cache and the plans waiting to be closed. They belong to the
+     * connection, not to the session object, so a successor that is not told
+     * their numbers can never close them - each hand-over left up to the
+     * cache's sixty-four behind, and {@code max_prepared_stmt_count} is one
+     * limit for the whole server: after enough hand-overs no client of that
+     * server could prepare anything (found under load, 05.12.2026). The
+     * successor closes them with its first command, which costs no round
+     * trip - {@code COM_STMT_CLOSE} has no answer.
+     *
      * @param stream the socket, still logged in, at a packet boundary
+     * @param plans  the server's statement ids this session held, for the
+     *               successor to close
      */
     public record Detached(space.seclume.internal.Transport stream, int capabilities,
-                           long connectionId, space.seclume.internal.TlsLayer tls) {
+                           long connectionId, space.seclume.internal.TlsLayer tls,
+                           java.util.List<Integer> plans) {
+
+        public Detached {
+            plans = plans == null ? java.util.List.of() : java.util.List.copyOf(plans);
+        }
+
+        /** Without plans: a session that prepared nothing, or a caller that keeps none. */
+        public Detached(space.seclume.internal.Transport stream, int capabilities,
+                        long connectionId, space.seclume.internal.TlsLayer tls) {
+            this(stream, capabilities, connectionId, tls, java.util.List.of());
+        }
 
         /** A stream that was in the clear, and therefore carries no encryption. */
         public Detached(space.seclume.internal.Transport stream, int capabilities,
                         long connectionId) {
             this(stream, capabilities, connectionId, null);
         }
+    }
+
+    /** The statement ids the server holds for this session: cached plans and those to close. */
+    private java.util.List<Integer> heldPlans() {
+        java.util.List<Integer> held = new java.util.ArrayList<>(plans.size() + pendingClose.size());
+        for (Prepared plan : plans.values()) {
+            held.add(plan.statementId());
+        }
+        held.addAll(pendingClose);
+        return held;
     }
 
     /**
@@ -350,7 +383,8 @@ public final class MySession implements AutoCloseable {
         // something waits.
         flushPending();
         space.seclume.internal.TlsLayer tls = channel.tlsLayer();
-        Detached detached = new Detached(channel.transport(), capabilities, connectionId, tls);
+        Detached detached = new Detached(channel.transport(), capabilities, connectionId, tls,
+                heldPlans());
         channel.release(tls != null);
         return detached;
     }
@@ -378,7 +412,7 @@ public final class MySession implements AutoCloseable {
         }
         flushPending();
         return new Detached(channel.transport(), capabilities, connectionId,
-                channel.tlsLayer());
+                channel.tlsLayer(), heldPlans());
     }
 
     /**
@@ -408,9 +442,25 @@ public final class MySession implements AutoCloseable {
     public static MySession resume(space.seclume.internal.Transport stream,
                                    int capabilities, long connectionId,
                                    space.seclume.internal.TlsLayer tls) {
-        return new MySession(tls == null
+        return resume(stream, capabilities, connectionId, tls, java.util.List.of());
+    }
+
+    /**
+     * The same, closing the statements the giving session held - its
+     * {@link Detached#plans()}. They go out with this session's first
+     * command; until then nothing is sent.
+     *
+     * @param plans the server's statement ids to close, none for none
+     */
+    public static MySession resume(space.seclume.internal.Transport stream,
+                                   int capabilities, long connectionId,
+                                   space.seclume.internal.TlsLayer tls,
+                                   java.util.List<Integer> plans) {
+        MySession session = new MySession(tls == null
                 ? MyChannel.over(stream)
                 : MyChannel.over(stream, tls), capabilities, "resumed", connectionId, null);
+        session.pendingClose.addAll(plans);
+        return session;
     }
 
     /** The transport carrying this session, for whoever may take it apart. */

@@ -285,12 +285,17 @@ public final class TdsResultSet extends ReadOnlyResultSet implements space.seclu
     }
 
     /**
-     * Nothing to free here: the block belongs to the statement and the next
-     * execution reuses it. Closing it would pull the memory out from under the
-     * statement.
+     * The block belongs to the statement and the next execution reuses it -
+     * closing it would pull the memory out from under the statement. What
+     * goes is the server's cursor, when the rows came through one: the server
+     * keeps it, and its rows, until it is told, for as long as the session
+     * lives.
      */
     @Override
     protected void release() {
+        if (owner != null) {
+            owner.cursorDone();
+        }
     }
 
     // ---- the native window, for space.seclume.Sensitive ------------------

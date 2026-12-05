@@ -711,6 +711,21 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         return block.rowCount() > 0;
     }
 
+    /**
+     * The result set over the cursor is done with - closed, or replaced by the
+     * next execution, or its statement closed - so the server drops the
+     * cursor. One round trip, as for a compiled handle at statement close; a
+     * close does not throw, and the connection ending takes the cursor with
+     * it.
+     */
+    void cursorDone() {
+        try {
+            closeCursorIfOpen();
+        } catch (SQLException ignored) {
+            // See above: nothing is lost that the session's end does not take.
+        }
+    }
+
     /** Gives the cursor back - a result set that was not read to the end. */
     void closeCursorIfOpen() throws SQLException {
         if (streaming && cursor != 0) {

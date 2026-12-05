@@ -130,6 +130,86 @@ class LocalDetachSeamTest {
         }
     }
 
+    /**
+     * An open transaction goes with the session: the same server session, the
+     * same transaction, its uncommitted row visible, and the receiving side
+     * can roll it back and commit the next one. Its descriptor is what makes
+     * that possible - every request inside the transaction quotes it.
+     */
+    @Test
+    void anOpenTransactionGoesWithTheSession() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("create table #zl_open (n int)");
+        }
+        connection.setAutoCommit(false);
+        String spid = ask(connection, "select @@spid");
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("insert into #zl_open values (73)");
+        }
+        ConnectionFacts facts = connection.unwrap(TdsConnection.class).facts();
+        TdsSession.Detached detached = connection.unwrap(TdsSession.class).detach();
+        assertTrue(detached.transactionDescriptor() != 0, "no descriptor went along");
+        try (Connection resumed = TdsConnection.resume(TdsSession.resume(detached), facts)) {
+            assertEquals(spid, ask(resumed, "select @@spid"));
+            assertEquals("1", ask(resumed, "select @@trancount"));
+            assertEquals("73", ask(resumed, "select n from #zl_open"));
+            resumed.rollback();
+            assertEquals("0", ask(resumed, "select count(*) from #zl_open"));
+            try (Statement statement = resumed.createStatement()) {
+                statement.executeUpdate("insert into #zl_open values (74)");
+            }
+            resumed.commit();
+            resumed.setAutoCommit(true);
+            assertEquals("0", ask(resumed, "select @@trancount"));
+            assertEquals("74", ask(resumed, "select n from #zl_open"));
+        }
+    }
+
+    /**
+     * The description a copy is made from names the transaction as well, and
+     * the session it describes goes on in it untouched.
+     */
+    @Test
+    void aSnapshotNamesTheOpenTransaction() throws Exception {
+        try (Connection connection = DriverManager.getConnection(url)) {
+            connection.setAutoCommit(false);
+            ask(connection, "select count(*) from sys.objects with (tablock, holdlock)");
+            TdsSession session = connection.unwrap(TdsSession.class);
+            TdsSession.Detached described = session.snapshot();
+            assertEquals(session.transactionDescriptor(), described.transactionDescriptor());
+            assertTrue(described.transactionDescriptor() != 0, "no transaction was open");
+            assertEquals("1", ask(connection, "select @@trancount"));
+            connection.rollback();
+        }
+    }
+
+    /**
+     * Without the descriptor the server refuses the request (error 3989)
+     * rather than running it outside the transaction - which is why it has to
+     * go along, and why leaving it out cannot write anything by accident.
+     */
+    @Test
+    void withoutItsDescriptorTheServerRefusesTheNextRequest() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("create table #zl_none (n int)");
+        }
+        connection.setAutoCommit(false);
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("insert into #zl_none values (1)");
+        }
+        ConnectionFacts facts = connection.unwrap(TdsConnection.class).facts();
+        TdsSession.Detached detached = connection.unwrap(TdsSession.class).detach();
+        try (Connection resumed = TdsConnection.resume(TdsSession.resume(detached.stream(),
+                detached.packetSize(), detached.database(), detached.serverName(),
+                detached.serverVersion(), detached.tls()), facts)) {
+            SQLException refused = assertThrows(SQLException.class,
+                    () -> ask(resumed, "select count(*) from #zl_none"));
+            assertTrue(refused.getMessage().contains("3989"), refused.getMessage());
+        }
+    }
+
     private static String ask(Connection connection, String sql) throws SQLException {
         try (Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery(sql)) {

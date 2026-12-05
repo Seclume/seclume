@@ -304,6 +304,12 @@ public final class PgConnection
         connection.transactionPooler("transaction".equals(facts.option("proxyMode")));
         connection.rewriteBatchedInserts(Boolean.parseBoolean(
                 facts.option("rewriteBatchedInserts")));
+        // The giver's idle plans are on this backend still; its cache did not
+        // come along, so they are closed with the first statement.
+        String idle = facts.option("idlePlans");
+        if (idle != null && !idle.isEmpty()) {
+            session.releaseInheritedPlans(java.util.List.of(idle.split(",")));
+        }
         return connection;
     }
 
@@ -314,11 +320,20 @@ public final class PgConnection
     public space.seclume.internal.jdbc.ConnectionFacts facts() {
         // currentSchema is not among the options: it is a startup value of
         // the server session, which keeps it.
+        // The idle plans by name, for the taker to close: still valid only if
+        // no DISCARD ALL or DEALLOCATE ALL came after them.
+        StringBuilder idle = new StringBuilder();
+        for (Idle plan : idlePlans.values()) {
+            if (plan.parsedIn() == session.deallocations()) {
+                idle.append(idle.length() == 0 ? "" : ",").append(plan.name());
+            }
+        }
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
                 statementCounter.get(), savepointCounter, java.util.Map.of(
                         "proxyMode", transactionPooler ? "transaction" : "none",
                         "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts),
-                        "statementCacheSize", Integer.toString(statementCacheSize)));
+                        "statementCacheSize", Integer.toString(statementCacheSize),
+                        "idlePlans", idle.toString()));
     }
 
     PgConnection(PgSession session, String url, int statementCacheSize) {

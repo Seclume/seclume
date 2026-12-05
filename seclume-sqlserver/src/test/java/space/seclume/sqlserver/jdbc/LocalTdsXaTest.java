@@ -103,6 +103,42 @@ class LocalTdsXaTest {
         }
     }
 
+    /**
+     * A session in a distributed transaction is not handed over: the branch's
+     * coordinator talks to the resource in this process, which stays behind.
+     * Once the branch has ended, it is a session like any other again.
+     */
+    @Test
+    void aSessionInADistributedTransactionIsNotHandedOver() throws Exception {
+        String table = "xa_held_" + RUN;
+        XAConnection xa = source().getXAConnection();
+        try {
+            XAResource resource = xa.getXAResource();
+            Connection connection = xa.getConnection();
+            create(connection, table);
+            Xid xid = xid("held");
+            resource.start(xid, XAResource.TMNOFLAGS);
+            insert(connection, table, 5);
+            space.seclume.sqlserver.tds.TdsSession session =
+                    connection.unwrap(space.seclume.sqlserver.tds.TdsSession.class);
+            SQLException refused = org.junit.jupiter.api.Assertions.assertThrows(
+                    SQLException.class, session::snapshot);
+            assertTrue(refused.getMessage().contains("distributed transaction"),
+                    refused.getMessage());
+            refused = org.junit.jupiter.api.Assertions.assertThrows(SQLException.class,
+                    session::detach);
+            assertTrue(refused.getMessage().contains("distributed transaction"),
+                    refused.getMessage());
+            resource.end(xid, XAResource.TMSUCCESS);
+            resource.rollback(xid);
+            assertEquals(0, count(connection, table));
+            session.snapshot();                     // the branch is over: described again
+            drop(connection, table);
+        } finally {
+            xa.close();
+        }
+    }
+
     /** The one that catches a session that never joined the branch. */
     @Test
     void aRollbackLeavesNothingBehind() throws Exception {

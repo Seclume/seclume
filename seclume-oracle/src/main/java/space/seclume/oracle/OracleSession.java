@@ -307,10 +307,14 @@ public final class OracleSession implements AutoCloseable {
                     + "terminate TLS where the login happens", "0A000");
         }
         refuseUnderNativeEncryption();
-        if (openCursor != 0 || !cursors.isEmpty()) {
-            throw new SQLException("cursors are open on this session - close them before "
-                    + "handing the stream over, or the server keeps them until it ends",
-                    "25000");
+        if (openCursor != 0 || !cursors.isEmpty() || closingCount > 0) {
+            // Those waiting to be given back count too: they ride on the next
+            // call, which a successor never makes for them - it was not told
+            // their numbers (the plans a handed-over session left behind, found
+            // with MySQL under load, 05.12.2026). releaseCursors() sends them.
+            throw new SQLException("cursors are open on this session, or waiting to be given "
+                    + "back - releaseCursors() before handing the stream over, or the server "
+                    + "keeps them until it ends", "25000");
         }
         space.seclume.internal.TlsLayer tls = channel.tlsLayer();
         Detached detached = new Detached(channel.transport(), channel.protocolVersion(),
@@ -340,9 +344,9 @@ public final class OracleSession implements AutoCloseable {
                     + "cannot leave the SSLEngine that holds them", "0A000");
         }
         refuseUnderNativeEncryption();
-        if (openCursor != 0 || !cursors.isEmpty()) {
-            throw new SQLException("cursors are open on this session - close them first",
-                    "25000");
+        if (openCursor != 0 || !cursors.isEmpty() || closingCount > 0) {
+            throw new SQLException("cursors are open on this session, or waiting to be given "
+                    + "back - releaseCursors() first", "25000");
         }
         return new Detached(channel.transport(), channel.protocolVersion(), sequence,
                 inTransaction, channel.tlsLayer(), channel.ttcFieldVersion());

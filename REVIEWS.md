@@ -1065,8 +1065,10 @@ servers in Docker (MySQL 8.4, SQL Server 2022, Oracle 23).
 | 14 | Keys | OpenSSH RSA: a prime of 0 or 1, and large primes that wrote past the `maxDerLength` buffer - an `IndexOutOfBoundsException`, not the refusal the API promises. | low | #399 |
 | 15 | MongoDB | A cursor namespace without a dot (`StringIndexOutOfBoundsException`); the set of refused members unbounded. | nit | #399 |
 | 16 | MySQL | A switch to `mysql_clear_password` on an unencrypted line was answered with an empty packet instead of the refusal the first answer gives. | nit | #399 |
-| 17 | SQL Server | A login refused for its certificate said only that it failed, not why (found against SQL Server 2022 across hosts). | nit | #399 |
+| 17 | SQL Server | A login refused for its certificate said only that it failed, not why (found against SQL Server 2022 over a real network). | nit | #399 |
 | 18 | AWS Secrets Manager | A JSON `SecretString` read without `field=` was sent whole as the password (found against the real service). | low | #399 |
+| 19 | Session hand-over | A handed-over session left its prepared statements on the server: MySQL up to 64 per hand-over against a server-wide limit (every client of that server refused after a few minutes of hand-overs), PostgreSQL idle plans for the session's life, Oracle cursors waiting to be given back (found by a load run). | medium | #399 |
+| 20 | SQL Server cursors | Closing a result set or statement read through a server cursor (fetch size) never sent `sp_cursorclose`: the server kept every cursor and its rows for the session's life; a session that had one open once could never be handed over again; closing a cursor counted off a prepared handle (found writing a test, 05.12.2026). | medium | #399 |
 
 ### Reviewed, nothing found
 
