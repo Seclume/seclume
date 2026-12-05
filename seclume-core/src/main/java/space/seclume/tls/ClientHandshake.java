@@ -47,6 +47,19 @@ import space.seclume.secret.SecretScope;
  */
 public final class ClientHandshake {
 
+    /**
+     * The longest HelloRetryRequest cookie sent back: room left for the other
+     * extensions of the second ClientHello under their 16-bit length. Servers'
+     * cookies are a few hundred bytes.
+     */
+    static final int MAX_COOKIE = 1 << 15;
+
+    /** Signature schemes as the registry writes them: 0x0403, ... */
+    private static String schemes(java.util.Set<Integer> schemes) {
+        return schemes.stream().map(s -> String.format("0x%04x", s))
+                .collect(java.util.stream.Collectors.joining(", ", "[", "]"));
+    }
+
     /** RFC 8446 section 4.1.3: a ServerHello carrying this random is a HelloRetryRequest. */
     private static final byte[] HELLO_RETRY_REQUEST = {
         (byte) 0xCF, (byte) 0x21, (byte) 0xAD, (byte) 0x74, (byte) 0xE5, (byte) 0x9A,
@@ -427,6 +440,16 @@ public final class ClientHandshake {
                     // chain sent and the key signing have to belong together,
                     // and a rotation on disk may land in between.
                     identity = identity == null ? null : identity.forHandshake();
+                    if (identity != null
+                            && !flight.requestSchemes().contains(identity.signatureScheme())) {
+                        // The server would refuse a signature it did not ask for;
+                        // saying so here is clearer than a reset after our flight.
+                        throw new TlsProtocolException(TlsAlertException.HANDSHAKE_FAILURE,
+                                "the server asked for a client certificate signed "
+                                + "with one of " + schemes(flight.requestSchemes()) + ", and this "
+                                + "client's key signs with 0x"
+                                + Integer.toHexString(identity.signatureScheme()));
+                    }
                     // Our own Certificate and CertificateVerify go into the
                     // transcript before the Finished, so the hash the Finished
                     // is computed over is no longer the one the application
@@ -661,7 +684,7 @@ public final class ClientHandshake {
                 throw new IOException("the server answered the ClientHello with something "
                         + "that is not a ServerHello");
             }
-            plainFlight.append(record.data(), record.offset(), record.length());
+            plainFlight.appendFromPeer(record.data(), record.offset(), record.length());
         }
         if (Handshake.type(plainFlight.segment(), 0) != Handshake.SERVER_HELLO) {
             throw new IOException("the server answered the ClientHello with something that "
@@ -732,6 +755,13 @@ public final class ClientHandshake {
                     } else if (type == ClientHello.EXTENSION_COOKIE) {
                         if (length < 3 || Handshake.u16(request, at) != length - 2) {
                             throw StrictExtensions.decodeError("a malformed cookie");
+                        }
+                        if (length - 2 > MAX_COOKIE) {
+                            // Sent back in the second ClientHello: with the other
+                            // extensions it must still fit their 16-bit length.
+                            throw new TlsProtocolException(TlsAlertException.ILLEGAL_PARAMETER,
+                                    "a HelloRetryRequest cookie of " + (length - 2)
+                                    + " bytes; at most " + MAX_COOKIE + " are sent back");
                         }
                         cookie[0] = request.asSlice(at + 2, length - 2);
                     } else {
@@ -882,7 +912,8 @@ public final class ClientHandshake {
     }
 
     /** What the server's flight left behind for the rest of the handshake. */
-    private record ServerFlight(byte[] certificateRequest, boolean signatureVerified) {
+    private record ServerFlight(byte[] certificateRequest, java.util.Set<Integer> requestSchemes,
+            boolean signatureVerified) {
     }
 
     /**
@@ -938,6 +969,7 @@ public final class ClientHandshake {
             Expect[] expect = {Expect.ENCRYPTED_EXTENSIONS};
             boolean[] verified = {false};
             byte[][] certificateRequest = {null};
+            java.util.List<java.util.Set<Integer>> requestSchemes = new java.util.ArrayList<>(1);
             IOException[] failure = {null};
 
             while (expect[0] != Expect.NOTHING && failure[0] == null) {
@@ -948,7 +980,7 @@ public final class ClientHandshake {
                                     + "server's handshake flight, where " + expect[0].wanted
                                     + " was due");
                 }
-                flight.append(record.data(), record.offset(), record.length());
+                flight.appendFromPeer(record.data(), record.offset(), record.length());
                 flight.drain((type, at, length) -> {
                     if (failure[0] != null) {
                         return;
@@ -971,7 +1003,8 @@ public final class ClientHandshake {
                                 // Only noted here. The answer belongs in the
                                 // client's own flight, which is written once
                                 // this one has been read to its end.
-                                CertificateMessage.checkCertificateRequest(message, at, length);
+                                requestSchemes.add(CertificateMessage.checkCertificateRequest(
+                                        message, at, length));
                                 certificateRequest[0] =
                                         CertificateMessage.requestContext(message, at);
                                 transcript.update(message, start, total);
@@ -1009,9 +1042,9 @@ public final class ClientHandshake {
                                         schedule.serverHandshakeTrafficSecret(),
                                         digest.segment().asSlice(0, hash.digestLength()),
                                         message, at, length)) {
-                                    throw new IOException("the server's Finished does not match "
-                                            + "the handshake we saw - somebody changed a message "
-                                            + "in flight");
+                                    throw new TlsProtocolException(TlsAlertException.DECRYPT_ERROR,
+                                            "the server's Finished does not match the handshake "
+                                            + "we saw - somebody changed a message in flight");
                                 }
                                 transcript.update(message, start, total);
                                 expect[0] = Expect.NOTHING;
@@ -1036,7 +1069,8 @@ public final class ClientHandshake {
                 throw new TlsProtocolException(TlsAlertException.UNEXPECTED_MESSAGE,
                         "handshake bytes followed the server's Finished under the same key");
             }
-            return new ServerFlight(certificateRequest[0], verified[0]);
+            return new ServerFlight(certificateRequest[0],
+                    requestSchemes.isEmpty() ? java.util.Set.of() : requestSchemes.get(0), verified[0]);
         }
     }
 

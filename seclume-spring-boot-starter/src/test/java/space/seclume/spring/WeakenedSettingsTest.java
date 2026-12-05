@@ -52,7 +52,9 @@ class WeakenedSettingsTest {
             context.register(SeclumeWeakenedSettingsAutoConfiguration.class);
             context.refresh();
             Object shown = new SeclumeEndpoint(List.of()).report().get("weakenedSettings");
-            assertEquals(List.of("seclume.secret-guard=off"), shown);
+            // Contains, not equals: the build's own JVM opts the MySQL tests
+            // out of a check (the root pom's argLine), and the endpoint says so.
+            assertTrue(((List<?>) shown).contains("seclume.secret-guard=off"), String.valueOf(shown));
         }
     }
 
@@ -65,6 +67,22 @@ class WeakenedSettingsTest {
         // The test JVM is started without -XX:-EnableDynamicAgentLoading.
         assertTrue(list.stream().anyMatch(f -> f.get("id").equals("dynamic-agents")
                 && f.get("severity").equals("MEDIUM") && !f.get("fix").isBlank()), list.toString());
+    }
+
+    /** The opt-outs of the login checks, per data source and for the process. */
+    @Test
+    void theLoginOptOutsAreNamed() {
+        Map<String, String> properties = Map.of(
+                "seclume.mysql.allowLegacyHashOverUnverifiedTls", "true",
+                "seclume.sqlserver.allowCleartextOverUnverifiedTls", "TRUE",
+                "seclume.oracle.minVerifierRounds", "1000");
+        List<String> weakened = SeclumeWeakenedSettingsAutoConfiguration.weakened(
+                key -> null, properties::get, Map.of("legacy",
+                        "jdbc:seclume:mysql://db/x?tls=verify-full&allowLegacyHashOverUnverifiedTls=true"));
+        assertEquals(List.of("datasource legacy: allowLegacyHashOverUnverifiedTls=true",
+                "seclume.mysql.allowLegacyHashOverUnverifiedTls=true",
+                "seclume.sqlserver.allowCleartextOverUnverifiedTls=TRUE",
+                "seclume.oracle.minVerifierRounds=1000"), weakened);
     }
 
     @Test

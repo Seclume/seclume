@@ -204,8 +204,9 @@ final class RecordStream implements AutoCloseable {
                 return openTls12(type, length);
             }
             if (type != 23) {
-                throw new IOException("a record of type " + type + " arrived after encryption "
-                        + "started, where only application_data may appear");
+                throw new TlsProtocolException(TlsAlertException.UNEXPECTED_MESSAGE,
+                        "a record of type " + type + " arrived after encryption started, where "
+                                + "only application_data may appear");
             }
             if (length - 16 > MAX_PLAINTEXT + 1) {
                 // RFC 8446 section 5.4: TLSInnerPlaintext - content, type and
@@ -286,8 +287,19 @@ final class RecordStream implements AutoCloseable {
         }
     }
 
-    /** Writes one record, protected if keys are in force, split by the caller if too long. */
+    /**
+     * Writes one record, protected if keys are in force. A handshake message
+     * longer than a record is split over several (RFC 8446 section 5.1) - a
+     * second ClientHello with a long cookie, a client chain of several large
+     * certificates; anything else is split by the caller.
+     */
     void write(byte contentType, MemorySegment data, long offset, int length) throws IOException {
+        if (contentType == 22 && length > MAX_PLAINTEXT) {
+            for (int at = 0; at < length; at += MAX_PLAINTEXT) {
+                write(contentType, data, offset + at, Math.min(MAX_PLAINTEXT, length - at));
+            }
+            return;
+        }
         if (length > MAX_PLAINTEXT) {
             throw new IllegalArgumentException("a record holds at most " + MAX_PLAINTEXT
                     + " bytes, not " + length);

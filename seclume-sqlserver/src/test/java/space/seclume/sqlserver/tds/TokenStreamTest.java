@@ -116,6 +116,55 @@ class TokenStreamTest {
         assertEquals(8, rows.get(1).get(1).number());
     }
 
+    /**
+     * A MAX value of many chunks arriving a few bytes at a time - as a large
+     * value does, packet by packet. The row is measured again at every
+     * arrival; each pass walked every chunk from the first, n squared over the
+     * value (review loop, 05.12.2026). Now it goes on where the last pass
+     * stopped: the value is the same, and the time linear.
+     */
+    @Test
+    void aMaxValueArrivingInPiecesIsMeasuredOnce() throws Exception {
+        int chunks = 80_000;
+        String[] pieces = new String[chunks];
+        StringBuilder whole = new StringBuilder();
+        for (int i = 0; i < chunks; i++) {
+            pieces[i] = i % 2 == 0 ? "ab" : "cd";
+            whole.append(pieces[i]);
+        }
+        Tokens tokens = new Tokens()
+                .colMetadata(2)
+                .columnText("body", TdsTypes.NVARCHAR, TdsColumn.MAX_SIZE, true)
+                .columnOneByte("id", TdsTypes.INTN, 4, false)
+                .row().plpText(whole.length() * 2L, pieces).cell1(7, 0, 0, 0)
+                .done(TokenStream.DONE_COUNT, 1);
+        List<String> texts = new ArrayList<>();
+        List<Long> ids = new ArrayList<>();
+        TokenStream stream = new TokenStream();
+        long started = System.nanoTime();
+        try (WireBuffer in = tokens.buffer()) {
+            int end = in.limit();
+            int p = 0;
+            for (int arrived = 16; ; arrived = Math.min(end, arrived + 16)) {
+                in.limit(arrived);
+                p = stream.readComplete(in, p, arrived, row -> {
+                    texts.add(row.text(0));
+                    ids.add(row.number(1));
+                });
+                if (arrived == end) {
+                    break;
+                }
+            }
+            assertEquals(end, p, "the stream did not reach its end");
+        }
+        long millis = (System.nanoTime() - started) / 1_000_000;
+        assertEquals(List.of(whole.toString()), texts);
+        assertEquals(List.of(7L), ids);
+        // Some 40,000 arrivals over 80,000 chunks: linear is milliseconds,
+        // the walk from the first chunk each time was seconds.
+        assertTrue(millis < 2_000, "measuring took " + millis + " ms");
+    }
+
     /** {@code decimal} carries precision and scale in its description. */
     @Test
     void readsADecimalWithItsScale() throws Exception {

@@ -89,7 +89,7 @@ class FailoverWithoutClusterTest {
                 // trustServerCertificate: the container makes its own
                 // certificate and nobody signed it. Deliberate, and named.
                 new Database("SQL Server", "sqlserver", 1433, "master", "sa",
-                        ".local-mssql-password", "&trustServerCertificate=true",
+                        ".local-mssql-password", "&trustServerCertificate=true&allowCleartextOverUnverifiedTls=true",
                         "select @@spid"),
                 new Database("Oracle", "oracle", 1521, "FREEPDB1", "seclume_test",
                         ".local-oracle-password", "&tls=off",

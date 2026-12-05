@@ -112,8 +112,8 @@ final class ClientBulkWrites {
         for (ClientNamespacedWriteModel model : models) {
             ops.add(op(model, registry));
         }
-        int maxBatch = topology.writableHello().getNumber("maxWriteBatchSize",
-                new BsonInt32(100_000)).intValue();
+        int maxBatch = space.seclume.mongodb.driver.internal.MongoSession.writeBatchLimit(
+                topology.writableHello());
         boolean acknowledged = writeConcern == null || writeConcern.isAcknowledged();
 
         Summary summary = new Summary(options.isVerboseResults());

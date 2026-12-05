@@ -282,6 +282,52 @@ class TdsLoginFuzzTest {
     }
 
     /**
+     * A length near 2^31 in a SESSIONSTATE or a FEATUREEXTACK entry of the
+     * login answer: refused against the answer's own length - before, it was a
+     * two-gigabyte array, an OutOfMemoryError for the whole JVM, from ten bytes
+     * of a server that had not even let us in.
+     */
+    @Test
+    void aHugeLengthInTheLoginAnswerIsRefusedNotAllocated() throws Exception {
+        byte[] sessionState = {(byte) Tds.TOKEN_SESSION_STATE, (byte) 0xff, (byte) 0xff,
+                (byte) 0xff, 0x7f, 0, 0, 0, 0, 1};
+        byte[] featureAck = {(byte) Tds.TOKEN_FEATURE_EXT_ACK, (byte) RecoveryState.FEATURE,
+                (byte) 0xf0, (byte) 0xff, (byte) 0xff, 0x7f, 0, 0};
+        for (byte[] hostile : java.util.List.of(sessionState, featureAck)) {
+            TdsChannel channel = TdsChannel.over(HostileTransport.of(
+                    packet(END_OF_MESSAGE, join(hostile, loginAck(), done()))));
+            try {
+                Login7.send(channel, settings());
+                IOException refused = org.junit.jupiter.api.Assertions.assertThrows(
+                        IOException.class, () -> new LoginResponse().read(channel));
+                assertTrue(refused.getMessage().contains("login answer"), refused.getMessage());
+            } finally {
+                channel.close();
+            }
+        }
+    }
+
+    private static int[] toInts(byte[] bytes) {
+        int[] values = new int[bytes.length];
+        for (int i = 0; i < bytes.length; i++) {
+            values[i] = bytes[i] & 0xff;
+        }
+        return values;
+    }
+
+    /** The same after the login: a length that wraps the end round is no "wait for more". */
+    @Test
+    void aHugeSessionStateInAnAnswerIsRefusedNotAllocated() throws Exception {
+        byte[] answer = {(byte) Tds.TOKEN_SESSION_STATE, (byte) 0xff, (byte) 0xff,
+                (byte) 0xff, 0x7f, 0, 0, 0, 0, 1};
+        try (WireBuffer in = new Tokens().raw(toInts(answer)).buffer()) {
+            IOException refused = org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                    () -> new TokenStream().read(in, 0, answer.length, row -> { }));
+            assertTrue(refused.getMessage().contains("SESSIONSTATE"), refused.getMessage());
+        }
+    }
+
+    /**
      * The control: the unspoilt seed has to get all the way through.
      *
      * <p>Without it a mistake in the seeds - a token length off by one, a

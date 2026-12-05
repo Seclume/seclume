@@ -156,7 +156,9 @@ final class TdsUrl {
                             parsed.size("maxResultRows", 0)),
                     space.seclume.sqlserver.tds.TdsVersion.of(parsed.option("tds", null)),
                     space.seclume.internal.jdbc.TlsStack.of(parsed.option("tlsStack", null)),
-                    space.seclume.tls.ClientIdentities.of(parsed.options()));
+                    space.seclume.tls.ClientIdentities.of(parsed.options()),
+                    parsed.flag("allowCleartextOverUnverifiedTls",
+                            TdsSession.Settings.cleartextByDefault()));
         } catch (IllegalArgumentException e) {
             throw new SQLException(e.getMessage(), "08001", e);
         }

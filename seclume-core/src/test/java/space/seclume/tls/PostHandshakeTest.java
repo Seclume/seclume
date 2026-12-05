@@ -90,6 +90,29 @@ class PostHandshakeTest {
         }
     }
 
+    /**
+     * RFC 8446 5.1: handshake messages may not be interleaved with other
+     * record types. A ticket cut in two with application data between the
+     * halves was read on as if nothing were wrong - the data delivered, the
+     * half kept. Refused with unexpected_message.
+     */
+    @Test
+    void applicationDataBetweenTheHalvesOfAMessageIsRefused() throws IOException {
+        byte[] ticket = {Handshake.NEW_SESSION_TICKET, 0, 0, 15,
+            0, 0, 0, 60, 0, 0, 0, 1, 1, 7, 0, 1, 9, 0, 0};
+        ScriptedTlsServer server = server(
+                Outgoing.handshake(java.util.Arrays.copyOfRange(ticket, 0, 8)),
+                Outgoing.data(AFTER),
+                Outgoing.handshake(java.util.Arrays.copyOfRange(ticket, 8, ticket.length)));
+        try (TlsConnection connection = connect(server)) {
+            read(connection, ScriptedTlsServer.GREETING.length);
+            TlsProtocolException refused = org.junit.jupiter.api.Assertions.assertThrows(
+                    TlsProtocolException.class, () -> read(connection, AFTER.length));
+            assertEquals(TlsAlertException.UNEXPECTED_MESSAGE, refused.alert(),
+                    refused.getMessage());
+        }
+    }
+
     @Test
     void aKeyUpdateNotRequestingOneIsFollowedAndNotAnswered() throws IOException {
         ScriptedTlsServer server = server(Outgoing.keyUpdate(0), Outgoing.data(AFTER));

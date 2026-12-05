@@ -162,6 +162,21 @@ class RecordStreamTest {
         }
     }
 
+    /**
+     * Once TLS 1.3 encrypts, every record is application_data on the outside
+     * (RFC 8446 5.1); a plaintext handshake record then is refused with
+     * unexpected_message - it was taken for a protected one and failed to
+     * open, which named the wrong cause.
+     */
+    @Test
+    void aHandshakeRecordAfterEncryptionStartedIsUnexpected() {
+        try (RecordStream s = new RecordStream(new Script().then(record(22, 32)))) {
+            s.readWith(protection());
+            TlsProtocolException e = refused(s);
+            assertEquals(TlsAlertException.UNEXPECTED_MESSAGE, e.alert(), e.getMessage());
+        }
+    }
+
     @Test
     void anEncryptedTls12RecordMayBeLongerStill() {
         // Past the TLS 1.3 limit, within TLS 1.2's: the header is accepted and

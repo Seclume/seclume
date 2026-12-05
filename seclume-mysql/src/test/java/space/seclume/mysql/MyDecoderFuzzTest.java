@@ -111,6 +111,30 @@ class MyDecoderFuzzTest {
         return seeds;
     }
 
+    /**
+     * A server that asks for one local file after another - LOCAL INFILE, only
+     * with loadDataLocal - got an empty file each time and a recursion that
+     * ended in a StackOverflowError, the session left open. One file per
+     * statement; the second request closes the connection.
+     */
+    @Test
+    void aServerAskingForFileAfterFileIsRefused() throws Exception {
+        byte[] request = packet(1, new byte[] {(byte) 0xfb, 'x'});
+        byte[][] requests = new byte[100_000][];
+        java.util.Arrays.fill(requests, request);
+        MySession session = MySession.resume(HostileTransport.of(join(requests)),
+                CAPABILITIES | MyCapabilities.LOCAL_FILES, 7);
+        try {
+            java.sql.SQLException refused = org.junit.jupiter.api.Assertions.assertThrows(
+                    java.sql.SQLException.class, () -> session.askOneValue("select n from t"));
+            org.junit.jupiter.api.Assertions.assertEquals("08S01", refused.getSQLState(),
+                    refused.getMessage());
+            org.junit.jupiter.api.Assertions.assertFalse(session.isOpen());
+        } finally {
+            session.close();
+        }
+    }
+
     /** The seeds that are answers get one: otherwise they only test the end of the stream. */
     @Test
     void theSeedsGetAnAnswer() throws Exception {

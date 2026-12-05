@@ -443,6 +443,13 @@ public final class TokenStream {
     }
 
     /**
+     * The longest SESSIONSTATE token waited for: a session's options, database
+     * and language are a few hundred bytes - one that announces more is refused
+     * rather than buffered.
+     */
+    static final int MAX_SESSION_STATE = 1 << 20;
+
+    /**
      * One SESSIONSTATE token (MS-TDS 2.2.7.21): length, sequence number,
      * status - whether the session is still recoverable - and the values.
      * See {@link RecoveryState}.
@@ -456,10 +463,15 @@ public final class TokenStream {
         if (length < 5) {
             throw new IOException("a SESSIONSTATE token of " + length + " bytes");
         }
-        int end = at + 4 + length;
-        if (end > available) {
+        // As a long: a length near 2^31 would wrap round to a negative end, pass,
+        // and ask for a two-gigabyte array - again on every packet that follows.
+        if ((long) at + 4 + length > available) {
+            if (length > MAX_SESSION_STATE) {
+                throw new IOException("a SESSIONSTATE token of " + length + " bytes");
+            }
             throw INCOMPLETE;
         }
+        int end = at + 4 + length;
         byte[] values = new byte[length - 5]; // seclume-allow: session state the server described, not a secret
         for (int i = 0; i < values.length; i++) {
             values[i] = in.getByte(at + 9 + i);

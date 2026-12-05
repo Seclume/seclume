@@ -15,7 +15,10 @@ import java.util.Locale;
  * discovery may reorder, never extend: a host may be one of the seeds (on any
  * port), a host in a seed's parent domain ({@code a.db.example} admits
  * {@code b.db.example}), or a host under an explicitly configured suffix. A
- * seed written as an address admits that address only.
+ * seed written as an address admits that address only. A parent domain under
+ * which anybody may register a name - {@code co.uk} for {@code db.co.uk},
+ * {@code duckdns.org} for {@code mydb.duckdns.org} - admits nothing beyond the
+ * seed itself: name the hosts or a suffix explicitly there.
  */
 public final class SeedDomains {
 
@@ -33,7 +36,11 @@ public final class SeedDomains {
             boolean literal = seed.chars().allMatch(ch -> ch == '.' || ch == ':'
                     || Character.digit(ch, 16) >= 0) || seed.startsWith("[");
             if (!literal && dot > 0 && seed.indexOf('.', dot + 1) > 0 // mutation-equivalent: that index is past dot, itself past 0: > 0 and >= 0 agree
-                    && name.endsWith(seed.substring(dot))) {
+                    && name.endsWith(seed.substring(dot))
+                    && !space.seclume.tls.PublicSuffixes.isSharedSuffix(seed.substring(dot + 1))
+                    // A seed that is a public suffix itself, by a wildcard rule
+                    // (*.compute-1.amazonaws.com): its parent is no one's domain.
+                    && !space.seclume.tls.PublicSuffixes.isSharedSuffix(seed)) {
                 return true;
             }
         }

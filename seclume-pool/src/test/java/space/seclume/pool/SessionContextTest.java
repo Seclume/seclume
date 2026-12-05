@@ -62,7 +62,8 @@ class SessionContextTest {
                         + "?user=seclume_test&tls=off&allowPublicKeyRetrieval=true",
                         ".local-mysql-password", "app.tenant_id", "select @app_tenant_id", true),
                 new Db("SQL Server", "jdbc:seclume:sqlserver://" + host
-                        + ":1433/master?user=sa&trustServerCertificate=true",
+                        + ":1433/master?user=sa&trustServerCertificate=true"
+                        + "&allowCleartextOverUnverifiedTls=true",
                         ".local-mssql-password", "app.tenant_id",
                         "select cast(session_context(N'app.tenant_id') as nvarchar(100))", false),
                 new Db("Oracle", "jdbc:seclume:oracle://" + host + ":1521/FREEPDB1"

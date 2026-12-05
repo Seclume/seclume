@@ -314,6 +314,13 @@ public final class Migrate {
         } else {
             tlsMode("prefer", out, findings, "sslMode (not set)");
         }
+        if (!"verify-full".equals(out.get("tls")) && !"verify-ca".equals(out.get("tls"))) {
+            findings.add(new Finding(Level.UNSAFE, "tls=" + out.get("tls") + " checks no "
+                    + "certificate, and seclume sends a fast hash of the password "
+                    + "(caching_sha2_password, mysql_native_password) only to a checked server: "
+                    + "the login is refused unless allowLegacyHashOverUnverifiedTls=true is "
+                    + "added - not added here; tlsRootCert or tlsPin keep the check instead"));
+        }
         String retrieval = lower(in.remove("allowPublicKeyRetrieval"));
         if ("true".equals(retrieval)) {
             out.put("allowPublicKeyRetrieval", "true");
@@ -366,7 +373,9 @@ public final class Migrate {
             out.put("trustServerCertificate", "true");
             findings.add(new Finding(Level.UNSAFE, "trustServerCertificate=true accepts any "
                     + "certificate - kept, but tlsRootCert=<ca.pem> or tlsPin=sha256/... "
-                    + "(seclume-verify --print-pin) keep the check instead"));
+                    + "(seclume-verify --print-pin) keep the check instead. Under it seclume "
+                    + "refuses a SQL login, whose password LOGIN7 only scrambles, unless "
+                    + "allowCleartextOverUnverifiedTls=true is added - not added here"));
         }
         move(in, "applicationName", out, "applicationName");
         seconds(in, "loginTimeout", out, 1000, findings);

@@ -102,4 +102,24 @@ class NativeEncryptionTest {
         scope.length(length);
         return scope;
     }
+
+    /**
+     * The server's choice has to be one the client offered. Under
+     * nativeEncryption=required no "none" is offered for the checksum, and a
+     * server that chose AES without one was taken at its word: CBC without
+     * integrity, open to bit flips on the path.
+     */
+    @Test
+    void anAlgorithmThatWasNotOfferedIsRefused() throws IOException {
+        byte[] required = {NativeEncryption.SHA256, NativeEncryption.SHA384, NativeEncryption.SHA512};
+        IOException none = assertThrows(IOException.class,
+                () -> AdvancedNegotiation.requireOffered("checksum", 0, required));
+        assertTrue(none.getMessage().contains("(none)"), none.getMessage());
+        assertThrows(IOException.class,
+                () -> AdvancedNegotiation.requireOffered("encryption", 0x99, new byte[] {17, 0}));
+        AdvancedNegotiation.requireOffered("checksum", NativeEncryption.SHA512, required);
+        AdvancedNegotiation.requireOffered("encryption", 0, new byte[] {17, 0});
+        AdvancedNegotiation.requireOffered("encryption", NativeEncryption.AES256,
+                new byte[] {NativeEncryption.AES256});
+    }
 }

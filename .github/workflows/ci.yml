@@ -1068,7 +1068,11 @@ jobs:
           unset MY_PASSWORD
           .github/scripts/mvnw-retry.sh -B -Pcoverage -pl seclume-mysql -am test \
             -Dtest='space/seclume/mysql/**/*' -Dsurefire.failIfNoSpecifiedTests=false \
-            -Dseclume.mysql.port=3306
+            -Dseclume.mysql.port=3306 -Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true
+      # The opt-out: the tests reach the container over TLS that checks no
+      # certificate, and a fast hash of the password (caching_sha2_password's
+      # answer among them) goes only to a checked server. The refusal itself
+      # is LegacyHashOverUnverifiedTlsTest's, which takes the property away.
       - name: Coverage data
         if: success() || failure()
         run: echo "${{ github.job }}-${{ matrix.platform }}" > coverage-job.txt
@@ -2215,7 +2219,7 @@ jobs:
       # tests connect without TLS. The opt-out an operator of such a server
       # sets, set here for MariaDB only, so that the native path stays
       # tested - LegacyHashOverUnverifiedTlsTest checks the refusal itself.
-      - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.server == 'mysql:8.4' && matrix.arch != 'arm64' && '-Pcoverage' || '' }} -pl seclume-mysql -am test -Dseclume.mysql.port=3306 ${{ startsWith(matrix.server, 'mariadb') && '-Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true' || '' }}
+      - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.server == 'mysql:8.4' && matrix.arch != 'arm64' && '-Pcoverage' || '' }} -pl seclume-mysql -am test -Dseclume.mysql.port=3306 -Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true
       # The execution data and the classes it was recorded against, for the
       # coverage job, which merges every job's into one report.
       - name: Coverage data
@@ -2236,7 +2240,7 @@ jobs:
         if: success() || failure()
         run: python3 "${SECURITY_GATE:-.github/scripts/security_gate.py}" --manifest "${SECURITY_GATE_MANIFEST:-.github/security-gate.json}" --group mysql --platform ${{ matrix.arch == 'arm64' && 'linux-arm64' || 'linux-x64' }}
       - name: Verify framework edge cases
-        run: .github/scripts/mvnw-retry.sh -B -pl seclume-spring-test -am test -Dtest=JooqOnMySqlTest,MyBatisOnMySqlTest,LiquibaseOnMySqlTest,JpaFieldEncryptionOnMySqlTest,JakartaDataOnMySqlTest,SpringDataOnMySqlTest,EntityShapesOnMySqlTest,HibernateEdgesOnMySqlTest,SpringJdbcOnMySqlTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.mysql.port=3306 ${{ startsWith(matrix.server, 'mariadb') && '-Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true' || '' }} -Dseclume.spring.mysql.flavour=${{ startsWith(matrix.image, 'mariadb') && 'mariadb' || 'mysql' }}
+        run: .github/scripts/mvnw-retry.sh -B -pl seclume-spring-test -am test -Dtest=JooqOnMySqlTest,MyBatisOnMySqlTest,LiquibaseOnMySqlTest,JpaFieldEncryptionOnMySqlTest,JakartaDataOnMySqlTest,SpringDataOnMySqlTest,EntityShapesOnMySqlTest,HibernateEdgesOnMySqlTest,SpringJdbcOnMySqlTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.mysql.port=3306 -Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true -Dseclume.spring.mysql.flavour=${{ startsWith(matrix.image, 'mariadb') && 'mariadb' || 'mysql' }}
       - name: Require executed framework tests
         if: always()
         run: python3 .github/scripts/require_framework_tests.py MySql
@@ -2260,7 +2264,7 @@ jobs:
                       print(f"::error title={case.get('classname')}.{case.get('name')}::{text}")
           PY
       - name: Verify pool isolation against MySQL
-        run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.mysql.port=3306 ${{ startsWith(matrix.server, 'mariadb') && '-Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true' || '' }}
+        run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.mysql.port=3306 -Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true
       - name: Require executed database regression tests
         if: always()
         run: python3 .github/scripts/require_pool_tests.py "MySQL"
@@ -2335,7 +2339,10 @@ jobs:
       - run: printf '%s' "$S_MSSQL_TEST_PASSWORD" > .local-mssql-password
         env:
           S_MSSQL_TEST_PASSWORD: ${{ secrets.MSSQL_TEST_PASSWORD || 'seclume-CI-password-1' }}
-      - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.version == '2022' && '-Pcoverage' || '' }} -pl seclume-sqlserver -am test
+      - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.version == '2022' && '-Pcoverage' || '' }} -pl seclume-sqlserver -am test -Dseclume.sqlserver.allowCleartextOverUnverifiedTls=true
+      # The opt-out: the container's certificate is its own and not checked
+      # (trustServerCertificate=true), and a SQL login's password goes into
+      # such TLS only when told to. The refusal is UncheckedPasswordTest's.
       # The execution data and the classes it was recorded against, for the
       # coverage job, which merges every job's into one report.
       - name: Coverage data
@@ -2356,7 +2363,7 @@ jobs:
         if: success() || failure()
         run: python3 "${SECURITY_GATE:-.github/scripts/security_gate.py}" --manifest "${SECURITY_GATE_MANIFEST:-.github/security-gate.json}" --group sqlserver --platform linux-x64
       - name: Verify framework edge cases
-        run: .github/scripts/mvnw-retry.sh -B -pl seclume-spring-test -am test -Dtest=JooqOnSqlServerTest,MyBatisOnSqlServerTest,LiquibaseOnSqlServerTest,JpaFieldEncryptionOnSqlServerTest,JakartaDataOnSqlServerTest,SpringDataOnSqlServerTest,EntityShapesOnSqlServerTest,HibernateEdgesOnSqlServerTest,SpringJdbcOnSqlServerTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.frameworks.sqlserver.database=seclume_test
+        run: .github/scripts/mvnw-retry.sh -B -pl seclume-spring-test -am test -Dtest=JooqOnSqlServerTest,MyBatisOnSqlServerTest,LiquibaseOnSqlServerTest,JpaFieldEncryptionOnSqlServerTest,JakartaDataOnSqlServerTest,SpringDataOnSqlServerTest,EntityShapesOnSqlServerTest,HibernateEdgesOnSqlServerTest,SpringJdbcOnSqlServerTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.frameworks.sqlserver.database=seclume_test -Dseclume.sqlserver.allowCleartextOverUnverifiedTls=true
       - name: Require executed framework tests
         if: always()
         run: python3 .github/scripts/require_framework_tests.py SqlServer
@@ -2380,7 +2387,7 @@ jobs:
                       print(f"::error title={case.get('classname')}.{case.get('name')}::{text}")
           PY
       - name: Verify pool isolation against SQL Server
-        run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest -Dsurefire.failIfNoSpecifiedTests=false
+        run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.sqlserver.allowCleartextOverUnverifiedTls=true
       - name: Require executed database regression tests
         if: always()
         run: python3 .github/scripts/require_pool_tests.py "SQL Server"

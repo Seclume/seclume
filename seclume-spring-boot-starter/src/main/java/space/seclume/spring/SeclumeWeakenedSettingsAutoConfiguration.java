@@ -104,6 +104,12 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
             if ("true".equalsIgnoreCase(option(source.getValue(), "trustServerCertificate"))) {
                 found.add("datasource " + source.getKey() + ": trustServerCertificate=true");
             }
+            for (String allow : new String[] {"allowLegacyHashOverUnverifiedTls",
+                    "allowCleartextOverUnverifiedTls"}) {
+                if ("true".equalsIgnoreCase(option(source.getValue(), allow))) {
+                    found.add("datasource " + source.getKey() + ": " + allow + "=true");
+                }
+            }
         }
         flag(found, setting, "seclume.secret-guard", "off");
         flag(found, setting, "seclume.crypto-policy.enabled", "false");
@@ -117,6 +123,15 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
         flag(found, systemProperty, "seclume.secretmem", "false");
         flag(found, systemProperty, "seclume.crypto.aesGcm", "auto");
         flag(found, systemProperty, "seclume.crypto.aesGcm", "java");
+        flag(found, systemProperty, "seclume.postgresql.allowLegacyHashOverUnverifiedTls", "true");
+        flag(found, systemProperty, "seclume.mysql.allowLegacyHashOverUnverifiedTls", "true");
+        flag(found, systemProperty, "seclume.mysql.allowCleartextOverUnverifiedTls", "true");
+        flag(found, systemProperty, "seclume.sqlserver.allowCleartextOverUnverifiedTls", "true");
+        String rounds = systemProperty.apply("seclume.oracle.minVerifierRounds");
+        if (rounds != null && rounds.strip().matches("[0-9]{1,8}")
+                && Integer.parseInt(rounds.strip()) < 4096) {
+            found.add("seclume.oracle.minVerifierRounds=" + rounds.strip());
+        }
         String scram = systemProperty.apply("seclume.scram.minIterations");
         if (scram != null && scram.strip().matches("[0-9]{1,8}")
                 && Integer.parseInt(scram.strip()) < 4096) {

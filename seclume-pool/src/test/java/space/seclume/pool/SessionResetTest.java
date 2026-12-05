@@ -65,7 +65,8 @@ class SessionResetTest {
                         ".local-mysql-password", "select connection_id()",
                         "set @tenant_id = '42'", "select @tenant_id", null),
                 new Db("SQL Server", "jdbc:seclume:sqlserver://" + host
-                        + ":1433/master?user=sa&trustServerCertificate=true",
+                        + ":1433/master?user=sa&trustServerCertificate=true"
+                        + "&allowCleartextOverUnverifiedTls=true",
                         ".local-mssql-password", "select @@spid",
                         "exec sp_set_session_context 'tenant_id', '42'",
                         "select cast(session_context(N'tenant_id') as varchar(10))", null),

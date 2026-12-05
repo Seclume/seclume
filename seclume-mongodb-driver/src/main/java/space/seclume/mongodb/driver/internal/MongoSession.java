@@ -648,7 +648,22 @@ public final class MongoSession implements AutoCloseable {
     }
 
     public int maxWriteBatchSize() {
-        return intOf(hello.get("maxWriteBatchSize"), DEFAULT_MAX_BATCH);
+        return writeBatchLimit(hello);
+    }
+
+    /**
+     * The server's {@code maxWriteBatchSize}, between 1 and 100,000. A server
+     * that says 0 - or 0.5, or a negative number - would otherwise have every
+     * write loop for ever over empty batches.
+     */
+    public static int writeBatchLimit(BsonDocument hello) {
+        BsonValue value = hello == null ? null : hello.get("maxWriteBatchSize");
+        if (value == null || !value.isNumber()) {
+            return DEFAULT_MAX_BATCH;
+        }
+        // As a double: an int64 of 2^40 cut to an int is 0.
+        double said = value.asNumber().doubleValue();
+        return said >= DEFAULT_MAX_BATCH ? DEFAULT_MAX_BATCH : !(said >= 1) ? 1 : (int) said;   // NaN too
     }
 
     public boolean isClosed() {

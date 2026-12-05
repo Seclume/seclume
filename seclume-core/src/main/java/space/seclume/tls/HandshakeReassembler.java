@@ -51,6 +51,21 @@ public final class HandshakeReassembler implements AutoCloseable {
         this.buffer = arena.allocate(Math.min(maxLength, 4096));
     }
 
+    /**
+     * Appends one record's worth of decrypted handshake bytes - or, past the
+     * limit, refuses the peer's flight with an alert ({@link #append} alone
+     * throws an {@link IllegalStateException}, which reads as a local fault).
+     */
+    void appendFromPeer(MemorySegment data, long offset, int count) throws TlsProtocolException {
+        if (count > 0 && length + count > maxLength) {
+            throw new TlsProtocolException(TlsAlertException.UNEXPECTED_MESSAGE,
+                    "the peer's handshake messages exceed " + maxLength + " bytes - a message "
+                            + "this large, or this incomplete, is refused rather than buffered "
+                            + "without limit");
+        }
+        append(data, offset, count);
+    }
+
     /** Appends one record's worth of decrypted handshake bytes. */
     public void append(MemorySegment data, long offset, int count) {
         if (count <= 0) {

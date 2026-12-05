@@ -40,9 +40,15 @@ public final class OpenSshPrivateKey {
         return indexOf(key, 0, length, BEGIN) >= 0;
     }
 
-    /** An upper bound for what {@link #toDer} writes. */
+    /**
+     * An upper bound for what {@link #toDer} writes. An RSA key's DER carries
+     * two values the file does not - {@code d mod (p-1)} and
+     * {@code d mod (q-1)}, as long as the primes - so it can be up to twice the
+     * decoded file, which is three quarters of its text: a file of large
+     * primes and little else wrote past {@code length + 256}.
+     */
     public static int maxDerLength(int length) {
-        return length + 256;
+        return Math.addExact(Math.addExact(length, length / 2), 256);
     }
 
     /**
@@ -166,6 +172,10 @@ public final class OpenSshPrivateKey {
         int[] iqmp = in.mpint();
         int[] p = in.mpint();
         int[] q = in.mpint();
+        // A prime of 0 or 1 has no p - 1 to reduce by: a damaged or made-up key.
+        if (atMostOne(in.data, p) || atMostOne(in.data, q)) {
+            throw new IllegalArgumentException("an OpenSSH RSA key with a prime of 0 or 1");
+        }
         MemorySegment dp = remainder(in.data, d, p, arena);
         MemorySegment dq = remainder(in.data, d, q, arena);
         try {
@@ -174,6 +184,11 @@ public final class OpenSshPrivateKey {
                     + integerSize(dp, new int[] {0, (int) dp.byteSize()})
                     + integerSize(dq, new int[] {0, (int) dq.byteSize()})
                     + integerSize(in.data, iqmp);
+            if (1L + lengthSize(content) + content > out.byteSize()) {
+                throw new IllegalArgumentException("the OpenSSH RSA key's DER takes "
+                        + (1 + lengthSize(content) + content) + " bytes, more than the "
+                        + out.byteSize() + " given for it");
+            }
             Writer w = new Writer(out);
             w.header(0x30, content);
             w.bytes(new byte[] {0x02, 0x01, 0x00});
@@ -215,6 +230,13 @@ public final class OpenSshPrivateKey {
             x.fill((byte) 0);
             result.fill((byte) 0);
         }
+    }
+
+    /** Whether a big-endian value is 0 or 1. */
+    private static boolean atMostOne(MemorySegment data, int[] value) {
+        int[] trimmed = trimmed(data, value);
+        return trimmed[1] == 0
+                || (trimmed[1] == 1 && (data.get(ValueLayout.JAVA_BYTE, trimmed[0]) & 0xff) <= 1);
     }
 
     /** The DER INTEGER for big-endian bytes: leading zeroes gone, one added for a high bit. */

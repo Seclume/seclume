@@ -47,11 +47,12 @@ class R2dbcTckOnMySqlTest implements TestKit<String> {
         String path = password.toString().replace('\\', '/');
         factory = ConnectionFactories.get("r2dbc:seclume:mysql://seclume_test@" + HOST + ":"
                 + PORT + "/seclume_test?tls=prefer&provider=file&path=" + path
-                + "&options=allowPublicKeyRetrieval%3Dtrue");
+                + "&allowPublicKeyRetrieval=true&allowLegacyHashOverUnverifiedTls=true");
         jdbc = new JdbcTemplate(new SimpleDriverDataSource(
                 new space.seclume.mysql.jdbc.MyDriver(),
                 "jdbc:seclume:mysql://" + HOST + ":" + PORT + "/seclume_test?tls=prefer&user=seclume_test"
-                        + "&provider=file&path=" + path + "&allowPublicKeyRetrieval=true"));
+                        + "&provider=file&path=" + path + "&allowPublicKeyRetrieval=true"
+                        + "&allowLegacyHashOverUnverifiedTls=true"));
     }
 
     @Override

@@ -165,6 +165,31 @@ class OAuthClientCredentialsTest {
         }
     }
 
+    /**
+     * An answer that breaks after access_token: refused as an IOException, and
+     * the token read so far closed - before, it stayed in locked memory for the
+     * life of the process, blocked every CRaC checkpoint, and each request
+     * after leaked another one.
+     */
+    @Test
+    void anAnswerThatBreaksAfterTheTokenLeavesNoTokenBehind() throws Exception {
+        try (FakeTokenServer tokens = new FakeTokenServer(pki.serverContext());
+             FakeHttpsServer api = api(tokens);
+             SeclumeHttp http = SeclumeHttp.of(url(api, tokens, ""))) {
+            String json = "{\"access_token\":\"at-1\",\"x\":[},\"expires_in\":60}";
+            tokens.chunked = true;
+            tokens.rawChunkedBody = Integer.toHexString(json.length()) + "\r\n" + json
+                    + "\r\n0\r\n\r\n";
+            long before = space.seclume.secret.SecretScope.open();
+            for (int i = 0; i < 3; i++) {
+                assertThrows(IOException.class, () -> http.send("GET", "/", Map.of(), null));
+            }
+            assertEquals(before, space.seclume.secret.SecretScope.open(),
+                    "a token scope was left open");
+            assertTrue(api.received.isEmpty(), "nothing reached the API");
+        }
+    }
+
     @Test
     void onlyBearerTokensAreSent() throws Exception {
         try (FakeTokenServer tokens = new FakeTokenServer(pki.serverContext());

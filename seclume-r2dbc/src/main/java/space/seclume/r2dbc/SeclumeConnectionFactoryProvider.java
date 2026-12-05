@@ -42,7 +42,9 @@ public final class SeclumeConnectionFactoryProvider implements ConnectionFactory
             "tls", "sslmode", "tlsStack", "tlsRootCert", "tlsPin", "trustServerCertificate",
             "clientCert", "clientKey", "clientCertSubject", "applicationName", "connectTimeout",
             "socketTimeout", "rewriteBatchedInserts", "currentSchema", "encrypt", "tds",
-            "nativeEncryption", "legacyVerifier11g", "service", "databaseName", "options");
+            "nativeEncryption", "legacyVerifier11g", "service", "databaseName",
+            "allowCleartextOverUnverifiedTls", "allowLegacyHashOverUnverifiedTls",
+            "allowPublicKeyRetrieval", "options");
 
     /** For the ServiceLoader. */
     public SeclumeConnectionFactoryProvider() {

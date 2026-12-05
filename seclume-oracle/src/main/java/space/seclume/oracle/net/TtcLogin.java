@@ -139,6 +139,16 @@ public final class TtcLogin {
                     + " bytes; seclume has only established the 32-byte derivation");
         }
         checkIterations("AUTH_PBKDF2_VGEN_COUNT", challenge.generationCount());
+        // The verifier's rounds are what an offline guess against AUTH_PASSWORD
+        // costs - a server, or whoever sits between where TLS does not prove
+        // the server, that asks for one makes each guess 4096 times cheaper.
+        int fewest = fewestGenerationRounds();
+        if (challenge.generationCount() < fewest) {
+            throw new IOException("the server asked for " + challenge.generationCount()
+                    + " rounds in AUTH_PBKDF2_VGEN_COUNT; Oracle's own is 4096, and seclume "
+                    + "takes no fewer than " + fewest + " (" + MIN_GENERATION_ROUNDS_PROPERTY
+                    + " lowers it for a server set so on purpose)");
+        }
         checkIterations("AUTH_PBKDF2_SDER_COUNT", challenge.derivationCount());
 
         // The combo key outlives the password by one round trip: the server's
@@ -330,6 +340,28 @@ public final class TtcLogin {
 
     /** The login mode without a user and password. */
     private static final int AUTH_MODE_EXTERNAL = 0x0001;
+
+    /**
+     * The fewest PBKDF2 rounds the 12c verifier may take, by default Oracle's
+     * own 4096. Lower it only for a server that is set so on purpose.
+     */
+    public static final String MIN_GENERATION_ROUNDS_PROPERTY = "seclume.oracle.minVerifierRounds";
+
+    static final int DEFAULT_MIN_GENERATION_ROUNDS = 4096;
+
+    static int fewestGenerationRounds() throws IOException {
+        String value = System.getProperty(MIN_GENERATION_ROUNDS_PROPERTY);
+        if (value == null || value.isBlank()) {
+            return DEFAULT_MIN_GENERATION_ROUNDS;
+        }
+        String number = value.strip();
+        if (number.length() > 7 || !number.chars().allMatch(c -> c >= '0' && c <= '9')
+                || Integer.parseInt(number) < 1 || Integer.parseInt(number) > MOST_ITERATIONS) {
+            throw new IOException(MIN_GENERATION_ROUNDS_PROPERTY + " is a number of 1 to "
+                    + MOST_ITERATIONS + ", not " + number);
+        }
+        return Integer.parseInt(number);
+    }
 
     /**
      * A round count the server asked for, before it reaches a key derivation.

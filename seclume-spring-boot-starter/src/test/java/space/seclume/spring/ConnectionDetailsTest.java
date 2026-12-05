@@ -46,7 +46,8 @@ class ConnectionDetailsTest {
                 + "&allowCleartextOverUnverifiedTls=true&allowLegacyHashOverUnverifiedTls=true",
                 SeclumeConnectionDetailsAutoConfiguration.translate(
                         "jdbc:mariadb://localhost:32770/test"));
-        assertEquals("jdbc:seclume:sqlserver://localhost:32771/master?trustServerCertificate=true",
+        assertEquals("jdbc:seclume:sqlserver://localhost:32771/master?trustServerCertificate=true"
+                + "&allowCleartextOverUnverifiedTls=true",
                 SeclumeConnectionDetailsAutoConfiguration.translate(
                         "jdbc:sqlserver://localhost:32771;encrypt=false"));
         assertEquals("jdbc:seclume:oracle://localhost:32772/freepdb1?tls=off",

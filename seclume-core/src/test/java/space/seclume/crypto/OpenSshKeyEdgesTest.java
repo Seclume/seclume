@@ -112,7 +112,48 @@ class OpenSshKeyEdgesTest {
         assertEquals(48, der.length);
         assertArrayEquals(SEED, Arrays.copyOfRange(der, 16, 48));
         assertEquals(0x30, der[0]);
-        assertEquals(OpenSshPrivateKey.maxDerLength(100), 356, "the bound is the file's length and 256");
+        assertEquals(406, OpenSshPrivateKey.maxDerLength(100),
+                "the bound is one and a half times the file's length, and 256");
+    }
+
+    /** An RSA private section: n, e, d, iqmp, p, q as given. */
+    private static byte[] rsaSection(byte[] n, byte[] d, byte[] p, byte[] q) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeInt(7);
+        out.writeInt(7);
+        string(out, "ssh-rsa");
+        string(out, n);
+        string(out, new byte[] {1, 0, 1});
+        string(out, d);
+        string(out, new byte[] {3});
+        string(out, p);
+        string(out, q);
+        string(out, new byte[0]);
+        return bytes.toByteArray();
+    }
+
+    /** A prime of 0 or 1 has no p - 1 to reduce d by: refused, not an arithmetic error. */
+    @Test
+    void anRsaKeyWithAPrimeOfOneIsRefused() throws IOException {
+        for (byte[] prime : new byte[][] {new byte[0], {0}, {1}, {0, 0, 1}}) {
+            assertEquals("an OpenSSH RSA key with a prime of 0 or 1",
+                    refusal(file(rsaSection(new byte[] {0x55}, new byte[] {9}, prime,
+                            new byte[] {11}))));
+        }
+    }
+
+    /**
+     * Large primes and nothing else: the DER carries d mod (p-1) and
+     * d mod (q-1), as long as the primes, which the file does not - it wrote
+     * past the old bound, an IndexOutOfBoundsException. Now inside the bound.
+     */
+    @Test
+    void anRsaKeyOfLargePrimesFitsTheBound() throws IOException {
+        byte[] large = new byte[3000];
+        Arrays.fill(large, (byte) 0x7f);
+        byte[] der = der(file(rsaSection(new byte[] {0x55}, large, large, large)));
+        assertEquals(0x30, der[0]);
     }
 
     @Test
