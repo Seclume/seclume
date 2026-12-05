@@ -80,6 +80,11 @@ Everything merged since the last release, in full - each pull request adds its e
   outside the seeds' domains are remembered up to 1,000, not without bound.
 - **OpenSSH RSA keys:** a prime of 0 or 1 is refused; a key of large primes no longer writes past
   the buffer `maxDerLength` sized (now one and a half times the file plus 256).
+- **SQL Server:** a login refused for its certificate (or any I/O failure during the login)
+  said only "the login to <host> failed"; it now gives the reason, as the other drivers do.
+- **AWS Secrets Manager:** a secret whose `SecretString` is a JSON object, read without
+  `field=`, went to the database whole - username and password as one password. It is refused
+  now, with a pointer to `field=` (usually `field=password`), naming nothing of the secret.
 
 ## Build
 

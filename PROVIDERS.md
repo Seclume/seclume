@@ -431,7 +431,7 @@ every single-character change to a share refused, and a fuzz target on the share
 
 ```properties
 provider=aws-secrets-manager
-region=eu-central-1       secret-id=prod/db     field=password    # field optional
+region=eu-central-1       secret-id=prod/db     field=password    # needed for a JSON secret
 access-key-id=AKIA...
 key-provider=file         key-path=/run/secrets/aws-secret-key
 session-token-provider=file                                       # temporary credentials

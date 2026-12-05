@@ -1,6 +1,7 @@
 package space.seclume.secret;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -222,6 +223,35 @@ class CloudVaultProvidersTest {
              AwsSecretsManagerSecretProvider provider = aws(endpoint, null)) {
 
             assertEquals("just-a-password", read(provider));
+        }
+    }
+
+    /**
+     * A JSON document without a field is refused, not sent whole as the
+     * password - and the refusal names nothing of it. White space around it
+     * changes nothing; a password that only starts with a brace is still one.
+     */
+    @Test
+    void awsRefusesAJsonSecretWithoutAField() throws Exception {
+        for (String inner : new String[] {"{\\\"password\\\":\\\"s3cr3t\\\"}",
+                " \\n{\\\"password\\\":\\\"s3cr3t\\\"} "}) {
+            try (Endpoint endpoint = new Endpoint(200, "{\"SecretString\":\"" + inner + "\"}");
+                 AwsSecretsManagerSecretProvider provider = aws(endpoint, null)) {
+                SecretUnavailableException refused = assertThrows(SecretUnavailableException.class,
+                        () -> read(provider));
+                assertTrue(refused.getMessage().contains("field="), refused.getMessage());
+                assertFalse(refused.getMessage().contains("s3cr3t"), refused.getMessage());
+            }
+        }
+        for (String password : new String[] {"{only-opens", "closes}", "{}", "{"}) {
+            try (Endpoint endpoint = new Endpoint(200, "{\"SecretString\":\"" + password + "\"}");
+                 AwsSecretsManagerSecretProvider provider = aws(endpoint, null)) {
+                if (password.equals("{}")) {
+                    assertThrows(SecretUnavailableException.class, () -> read(provider));
+                } else {
+                    assertEquals(password, read(provider));
+                }
+            }
         }
     }
 

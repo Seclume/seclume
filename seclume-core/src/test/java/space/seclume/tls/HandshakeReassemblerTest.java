@@ -270,8 +270,9 @@ class HandshakeReassemblerTest {
         try (Arena arena = Arena.ofConfined(); HandshakeReassembler r = new HandshakeReassembler(64)) {
             MemorySegment msg = message(arena, Handshake.CERTIFICATE, body(100, 3));
             r.appendFromPeer(msg, 0, 40);
+            r.appendFromPeer(msg, 40, 24);               // up to the limit exactly
             TlsProtocolException refused = org.junit.jupiter.api.Assertions.assertThrows(
-                    TlsProtocolException.class, () -> r.appendFromPeer(msg, 40, 40));
+                    TlsProtocolException.class, () -> r.appendFromPeer(msg, 64, 1));
             assertEquals(TlsAlertException.UNEXPECTED_MESSAGE, refused.alert());
             r.appendFromPeer(msg, 40, 0);                // nothing is never too much
         }

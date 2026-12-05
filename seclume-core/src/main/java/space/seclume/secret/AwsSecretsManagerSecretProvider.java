@@ -28,7 +28,8 @@ import space.seclume.internal.SecretFetch;
  * {@code {"username":"app","password":"..."}} in one secret. So {@code field}
  * says which key of that inner document is wanted; without it the whole
  * {@code SecretString} is the secret, which is right for a secret that holds
- * just a password. The inner document is parsed in the same segment the outer
+ * just a password - and a {@code SecretString} that is a JSON object is then
+ * refused rather than sent whole. The inner document is parsed in the same segment the outer
  * one was unescaped into - no string in between.
  *
  * <h2>Temporary credentials</h2>
@@ -173,6 +174,15 @@ public final class AwsSecretsManagerSecretProvider implements SecretProvider {
                         secretString.segment(), "SecretString");
                 secretString.length(length);
                 if (field == null || field.isEmpty()) {
+                    if (isJsonObject(secretString)) {
+                        // Found live 05.12.2026: an RDS-style secret without
+                        // field= went to the database whole - the username
+                        // and the password as one "password". Refused, and
+                        // nothing of the document is named.
+                        throw new SecretUnavailableException("the secret " + secretId
+                                + " is a JSON document; name the key wanted with field="
+                                + " (usually field=password)");
+                    }
                     return copy(secretString, target);
                 }
                 // SecretString is itself a JSON document, and it is already
@@ -189,6 +199,25 @@ public final class AwsSecretsManagerSecretProvider implements SecretProvider {
                     "AWS Secrets Manager answered, but not in a shape this understands: "
                     + e.getMessage(), e);
         }
+    }
+
+    /** Whether the bytes, past white space, open with '{' and close with '}' - read in place. */
+    private static boolean isJsonObject(SecretScope secret) {
+        MemorySegment bytes = secret.segment();
+        int first = 0;
+        int last = secret.length() - 1;
+        while (first <= last && isSpace(bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, first))) {
+            first++;
+        }
+        while (last > first && isSpace(bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, last))) {
+            last--;
+        }
+        return last > first && bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, first) == '{'
+                && bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, last) == '}';
+    }
+
+    private static boolean isSpace(byte b) {
+        return b == ' ' || b == '\t' || b == '\n' || b == '\r';
     }
 
     private static int copy(SecretScope from, MemorySegment target) {

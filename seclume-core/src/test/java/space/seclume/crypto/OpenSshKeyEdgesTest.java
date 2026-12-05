@@ -143,6 +143,34 @@ class OpenSshKeyEdgesTest {
         }
     }
 
+    /** Two is the smallest prime, and a leading zero or a second byte makes no "one" of it. */
+    @Test
+    void anRsaKeyWithAPrimeOfTwoOrMoreIsTaken() throws IOException {
+        for (byte[] prime : new byte[][] {{2}, {0, 2}, {1, 0}, {(byte) 0xff}}) {
+            byte[] der = der(file(rsaSection(new byte[] {0x55}, new byte[] {9}, prime,
+                    new byte[] {11})));
+            assertEquals(0x30, der[0], "a prime of " + Arrays.toString(prime));
+        }
+    }
+
+    /** The DER goes into exactly its own size; one byte less is refused before a byte is written. */
+    @Test
+    void anRsaKeysDerFitsExactlyAndNotOneByteLess() throws IOException {
+        byte[] file = file(rsaSection(new byte[] {0x55}, new byte[] {9}, new byte[] {7},
+                new byte[] {11}));
+        int size = der(file).length;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment key = arena.allocateFrom(ValueLayout.JAVA_BYTE, file);
+            assertEquals(size, OpenSshPrivateKey.toDer(key, file.length, arena.allocate(size)));
+            MemorySegment small = arena.allocate(size - 1);
+            String refused = assertThrows(IllegalArgumentException.class,
+                    () -> OpenSshPrivateKey.toDer(key, file.length, small)).getMessage();
+            assertEquals("the OpenSSH RSA key's DER takes " + size + " bytes, more than the "
+                    + (size - 1) + " given for it", refused);
+            assertEquals(0, small.get(ValueLayout.JAVA_BYTE, 0), "nothing written");
+        }
+    }
+
     /**
      * Large primes and nothing else: the DER carries d mod (p-1) and
      * d mod (q-1), as long as the primes, which the file does not - it wrote
