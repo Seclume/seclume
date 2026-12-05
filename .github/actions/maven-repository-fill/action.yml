@@ -1,0 +1,82 @@
+name: Maven repository fill
+description: >-
+  Resolves every dependency and plugin of every profile the CI builds with
+  into ~/.m2/repository and saves it as the cache .github/actions/
+  maven-repository restores. Used by maven-repository.yml on main and by
+  ci.yml's dependencies job on a pull request that changes a pom.
+# The steps were maven-repository.yml's own until 05.12.2026. Then
+# Dependabot's PR #396 bumped Quarkus, the AWS SDK and nine more: the fill on
+# main had none of the new versions, and some 80 jobs asked Maven Central for
+# the same artifacts at once - 429 after 429, a fuzz job cancelled at its
+# timeout while it waited for quarkus-bom-4.0.1.pom. One job per platform that
+# fills the pull request's own cache first leaves the others nothing to fetch.
+runs:
+  using: composite
+  steps:
+    # What is there already need not come from Central again.
+    - uses: ./.github/actions/maven-repository
+    - name: Every dependency and plugin of every profile
+      shell: bash
+      run: |
+        set -euo pipefail
+        profiles=coverage,mutation,fuzz,apicheck,release,central
+        # The project's own modules come from the reactor, not from here.
+        .github/scripts/mvnw-retry.sh -B -P"$profiles" dependency:go-offline
+        # go-offline resolves versions on its own and can miss the one the
+        # build picks (redis-authx-core 0.1.1-beta2 for jedis): every
+        # module's own classpaths, as the build resolves them.
+        .github/scripts/mvnw-retry.sh -B -P"$profiles" test-compile
+        # Surefire picks its JUnit provider when tests run, not before.
+        .github/scripts/mvnw-retry.sh -B -pl seclume-core -am test \
+          -Dtest=ForbiddenApiTest -Dsurefire.failIfNoSpecifiedTests=false
+    # The examples are projects of their own, outside the reactor: what they
+    # import (the Micronaut and Helidon BOMs, Spring Boot's plugins) was in
+    # no fill, and framework-examples and getting-started asked Maven
+    # Central for it on every run - a 429 in a busy hour. Built as those
+    # jobs build them, on the runner they run on (ubuntu-26.04).
+    - name: The examples' dependencies, as their jobs build them
+      if: runner.os == 'Linux' && runner.arch == 'X64'
+      shell: bash
+      run: |
+        set -euo pipefail
+        version=$(sed -n 's:^  <version>\(.*\)</version>:\1:p' pom.xml | head -1)
+        .github/scripts/mvnw-retry.sh -B -DskipTests install \
+          -pl seclume-micronaut,seclume-helidon,seclume-spring-boot-starter,seclume-postgresql,seclume-heapcheck -am
+        for example in getting-started micronaut helidon; do
+          .github/scripts/mvnw-retry.sh -B -q -f "examples/$example/pom.xml" package \
+            -DskipTests -Dseclume.version="$version"
+        done
+    # framework-compat builds the modules against the next framework
+    # versions, whose BOMs no other build imports: Micronaut 5.2.4 and
+    # Helidon 27.0.1 came from Maven Central on every run, and were a 429
+    # in six of its failures between 28.11. and 02.12.2026. The versions
+    # are read from ci.yml's matrix, so the two cannot drift apart.
+    - name: The framework-compat versions' dependencies
+      if: runner.os == 'Linux' && runner.arch == 'X64'
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 - <<'PY' > "$RUNNER_TEMP/compat"
+        import re
+        text = open(".github/workflows/ci.yml", encoding="utf-8").read()
+        job = text[text.index("\n  framework-compat:"):]
+        job = job[:job.index("\n    steps:")]
+        for module, args in re.findall(r"module: (\S+)\n\s+args: (.+)", job):
+            print(module, args.strip())
+        PY
+        test -s "$RUNNER_TEMP/compat"
+        while read -r module args; do
+          # shellcheck disable=SC2086 # args holds several -D options
+          .github/scripts/mvnw-retry.sh -B -pl "$module" -am dependency:go-offline $args </dev/null
+        done < "$RUNNER_TEMP/compat"
+    - name: Nothing of seclume's own in the cache
+      shell: bash
+      run: rm -rf ~/.m2/repository/space/seclume
+    # The attempt in the key: a job started again saves a fill of its own
+    # instead of failing to reserve the key its first attempt took.
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.m2/repository
+          ~/.m2/wrapper
+        key: m2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}-${{ github.run_id }}-${{ github.run_attempt }}

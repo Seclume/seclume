@@ -57,10 +57,56 @@ env:
     -Daether.trustedChecksumsSource.summaryFile.basedir=${{ github.workspace }}/.mvn/checksums
 
 jobs:
+  # Before every job that builds: on each platform, the Maven repository
+  # filled for exactly these poms. maven-repository.yml fills it on main; a
+  # pull request that changes a pom (every Dependabot update) found none, and
+  # its 80 jobs fetched the new versions from Maven Central at once - 429s,
+  # retries for minutes, and a job cancelled at its timeout (PR #396,
+  # 05.12.2026). With a fill for these poms there already this job only
+  # looks and ends; otherwise it fills the pull request's own cache, and the
+  # jobs after it restore that.
+  #
+  # A failed fill turns no test red: the jobs then fetch what they miss
+  # themselves, as before this job existed ("if: !cancelled()" on each - a
+  # job skipped because of it would count as passed in a required check).
+  dependencies:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The paths as the fill saves them: a cache's version is its paths.
+      - name: A fill for these poms already
+        id: lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: m2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}-
+          restore-keys: |
+            m2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}-
+      - if: steps.lookup.outputs.cache-matched-key == ''
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: temurin
+      - if: steps.lookup.outputs.cache-matched-key == ''
+        uses: ./.github/actions/maven-repository-fill
+
   # The crypto policy action as a user's pipeline runs it: the first release
   # meets a strict policy, the second - the hybrid lost, an RSA-2048 key, a
   # data key from a file - fails it and is a step back from the first.
   crypto-policy-action:
+    needs: dependencies
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -115,6 +161,9 @@ jobs:
         run: test "$OUTCOME" = failure
 
   heapcheck-action:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -239,6 +288,9 @@ jobs:
   # the report or the redacted copy comes out - the dump must be gone from the
   # pod afterwards.
   kubectl-heapcheck:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 20
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -320,6 +372,9 @@ jobs:
   # that opted in. The dump it writes must be redacted where it lies by the
   # injected sidecar - no plain dump left, the copy clean of the credential.
   admission-webhook:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -439,6 +494,9 @@ jobs:
   # kind - first with the CA Helm makes, then switched to cert-manager - and
   # each time a pod in an opted-in namespace must come back mutated.
   admission-helm:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -546,6 +604,9 @@ jobs:
   # published vectors, the heap-dump proof with its negative control, the pool
   # mechanics, and the rule that no forbidden API call slips in.
   core:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 30
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -693,6 +754,9 @@ jobs:
   # OpenSSL and dump exclusion is WerRegisterExcludedMemoryBlock rather than
   # MADV_DONTDUMP. A test that skips there is not a test that passed there.
   security-platforms:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 25
     name: security-platforms (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -799,6 +863,8 @@ jobs:
   # PostgreSQL 17 as a disabled service) or Homebrew's (macOS), with a
   # self-signed certificate and SCRAM, as the Linux jobs have it.
   postgresql-platforms:
+    needs: dependencies
+    if: ${{ !cancelled() }}
     name: postgresql-platforms (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -924,6 +990,8 @@ jobs:
   # image's MSI, macOS Homebrew's mysql@8.4. Both generate their TLS
   # certificates at --initialize, so the logins are over TLS as on Linux.
   mysql-platforms:
+    needs: dependencies
+    if: ${{ !cancelled() }}
     name: mysql-platforms (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -1039,6 +1107,8 @@ jobs:
   # containers on Linux - TLS required, SCRAM and X.509 - except the load
   # balancer, which needs HAProxy and a sharded cluster.
   mongodb-platforms:
+    needs: dependencies
+    if: ${{ !cancelled() }}
     name: mongodb-platforms (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -1140,6 +1210,8 @@ jobs:
   # Short coverage-guided JSON searches on every PR; the nightly fuzz
   # workflow runs the same targets for fifteen minutes each.
   json-fuzz:
+    needs: dependencies
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
@@ -1177,6 +1249,8 @@ jobs:
   # key files, the SPIFFE agent's answers and KMS answers. The nightly fuzz
   # workflow runs the corpora in full; a finding is uploaded as an artifact.
   parser-fuzz:
+    needs: dependencies
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
@@ -1243,6 +1317,8 @@ jobs:
   # comparison - the usual way must leak the password into the heap, seclume
   # must not. A getting-started that does not start is worse than none.
   getting-started:
+    needs: dependencies
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -1285,6 +1361,8 @@ jobs:
   # searched for the password, and started again with a password in the
   # configuration, which has to stop it.
   framework-examples:
+    needs: dependencies
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -1325,6 +1403,9 @@ jobs:
   # project) and Helidon 27, which has SE only - its MicroProfile moved to a
   # project of its own - and is compiled for JDK 27.
   framework-compat:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
     name: framework-compat (${{ matrix.name }})
     runs-on: ubuntu-26.04
     strategy:
@@ -1373,6 +1454,9 @@ jobs:
   # s_server with the hybrid as the only group. SECLUME_OPENSSL35 makes the
   # test mandatory: a libcrypto without ML-KEM fails it rather than skips it.
   post-quantum:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 20
     runs-on: ubuntu-26.04
     env:
       OPENSSL_VERSION: '3.5.4'
@@ -1418,6 +1502,9 @@ jobs:
   # through seclume, a dropped connection recovers, and the password is not on
   # the heap. The broker is Ubuntu's own package, configured here.
   rabbitmq:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1491,6 +1578,9 @@ jobs:
   # Without this job every MongoDB test skips
   # itself, and a green build would say nothing about them.
   mongodb:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 20
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -1535,6 +1625,9 @@ jobs:
           docker rm -f slm-haproxy slm-mongos1 slm-mongos2 slm-shard slm-cfg || true
 
   search:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 25
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1568,6 +1661,9 @@ jobs:
   # docker. Then the controls: the vendors' own clients given the secret, and
   # the same heap search finding it.
   brokers:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
     runs-on: ubuntu-26.04
     env:
       CONTAINER_ENGINE: docker
@@ -1662,6 +1758,9 @@ jobs:
           bash seclume-kafka/proof/broker.sh down || true
 
   postgresql:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 45
     # The x64 names stay what the required checks know; ARM64 is named apart.
     name: ${{ matrix.arch == 'arm64' && format('postgresql ({0}, linux-arm64)', matrix.version) || format('postgresql ({0})', matrix.version) }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
@@ -1853,6 +1952,9 @@ jobs:
   # client shares the same server session - what proxyMode=transaction is for,
   # and the leak it prevents shows up in PgBouncerTest's control.
   pgbouncer:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
     runs-on: ubuntu-26.04
     services:
       postgres:
@@ -1920,6 +2022,9 @@ jobs:
   # a replica, and without one ReadWriteSplitTest and ReadWriteSplitMySqlTest
   # skip themselves - which they did in every build until this job.
   replication:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
     runs-on: ubuntu-26.04
     env:
       PW: ${{ secrets.PG_TEST_PASSWORD || 'seclume-ci-password' }}
@@ -2001,6 +2106,9 @@ jobs:
           docker rm -f pgprimary pgstandby myprimary myreplica || true
 
   mysql:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 45
     # The name the required checks know - the tag, not the digest
     name: mysql (${{ matrix.server }}, ${{ matrix.health }})${{ matrix.arch == 'arm64' && ' linux-arm64' || '' }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
@@ -2160,6 +2268,9 @@ jobs:
         run: rm -f .local-mysql-password
 
   sqlserver:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 20
     # 2022 keeps the plain name, which branch protection requires.
     name: ${{ matrix.version == '2022' && 'sqlserver' || format('sqlserver ({0})', matrix.version) }}
     runs-on: ubuntu-26.04
@@ -2286,6 +2397,9 @@ jobs:
   # the proxy every cancellation and query timeout arrived only once the
   # statement had finished anyway (26.09.2026).
   oracle:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 20
     # "oracle" stays the name the required checks know; ARM64 is named apart.
     name: ${{ matrix.arch == 'arm64' && 'oracle (linux-arm64)' || 'oracle' }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
@@ -2415,6 +2529,9 @@ jobs:
   # with md5. The tests assert which, so a server that quietly stopped asking
   # would fail here instead of passing.
   cockroachdb:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2463,6 +2580,9 @@ jobs:
         run: rm -f .local-crdb-password; docker rm -f crdb || true
 
   yugabytedb:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 15
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2528,7 +2648,8 @@ jobs:
   # each database job, module by module. The core job's own report counts
   # only what ran without a server - the drivers' code mostly runs with one.
   coverage:
-    needs: [core, postgresql, mysql, sqlserver, oracle, security-platforms, postgresql-platforms, mysql-platforms, mongodb-platforms]
+    timeout-minutes: 15
+    needs: [dependencies, core, postgresql, mysql, sqlserver, oracle, security-platforms, postgresql-platforms, mysql-platforms, mongodb-platforms]
     if: always()
     runs-on: ubuntu-26.04
     steps:
