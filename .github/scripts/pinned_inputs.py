@@ -6,6 +6,9 @@
                                             and on a ratchet entry that is pinned by now
     pinned_inputs.py --pin   [--root .]     replace each image tag by tag@digest (needs crane or
                                             docker buildx and the network; a maintainer runs it)
+    pinned_inputs.py --verify  [--root .]   fail on a pinned image the registry no longer serves
+    pinned_inputs.py --refresh [--root .]   pin each image the registry no longer serves anew,
+                                            to what its tag points to now
 
 A container image named by its tag, a Maven distribution without
 distributionSha256Sum, or an archive checked against a checksum fetched from
@@ -15,6 +18,14 @@ test databases' passwords and the signing step - without a change in this
 repository. .github/unpinned-inputs.json lists the inputs that are not pinned
 yet; --check (run in CI) keeps the list from growing and makes it shrink: a new
 unpinned input fails, and so does an entry that is pinned now and still listed.
+
+A digest is only as lasting as a tag that points to it: a registry may delete
+a manifest no tag names any more. "latest" and "2022-latest" move with every
+update, and what they pointed to before may be gone a week later (SQL Server's
+2022-latest@sha256:4525e3... was, in December 2026). So --check also refuses a
+moving tag with a digest - pin a version tag (2022-CU27-GDR2-ubuntu-22.04) -
+and --verify, run every day on its own, finds a pinned image that went anyway
+before the jobs that pull it fail on it; --refresh pins it anew.
 """
 import argparse
 import json
@@ -23,6 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 RATCHET = os.path.join(".github", "unpinned-inputs.json")
 SCANNED = (".github", "examples")
@@ -30,6 +42,8 @@ SUFFIXES = (".yml", ".yaml", ".sh", ".properties")
 NAMES = ("Dockerfile", "Containerfile")
 
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+# A tag that moves with every update: what it pointed to may be deleted after.
+MOVING = re.compile(r":(?:[\w.-]*-)?latest@sha256:[0-9a-f]{64}$")
 # An image reference: [registry/]path[:tag][@digest], or one with a ${...} in it.
 REFERENCE = re.compile(r"^[\w.${}-]+(?::\d+)?(?:/[\w.${}-]+)*(?::[\w.${}-]+)?(?:@sha256:[0-9a-f]{64})?$")
 # docker / podman options that take a value as the next word.
@@ -229,6 +243,24 @@ def unpinned(root):
     return sorted(result)
 
 
+def pinned(root):
+    """Sorted (file, reference) for every image pinned by digest, with no ${...} in it."""
+    result = set()
+    for relative, path in files(root):
+        if relative.endswith("maven-wrapper.properties"):
+            continue
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        result.update((relative, image) for _, image in images(text)
+                      if DIGEST.search(image) and "$" not in image)
+    return sorted(result)
+
+
+def moving(root):
+    """Sorted (file, reference) for every image pinned under a tag that moves."""
+    return [(relative, image) for relative, image in pinned(root) if MOVING.search(image)]
+
+
 def check(root):
     with open(os.path.join(root, RATCHET), encoding="utf-8") as f:
         listed = {(e["file"], e["input"]) for e in json.load(f)["unpinned"]}
@@ -246,6 +278,63 @@ def digest(image):
     out = subprocess.run(["docker", "buildx", "imagetools", "inspect", image, "--format",
                           "{{json .Manifest}}"], check=True, capture_output=True, text=True)
     return json.loads(out.stdout)["digest"]
+
+
+def served(image):
+    """Whether the registry still serves the pinned image - None when it did not say."""
+    if shutil.which("crane"):
+        command = ["crane", "manifest", image]
+    else:
+        command = ["docker", "buildx", "imagetools", "inspect", image]
+    for attempt in range(3):
+        if attempt:
+            time.sleep(5 * attempt)
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode == 0:
+            return True
+        if re.search(r"not found|MANIFEST_UNKNOWN|manifest unknown", result.stderr + result.stdout, re.I):
+            return False
+    # Neither served nor said to be missing: the registry or the network failed.
+    print(f"{image}: the registry did not answer - {result.stderr.strip()[:300]}")
+    return None
+
+
+def gone(root, unanswered=None):
+    """Sorted (file, reference) for every pinned image the registry says it no longer
+    serves; those it did not answer for go to unanswered."""
+    answers = {}
+    result = []
+    for relative, image in pinned(root):
+        if image not in answers:
+            answers[image] = served(image)
+        if answers[image] is False:
+            result.append((relative, image))
+        elif answers[image] is None and unanswered is not None:
+            unanswered.append((relative, image))
+    return result
+
+
+def refresh(root):
+    """Each pinned image the registry no longer serves: tag@digest anew, in place."""
+    missing = {image for _, image in gone(root)}
+    changed = 0
+    for relative, path in files(root):
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        updated = text
+        for image in sorted(missing):
+            if image not in updated:
+                continue
+            if MOVING.search(image):
+                raise SystemExit(f"{relative}: {image} - a moving tag; pin a version tag by hand")
+            tag = DIGEST.sub("", image)
+            updated = updated.replace(image, tag + "@" + digest(tag))
+        if updated != text:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(updated)
+            changed += 1
+            print(f"pinned anew in {relative}")
+    return changed
 
 
 def pin(root):
@@ -275,6 +364,8 @@ def main(argv):
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--pin", action="store_true")
+    mode.add_argument("--verify", action="store_true")
+    mode.add_argument("--refresh", action="store_true")
     mode.add_argument("--write-ratchet", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
     if options.list:
@@ -294,8 +385,31 @@ def main(argv):
     if options.pin:
         pin(options.root)
         return 0
-    new, done = check(options.root)
     annotate = bool(os.environ.get("GITHUB_ACTIONS"))
+    if options.refresh:
+        refresh(options.root)
+        return 0
+    if options.verify:
+        unanswered = []
+        missing = gone(options.root, unanswered)
+        for relative, image in unanswered:
+            if annotate:
+                print(f"::warning file={relative},title=registry did not answer::{image}")
+        for relative, image in missing:
+            print(f"no longer served: {relative}: {image}")
+            if annotate:
+                print(f"::error file={relative},title=pinned image gone::{image} - "
+                      "python3 .github/scripts/pinned_inputs.py --refresh pins it anew")
+        if not missing:
+            print(f"every pinned image is served ({len(pinned(options.root))} references)")
+        return 1 if missing else 0
+    new, done = check(options.root)
+    drifting = moving(options.root)
+    for relative, image in drifting:
+        print(f"pinned under a moving tag: {relative}: {image}")
+        if annotate:
+            print(f"::error file={relative},title=moving tag pinned::{image} - what it points to "
+                  "may be deleted once the tag moves; pin a version tag")
     for relative, what in new:
         print(f"not pinned: {relative}: {what}")
         if annotate:
@@ -304,7 +418,7 @@ def main(argv):
         print(f"pinned now, take it off {RATCHET}: {relative}: {what}")
         if annotate:
             print(f"::error file={RATCHET},title=pinned input still listed::{relative}: {what}")
-    return 1 if new or done else 0
+    return 1 if new or done or drifting else 0
 
 
 if __name__ == "__main__":
