@@ -740,7 +740,7 @@ public final class NsChannel implements AutoCloseable {
                 sendSealed(total);
                 return;
             }
-            if (total <= negotiatedSdu) {
+            if (total <= negotiatedSdu) { // mutation-equivalent: at exactly the SDU sendSplit writes the same one packet - beginData's data flags are 0, which it writes too
                 writeHeader(total, NsPacket.TYPE_DATA, 0);
                 flush();
                 return;
@@ -757,12 +757,8 @@ public final class NsChannel implements AutoCloseable {
         }
     }
 
-    /** Wipes and empties the send buffer. */
+    /** Wipes and empties the send buffer - clear() zeroes what was written, rewind() would not. */
     private void discardUnsent() {
-        int length = out.position();
-        if (length > 0) {
-            out.segment().asSlice(0, length).fill((byte) 0);
-        }
         out.clear();
     }
 

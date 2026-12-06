@@ -62,6 +62,64 @@ class BrokenSendTest {
         }
         assertThrows(IOException.class, channel::sendData);
         assertTrue(channel.isIdle(), "the broken-off message is still taken for a call in flight");
+        // And wiped, not only forgotten: a call's bind values were in it.
+        for (int i = 0; i < NsPacket.HEADER_SIZE + NsPacket.DATA_FLAGS_SIZE + 10; i++) {
+            assertEquals(0, out.segment().get(java.lang.foreign.ValueLayout.JAVA_BYTE, i),
+                    "byte " + i + " of the unsent message is still there");
+        }
+    }
+
+    /** Keeps what is written: the packets a channel sends. */
+    private static final class Recording implements Transport {
+        final java.io.ByteArrayOutputStream sent = new java.io.ByteArrayOutputStream();
+
+        @Override
+        public int read(ByteBuffer into) throws IOException {
+            throw new IOException("nothing to read");
+        }
+
+        @Override
+        public int write(ByteBuffer from) {
+            int n = from.remaining();
+            while (from.hasRemaining()) {
+                sent.write(from.get());
+            }
+            return n;
+        }
+
+        @Override
+        public boolean isOpen() {
+            return true;
+        }
+
+        @Override
+        public void close() {
+        }
+    }
+
+    /** A message larger than the packet size goes out in packets no larger than it. */
+    @Test
+    void aLargeMessageGoesInPacketsOfThePacketSize() throws IOException {
+        Recording wire = new Recording();
+        NsChannel channel = NsChannel.over(wire, NsPacket.VERSION_DESIRED);
+        space.seclume.internal.WireBuffer out = channel.beginData();
+        int body = channel.negotiatedSdu() + 1000;
+        for (int i = 0; i < body; i++) {
+            out.putByte((byte) 1);
+        }
+        channel.sendData();
+        byte[] all = wire.sent.toByteArray();
+        boolean large = NsPacket.hasLargeLength(NsPacket.VERSION_DESIRED);
+        int packets = 0;
+        for (int at = 0; at < all.length; packets++) {
+            int length = large
+                    ? (all[at] & 0xff) << 24 | (all[at + 1] & 0xff) << 16
+                            | (all[at + 2] & 0xff) << 8 | all[at + 3] & 0xff
+                    : (all[at] & 0xff) << 8 | all[at + 1] & 0xff;
+            assertTrue(length <= channel.negotiatedSdu(), "a packet of " + length + " bytes");
+            at += length;
+        }
+        assertEquals(2, packets);
     }
 
     @Test
