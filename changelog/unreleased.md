@@ -53,8 +53,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **A frozen TLS connection kept its traffic keys.** `freeze()` writes the connection's keys out
   for whoever carries it on, and the connection is spent - but its own cipher state, keys
   included, stayed in native memory, and in the count a checkpoint refuses on, until `close()`,
-  which a caller handing the state on had no reason to call. A process handing sessions over all
-  day kept every one of them: 20,000 after ten minutes under load, and the heap with them. The
+  which a caller handing the state on had no reason to call. Every frozen connection stayed
+  there, and enough of them exhausted the heap. The
   state now goes with the freeze, once no read or write is using it; the socket stays open.
 - **SQL Server: a 2 GB allocation before the login.** A `FEATUREEXTACK` or `SESSIONSTATE` token
   in the login answer had its length trusted: a server - or anybody in front of an unchecked
@@ -110,8 +110,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **A session handed over left its prepared statements on the server.** The taker of a
   detached or snapshotted session starts with an empty plan cache, and nobody closed the plans
   the giver held. MySQL: up to 64 statements per hand-over, and `max_prepared_stmt_count` is one
-  limit for the whole server - found under load, where after a few minutes no client
-  of that server could prepare anything. PostgreSQL: the connection's idle plans stayed on the
+  limit for the whole server: once it was reached, no client of that server could prepare
+  anything. PostgreSQL: the connection's idle plans stayed on the
   backend for the life of the session. Now `MySession.Detached.plans()` and the `idlePlans`
   option of `ConnectionFacts` name them, and the taker closes them with its first command (no
   extra round trip). Oracle: `detach()` and `snapshot()` also refuse while cursors are only

@@ -59,9 +59,8 @@ class LocalDetachSeamTest {
      * A session handed over twenty times holds no more statements on the
      * server than one that was never handed over. Each hand-over used to leave the plan
      * cache behind - the successor never learnt the ids - and the server's
-     * {@code max_prepared_stmt_count} is shared by all its clients (found
-     * under load, 05.12.2026: after a few minutes of hand-overs nobody on that
-     * server could prepare). A snapshot names the same plans as a detach.
+     * {@code max_prepared_stmt_count} is shared by all its clients: once it is
+     * reached, nobody on that server can prepare. A snapshot names the same plans as a detach.
      */
     @Test
     void aSessionHandedOverManyTimesLeavesNoStatementsBehind() throws Exception {
