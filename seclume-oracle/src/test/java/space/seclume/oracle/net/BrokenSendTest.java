@@ -108,16 +108,16 @@ class BrokenSendTest {
             out.putByte((byte) 1);
         }
         channel.sendData();
-        byte[] all = wire.sent.toByteArray();
+        ByteBuffer sent = ByteBuffer.wrap(wire.sent.toByteArray());
         boolean large = NsPacket.hasLargeLength(NsPacket.VERSION_DESIRED);
         int packets = 0;
-        for (int at = 0; at < all.length; packets++) {
-            int length = large
-                    ? (all[at] & 0xff) << 24 | (all[at + 1] & 0xff) << 16
-                            | (all[at + 2] & 0xff) << 8 | all[at + 3] & 0xff
-                    : (all[at] & 0xff) << 8 | all[at + 1] & 0xff;
-            assertTrue(length <= channel.negotiatedSdu(), "a packet of " + length + " bytes");
-            at += length;
+        while (sent.hasRemaining()) {
+            int length = large ? sent.getInt(sent.position())
+                    : sent.getShort(sent.position()) & 0xffff;
+            assertTrue(length > 0 && length <= channel.negotiatedSdu(),
+                    "a packet of " + length + " bytes");
+            sent.position(sent.position() + length);
+            packets++;
         }
         assertEquals(2, packets);
     }
