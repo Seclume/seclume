@@ -50,6 +50,12 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Security
 
+- **A frozen TLS connection kept its traffic keys.** `freeze()` writes the connection's keys out
+  for whoever carries it on, and the connection is spent - but its own cipher state, keys
+  included, stayed in native memory, and in the count a checkpoint refuses on, until `close()`,
+  which a caller handing the state on had no reason to call. A process handing sessions over all
+  day kept every one of them: 20,000 after ten minutes under load, and the heap with them. The
+  state now goes with the freeze, once no read or write is using it; the socket stays open.
 - **SQL Server: a 2 GB allocation before the login.** A `FEATUREEXTACK` or `SESSIONSTATE` token
   in the login answer had its length trusted: a server - or anybody in front of an unchecked
   one - made the client allocate up to 2 GB before any authentication. Lengths are now checked

@@ -1069,6 +1069,7 @@ servers in Docker (MySQL 8.4, SQL Server 2022, Oracle 23).
 | 18 | AWS Secrets Manager | A JSON `SecretString` read without `field=` was sent whole as the password (found against the real service). | low | #399 |
 | 19 | Session hand-over | A handed-over session left its prepared statements on the server: MySQL up to 64 per hand-over against a server-wide limit (every client of that server refused after a few minutes of hand-overs), PostgreSQL idle plans for the session's life, Oracle cursors waiting to be given back (found by a load run). | medium | #399 |
 | 20 | SQL Server cursors | Closing a result set or statement read through a server cursor (fetch size) never sent `sp_cursorclose`: the server kept every cursor and its rows for the session's life; a session that had one open once could never be handed over again; closing a cursor counted off a prepared handle (found writing a test, 05.12.2026). | medium | #399 |
+| 21 | TLS freeze | A frozen connection kept its cipher state and traffic keys in native memory, and in the checkpoint count, until a `close()` nobody handing the state on had a reason to call: 20,000 after ten minutes of hand-overs under load, and the heap with them (found by a load run against AWS). | medium | #399 |
 
 ### Reviewed, nothing found
 
