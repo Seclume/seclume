@@ -285,6 +285,19 @@ public final class OracleSession implements AutoCloseable {
     }
 
     /**
+     * A closed session - broken, or closed by its user - is not busy, which
+     * is what the checks below would make of it: it is gone, and says so
+     * (08003), so that whoever wanted to carry it on drops it rather than
+     * asking again.
+     */
+    private void refuseWhenClosed() throws SQLException {
+        if (!channel.isOpen()) {
+            throw new SQLNonTransientConnectionException(
+                    "this session's connection is closed", "08003");
+        }
+    }
+
+    /**
      * Hands the authenticated stream over and finishes this session object.
      *
      * <p>The fourth of four, and the two usual refusals - not mid-call, and
@@ -296,6 +309,7 @@ public final class OracleSession implements AutoCloseable {
      * counts those, and runs out at {@code open_cursors}.
      */
     public Detached detach() throws SQLException {
+        refuseWhenClosed();
         if (!channel.isIdle()) {
             throw new SQLException("this session has work in flight - a stream can only be "
                     + "handed over between calls", "25000");
@@ -335,6 +349,7 @@ public final class OracleSession implements AutoCloseable {
      * quiet moment, it is exact until the next statement.
      */
     public Detached snapshot() throws SQLException {
+        refuseWhenClosed();
         if (!channel.isIdle()) {
             throw new SQLException("this session has work in flight - it can only be "
                     + "described between calls", "25000");

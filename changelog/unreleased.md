@@ -77,6 +77,11 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixed
 
+- **Oracle: a session whose connection broke during a send stayed "busy".** The message that
+  could not be sent stayed in the send buffer, so the session counted as being in the middle of a
+  call for as long as it lived: `detach()` and `snapshot()` refused it as busy (25000, try
+  again) rather than closed. The buffer is now wiped and emptied when a send fails, and a closed
+  session says so (08003).
 - **TLS:** a HelloRetryRequest cookie larger than one record had the second ClientHello written
   as one record over 16 KiB, an `IllegalArgumentException`; handshake messages are fragmented
   now, and a cookie over 32 KiB is refused with `illegal_parameter`. A server Finished that does
