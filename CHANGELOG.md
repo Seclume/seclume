@@ -12,6 +12,35 @@ named in both places.
 
 Full list: [changelog/unreleased.md](changelog/unreleased.md).
 
+## [0.17.0] - 2026-12-06
+
+Full list: [changelog/0.17.0.md](changelog/0.17.0.md).
+
+**Upgrading** - nothing derived from a password goes to a server that has not proved who it is:
+- MySQL/MariaDB: `caching_sha2_password`'s fast path and `client_ed25519` only under
+  `verify-full` or `tlsPin`; otherwise 28000 before the password is used
+  (`allowLegacyHashOverUnverifiedTls=true` opts out).
+- SQL Server: a SQL login under `trustServerCertificate=true` needs
+  `allowCleartextOverUnverifiedTls=true` or `tlsPin`.
+- Oracle: at least 4096 PBKDF2 rounds for the 12c verifier
+  (`-Dseclume.oracle.minVerifierRounds` lowers the floor, named as weakened).
+- R2DBC: the login opt-outs are options of their own, refused inside `options`.
+- MongoDB: `srvMaxHosts` with `replicaSet` or `loadBalanced=true` is refused.
+- SQL Server: `TdsSession.detach()`/`snapshot()` take a session inside an explicit transaction.
+
+**Security**: a frozen TLS connection let go of its traffic keys only at `close()`; SQL Server
+trusted login-answer lengths (up to 2 GB allocated before authentication); MongoDB/Kafka seeds
+under a public suffix admitted their neighbours; TLS 1.3 client certificates in a scheme the
+server did not ask for; Oracle NNE accepted a choice it had not offered; MySQL `LOCAL INFILE`
+recursion.
+
+**Fixed**: a slow password check (RDS IAM, LDAP, PAM) no longer fails the login early; prepared
+statements and SQL Server cursors are given back; Oracle sessions after a broken send; TLS
+fragmentation and alerts; SQL Server `MAX` values in many packets; AWS Secrets Manager JSON
+without `field=`.
+
+**Build**: releases are built on Linux from a fresh clone of the tag.
+
 ## [0.16.0] - 2026-12-02
 
 Full list: [changelog/0.16.0.md](changelog/0.16.0.md).

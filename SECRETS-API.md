@@ -9,7 +9,7 @@ states.
 <dependency>
   <groupId>space.seclume</groupId>
   <artifactId>seclume-core</artifactId>
-  <version>0.16.0</version>
+  <version>0.17.0</version>
 </dependency>
 ```
 
