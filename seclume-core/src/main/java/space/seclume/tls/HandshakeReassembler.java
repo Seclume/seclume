@@ -57,7 +57,7 @@ public final class HandshakeReassembler implements AutoCloseable {
      * throws an {@link IllegalStateException}, which reads as a local fault).
      */
     void appendFromPeer(MemorySegment data, long offset, int count) throws TlsProtocolException {
-        if (count > 0 && length + count > maxLength) {
+        if (count > 0 && length + count > maxLength) { // mutation-equivalent: count >= 0 adds the empty append, and nothing appended keeps length at or under maxLength
             throw new TlsProtocolException(TlsAlertException.UNEXPECTED_MESSAGE,
                     "the peer's handshake messages exceed " + maxLength + " bytes - a message "
                             + "this large, or this incomplete, is refused rather than buffered "

@@ -206,13 +206,13 @@ public final class AwsSecretsManagerSecretProvider implements SecretProvider {
         MemorySegment bytes = secret.segment();
         int first = 0;
         int last = secret.length() - 1;
-        while (first <= last && isSpace(bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, first))) {
+        while (first <= last && isSpace(bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, first))) { // mutation-equivalent: with < a lone byte is left unskipped, and the answer below needs two
             first++;
         }
-        while (last > first && isSpace(bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, last))) {
+        while (last > first && isSpace(bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, last))) { // mutation-equivalent: with >= the last step leaves last below first, and the answer below is no either way
             last--;
         }
-        return last > first && bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, first) == '{'
+        return last > first && bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, first) == '{' // mutation-equivalent: with >= one byte would have to be both '{' and '}'
                 && bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, last) == '}';
     }
 

@@ -247,7 +247,7 @@ public final class TdsRow {
             // row is known to be there.
             long sum = 0;
             int q = p;
-            if (measuredAt[index] > p) {                   // on from where the last pass stopped
+            if (measuredAt[index] > p) {                   // on from where the last pass stopped; mutation-equivalent: a pass stopped at p had summed nothing yet
                 q = measuredAt[index];
                 sum = measuredSum[index];
             }

@@ -128,6 +128,8 @@ class HelloRetryGapsTest {
         TlsProtocolException tooLong = assertThrows(TlsProtocolException.class,
                 () -> ClientHandshake.connectWithoutAuthenticating(refusedPeer, "db.example.com"));
         assertEquals(TlsAlertException.ILLEGAL_PARAMETER, tooLong.alert(), tooLong.getMessage());
+        assertTrue(tooLong.getMessage().contains("a HelloRetryRequest cookie of " + over + " bytes"),
+                tooLong.getMessage());
         RecordingPeer wrongPeer = new RecordingPeer(id -> fragmented(retry(id, 0x1301,
                 concat(keyShare(0x0018), extension(44, new byte[] {0, 3, 1, 2})))));
         TlsProtocolException wrong = assertThrows(TlsProtocolException.class,
