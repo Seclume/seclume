@@ -31,9 +31,12 @@ class ConfigurationReferenceTest {
     private static final Pattern READ = Pattern.compile(
             "(?:\\.(?:option|flag|number|size)\\(\\s*|options\\.get\\(|value\\(options, )\"([a-zA-Z][a-zA-Z0-9_]*)\"");
 
-    /** Read from a URL but not options a user sets - parts of the URL itself, or the provider's. */
+    /**
+     * Read but not options a user sets - parts of the URL itself, the provider's, or what a
+     * connection writes down about itself for whoever resumes its session (idlePlans).
+     */
     private static final Set<String> NOT_OPTIONS = Set.of(
-            "provider", "path", "key", "target", "entropy", "command");
+            "provider", "path", "key", "target", "entropy", "command", "idlePlans");
 
     private static Path root() {
         Path root = Path.of("").toAbsolutePath();
