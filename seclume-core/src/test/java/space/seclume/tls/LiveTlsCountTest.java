@@ -93,6 +93,35 @@ class LiveTlsCountTest {
         }
     }
 
+    /**
+     * Frozen and never closed - the state handed on, the object left to the
+     * collector: its keys go with the freeze, and it is no longer counted.
+     * The socket stays open: it belongs to whoever carries on.
+     */
+    @Test
+    void aFrozenConnectionLetsGoOfItsKeysWithoutBeingClosed() throws Exception {
+        int before = LiveTls.count();
+        try (EchoServer server = EchoServer.start(serverContext);
+             java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+            java.nio.channels.SocketChannel channel = java.nio.channels.SocketChannel.open(
+                    new InetSocketAddress(InetAddress.getLoopbackAddress(), server.port()));
+            Transport socket = SocketTransport.wrap(channel);
+            TlsConnection connection = ClientHandshake.connect(socket, HOSTNAME, trust);
+            assertEquals(before + 1, LiveTls.count());
+            java.lang.foreign.MemorySegment state = arena.allocate(connection.frozenLength());
+            connection.freeze(state, 0);
+            state.fill((byte) 0);
+            assertEquals(before, LiveTls.count(), "a frozen connection still holds its keys");
+            org.junit.jupiter.api.Assertions.assertTrue(channel.isOpen(),
+                    "the freeze closed a socket that is someone else's now");
+            assertThrows(IOException.class,
+                    () -> connection.write(ByteBuffer.wrap(new byte[] {1})));
+            connection.close();                            // later, or never: the same
+            assertEquals(before, LiveTls.count());
+            socket.close();
+        }
+    }
+
     @Test
     void aHundredConnectionsLeaveTheCountWhereItWas() throws Exception {
         int before = LiveTls.count();
