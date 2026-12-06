@@ -814,6 +814,9 @@ public final class PgSession implements AutoCloseable {
                         channel.endMessage();
                         sendPassword(secret.secret());
                         passwordSent = true;
+                        // password, ldap, pam, radius - and RDS IAM - are checked
+                        // elsewhere, and that can be slow: see awaitingVerdict.
+                        space.seclume.internal.Transports.awaitingVerdict(channel.transport());
                     }
                     case PgProtocol.AUTH_MD5 -> {
                         settings.requireAuth().check("md5");

@@ -93,6 +93,12 @@ class CleartextPasswordTest {
 
     /** The same; with {@code echo}, its refusal repeats the password it was given. */
     private static CompletableFuture<byte[]> serve(ServerSocket listener, boolean echo) {
+        return serve(listener, echo, 0);
+    }
+
+    /** The same; the verdict comes {@code checkingMillis} after the password. */
+    private static CompletableFuture<byte[]> serve(ServerSocket listener, boolean echo,
+                                                   long checkingMillis) {
         return CompletableFuture.supplyAsync(() -> {
             try (Socket plain = listener.accept()) {
                 plain.setSoTimeout(30_000);
@@ -121,6 +127,7 @@ class CleartextPasswordTest {
                     return null;
                 }
                 byte[] body = in.readNBytes(readInt(in) - 4);
+                Thread.sleep(checkingMillis);                        // checked elsewhere
                 byte[] error = (echo
                         ? "SFATAL\0C28P01\0Mpassword authentication failed for \""
                                 + new String(body, 0, body.length - 1, StandardCharsets.US_ASCII)
@@ -235,9 +242,13 @@ class CleartextPasswordTest {
     }
 
     private static PgSession.Settings settings(int port, TlsMode tls) {
+        return settings(port, tls, 10_000);
+    }
+
+    private static PgSession.Settings settings(int port, TlsMode tls, int connectTimeoutMillis) {
         return new PgSession.Settings("127.0.0.1", port, "app", "app", password(),
-                "seclume-test", 10_000, HostList.of("127.0.0.1", port), ResultLimit.NONE, tls,
-                TlsStack.SECLUME);
+                "seclume-test", connectTimeoutMillis, HostList.of("127.0.0.1", port),
+                ResultLimit.NONE, tls, TlsStack.SECLUME);
     }
 
     private static ServerSocket listener() throws IOException {
@@ -296,6 +307,26 @@ class CleartextPasswordTest {
             assertEquals("28P01", failed.getSQLState(), failed.getMessage());
             assertArrayEquals((PASSWORD + "\0").getBytes(StandardCharsets.US_ASCII),
                     received.get(30, TimeUnit.SECONDS));
+        }
+    }
+
+    /**
+     * A server that checks the password elsewhere - LDAP, PAM, RDS IAM - and
+     * takes longer than the connect timeout, well within the login's budget
+     * of three times it. The wait for its verdict was bounded like any
+     * silence, and the login reported a timeout where the server would have
+     * answered: a cold RDS IAM login, 06.12.2026.
+     */
+    @Test
+    void aSlowVerdictIsWaitedForWithinTheLoginsBudget() throws Exception {
+        try (ServerSocket listener = listener()) {
+            CompletableFuture<byte[]> received = serve(listener, false, 1_600);
+            TrustChoice.Choice pin = TrustChoice.of("jdbc:x://h/db?tlsPin=" + serverPin, null);
+            SQLException failed = assertThrows(SQLException.class, () -> TrustChoice.using(pin,
+                    () -> PgSession.open(settings(listener.getLocalPort(), TlsMode.REQUIRE,
+                            1_000))).close());
+            assertEquals("28P01", failed.getSQLState(), failed.getMessage());
+            received.get(30, TimeUnit.SECONDS);
         }
     }
 }

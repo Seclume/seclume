@@ -77,6 +77,12 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixed
 
+- **A slow password check no longer fails the login early.** Once the password had gone out, the wait
+  for the server's verdict was bounded by `connectTimeout` like any silence, although the login as a whole
+  may take three times that. A server that checks the password elsewhere - RDS IAM, LDAP, PAM - can take
+  longer: the first IAM login to RDS after a quiet period failed with "no answer within the network
+  timeout of 10000 ms" (PostgreSQL) or "the connection broke during authentication" (MySQL). The verdict
+  now has the rest of the login's budget; every wait before it keeps the silence bound.
 - **Oracle: a session whose connection broke during a send stayed "busy".** The message that
   could not be sent stayed in the send buffer, so the session counted as being in the middle of a
   call for as long as it lived: `detach()` and `snapshot()` refused it as busy (25000, try

@@ -146,6 +146,14 @@ final class FakeMySqlServer implements AutoCloseable {
         return rejectLogin();
     }
 
+    /** Takes this long over the login answer, as a server checking it elsewhere does. */
+    private volatile long checkingMillis;
+
+    FakeMySqlServer checkingFor(long millis) {
+        this.checkingMillis = millis;
+        return this;
+    }
+
     FakeMySqlServer rejectLogin() {
         this.rejectLogin = true;
         return this;
@@ -365,6 +373,7 @@ final class FakeMySqlServer implements AutoCloseable {
             byte[] login = readPacket(in);
             lastLogin = login.clone();
             loginAnswers.incrementAndGet();
+            Thread.sleep(checkingMillis);
             if (switchBack) {
                 firstAnswerPlugin = pluginOf(login);
                 firstAnswerLength = answerLengthOf(login);
