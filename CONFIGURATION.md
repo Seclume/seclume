@@ -35,7 +35,7 @@ is named among the weakened settings at start-up and in `/actuator/seclume`.
 | Option | Default | What it does |
 |---|---|---|
 | `user` | - | The database user. |
-| `connectTimeout` | `10000` | Milliseconds to open the socket. The whole login gets three times as long (`-Dseclume.loginBudgetFactor`). |
+| `connectTimeout` | `10000` | Milliseconds to open the socket, and the longest the server may stay silent during the login. The whole login gets three times as long (`-Dseclume.loginBudgetFactor`); once the password has gone out (PostgreSQL's `password`, `ldap`, `pam`, `radius`; MySQL), the server's verdict may take the rest of that - a server checking it elsewhere, such as RDS IAM, can be slow. |
 | `applicationName` | `seclume` | Shown by the server: `pg_stat_activity`, `sys.dm_exec_sessions`, `program_name`. |
 | `maxResultRows` | `0` (none) | A result with more rows is refused while it is read, so one query cannot fill the heap. The Spring starter sets a limit by default. |
 | `maxResultBytes` | `0` (none) | The same, in bytes of row data. |

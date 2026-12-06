@@ -250,6 +250,27 @@ public final class Transports {
         return Budget.SERVICE.schedule(task, millis, java.util.concurrent.TimeUnit.MILLISECONDS);
     }
 
+    /**
+     * The credential has gone out to a server that may check it somewhere
+     * else - RDS IAM, LDAP, PAM, RADIUS - and says nothing while it does. A
+     * cold RDS IAM check was silent for more than the ten seconds of the
+     * default connect timeout, and the login failed with two thirds of its
+     * budget left (06.12.2026). From here the login's budget alone bounds the
+     * wait; every wait before keeps the silence bound, which is what catches
+     * a server that accepts and never speaks. A transport whose login is not
+     * watched is left as it is.
+     */
+    public static void awaitingVerdict(Transport transport) {
+        if (!LOGINS.containsKey(transport)) {
+            return;
+        }
+        try {
+            transport.networkTimeout(0);
+        } catch (IOException notOffered) {
+            // nothing was watched
+        }
+    }
+
     /** The login is done: lifts the watch {@link #open} set on it. */
     public static void loggedIn(Transport transport) {
         lift(transport);

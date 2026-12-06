@@ -1004,6 +1004,10 @@ public final class MySession implements AutoCloseable {
             }
             channel.end();
             channel.flush();
+            // The credential is out; a server checking it elsewhere - LDAP, PAM,
+            // RDS IAM - can be slow: see awaitingVerdict. Holds for every
+            // further answer of this login (switches, key exchange).
+            space.seclume.internal.Transports.awaitingVerdict(channel.transport());
             return named;
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw new SQLNonTransientConnectionException(
