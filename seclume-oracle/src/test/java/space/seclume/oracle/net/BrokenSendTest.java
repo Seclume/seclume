@@ -18,7 +18,7 @@ import space.seclume.oracle.OracleSession;
  * the channel said "a call in flight" for as long as it lived: a session
  * broken this way refused every hand-over as busy - transient, so asked again
  * and again - instead of saying it was closed (seclume review loop,
- * 06.12.2026, a load run against AWS).
+ * 06.12.2026).
  */
 class BrokenSendTest {
 

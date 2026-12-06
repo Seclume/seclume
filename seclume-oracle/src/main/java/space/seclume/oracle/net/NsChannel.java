@@ -751,7 +751,7 @@ public final class NsChannel implements AutoCloseable {
             // left in the buffer it said "a call in flight" for as long as the
             // channel lived - a session broken this way refused every
             // hand-over as busy instead of saying it was closed (seclume review
-            // loop, 06.12.2026, a load run against AWS). Its bind values go too.
+            // loop, 06.12.2026). Its bind values go too.
             discardUnsent();
             throw failed;
         }

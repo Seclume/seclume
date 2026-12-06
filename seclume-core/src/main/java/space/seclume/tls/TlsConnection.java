@@ -585,8 +585,7 @@ public final class TlsConnection implements Transport {
                     // at a close that may never come. Every connection frozen
                     // and not closed kept its traffic keys in native memory,
                     // and in the checkpoint's count, for as long as the
-                    // process ran - 20,000 of them after ten minutes of
-                    // hand-overs (seclume review loop, 06.12.2026).
+                    // process ran (seclume review loop, 06.12.2026).
                     releaseDue = true;
                     return length;
                 }
