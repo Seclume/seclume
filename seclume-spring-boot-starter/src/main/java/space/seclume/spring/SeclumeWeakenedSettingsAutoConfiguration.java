@@ -128,16 +128,26 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
         flag(found, systemProperty, "seclume.mysql.allowCleartextOverUnverifiedTls", "true");
         flag(found, systemProperty, "seclume.sqlserver.allowCleartextOverUnverifiedTls", "true");
         String rounds = systemProperty.apply("seclume.oracle.minVerifierRounds");
-        if (rounds != null && rounds.strip().matches("[0-9]{1,8}")
-                && Integer.parseInt(rounds.strip()) < 4096) {
+        if (below(rounds, 4096)) {
             found.add("seclume.oracle.minVerifierRounds=" + rounds.strip());
         }
         String scram = systemProperty.apply("seclume.scram.minIterations");
-        if (scram != null && scram.strip().matches("[0-9]{1,8}")
-                && Integer.parseInt(scram.strip()) < 4096) {
+        if (below(scram, 4096)) {
             found.add("seclume.scram.minIterations=" + scram.strip());
         }
         return found;
+    }
+
+    /** Whether {@code value} is a plain number of at most eight digits, below {@code limit}. */
+    private static boolean below(String value, int limit) {
+        if (value == null || !value.strip().matches("[0-9]{1,8}")) {
+            return false;
+        }
+        try {
+            return Integer.parseInt(value.strip()) < limit;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     private static void flag(List<String> found, Function<String, String> source, String name,
