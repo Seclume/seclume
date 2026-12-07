@@ -317,7 +317,7 @@ public final class TdsSession implements AutoCloseable {
     private void recoverIfGone() throws SQLException {
         if (recovering == null || settings == null || recovery == null
                 || !recovery.recoverable() || transactionDescriptor != 0 || handlesHeld != 0
-                || cursorsOpen != 0
+                || !cursorHandles.isEmpty()
                 || pipelining || pendingTokens != null || !channel.isIdle()
                 || !channel.raw().goneWhileQuiet(recoveryQuietMillis)) {
             return;
@@ -375,11 +375,16 @@ public final class TdsSession implements AutoCloseable {
     /** The columns of the open cursor - only the open reports them. */
     private java.util.List<TdsColumn> cursorColumns = java.util.List.of();
     /**
-     * Cursors the server holds for this session: opened and not yet closed.
-     * The columns above stay after a close - they describe the last cursor,
-     * not whether one is open.
+     * Cursors the server holds for this session, by handle: opened and not yet
+     * closed. The columns above stay after a close - they describe the last
+     * cursor, not whether one is open.
      */
-    private int cursorsOpen;
+    private final java.util.Set<Integer> cursorHandles = new java.util.LinkedHashSet<>();
+    /**
+     * Cursors the session had open where it came from - see
+     * {@link #resume(Detached)}: closed before its first request here.
+     */
+    private int[] cursorsLeft = new int[0];
     private long updateCount = -1;
 
     /**
@@ -393,13 +398,51 @@ public final class TdsSession implements AutoCloseable {
      * request has to quote it, and the server refuses one that does not
      * (error 3989) - so whoever continues the session is told it.
      *
+     * <p>And the server-side cursors it had open. Their result sets stay where
+     * they were read - objects of that process - so whoever continues the
+     * session closes them on the server before its first request: a cursor
+     * nobody can fetch from any more would otherwise hold its resources, and in
+     * a transaction its locks, for as long as the session lives. No row is in
+     * the stream for them: a server cursor sends rows only when fetched.
+     *
      * @param stream the socket, still logged in, at a packet boundary
      * @param transactionDescriptor the open transaction's descriptor, zero
      *            outside one
+     * @param cursors the handles of the server-side cursors open, none for none
+     * @param enlisted whether the session is joined to a distributed transaction's
+     *            branch - only when the caller carries the branch on, see
+     *            {@link #detach(boolean)}
      */
     public record Detached(space.seclume.internal.Transport stream, int packetSize,
                            String database, String serverName, int serverVersion,
-                           space.seclume.internal.TlsLayer tls, long transactionDescriptor) {
+                           space.seclume.internal.TlsLayer tls, long transactionDescriptor,
+                           int[] cursors, boolean enlisted) {
+
+        public Detached {
+            cursors = cursors == null ? new int[0] : cursors.clone();
+        }
+
+        /** Not in a distributed transaction. */
+        public Detached(space.seclume.internal.Transport stream, int packetSize,
+                        String database, String serverName, int serverVersion,
+                        space.seclume.internal.TlsLayer tls, long transactionDescriptor,
+                        int[] cursors) {
+            this(stream, packetSize, database, serverName, serverVersion, tls,
+                    transactionDescriptor, cursors, false);
+        }
+
+        /** No cursor open. */
+        public Detached(space.seclume.internal.Transport stream, int packetSize,
+                        String database, String serverName, int serverVersion,
+                        space.seclume.internal.TlsLayer tls, long transactionDescriptor) {
+            this(stream, packetSize, database, serverName, serverVersion, tls,
+                    transactionDescriptor, new int[0]);
+        }
+
+        @Override
+        public int[] cursors() {
+            return cursors.clone();
+        }
 
         /** Outside a transaction. */
         public Detached(space.seclume.internal.Transport stream, int packetSize,
@@ -430,11 +473,26 @@ public final class TdsSession implements AutoCloseable {
      * hands out</b>, which every following request has to quote - so it goes
      * along in {@link Detached#transactionDescriptor()}, and the receiving
      * session quotes it. The descriptor is no credential: the server takes it
-     * only on the session it belongs to. What is refused is a session enlisted
-     * in a distributed transaction: its coordinator talks to the XA resource
-     * in this process, which does not go along.
+     * only on the session it belongs to. Server-side cursors still open go
+     * along by handle, and the receiving session closes them - see
+     * {@link Detached}; the result sets reading them here end with this
+     * session. What is refused is a session enlisted in a distributed
+     * transaction: its coordinator talks to the XA resource in this process,
+     * which does not go along - unless the caller carries the branch on, see
+     * {@link #detach(boolean)}.
      */
     public Detached detach() throws SQLException {
+        return detach(false);
+    }
+
+    /**
+     * The same, and with {@code branchGoesAlong} a session joined to a
+     * distributed transaction's branch is handed over too: the caller takes the
+     * branch's description from its XA resource and carries it on where the
+     * session goes, so that the coordinator's calls reach it there. The session
+     * stays joined - the descriptor goes along as for any transaction.
+     */
+    public Detached detach(boolean branchGoesAlong) throws SQLException {
         drainPending();                      // a paused answer is read in first
         if (!channel.isIdle()) {
             throw new SQLException("this session has work in flight - a stream can only be "
@@ -446,11 +504,7 @@ public final class TdsSession implements AutoCloseable {
                     + "handed to another session. Open it on seclume's own TLS stack, or "
                     + "terminate TLS where the login happens", "0A000");
         }
-        if (cursorsOpen != 0) {
-            throw new SQLException("a cursor is open on this session - whoever receives the "
-                    + "stream would be reading rows it never asked for", "25000");
-        }
-        if (enlisted) {
+        if (enlisted && !branchGoesAlong) {
             throw new SQLException("this session is enlisted in a distributed transaction, "
                     + "whose coordinator talks to this process - end the branch first", "25000");
         }
@@ -461,7 +515,8 @@ public final class TdsSession implements AutoCloseable {
         flushPending();
         space.seclume.internal.TlsLayer tls = channel.tlsLayer();
         Detached detached = new Detached(channel.transport(), channel.packetSize(),
-                database, serverName, serverVersion, tls, transactionDescriptor);
+                database, serverName, serverVersion, tls, transactionDescriptor, openCursors(),
+                enlisted);
         channel.release(tls != null);
         return detached;
     }
@@ -484,6 +539,11 @@ public final class TdsSession implements AutoCloseable {
      * quiet moment, it is exact until the next statement.
      */
     public Detached snapshot() throws SQLException {
+        return snapshot(false);
+    }
+
+    /** The same, a session in a branch included when the branch goes along - see detach(boolean). */
+    public Detached snapshot(boolean branchGoesAlong) throws SQLException {
         drainPending();
         if (!channel.isIdle()) {
             throw new SQLException("this session has work in flight - it can only be "
@@ -493,16 +553,13 @@ public final class TdsSession implements AutoCloseable {
             throw new SQLException("this session is encrypted on the JDK's TLS, whose keys "
                     + "cannot leave the SSLEngine that holds them", "0A000");
         }
-        if (cursorsOpen != 0) {
-            throw new SQLException("a cursor is open on this session", "25000");
-        }
-        if (enlisted) {
+        if (enlisted && !branchGoesAlong) {
             throw new SQLException("this session is enlisted in a distributed transaction, "
                     + "whose coordinator talks to this process", "25000");
         }
         flushPending();
         return new Detached(channel.transport(), channel.packetSize(), database, serverName,
-                serverVersion, channel.tlsLayer(), transactionDescriptor);
+                serverVersion, channel.tlsLayer(), transactionDescriptor, openCursors(), enlisted);
     }
 
     /**
@@ -541,13 +598,44 @@ public final class TdsSession implements AutoCloseable {
     /**
      * Continues what {@link #detach()} or {@link #snapshot()} described, the
      * open transaction included: its descriptor is quoted from the first
-     * request on.
+     * request on. Cursors it had open are closed before that request.
      */
     public static TdsSession resume(Detached detached) {
         TdsSession session = resume(detached.stream(), detached.packetSize(), detached.database(),
                 detached.serverName(), detached.serverVersion(), detached.tls());
         session.transactionDescriptor = detached.transactionDescriptor();
+        session.enlisted = detached.enlisted();
+        session.cursorsLeft = detached.cursors();
+        for (int handle : session.cursorsLeft) {
+            session.cursorHandles.add(handle);   // carried on if it moves before then
+        }
         return session;
+    }
+
+    /** The handles of the cursors open now. */
+    private int[] openCursors() {
+        return cursorHandles.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    /** How many server-side cursors this session holds open. */
+    public int cursorsOpen() {
+        return cursorHandles.size();
+    }
+
+    /**
+     * Closes the cursors the session brought along - nobody here can fetch from
+     * them. Before the first request, so the server has let go of them before
+     * anything else happens on this session.
+     */
+    private void closeCursorsLeft() throws SQLException {
+        if (cursorsLeft.length == 0) {
+            return;
+        }
+        int[] closing = cursorsLeft;
+        cursorsLeft = new int[0];
+        for (int handle : closing) {
+            cursorClose(handle);
+        }
     }
 
     /** The transport carrying this session, for whoever may take it apart. */
@@ -1096,7 +1184,7 @@ public final class TdsSession implements AutoCloseable {
                         + "without one the rows cannot be fetched in blocks");
             }
             cursorColumns = answer.columns();
-            cursorsOpen++;
+            cursorHandles.add(handle);
             return handle;
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
@@ -1146,7 +1234,7 @@ public final class TdsSession implements AutoCloseable {
             // A cursor, not a compiled statement: counting it off the
             // statements' handles let a session with one still prepared be
             // put on a new connection, where the handle means nothing.
-            cursorsOpen = Math.max(0, cursorsOpen - 1);
+            cursorHandles.remove(handle);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
         }
@@ -1570,6 +1658,7 @@ public final class TdsSession implements AutoCloseable {
     private WireBuffer beginMessage() throws SQLException {
         drainPending();                      // a paused answer first - see resume
         flushPipeline();
+        closeCursorsLeft();
         recoverIfGone();
         return channel.begin();
     }

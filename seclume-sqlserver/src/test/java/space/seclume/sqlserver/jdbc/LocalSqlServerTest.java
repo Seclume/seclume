@@ -208,8 +208,7 @@ class LocalSqlServerTest {
      * set closed early, one read to the end, a statement closed, a statement
      * run again. The server keeps every cursor it was not told to close for as
      * long as the session lives - with its rows, a pool's connection
-     * collected them - and a session holding one cannot be handed over.
-     * Counted by the server ({@code sys.dm_exec_cursors}).
+     * collected them. Counted by the server ({@code sys.dm_exec_cursors}).
      */
     @Test
     void aCursorIsGivenBackWhenItsRowsAreDoneWith() throws Exception {

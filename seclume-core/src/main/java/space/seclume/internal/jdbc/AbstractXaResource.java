@@ -28,7 +28,23 @@ public abstract class AbstractXaResource implements XAResource {
     protected final Connection connection;
 
     private Xid active;
+    /** {@link #end} was called on the open branch: its work is over, its outcome open. */
+    private boolean ended;
+    /** One of this resource's own steps is running: the connection lets it commit. */
+    private volatile boolean deciding;
     private int timeoutSeconds;
+
+    /**
+     * The branch open on a connection, as text - what another process needs to
+     * carry the branch on when the session itself is handed to it: the Xid, and
+     * whether its work was ended already. Nothing secret: a Xid is a name the
+     * transaction manager chose.
+     *
+     * @param xid   {@link XidText#of} of the branch's Xid
+     * @param ended whether {@code end} was called on it
+     */
+    public record Branch(String xid, boolean ended) {
+    }
 
     protected AbstractXaResource(Connection connection) {
         this.connection = connection;
@@ -85,29 +101,65 @@ public abstract class AbstractXaResource implements XAResource {
             throw error(XAException.XAER_PROTO,
                     "this connection is already in a distributed transaction");
         }
+        guard();
+        deciding = true;
         try {
             begin(xid);
         } catch (SQLException e) {
             throw failed(XAException.XAER_RMERR, "could not open the transaction", e);
+        } finally {
+            deciding = false;
         }
         active = xid;
+        ended = false;
+    }
+
+    /**
+     * Tells the connection when a branch is open, so that it refuses to end it on
+     * its own - see BranchGuarded. Its own steps pass: they are how the branch ends.
+     */
+    private void guard() {
+        if (connection instanceof BranchGuarded guarded) {
+            guarded.guardBranch(() -> active != null && !deciding);
+        }
+    }
+
+    /** One of this resource's steps, which the connection lets end the branch. */
+    private <T> T deciding(Step<T> step) throws SQLException {
+        deciding = true;
+        try {
+            return step.run();
+        } finally {
+            deciding = false;
+        }
+    }
+
+    private interface Step<T> {
+        T run() throws SQLException;
     }
 
     @Override
     public final void end(Xid xid, int flags) throws XAException {
         require(xid);
         try {
-            finish(xid);
+            deciding(() -> {
+                finish(xid);
+                return null;
+            });
         } catch (SQLException e) {
             throw failed(XAException.XAER_RMERR, "could not end the transaction", e);
         }
+        ended = true;
     }
 
     @Override
     public final int prepare(Xid xid) throws XAException {
         require(xid);
         try {
-            prepareBranch(xid);
+            deciding(() -> {
+                prepareBranch(xid);
+                return null;
+            });
             active = null;
             return XA_OK;
         } catch (SQLException e) {
@@ -123,11 +175,17 @@ public abstract class AbstractXaResource implements XAResource {
         try {
             if (onePhase) {
                 require(xid);
-                commitOnePhase(xid);
+                deciding(() -> {
+                    commitOnePhase(xid);
+                    return null;
+                });
                 active = null;
                 return;
             }
-            commitPrepared(xid);
+            deciding(() -> {
+                commitPrepared(xid);
+                return null;
+            });
         } catch (SQLException e) {
             throw failed(XAException.XAER_RMERR, "the commit failed", e);
         }
@@ -137,7 +195,10 @@ public abstract class AbstractXaResource implements XAResource {
     public final void rollback(Xid xid) throws XAException {
         boolean open = active != null && sameXid(active, xid);
         try {
-            rollbackBranch(xid, open);
+            deciding(() -> {
+                rollbackBranch(xid, open);
+                return null;
+            });
             if (open) {
                 active = null;
             }
@@ -204,6 +265,50 @@ public abstract class AbstractXaResource implements XAResource {
     /** The branch that is open on this connection, or {@code null}. */
     protected final Xid active() {
         return active;
+    }
+
+    /**
+     * The branch open on this connection, described - or {@code null} when none
+     * is. Taken together with the session, when the session is handed over
+     * inside the branch.
+     */
+    public final Branch branch() {
+        return active == null ? null : new Branch(XidText.of(active), ended);
+    }
+
+    /**
+     * Carries on a branch that was open on this session where it came from - see
+     * {@link #branch()}: the transaction manager's next call on this resource
+     * finds it open, as it left it. Only on a resource with no branch of its own,
+     * over the session that was handed over.
+     */
+    public final void continueBranch(Branch branch) throws XAException {
+        if (active != null) {
+            throw error(XAException.XAER_PROTO,
+                    "this connection is already in a distributed transaction");
+        }
+        Xid xid = XidText.parse(branch.xid());
+        if (xid == null) {
+            throw error(XAException.XAER_INVAL, "not a branch this driver wrote: "
+                    + branch.xid());
+        }
+        continued(xid, branch.ended());
+        guard();
+        active = xid;
+        ended = branch.ended();
+    }
+
+    /** What a driver keeps of its own about a branch that was carried on - see continueBranch. */
+    protected void continued(Xid xid, boolean wasEnded) {
+    }
+
+    /**
+     * Whether a branch is open on this connection: started, and neither
+     * prepared nor ended with a commit or rollback. While it is, the
+     * connection's own commit and rollback are refused.
+     */
+    public final boolean inBranch() {
+        return active != null;
     }
 
     /** One statement, no result - what most of these steps come down to. */

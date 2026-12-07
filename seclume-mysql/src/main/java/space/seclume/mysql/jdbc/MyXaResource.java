@@ -199,6 +199,11 @@ final class MyXaResource extends AbstractXaResource {
         return bytes;
     }
 
+    @Override
+    protected void continued(Xid xid, boolean wasEnded) {
+        ended = wasEnded;                    // XA END was or was not sent where it began
+    }
+
     private void endOnce(Xid xid) throws SQLException {
         if (!ended) {
             run("xa end " + parts(xid));

@@ -96,6 +96,43 @@ class LocalXaTest {
         }
     }
 
+    /**
+     * The branch is the session's own transaction here, so a commit on the
+     * connection would commit it outside two-phase commit. The driver's
+     * connection itself refuses - not only the handle - and nothing is committed;
+     * the manager's rollback still ends the branch.
+     */
+    @Test
+    void theConnectionItselfLeavesTheBranchToTheManager() throws Exception {
+        String table = "xa_own_" + System.nanoTime();
+        XAConnection xa = source().getXAConnection();
+        try {
+            XAResource resource = xa.getXAResource();
+            Connection connection = xa.getConnection();
+            create(connection, table);
+            Xid xid = xid("own");
+            resource.start(xid, XAResource.TMNOFLAGS);
+            insert(connection, table, 9);
+            Connection own = connection.unwrap(PgConnection.class);
+            for (org.junit.jupiter.api.function.Executable refused
+                    : java.util.List.<org.junit.jupiter.api.function.Executable>of(own::commit,
+                            own::rollback, () -> own.setAutoCommit(true), own::setSavepoint)) {
+                java.sql.SQLException failure = org.junit.jupiter.api.Assertions.assertThrows(
+                        java.sql.SQLException.class, refused);
+                assertEquals("2D000", failure.getSQLState(), failure.getMessage());
+            }
+            resource.end(xid, XAResource.TMSUCCESS);
+            resource.rollback(xid);
+            assertEquals(0, count(connection, table), "a refused commit committed");
+            own.setAutoCommit(false);           // the branch is over: as always
+            own.commit();
+            own.setAutoCommit(true);
+            drop(connection, table);
+        } finally {
+            xa.close();
+        }
+    }
+
     @Test
     void aRollbackLeavesNothingBehind() throws Exception {
         String table = "xa_back_" + System.nanoTime();

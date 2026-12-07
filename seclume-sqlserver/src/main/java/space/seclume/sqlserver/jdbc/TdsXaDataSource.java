@@ -42,6 +42,19 @@ public final class TdsXaDataSource implements XADataSource {
         return source;
     }
 
+    /**
+     * The XA resource over a connection of this driver that is open already - a
+     * session handed over to it inside a branch, to be carried on with
+     * {@link space.seclume.internal.jdbc.AbstractXaResource#continueBranch}.
+     * {@code control} is the second connection SQL Server's XA commands run on -
+     * see TdsXaResource; it is the caller's, as the session is.
+     */
+    public static space.seclume.internal.jdbc.AbstractXaResource resource(
+            java.sql.Connection connection, java.sql.Connection control) throws SQLException {
+        return new TdsXaResource(connection.unwrap(TdsConnection.class),
+                control.unwrap(TdsConnection.class));
+    }
+
     @Override
     public XAConnection getXAConnection() throws SQLException {
         TdsConnection session = (TdsConnection) source.getConnection();

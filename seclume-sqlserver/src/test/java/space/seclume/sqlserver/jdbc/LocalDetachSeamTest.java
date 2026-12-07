@@ -185,6 +185,60 @@ class LocalDetachSeamTest {
     }
 
     /**
+     * A server-side cursor left open - a result set a request did not close -
+     * no longer keeps the session where it is: it goes along by handle, inside
+     * its transaction, and the receiving side closes it before its first
+     * request, so nothing lingers on the server. The result set left behind
+     * ends with the session it was read on; closing it there afterwards does
+     * not reach into the stream that is somebody else's now. Counted by the
+     * server ({@code sys.dm_exec_cursors}).
+     */
+    @Test
+    void aCursorLeftOpenGoesAlongAndIsClosedOnTheOtherSide() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("create table #zl_cursor (n int)");
+            statement.execute("insert into #zl_cursor select top 500 row_number() over"
+                    + " (order by (select null)) from sys.all_objects");
+        }
+        connection.setAutoCommit(false);
+        String spid = ask(connection, "select @@spid");
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("insert into #zl_cursor values (-1)");
+        }
+        java.sql.PreparedStatement query = connection.prepareStatement(
+                "select n from #zl_cursor order by n");
+        query.setFetchSize(50);
+        java.sql.ResultSet rows = query.executeQuery();
+        assertTrue(rows.next());                 // and left open
+        TdsSession session = connection.unwrap(TdsSession.class);
+        assertEquals(1, session.cursorsOpen());
+        assertEquals(1, session.snapshot().cursors().length, "a copy would leave it out");
+        ConnectionFacts facts = connection.unwrap(TdsConnection.class).facts();
+        TdsSession.Detached detached = session.detach();
+        assertEquals(1, detached.cursors().length, "the cursor did not go along");
+        try (Connection resumed = TdsConnection.resume(TdsSession.resume(detached), facts)) {
+            assertEquals(spid, ask(resumed, "select @@spid"));
+            assertEquals("1", ask(resumed, "select @@trancount"), "the transaction stayed behind");
+            assertEquals("0", ask(resumed, "select count(*) from sys.dm_exec_cursors(@@spid)"),
+                    "the cursor was left open on the server");
+            assertEquals(0, resumed.unwrap(TdsSession.class).cursorsOpen());
+            // Behind: closed with the session it was read on, and must not touch the
+            // stream. Closing it there says so, in JDBC's words, or says nothing.
+            try {
+                rows.close();
+            } catch (java.sql.SQLException closed) {
+                assertTrue(String.valueOf(closed.getMessage()).contains("closed"), closed.toString());
+            }
+            query.close();
+            connection.close();
+            assertEquals("501", ask(resumed, "select count(*) from #zl_cursor"));
+            resumed.rollback();
+            assertEquals("0", ask(resumed, "select @@trancount"));
+        }
+    }
+
+    /**
      * Without the descriptor the server refuses the request (error 3989)
      * rather than running it outside the transaction - which is why it has to
      * go along, and why leaving it out cannot write anything by accident.
