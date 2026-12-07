@@ -125,27 +125,24 @@ public abstract class AbstractXaResource implements XAResource {
     }
 
     /** One of this resource's steps, which the connection lets end the branch. */
-    private <T> T deciding(Step<T> step) throws SQLException {
+    private void deciding(Step step) throws SQLException {
         deciding = true;
         try {
-            return step.run();
+            step.run();
         } finally {
             deciding = false;
         }
     }
 
-    private interface Step<T> {
-        T run() throws SQLException;
+    private interface Step {
+        void run() throws SQLException;
     }
 
     @Override
     public final void end(Xid xid, int flags) throws XAException {
         require(xid);
         try {
-            deciding(() -> {
-                finish(xid);
-                return null;
-            });
+            deciding(() -> finish(xid));
         } catch (SQLException e) {
             throw failed(XAException.XAER_RMERR, "could not end the transaction", e);
         }
@@ -156,10 +153,7 @@ public abstract class AbstractXaResource implements XAResource {
     public final int prepare(Xid xid) throws XAException {
         require(xid);
         try {
-            deciding(() -> {
-                prepareBranch(xid);
-                return null;
-            });
+            deciding(() -> prepareBranch(xid));
             active = null;
             return XA_OK;
         } catch (SQLException e) {
@@ -175,17 +169,11 @@ public abstract class AbstractXaResource implements XAResource {
         try {
             if (onePhase) {
                 require(xid);
-                deciding(() -> {
-                    commitOnePhase(xid);
-                    return null;
-                });
+                deciding(() -> commitOnePhase(xid));
                 active = null;
                 return;
             }
-            deciding(() -> {
-                commitPrepared(xid);
-                return null;
-            });
+            deciding(() -> commitPrepared(xid));
         } catch (SQLException e) {
             throw failed(XAException.XAER_RMERR, "the commit failed", e);
         }
@@ -195,10 +183,7 @@ public abstract class AbstractXaResource implements XAResource {
     public final void rollback(Xid xid) throws XAException {
         boolean open = active != null && sameXid(active, xid);
         try {
-            deciding(() -> {
-                rollbackBranch(xid, open);
-                return null;
-            });
+            deciding(() -> rollbackBranch(xid, open));
             if (open) {
                 active = null;
             }
@@ -292,14 +277,14 @@ public abstract class AbstractXaResource implements XAResource {
             throw error(XAException.XAER_INVAL, "not a branch this driver wrote: "
                     + branch.xid());
         }
-        continued(xid, branch.ended());
+        continued(branch.ended());
         guard();
         active = xid;
         ended = branch.ended();
     }
 
     /** What a driver keeps of its own about a branch that was carried on - see continueBranch. */
-    protected void continued(Xid xid, boolean wasEnded) {
+    protected void continued(boolean wasEnded) {
     }
 
     /**

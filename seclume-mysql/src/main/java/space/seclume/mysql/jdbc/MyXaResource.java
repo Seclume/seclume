@@ -200,7 +200,7 @@ final class MyXaResource extends AbstractXaResource {
     }
 
     @Override
-    protected void continued(Xid xid, boolean wasEnded) {
+    protected void continued(boolean wasEnded) {
         ended = wasEnded;                    // XA END was or was not sent where it began
     }
 
