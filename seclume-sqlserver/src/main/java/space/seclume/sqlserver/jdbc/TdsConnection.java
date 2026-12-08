@@ -44,7 +44,8 @@ import space.seclume.sqlserver.tds.TdsSession;
  * tracks the transaction descriptor - the server hands one out and expects it
  * back with every request.
  */
-public final class TdsConnection implements Connection, space.seclume.internal.jdbc.Fronted, RoundTrips, Pipelined, Secured, space.seclume.Flight,
+public final class TdsConnection implements Connection, space.seclume.internal.jdbc.Fronted,
+        space.seclume.internal.jdbc.BranchGuarded, RoundTrips, Pipelined, Secured, space.seclume.Flight,
         space.seclume.SessionReset, space.seclume.ServerCapacity, space.seclume.ServerIdleLimit,
         space.seclume.SessionContext,
         space.seclume.OpenStatements {
@@ -538,6 +539,9 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
      */
     @Override
     public void setAutoCommit(boolean value) throws SQLException {
+        if (value) {
+            space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "setAutoCommit(true)");
+        }
         checkOpen();
         if (value == autoCommit) {
             return;
@@ -558,8 +562,18 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         autoCommit = value;
     }
 
+    /** Whether an XA resource has a branch open on this connection - see BranchGuarded. */
+    private volatile java.util.function.BooleanSupplier inBranch =
+            space.seclume.internal.jdbc.BranchGuarded.NONE;
+
+    @Override
+    public void guardBranch(java.util.function.BooleanSupplier open) {
+        inBranch = open == null ? space.seclume.internal.jdbc.BranchGuarded.NONE : open;
+    }
+
     @Override
     public void commit() throws SQLException {
+        space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "commit()");
         checkOpen();
         requireManualCommit("commit");
         if (session.hasPending()) {
@@ -581,6 +595,7 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
 
     @Override
     public void rollback() throws SQLException {
+        space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "rollback()");
         checkOpen();
         requireManualCommit("rollback");
         session.execute("if @@trancount > 0 rollback tran");
@@ -637,11 +652,13 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
 
     @Override
     public Savepoint setSavepoint() throws SQLException {
+        space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "setSavepoint()");
         return setSavepoint("zl_" + (++savepointCounter));
     }
 
     @Override
     public Savepoint setSavepoint(String name) throws SQLException {
+        space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "setSavepoint(String)");
         checkOpen();
         requireManualCommit("set a savepoint");
         String safe = requirePlainName(name);

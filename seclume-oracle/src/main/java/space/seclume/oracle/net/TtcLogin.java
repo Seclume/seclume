@@ -355,12 +355,25 @@ public final class TtcLogin {
             return DEFAULT_MIN_GENERATION_ROUNDS;
         }
         String number = value.strip();
-        if (number.length() > 7 || !number.chars().allMatch(c -> c >= '0' && c <= '9')
-                || Integer.parseInt(number) < 1 || Integer.parseInt(number) > MOST_ITERATIONS) {
+        int rounds = digits(number, 7);
+        if (rounds < 1 || rounds > MOST_ITERATIONS) {
             throw new IOException(MIN_GENERATION_ROUNDS_PROPERTY + " is a number of 1 to "
                     + MOST_ITERATIONS + ", not " + number);
         }
-        return Integer.parseInt(number);
+        return rounds;
+    }
+
+    /** {@code text} as a number of at most {@code most} plain digits, or -1 when it is not one. */
+    private static int digits(String text, int most) {
+        if (text.isEmpty() || text.length() > most
+                || !text.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     /**

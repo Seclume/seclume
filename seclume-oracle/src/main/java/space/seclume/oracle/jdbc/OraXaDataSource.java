@@ -36,6 +36,17 @@ public final class OraXaDataSource implements XADataSource {
         return source;
     }
 
+    /**
+     * The XA resource over a connection of this driver that is open already - a
+     * session handed over to it inside a branch, to be carried on with
+     * {@link space.seclume.internal.jdbc.AbstractXaResource#continueBranch}. The
+     * resource is the connection's; closing the connection ends it.
+     */
+    public static space.seclume.internal.jdbc.AbstractXaResource resource(
+            java.sql.Connection connection) throws SQLException {
+        return new OraXaResource(connection.unwrap(OraConnection.class));
+    }
+
     @Override
     public XAConnection getXAConnection() throws SQLException {
         OraConnection session = (OraConnection) source.getConnection();

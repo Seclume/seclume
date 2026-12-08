@@ -498,4 +498,86 @@ class DriverXaConnectionContractTest {
         xa.removeStatementEventListener(listener);
         xa.close();
     }
+
+    /**
+     * Inside a branch the handle refuses to end the transaction itself - commit,
+     * rollback, autocommit back on, a savepoint - and none of it reaches the session:
+     * the transaction manager ends a branch, on the resource. Before the branch and
+     * after its prepare, all of it goes through as before.
+     */
+    @Test
+    void insideABranchTheHandleLeavesTheTransactionToTheManager() throws Exception {
+        Session own = new Session();
+        Branches resource = new Branches(own.connection());
+        DriverXaConnection xa = new DriverXaConnection(own.connection(), resource);
+        Connection handle = xa.getConnection();
+        javax.transaction.xa.Xid xid = new javax.transaction.xa.Xid() {
+            @Override
+            public int getFormatId() {
+                return 1;
+            }
+
+            @Override
+            public byte[] getGlobalTransactionId() {
+                return new byte[] {1};
+            }
+
+            @Override
+            public byte[] getBranchQualifier() {
+                return new byte[] {2};
+            }
+        };
+        handle.commit();                                  // no branch: as always
+        int before = own.calls.size();
+        resource.start(xid, XAResource.TMNOFLAGS);
+        for (org.junit.jupiter.api.function.Executable refused : List.<org.junit.jupiter.api.function.Executable>of(
+                handle::commit, handle::rollback, () -> handle.setAutoCommit(true),
+                handle::setSavepoint, () -> handle.setSavepoint("s"))) {
+            SQLException failure = assertThrows(SQLException.class, refused);
+            assertEquals("2D000", failure.getSQLState(), failure.getMessage());
+        }
+        assertEquals(before, own.calls.size(), "a refused call reached the session");
+        handle.setAutoCommit(false);                      // that one changes nothing
+        resource.end(xid, XAResource.TMSUCCESS);
+        assertThrows(SQLException.class, handle::commit, "ended, not prepared: still the branch's");
+        resource.prepare(xid);
+        handle.commit();                                  // prepared: the branch has left
+        xa.close();
+    }
+
+    /** A resource whose steps do nothing on a server - only the bookkeeping counts here. */
+    private static final class Branches extends AbstractXaResource {
+        Branches(Connection connection) {
+            super(connection);
+        }
+
+        @Override
+        protected void begin(javax.transaction.xa.Xid xid) {
+        }
+
+        @Override
+        protected void finish(javax.transaction.xa.Xid xid) {
+        }
+
+        @Override
+        protected void prepareBranch(javax.transaction.xa.Xid xid) {
+        }
+
+        @Override
+        protected void commitPrepared(javax.transaction.xa.Xid xid) {
+        }
+
+        @Override
+        protected void commitOnePhase(javax.transaction.xa.Xid xid) {
+        }
+
+        @Override
+        protected void rollbackBranch(javax.transaction.xa.Xid xid, boolean open) {
+        }
+
+        @Override
+        protected javax.transaction.xa.Xid[] scan() {
+            return new javax.transaction.xa.Xid[0];
+        }
+    }
 }

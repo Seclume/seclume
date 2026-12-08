@@ -39,7 +39,8 @@ import space.seclume.mysql.MySession;
  * <p>Unlike with PostgreSQL, the database can be switched here ({@code USE})
  * and a savepoint can be set - MySQL can do both, so this driver can too.
  */
-public final class MyConnection implements Connection, space.seclume.internal.jdbc.Fronted, RoundTrips, Pipelined, Secured, space.seclume.Flight,
+public final class MyConnection implements Connection, space.seclume.internal.jdbc.Fronted,
+        space.seclume.internal.jdbc.BranchGuarded, RoundTrips, Pipelined, Secured, space.seclume.Flight,
         space.seclume.SessionReset, space.seclume.ServerCapacity, space.seclume.ServerIdleLimit,
         space.seclume.SessionContext,
         space.seclume.OpenStatements {
@@ -496,6 +497,9 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
 
     @Override
     public void setAutoCommit(boolean value) throws SQLException {
+        if (value) {
+            space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "setAutoCommit(true)");
+        }
         checkOpen();
         if (value == autoCommit) {
             return;
@@ -525,8 +529,18 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         autoCommit = value;
     }
 
+    /** Whether an XA resource has a branch open on this connection - see BranchGuarded. */
+    private volatile java.util.function.BooleanSupplier inBranch =
+            space.seclume.internal.jdbc.BranchGuarded.NONE;
+
+    @Override
+    public void guardBranch(java.util.function.BooleanSupplier open) {
+        inBranch = open == null ? space.seclume.internal.jdbc.BranchGuarded.NONE : open;
+    }
+
     @Override
     public void commit() throws SQLException {
+        space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "commit()");
         checkOpen();
         requireManualCommit("commit");
         // Whatever the block still holds belongs to this transaction.
@@ -549,6 +563,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
 
     @Override
     public void rollback() throws SQLException {
+        space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "rollback()");
         checkOpen();
         requireManualCommit("rollback");
         // Sent, so that a failure in the block is seen before it is discarded.
@@ -608,11 +623,13 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
 
     @Override
     public Savepoint setSavepoint() throws SQLException {
+        space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "setSavepoint()");
         return setSavepoint("zl_" + (++savepointCounter));
     }
 
     @Override
     public Savepoint setSavepoint(String name) throws SQLException {
+        space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "setSavepoint(String)");
         checkOpen();
         requireManualCommit("set a savepoint");
         String safe = requirePlainName(name);

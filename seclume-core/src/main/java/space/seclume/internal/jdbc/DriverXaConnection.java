@@ -183,6 +183,20 @@ public final class DriverXaConnection implements XAConnection {
             }
         }
 
+        /**
+         * The transaction manager ends a branch, nobody else: a commit here
+         * would commit PostgreSQL's branch - which is the session's own
+         * transaction - outside two-phase commit, and the other databases'
+         * on their own terms. JDBC 4.3, 12.4.
+         */
+        private void refuseInBranch(String what) throws SQLException {
+            if (resource instanceof AbstractXaResource xa && xa.inBranch()) {
+                throw new SQLException(what + " inside a distributed transaction - the "
+                        + "transaction manager ends the branch, with commit or rollback on "
+                        + "its XAResource", "2D000");
+            }
+        }
+
         private void run(Doing body) throws SQLException {
             call(session -> {
                 body.on(session);
@@ -239,6 +253,7 @@ public final class DriverXaConnection implements XAConnection {
 
         @Override
         public void commit() throws SQLException {
+            refuseInBranch("commit()");
             run(d -> d.commit());
         }
 
@@ -414,6 +429,7 @@ public final class DriverXaConnection implements XAConnection {
 
         @Override
         public void rollback() throws SQLException {
+            refuseInBranch("rollback()");
             run(d -> d.rollback());
         }
 
@@ -424,6 +440,9 @@ public final class DriverXaConnection implements XAConnection {
 
         @Override
         public void setAutoCommit(boolean a0) throws SQLException {
+            if (a0) {
+                refuseInBranch("setAutoCommit(true)");
+            }
             run(d -> d.setAutoCommit(a0));
         }
 
@@ -473,11 +492,13 @@ public final class DriverXaConnection implements XAConnection {
 
         @Override
         public Savepoint setSavepoint() throws SQLException {
+            refuseInBranch("setSavepoint()");
             return call(d -> d.setSavepoint());
         }
 
         @Override
         public Savepoint setSavepoint(String a0) throws SQLException {
+            refuseInBranch("setSavepoint(String)");
             return call(d -> d.setSavepoint(a0));
         }
 
