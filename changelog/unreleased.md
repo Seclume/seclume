@@ -14,18 +14,17 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Changed
 
-- **An XA branch can be carried on where its session went.** `AbstractXaResource.branch()` describes the open
-  branch (its Xid and whether it was ended), `continueBranch(Branch)` takes it up on a resource over the session
-  after a hand-over, and each driver's XA data source builds that resource over an open connection
+- **XA branch state can be read and restored.** `AbstractXaResource.branch()` describes the open branch (its
+  Xid and whether it was ended), and `continueBranch(Branch)` restores it on a resource over a resumed session.
+  Each driver's XA data source builds that resource over an open connection
   (`SeclumeXaDataSource.resource(Connection)`, `MyXaDataSource`, `OraXaDataSource`; SQL Server's
-  `TdsXaDataSource.resource(Connection, Connection control)`). SQL Server hands over a session joined to a
-  branch when the caller carries the branch on - `TdsSession.detach(true)` / `snapshot(true)`, with
-  `Detached.enlisted()`; `detach()` refuses it as before.
+  `TdsXaDataSource.resource(Connection, Connection control)`). On SQL Server, `TdsSession.detach(true)` /
+  `snapshot(true)` accept a session enlisted in an XA branch, with `Detached.enlisted()`; `detach()` refuses it
+  as before.
 
-- **SQL Server: a session with a server-side cursor open can be handed over.** `TdsSession.detach()` and
-  `snapshot()` refused while a cursor was open - a result set read with a fetch size and not closed was enough
-  to keep its session where it was, or to leave it without a copy. The cursors now go along by handle
-  (`Detached.cursors()`), and the session that continues closes them on the server before its first request: no
-  row travels for them - a server cursor sends rows only when fetched - and nothing is left holding resources or
-  locks. The result sets themselves stay where they were read and end with that session, as every result set of
-  a session handed over does. `TdsSession.cursorsOpen()` says how many there are.
+- **SQL Server: `detach()` and `snapshot()` accept a session with server-side cursors open.** Before, they
+  refused it - a result set read with a fetch size and not closed was enough. The cursor handles are now
+  recorded in `Detached.cursors()`, and `resume()` closes them on the server with `sp_cursorclose` before the
+  first request, so nothing is left holding resources or locks. The result sets themselves end with the
+  detached session, as every result set of a detached session does. `TdsSession.cursorsOpen()` says how many
+  cursors are open.
