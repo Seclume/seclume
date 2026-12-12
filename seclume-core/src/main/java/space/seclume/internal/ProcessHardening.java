@@ -142,7 +142,7 @@ public final class ProcessHardening {
             throw new IllegalStateException(STARTS_PROCESSES + " is true or false, or not set, "
                     + "not '" + STARTS_SETTING + "' - no secret is made");
         }
-        PROCESS.apply(MODE, ProcessHardening::close, LOG::log);
+        PROCESS.apply(MODE, ProcessHardening::close, LOG::log); // mutation-equivalent: tests run with seclume.dumpable=true, where it returns at once; Closing and the child JVMs test the closing
     }
 
     /**

@@ -151,6 +151,7 @@ class KernelAesGcmTest {
             assertTrue(kernel.decrypt(nonce, 0, nonce, 0, 0, buffer, 0, 100, buffer, 0));
             assertEquals(-1, buffer.asSlice(0, 100).mismatch(plain));
             assertEquals("kernel", kernel.implementation());
+            assertFalse(kernel.released(), "the native memory went before close");
             kernel.close();
             kernel.close();
             IllegalStateException closed = assertThrows(IllegalStateException.class,
