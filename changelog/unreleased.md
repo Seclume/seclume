@@ -33,3 +33,10 @@ Everything merged since the last release, in full - each pull request adds its e
   first request, so nothing is left holding resources or locks. The result sets themselves end with the
   detached session, as every result set of a detached session does. `TdsSession.cursorsOpen()` says how many
   cursors are open.
+
+## Fixed
+
+- **Spring: a closed context's data source no longer blocks heap dump redaction.** Its secret stayed on
+  the redaction's list until the next garbage collection; once its source was gone (a deleted file),
+  redaction refused every dump, as it does for any secret it cannot read. A data source now leaves the
+  list when its context closes.

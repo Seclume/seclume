@@ -20,6 +20,7 @@ import org.springframework.core.env.Environment;
 import space.seclume.pool.PoolSettings;
 import space.seclume.pool.SeclumePool;
 import space.seclume.secret.ExpiringCredentials;
+import space.seclume.secret.SecretProvider;
 
 /**
  * The auto-configuration.
@@ -348,7 +349,15 @@ public class SeclumeAutoConfiguration {
             // heap, from the same provider (RedactionSecrets).
             if (ClassUtils.isPresent("space.seclume.heapdump.OffHeapSecrets",
                     SeclumeAutoConfiguration.class.getClassLoader())) {
-                RedactionSecrets.register("seclume.datasources." + name, built.secret());
+                SecretProvider secret = built.secret();
+                RedactionSecrets.register("seclume.datasources." + name, secret);
+                // Gone with its context, not at the next collection: a closed data source's
+                // provider may no longer read (a deleted file), and redaction fails closed.
+                if (beans instanceof org.springframework.beans.factory.support.DefaultSingletonBeanRegistry
+                        registry) {
+                    registry.registerDisposableBean("seclume.redaction." + name + "@"
+                            + System.identityHashCode(secret), () -> RedactionSecrets.unregister(secret));
+                }
             }
             PoolSettings settings = poolSettings(name, properties.getPool());
             // The one place that knows both halves. The pool deliberately
