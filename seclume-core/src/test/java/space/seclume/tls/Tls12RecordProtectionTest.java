@@ -18,6 +18,8 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -179,5 +181,26 @@ class Tls12RecordProtectionTest {
         byte[] out = new byte[n];
         RANDOM.nextBytes(out);
         return out;
+    }
+
+    /**
+     * The same with the Java AES-GCM, which keeps its key schedule in a part of the record's
+     * secret memory: a part laid over the salt still agrees with itself, not with the JDK.
+     */
+    @ParameterizedTest(name = "AES-{0}")
+    @ValueSource(ints = {128, 256})
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void whatTheJavaCipherSealsTheJdkOpens(int bits) throws Exception {
+        String before = System.getProperty("seclume.crypto.aesGcm");
+        System.setProperty("seclume.crypto.aesGcm", "java");
+        try {
+            whatThisSealsTheJdkOpens(bits);
+        } finally {
+            if (before == null) {
+                System.clearProperty("seclume.crypto.aesGcm");
+            } else {
+                System.setProperty("seclume.crypto.aesGcm", before);
+            }
+        }
     }
 }

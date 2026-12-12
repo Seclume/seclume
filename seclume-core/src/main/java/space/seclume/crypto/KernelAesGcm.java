@@ -69,8 +69,8 @@ final class KernelAesGcm implements AesGcmCipher {
     private static final VarHandle ERRNO = STATE.varHandle(
             MemoryLayout.PathElement.groupElement("errno"));
 
-    private static volatile String unavailable;
-    private static volatile boolean checked;
+    /** The kernel's answer, kept once it lasts. */
+    private static final Answer KERNEL = new Answer();
 
     private final Arena arena = Arena.ofShared();
     private final MemorySegment state = arena.allocate(STATE);
@@ -115,21 +115,35 @@ final class KernelAesGcm implements AesGcmCipher {
      * every later connection.
      */
     static String unavailable() {
-        if (!checked) {
-            synchronized (KernelAesGcm.class) {
-                if (!checked) {
-                    String[] answer = probe();
-                    unavailable = answer[0];
-                    checked = answer[1] != null;
-                    return answer[0];
-                }
-            }
-        }
-        return unavailable;
+        return KERNEL.get(KernelAesGcm::probe);
     }
 
-    /** {why not or null, "lasting" or null}. */
-    private static String[] probe() {
+    /**
+     * An answer kept once it lasts - apart from {@link #unavailable()} so that a test can ask
+     * with a probe of its own: this process's answer is asked once and kept.
+     */
+    static final class Answer {
+        private volatile String why;
+        private volatile boolean kept;
+
+        /** The kept answer, else {@code probe}'s - kept when it says it lasts. */
+        String get(java.util.function.Supplier<String[]> probe) {
+            if (!kept) {
+                synchronized (this) {
+                    if (!kept) {
+                        String[] answer = probe.get();
+                        why = answer[0];
+                        kept = answer[1] != null;
+                        return answer[0];
+                    }
+                }
+            }
+            return why;
+        }
+    }
+
+    /** {why not or null, "lasting" or null} - asked again each time. */
+    static String[] probe() {
         if (!Platform.isLinux()) {
             return new String[] {"AF_ALG is Linux's", "lasting"};
         }
@@ -168,7 +182,7 @@ final class KernelAesGcm implements AesGcmCipher {
     /** A socket bound to "gcm(aes)", or an exception that says why not. */
     private static int transform(MemorySegment state) {
         int transform = Native.SOCKET.call(state, AF_ALG, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-        if (transform < 0) {
+        if (transform < 0) { // mutation-equivalent: descriptor 0 is the JVM's standard input, never free for a socket
             int error = errno(state);
             throw new Refused("the kernel refused an AF_ALG socket (errno " + error
                     + (error == 97 ? ": no AF_ALG in this kernel"

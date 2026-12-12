@@ -153,8 +153,10 @@ class KernelAesGcmTest {
             assertEquals("kernel", kernel.implementation());
             kernel.close();
             kernel.close();
-            assertThrows(IllegalStateException.class,
+            IllegalStateException closed = assertThrows(IllegalStateException.class,
                     () -> kernel.encrypt(nonce, 0, nonce, 0, 0, buffer, 0, 1, buffer, 0));
+            assertTrue(closed.getMessage().contains("its socket was closed"),
+                    "refused for another reason than the closed key: " + closed.getMessage());
         }
     }
 

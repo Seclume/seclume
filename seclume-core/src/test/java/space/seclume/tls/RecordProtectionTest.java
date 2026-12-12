@@ -16,6 +16,8 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -438,6 +440,26 @@ class RecordProtectionTest {
             first.close();
             second.close();
             second.close();
+        }
+    }
+
+    /**
+     * The same with the Java AES-GCM, which keeps its key schedule in a part of the record's
+     * secret memory: a part laid over another still agrees with itself, not with the JDK.
+     */
+    @Test
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void theJavaCipherSealsWhatTheSpecSaysToo() throws Exception {
+        String before = System.getProperty("seclume.crypto.aesGcm");
+        System.setProperty("seclume.crypto.aesGcm", "java");
+        try {
+            theSealedRecordIsWhatTheSpecSays();
+        } finally {
+            if (before == null) {
+                System.clearProperty("seclume.crypto.aesGcm");
+            } else {
+                System.setProperty("seclume.crypto.aesGcm", before);
+            }
         }
     }
 }

@@ -110,8 +110,8 @@ public final class ProcessHardening {
         };
     }
 
-    private static volatile String refused;
-    private static volatile boolean applied;
+    /** This process's closing: once, for every secret after it. */
+    private static final Closing PROCESS = new Closing();
 
     private ProcessHardening() {
     }
@@ -142,35 +142,68 @@ public final class ProcessHardening {
             throw new IllegalStateException(STARTS_PROCESSES + " is true or false, or not set, "
                     + "not '" + STARTS_SETTING + "' - no secret is made");
         }
-        if (MODE == Mode.OPEN) {
-            return;
-        }
-        if (!applied) {
-            synchronized (ProcessHardening.class) {
-                if (!applied) {
-                    refused = close();
-                    applied = true;
-                    report();
+        PROCESS.apply(MODE, ProcessHardening::close, LOG::log);
+    }
+
+    /**
+     * Closing a process, once: what {@link #apply()} does with this process, apart from it so
+     * that a test can do it with a closing of its own - this JVM's is done once and for good.
+     */
+    static final class Closing {
+        private volatile String refused;
+        private volatile boolean applied;
+
+        /**
+         * Closes with {@code close} - null when done, else why not - the first time it is
+         * asked in a mode that closes, says how it went to {@code log}, and throws each time
+         * where the mode requires it and it could not be had.
+         */
+        void apply(Mode mode, java.util.function.Supplier<String> close,
+                   java.util.function.BiConsumer<Level, String> log) {
+            if (mode == Mode.OPEN) {
+                return;
+            }
+            if (!applied) {
+                synchronized (this) {
+                    if (!applied) {
+                        refused = close.get();
+                        applied = true;
+                        String said = report(mode, refused, how());
+                        if (said != null) {
+                            log.accept(refused == null ? Level.INFO : Level.WARNING, said);
+                        }
+                    }
                 }
             }
+            if (refused != null && mode == Mode.REQUIRED) {
+                throw new IllegalStateException("-Dseclume.dumpable=false asks for a process "
+                        + "closed to other processes of its user, and " + refused
+                        + " - no secret is made");
+            }
         }
-        if (refused != null && MODE == Mode.REQUIRED) {
-            throw new IllegalStateException("-Dseclume.dumpable=false asks for a process closed "
-                    + "to other processes of its user, and " + refused + " - no secret is made");
+
+        /** Whether it was closed. */
+        boolean closed(Mode mode) {
+            return applied && refused == null && mode != Mode.OPEN;
         }
     }
 
-    private static void report() {
+    /**
+     * What is said of a closing: that it was done and how, or - where it is not refused for -
+     * that it could not be; null where nothing is said (the refusal throws instead).
+     */
+    static String report(Mode mode, String refused, String how) {
         if (refused == null) {
-            LOG.log(Level.INFO, "seclume: this process is closed to other processes of its user ("
-                    + how() + "); -Dseclume.dumpable=true leaves it open");
-        } else if (MODE == Mode.CLOSE) {
-            LOG.log(Level.WARNING, "seclume could not close this process to other processes of "
-                    + "its user: " + refused + ". They may read its memory, and with it keys the "
-                    + "crypto library holds (TLS.md, \"Where each key lives\"). "
-                    + "-Dseclume.dumpable=false refuses instead, -Dseclume.dumpable=true says "
-                    + "nothing");
+            return "seclume: this process is closed to other processes of its user (" + how
+                    + "); -Dseclume.dumpable=true leaves it open";
         }
+        if (mode == Mode.CLOSE) {
+            return "seclume could not close this process to other processes of its user: "
+                    + refused + ". They may read its memory, and with it keys the crypto library "
+                    + "holds (TLS.md, \"Where each key lives\"). -Dseclume.dumpable=false refuses "
+                    + "instead, -Dseclume.dumpable=true says nothing";
+        }
+        return null;
     }
 
     /** The JVM's attach socket is not closed by either: what it still lets in (THREAT-MODEL A5). */
@@ -179,8 +212,13 @@ public final class ProcessHardening {
             + "-XX:+DisableAttachMechanism";
 
     private static String how() {
-        if (Platform.isWindows()) {
-            return STARTS
+        return how(Platform.isWindows(), Platform.isLinux(), Boolean.TRUE.equals(STARTS));
+    }
+
+    /** How a process is closed, on this kind of system - see {@link #how()}. */
+    static String how(boolean windows, boolean linux, boolean starts) {
+        if (windows) {
+            return starts
                     ? "a DACL on the process and the threads it has now: no memory reads, no "
                     + "registers, no debugger, no jcmd; it can still be ended. -D"
                     + STARTS_PROCESSES + "=true: threads made later, and processes it starts, "
@@ -193,7 +231,7 @@ public final class ProcessHardening {
                     + "=true lets processes run and threads made later be sampled, and leaves "
                     + "those threads open";
         }
-        if (Platform.isLinux()) {
+        if (linux) {
             return "not dumpable: no ptrace, no /proc/<pid>/mem, no core dump; " + ATTACH;
         }
         return "PT_DENY_ATTACH: no debugger; " + ATTACH;
@@ -201,7 +239,7 @@ public final class ProcessHardening {
 
     /** Whether the process was closed - for the diagnostics and the tests. */
     public static boolean closed() {
-        return applied && refused == null && MODE != Mode.OPEN;
+        return PROCESS.closed(MODE);
     }
 
     /** Whether the process is not dumpable now: Linux's own answer, for tests and diagnostics. */
@@ -216,9 +254,9 @@ public final class ProcessHardening {
     /** Null when done, else why not. */
     private static String close() {
         try {
-            if (Platform.isLinux()) {
+            if (Platform.isLinux()) { // mutation-equivalent: closing this JVM would close it for every test after; a child JVM proves it, in SecretMemoryTest
                 int result = (int) prctl().invokeExact(PR_SET_DUMPABLE, 0L);
-                return result == 0 ? null : "prctl(PR_SET_DUMPABLE) failed";
+                return result == 0 ? null : "prctl(PR_SET_DUMPABLE) failed"; // mutation-equivalent: as above - prctl does not fail for a process setting its own flag
             }
             if (Platform.isWindows()) {
                 return restrictDacl();
