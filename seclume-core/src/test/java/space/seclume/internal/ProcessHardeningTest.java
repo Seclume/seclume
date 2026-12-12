@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.BufferedReader;
@@ -55,6 +56,7 @@ class ProcessHardeningTest {
             if (Platform.isLinux()) {
                 assertTrue(child.said.contains("not dumpable: true"), child.said);
             }
+            assumeNoDebugPrivilege();
             assertFalse(readable(child.pid), "another process read its memory");
             if (Platform.isWindows()) {
                 // What taskkill and Stop-Process ask for: without the second they
@@ -98,6 +100,7 @@ class ProcessHardeningTest {
         assumeTrue(Platform.isWindows(), "the default DACL of a token is Windows'");
         try (Child child = Child.start("-Dseclume.startsProcesses=true", "-Dprobe.spawn=true")) {
             assertTrue(child.said.contains("closed: true"), child.said);
+            assumeNoDebugPrivilege();
             assertFalse(readable(child.pid), "another process read its memory");
             assertTrue(child.said.contains("no pipes: exit 7"), child.said);
             assertTrue(child.said.contains("pipes: hello exit: 7"), "its output and its exit "
@@ -152,6 +155,7 @@ class ProcessHardeningTest {
         try (Child child = Child.start("-Dseclume.dumpable=false")) {
             if (Platform.isLinux() || Platform.isWindows() || Platform.isMac()) {
                 assertTrue(child.said.contains("closed: true"), child.said);
+                assumeNoDebugPrivilege();
                 assertFalse(readable(child.pid));
             } else {
                 assertTrue(child.said.contains("refused: "), child.said);
@@ -177,6 +181,27 @@ class ProcessHardeningTest {
         assertEquals(Boolean.TRUE, ProcessHardening.startsProcesses(" TRUE "));
         assertEquals(Boolean.FALSE, ProcessHardening.startsProcesses("false"));
         assertNull(ProcessHardening.startsProcesses("no"));
+    }
+
+    /**
+     * Windows: a process with SeDebugPrivilege enabled opens every process whatever its DACL -
+     * an administrator, which the threat model leaves out. A CI runner can be one; there the
+     * reads would prove nothing, and are skipped, said why. Anywhere else a read fails the test.
+     */
+    private static void assumeNoDebugPrivilege() throws Exception {
+        if (!Platform.isWindows()) {
+            return;
+        }
+        Process whoami = new ProcessBuilder(System.getenv("SystemRoot") + "\\System32\\whoami.exe",
+                "/priv", "/fo", "csv", "/nh")
+                .redirectErrorStream(true).start();
+        String privileges = new String(whoami.getInputStream().readAllBytes(),
+                java.nio.charset.StandardCharsets.UTF_8);
+        whoami.waitFor();
+        boolean enabled = privileges.lines().anyMatch(line -> line.startsWith("\"SeDebugPrivilege\"")
+                && !line.contains("Disabled") && !line.contains("Deaktiviert"));
+        assumeFalse(enabled, "this process has SeDebugPrivilege enabled (an administrator): it "
+                + "opens any process, the DACL notwithstanding");
     }
 
     /** Whether another process of the user can read the child's memory. */
