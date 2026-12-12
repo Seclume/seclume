@@ -14,6 +14,11 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Changed
 
+- **MongoDB: `commandOption(name, value)` on aggregations and change streams** (MongoDB Java driver 5.17,
+  which seclume-mongodb-driver now builds against). A field set by name reaches the `aggregate` command,
+  encoded through the codec registry as the official driver encodes it - on `AggregateIterable`,
+  `ChangeStreamIterable` and their reactive publishers.
+
 - **XA branch state can be read and restored.** `AbstractXaResource.branch()` describes the open branch (its
   Xid and whether it was ended), and `continueBranch(Branch)` restores it on a resource over a resumed session.
   Each driver's XA data source builds that resource over an open connection

@@ -100,6 +100,20 @@ final class Bsons {
         }
     }
 
+    /**
+     * Fields set by name ({@code commandOption}), each encoded as the driver does: as a field of
+     * a {@link org.bson.Document} through {@code registry}. Put last, so that one naming a field
+     * already set replaces it - which the driver leaves undefined.
+     */
+    static void options(BsonDocument command, java.util.Map<String, Object> options,
+                        CodecRegistry registry) {
+        for (java.util.Map.Entry<String, Object> option : options.entrySet()) {
+            BsonDocument encoded = new org.bson.Document(option.getKey(), option.getValue())
+                    .toBsonDocument(org.bson.Document.class, registry);
+            command.put(option.getKey(), encoded.get(option.getKey()));
+        }
+    }
+
     static void put(BsonDocument command, String name, BsonValue value) {
         if (value != null) {
             command.put(name, value);

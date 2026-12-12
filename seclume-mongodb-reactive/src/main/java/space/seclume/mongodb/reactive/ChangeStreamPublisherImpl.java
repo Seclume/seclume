@@ -86,6 +86,12 @@ final class ChangeStreamPublisherImpl<TResult> extends IterablePublisher<com.mon
     }
 
     @Override
+    public com.mongodb.reactivestreams.client.ChangeStreamPublisher<TResult> commandOption(java.lang.String arg0, java.lang.Object arg1) {
+        sync.commandOption(arg0, arg1);
+        return this;
+    }
+
+    @Override
     public com.mongodb.reactivestreams.client.ChangeStreamPublisher<TResult> showExpandedEvents(boolean arg0) {
         sync.showExpandedEvents(arg0);
         return this;

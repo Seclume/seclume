@@ -642,6 +642,7 @@ final class Iterables {
         private Bson hint;
         private String hintString;
         private Bson let;
+        private final java.util.Map<String, Object> commandOptions = new java.util.LinkedHashMap<>();
 
         Aggregate(Topology topology, LogicalSession session, ReadPreference preference,
                 Decoder<T> decoder, String database, BsonValue target,
@@ -676,6 +677,7 @@ final class Iterables {
             Bsons.put(command, "comment", comment);
             Bsons.hint(command, hint, hintString, documentClass, registry);
             Bsons.put(command, "let", let, documentClass, registry);
+            Bsons.options(command, commandOptions, registry);
             if (writes(stages)) {
                 BsonDocument concern = writeConcern.get();
                 if (concern != null) {
@@ -831,6 +833,12 @@ final class Iterables {
         @Override
         public AggregateIterable<T> let(Bson variables) {
             this.let = variables;
+            return this;
+        }
+
+        @Override
+        public AggregateIterable<T> commandOption(String name, Object value) {
+            commandOptions.put(java.util.Objects.requireNonNull(name, "name"), value);
             return this;
         }
 

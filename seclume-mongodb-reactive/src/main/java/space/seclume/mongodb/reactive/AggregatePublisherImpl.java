@@ -63,6 +63,12 @@ final class AggregatePublisherImpl<TResult> extends IterablePublisher<TResult> i
     }
 
     @Override
+    public com.mongodb.reactivestreams.client.AggregatePublisher<TResult> commandOption(java.lang.String arg0, java.lang.Object arg1) {
+        sync.commandOption(arg0, arg1);
+        return this;
+    }
+
+    @Override
     public com.mongodb.reactivestreams.client.AggregatePublisher<TResult> hint(org.bson.conversions.Bson arg0) {
         sync.hint(arg0);
         return this;
