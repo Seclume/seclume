@@ -122,6 +122,7 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
         flag(found, systemProperty, "seclume.debug.unsafe", "true");
         flag(found, systemProperty, "seclume.secretmem", "false");
         flag(found, systemProperty, "seclume.dumpable", "true");
+        flag(found, systemProperty, "seclume.startsProcesses", "true");
         flag(found, systemProperty, "seclume.crypto.aesGcm", "auto");
         flag(found, systemProperty, "seclume.crypto.aesGcm", "java");
         flag(found, systemProperty, "seclume.postgresql.allowLegacyHashOverUnverifiedTls", "true");

@@ -89,11 +89,11 @@ final class KernelAesGcm implements AesGcmCipher {
             int transform = transform(state);
             try {
                 check(Native.SETSOCKOPT.call(state, transform, SOL_ALG, ALG_SET_KEY,
-                        key.asSlice(offset, length), length), "setting the key");
+                        key.asSlice(offset, length), length), "setting the key", state);
                 check(Native.SETSOCKOPT.call(state, transform, SOL_ALG, ALG_SET_AEAD_AUTHSIZE,
-                        MemorySegment.NULL, AesGcm.TAG), "setting the tag size");
+                        MemorySegment.NULL, AesGcm.TAG), "setting the tag size", state);
                 socket = check(Native.ACCEPT4.call(state, transform, MemorySegment.NULL,
-                        MemorySegment.NULL, SOCK_CLOEXEC), "accept");
+                        MemorySegment.NULL, SOCK_CLOEXEC), "accept", state);
             } finally {
                 // The operation socket holds the transform; its own descriptor can go.
                 Native.CLOSE.call(state, transform);
@@ -108,30 +108,60 @@ final class KernelAesGcm implements AesGcmCipher {
         }
     }
 
-    /** Null where the kernel's AES-GCM can be had, else why not - asked once. */
+    /**
+     * Null where the kernel's AES-GCM can be had, else why not. A lasting answer - it is
+     * there, or this kernel or its sandbox does not have it - is kept; a passing one, such
+     * as no descriptor left at that moment, is asked again next time instead of refusing
+     * every later connection.
+     */
     static String unavailable() {
         if (!checked) {
             synchronized (KernelAesGcm.class) {
                 if (!checked) {
-                    unavailable = probe();
-                    checked = true;
+                    String[] answer = probe();
+                    unavailable = answer[0];
+                    checked = answer[1] != null;
+                    return answer[0];
                 }
             }
         }
         return unavailable;
     }
 
-    private static String probe() {
+    /** {why not or null, "lasting" or null}. */
+    private static String[] probe() {
         if (!Platform.isLinux()) {
-            return "AF_ALG is Linux's";
+            return new String[] {"AF_ALG is Linux's", "lasting"};
         }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment state = arena.allocate(STATE);
             int transform = transform(state);
             Native.CLOSE.call(state, transform);
-            return null;
+            return new String[] {null, "lasting"};
+        } catch (Refused refused) {
+            return new String[] {refused.getMessage(), lasting(refused.errno) ? "lasting" : null};
         } catch (RuntimeException | LinkageError refused) {
-            return refused.getMessage();
+            return new String[] {refused.getMessage(), "lasting"};
+        }
+    }
+
+    /**
+     * Whether a refusal will be the same next time: no AF_ALG or no gcm(aes) in this kernel
+     * (EAFNOSUPPORT, EPROTONOSUPPORT, ENOENT), or a sandbox or security module that says no
+     * (EPERM, EACCES). Anything else - EMFILE, ENFILE, ENOMEM, ENOBUFS - passes.
+     */
+    static boolean lasting(int errno) {
+        return errno == 97 || errno == 93 || errno == 2 || errno == 1 || errno == 13;
+    }
+
+    /** The kernel said no, with its errno. */
+    private static final class Refused extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+        private final int errno;
+
+        Refused(String message, int errno) {
+            super(message);
+            this.errno = errno;
         }
     }
 
@@ -139,10 +169,11 @@ final class KernelAesGcm implements AesGcmCipher {
     private static int transform(MemorySegment state) {
         int transform = Native.SOCKET.call(state, AF_ALG, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
         if (transform < 0) {
-            throw new IllegalStateException("the kernel refused an AF_ALG socket (errno "
-                    + errno(state) + (errno(state) == 97 ? ": no AF_ALG in this kernel"
-                    : errno(state) == 1 || errno(state) == 13 ? ": refused by a sandbox or a "
-                    + "security module" : "") + ")");
+            int error = errno(state);
+            throw new Refused("the kernel refused an AF_ALG socket (errno " + error
+                    + (error == 97 ? ": no AF_ALG in this kernel"
+                    : error == 1 || error == 13 ? ": refused by a sandbox or a "
+                    + "security module" : "") + ")", error);
         }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment address = arena.allocate(SOCKADDR_ALG, 4);
@@ -152,9 +183,9 @@ final class KernelAesGcm implements AesGcmCipher {
             if (Native.BIND.call(state, transform, address, SOCKADDR_ALG) < 0) {
                 int error = errno(state);
                 Native.CLOSE.call(state, transform);
-                throw new IllegalStateException("the kernel has no AEAD gcm(aes) for AF_ALG "
+                throw new Refused("the kernel has no AEAD gcm(aes) for AF_ALG "
                         + "(errno " + error + (error == 2 ? ": algif_aead is not there" : "")
-                        + ")");
+                        + ")", error);
             }
         }
         return transform;
@@ -275,9 +306,10 @@ final class KernelAesGcm implements AesGcmCipher {
         }
     }
 
-    private static int check(int result, String what) {
+    private static int check(int result, String what, MemorySegment state) {
         if (result < 0) {
-            throw new IllegalStateException("AF_ALG AES-GCM failed " + what);
+            throw new IllegalStateException("AF_ALG AES-GCM failed " + what + " (errno "
+                    + errno(state) + ")");
         }
         return result;
     }

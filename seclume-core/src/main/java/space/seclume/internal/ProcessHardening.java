@@ -189,8 +189,9 @@ public final class ProcessHardening {
                     + "memory reads, no registers, no debugger, no jcmd; it can still be ended. "
                     + "It cannot start processes: ProcessBuilder and Runtime.exec fail with "
                     + "CreatePipe error=5, and a console program without pipes ends at once "
-                    + "(0xC0000142) - -D" + STARTS_PROCESSES + "=true lets them run, and leaves "
-                    + "threads made later open";
+                    + "(0xC0000142); JFR records no execution samples - -D" + STARTS_PROCESSES
+                    + "=true lets processes run and threads made later be sampled, and leaves "
+                    + "those threads open";
         }
         if (Platform.isLinux()) {
             return "not dumpable: no ptrace, no /proc/<pid>/mem, no core dump; " + ATTACH;
@@ -312,12 +313,21 @@ public final class ProcessHardening {
                 if (failed != null) {
                     return failed;
                 }
+                // From here a refusal leaves the process partly closed - not opened again,
+                // which would weaken it, but said as it is: what a step after the token's
+                // default DACL leaves, processes it cannot start included.
+                String partly = STARTS ? "" : "; the process is left partly closed: threads made "
+                        + "from now on are, and it cannot start processes (-D" + STARTS_PROCESSES
+                        + "=true lets it)";
                 int error = (int) set.invokeExact(SELF, SE_KERNEL_OBJECT, PROTECTED_DACL,
                         MemorySegment.NULL, MemorySegment.NULL, dacl, MemorySegment.NULL);
                 if (error != 0) {
-                    return "SetSecurityInfo failed with error " + error;
+                    return "SetSecurityInfo failed with error " + error + partly;
                 }
-                return closeThreads(linker, kernel, set, arena, dacl);
+                String threads = closeThreads(linker, kernel, set, arena, dacl);
+                return threads == null ? null : threads + "; the process itself is closed"
+                        + (STARTS ? "" : ", threads made from now on too, and it cannot start "
+                        + "processes (-D" + STARTS_PROCESSES + "=true lets it)");
             } finally {
                 MemorySegment _ = (MemorySegment) free.invokeExact(descriptor);
             }

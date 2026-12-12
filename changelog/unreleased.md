@@ -18,9 +18,12 @@ Everything merged since the last release, in full - each pull request adds its e
   as well, the ones there and every later one, so that no thread can be suspended and its registers read or set,
   and every process started from it - and denies debuggers on macOS. **On Windows a closed process cannot start
   processes**: `ProcessBuilder` and `Runtime.exec` fail with `CreatePipe error=5`, and a console program started
-  without pipes ends at once (`0xC0000142`). An application that starts processes sets
-  `-Dseclume.startsProcesses=true`: they start, and they and the threads made later are open; the process and
-  the threads it had at its first secret stay closed. It was opt-in (`-Dseclume.dumpable=false`), and its documentation said `jcmd` and
+  without pipes ends at once (`0xC0000142`); **and JFR records no execution samples** (`jdk.ExecutionSample`,
+  the CPU profile) - the sampler needs the right to suspend a thread that is closed to another process of the
+  user, and a DACL cannot tell the two apart. An application that starts processes, or is profiled, sets
+  `-Dseclume.startsProcesses=true`: processes start and threads made later are sampled, and they are open; the
+  process and the threads it had at its first secret stay closed. On Linux, `seclume-heapcheck --in-target`
+  across containers needs root against a closed process; its error now says so. It was opt-in (`-Dseclume.dumpable=false`), and its documentation said `jcmd` and
   `seclume-heapcheck --pid` stopped working on Linux: they do not - the JVM's attach mechanism is a socket, and
   it still answers (measured on JDK 25). On Windows they do stop, and `jps` no longer lists the process;
   `taskkill`, `Stop-Process` and Task Manager still end it. Nor can an agent attach to the JVM at run time

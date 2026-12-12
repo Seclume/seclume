@@ -468,6 +468,12 @@ public final class HeapCheck {
             } catch (IOException e) {
                 System.err.println("cannot open the file system of process " + options.pid()
                         + " - " + e.getMessage());
+                // Not dumpable - seclume's default from the first secret - the kernel shows
+                // another process of the user neither /proc/<pid>/root nor its namespaces.
+                System.err.println("an application on seclume is closed to other processes of "
+                        + "its user from its first secret: run this as root (or with "
+                        + "CAP_SYS_PTRACE), start the application with -Dseclume.dumpable=true "
+                        + "for the check, or check a dump it wrote itself with --dump");
                 return 2;
             }
         }

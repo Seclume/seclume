@@ -51,7 +51,10 @@ read (it is read from the file, never from the command line, and never printed).
 2. Find the application's process id: `jcmd -l`. On Windows an application on seclume is
    closed to other processes by default and does not show up there; start it with
    `-Dseclume.dumpable=true` for the check, or check a dump it wrote itself
-   (`/actuator/heapdump`) with `--dump`. On Linux the check works either way.
+   (`/actuator/heapdump`) with `--dump`. On Linux the check works on a closed process as long as
+   it runs in the same container or on the same host; across containers (`--in-target`) the
+   kernel shows a closed process's files only to root - run the check as root there, or start
+   the application with `-Dseclume.dumpable=true` for it.
 3. Search its heap for the password - the tool takes a dump, searches it in every encoding, and
    deletes it again:
    ```sh

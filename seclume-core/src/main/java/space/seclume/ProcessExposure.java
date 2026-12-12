@@ -58,7 +58,7 @@ public final class ProcessExposure {
     public static List<Finding> check() {
         List<String> arguments = ManagementFactory.getRuntimeMXBean().getInputArguments();
         return check(arguments, System::getProperty, ObjectInputFilter.Config.getSerialFilter() != null,
-                coreLimit());
+                coreLimit(), space.seclume.internal.ProcessHardening.notDumpableNow());
     }
 
     /**
@@ -70,9 +70,11 @@ public final class ProcessExposure {
      * @param coreLimit   Linux's "Max core file size" soft limit as written in
      *                    /proc/self/limits ("0", "unlimited", a number), or null
      *                    where that is not known
+     * @param notDumpable whether the process is not dumpable now - what keeps a core dump from
+     *                    being written, whatever the setting asked for (Linux; false elsewhere)
      */
     static List<Finding> check(List<String> arguments, UnaryOperator<String> property,
-                               boolean serialFilter, String coreLimit) {
+                               boolean serialFilter, String coreLimit, boolean notDumpable) {
         List<Finding> found = new ArrayList<>();
         for (String argument : arguments) {
             String lower = argument.toLowerCase(Locale.ROOT);
@@ -125,7 +127,7 @@ public final class ProcessExposure {
                     "useful; have it redacted where it lands (the starter's "
                             + "seclume.heapdump.oom, or seclume-heapcheck --watch)"));
         }
-        boolean open = "true".equalsIgnoreCase(property.apply("seclume.dumpable"));
+        boolean open = "true".equalsIgnoreCase(strip(property.apply("seclume.dumpable")));
         if (open) {
             found.add(new Finding("process-open", Severity.MEDIUM,
                     "the process is left open to other processes of its user "
@@ -135,7 +137,7 @@ public final class ProcessExposure {
         }
         String os = property.apply("os.name");
         if (!open && os != null && os.startsWith("Windows")
-                && "true".equalsIgnoreCase(property.apply("seclume.startsProcesses"))) {
+                && "true".equalsIgnoreCase(strip(property.apply("seclume.startsProcesses")))) {
             found.add(new Finding("later-threads-open", Severity.MEDIUM,
                     "threads made after the first secret, and processes this one starts, are "
                             + "open to other processes of its user (-Dseclume.startsProcesses=true)",
@@ -150,13 +152,20 @@ public final class ProcessExposure {
                             + "the attach mechanism is a socket that a closed process still "
                             + "answers: -XX:+DisableAttachMechanism closes it"));
         }
-        if (coreLimit != null && !coreLimit.equals("0") && open) {
+        // What the process is, not what was asked: closing it may have failed (a warning
+        // only, unless seclume.dumpable=false), and before the first secret it is not closed yet.
+        if (coreLimit != null && !coreLimit.equals("0") && !notDumpable) {
             found.add(new Finding("core-dumps", Severity.INFO,
                     "core dumps are allowed (limit " + coreLimit + ")",
                     "seclume's secret pages are kept out of them; the rest of the process is "
-                            + "not: ulimit -c 0, or leave seclume.dumpable unset"));
+                            + "not: ulimit -c 0, or let seclume close the process (seclume.dumpable "
+                            + "unset or false)"));
         }
         return List.copyOf(found);
+    }
+
+    private static String strip(String value) {
+        return value == null ? null : value.strip();
     }
 
     /** The soft core-size limit from /proc/self/limits, or null off Linux. */

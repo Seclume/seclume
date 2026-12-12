@@ -21,7 +21,7 @@ class WeakenedSettingsTest {
                 "seclume.crypto-policy.enabled", "false");
         Map<String, String> properties = Map.of("seclume.scram.minIterations", "1000",
                 "seclume.allowUnverifiedSecretSources", "true", "seclume.crac.holdExpiry", "release",
-                "seclume.secretmem", "false", "seclume.dumpable", "TRUE",
+                "seclume.secretmem", "false", "seclume.dumpable", "TRUE", "seclume.startsProcesses", "true",
                 "seclume.crypto.aesGcm", " Auto ");
         List<String> weakened = SeclumeWeakenedSettingsAutoConfiguration.weakened(
                 settings::get, properties::get, new java.util.TreeMap<>(Map.of(
@@ -35,7 +35,7 @@ class WeakenedSettingsTest {
                 "seclume.secret-guard=off", "seclume.crypto-policy.enabled=false",
                 "seclume.crac.holdExpiry=release",
                 "seclume.allowUnverifiedSecretSources=true", "seclume.secretmem=false",
-                "seclume.dumpable=TRUE", "seclume.crypto.aesGcm=Auto", "seclume.scram.minIterations=1000"),
+                "seclume.dumpable=TRUE", "seclume.startsProcesses=true", "seclume.crypto.aesGcm=Auto", "seclume.scram.minIterations=1000"),
                 weakened);
     }
 

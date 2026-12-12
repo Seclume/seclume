@@ -112,9 +112,12 @@ answers seclume.
     is suspended, its registers neither read nor set (with that right another process of the user
     steers a thread to read the memory the process DACL closes). The price: a closed process cannot
     start processes - the pipe the JVM makes for a child is closed to the JVM too, and a console
-    program without pipes ends at once. `-Dseclume.startsProcesses=true` leaves the token's default
-    alone: processes start, and they and threads made later are open (the process and the threads
-    it had stay closed). macOS: `PT_DENY_ATTACH`. Where it cannot be done that
+    program without pipes ends at once - and JFR's execution sampler, which suspends a thread to
+    read its stack, is refused the same right another process would need: a closed process has
+    no `jdk.ExecutionSample` events (measured 12.12.2026: 0 against 281 in 3 s; allocation and
+    other events are unaffected). `-Dseclume.startsProcesses=true` leaves the token's default
+    alone: processes start, threads made later are sampled again, and they and the processes
+    started are open (the process and the threads it had stay closed, and unsampled). macOS: `PT_DENY_ATTACH`. Where it cannot be done that
     is said once; `-Dseclume.dumpable=false` refuses the first secret instead, `=true` leaves the
     process open and is named among the weakened settings (`ProcessHardeningTest` reads a child's
     memory both ways).
