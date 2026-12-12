@@ -46,6 +46,7 @@ class ProcessHardeningClosingTest {
         assertTrue(closing.closed(ProcessHardening.Mode.CLOSE));
         assertEquals(List.of(Level.INFO), levels);
         assertTrue(said.get(0).contains("this process is closed"), said.get(0));
+        assertFalse(said.get(0).contains("()"), "said without how: " + said.get(0));
     }
 
     /** Left open where asked to: nothing done, nothing said. */

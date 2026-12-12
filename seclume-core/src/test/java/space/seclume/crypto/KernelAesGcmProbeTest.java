@@ -59,6 +59,7 @@ class KernelAesGcmProbeTest {
         String[] answer = KernelAesGcm.probe();
         assertNull(answer[0], "AF_ALG refused on CI's Linux: " + answer[0]);
         assertEquals("lasting", answer[1]);
+        assertNull(KernelAesGcm.unavailable(), "said unavailable where the probe found it");
     }
 
     /** Elsewhere it is not Linux's AF_ALG, and that lasts. */
@@ -68,5 +69,6 @@ class KernelAesGcmProbeTest {
         String[] answer = KernelAesGcm.probe();
         assertEquals("AF_ALG is Linux's", answer[0]);
         assertEquals("lasting", answer[1]);
+        assertEquals("AF_ALG is Linux's", KernelAesGcm.unavailable());
     }
 }

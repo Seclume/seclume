@@ -191,7 +191,7 @@ final class KernelAesGcm implements AesGcmCipher {
         }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment address = arena.allocate(SOCKADDR_ALG, 4);
-            address.set(JAVA_SHORT, 0, (short) AF_ALG);
+            address.set(JAVA_SHORT, 0, (short) AF_ALG); // mutation-equivalent: Linux's alg_bind reads type, name, feat and mask, not the family - set as the ABI says
             address.asSlice(2, 14).copyFrom(ascii("aead"));
             address.asSlice(24, 64).copyFrom(ascii("gcm(aes)"));
             if (Native.BIND.call(state, transform, address, SOCKADDR_ALG) < 0) {
@@ -236,7 +236,7 @@ final class KernelAesGcm implements AesGcmCipher {
                 in.asSlice(inOffset, length + AesGcm.TAG));
         long got = receive(aadLength, out.asSlice(outOffset, length));
         if (got == -EBADMSG) {
-            if (length > 0) {
+            if (length > 0) { // mutation-equivalent: filling an empty slice changes nothing
                 out.asSlice(outOffset, length).fill((byte) 0);
             }
             return false;
@@ -269,7 +269,7 @@ final class KernelAesGcm implements AesGcmCipher {
      * one byte it runs the operation once, checks the tag, writes nothing and says 0 or EBADMSG.
      */
     private long receive(long aadLength, MemorySegment into) {
-        if (echo.byteSize() < Math.max(1, aadLength)) {
+        if (echo.byteSize() < Math.max(1, aadLength)) { // mutation-equivalent: a new buffer of the same size takes the same bytes
             echo = arena.allocate(Math.max(1, aadLength));
         }
         return io(Native.RECVMSG, echo.asSlice(0, aadLength == 0 && into.byteSize() == 0 ? 1
@@ -306,8 +306,13 @@ final class KernelAesGcm implements AesGcmCipher {
         return "kernel";
     }
 
+    /** Whether {@link #close()} let go of the native memory - for the tests. */
+    boolean released() {
+        return !arena.scope().isAlive();
+    }
+
     private void checkOpen() {
-        if (socket < 0) {
+        if (socket < 0) { // mutation-equivalent: descriptor 0 is the JVM's standard input, never a socket here
             throw new IllegalStateException("this AES-GCM key is closed - its socket was closed");
         }
     }
@@ -315,7 +320,7 @@ final class KernelAesGcm implements AesGcmCipher {
     /** Closes the socket, and with it the kernel's copy of the key. */
     @Override
     public synchronized void close() {
-        if (socket >= 0) {
+        if (socket >= 0) { // mutation-equivalent: descriptor 0 is the JVM's standard input, never a socket here
             int old = socket;
             socket = -1;
             Native.CLOSE.call(state, old);
