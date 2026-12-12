@@ -125,19 +125,36 @@ public final class ProcessExposure {
                     "useful; have it redacted where it lands (the starter's "
                             + "seclume.heapdump.oom, or seclume-heapcheck --watch)"));
         }
-        if (!arguments.contains("-XX:+DisableAttachMechanism")
-                && !"false".equalsIgnoreCase(property.apply("seclume.dumpable"))) {
+        boolean open = "true".equalsIgnoreCase(property.apply("seclume.dumpable"));
+        if (open) {
+            found.add(new Finding("process-open", Severity.MEDIUM,
+                    "the process is left open to other processes of its user "
+                            + "(-Dseclume.dumpable=true)",
+                    "they may read its memory, keys the crypto library holds among it: leave "
+                            + "seclume.dumpable unset outside a debugging session"));
+        }
+        String os = property.apply("os.name");
+        if (!open && os != null && os.startsWith("Windows")
+                && "true".equalsIgnoreCase(property.apply("seclume.startsProcesses"))) {
+            found.add(new Finding("later-threads-open", Severity.MEDIUM,
+                    "threads made after the first secret, and processes this one starts, are "
+                            + "open to other processes of its user (-Dseclume.startsProcesses=true)",
+                    "a thread whose registers they read and set runs their code here: leave "
+                            + "seclume.startsProcesses unset unless the application starts "
+                            + "processes"));
+        }
+        if (!arguments.contains("-XX:+DisableAttachMechanism")) {
             found.add(new Finding("attach", Severity.INFO,
                     "processes of the same user can attach (jcmd, jmap, seclume-heapcheck --pid)",
-                    "the heap has no seclume secret in it, other data it may: "
-                            + "-Dseclume.dumpable=false closes the process to them"));
+                    "the heap has no seclume secret in it, other data it may; on Linux and macOS "
+                            + "the attach mechanism is a socket that a closed process still "
+                            + "answers: -XX:+DisableAttachMechanism closes it"));
         }
-        if (coreLimit != null && !coreLimit.equals("0")
-                && !"false".equalsIgnoreCase(property.apply("seclume.dumpable"))) {
+        if (coreLimit != null && !coreLimit.equals("0") && open) {
             found.add(new Finding("core-dumps", Severity.INFO,
                     "core dumps are allowed (limit " + coreLimit + ")",
                     "seclume's secret pages are kept out of them; the rest of the process is "
-                            + "not: ulimit -c 0, or -Dseclume.dumpable=false"));
+                            + "not: ulimit -c 0, or leave seclume.dumpable unset"));
         }
         return List.copyOf(found);
     }

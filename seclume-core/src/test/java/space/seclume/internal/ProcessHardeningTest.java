@@ -1,0 +1,376 @@
+package space.seclume.internal;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.RandomAccessFile;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import org.junit.jupiter.api.Test;
+
+import space.seclume.secret.SecretScope;
+
+/**
+ * A process that holds a secret is closed to other processes of its user, by
+ * default - and the proof is the other process trying: a JVM of its own makes
+ * a secret, and this one, its parent, reads its memory. On Linux through
+ * {@code /proc/<pid>/mem}, which Yama's default {@code ptrace_scope} of 1
+ * grants a parent; on Windows through {@code OpenProcess(PROCESS_VM_READ)}.
+ * Refused by default, granted with {@code -Dseclume.dumpable=true}: the
+ * control, without which a refusal could be the test's own doing. On Windows
+ * its threads as well - one made before the secret and one made after it: a
+ * thread whose registers another process may read and set is a way into the
+ * memory the process DACL closes.
+ */
+class ProcessHardeningTest {
+
+    private static final int PROCESS_TERMINATE = 0x0001;
+    private static final int PROCESS_VM_READ = 0x0010;
+    private static final int PROCESS_QUERY_INFORMATION = 0x0400;
+    /** THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT: what hijacks a thread. */
+    private static final int THREAD_HIJACK = 0x0002 | 0x0008 | 0x0010;
+
+    @Test
+    void aProcessWithASecretIsClosedByDefault() throws Throwable {
+        try (Child child = Child.start()) {
+            assertTrue(child.said.contains("closed: true"), child.said);
+            if (Platform.isLinux()) {
+                assertTrue(child.said.contains("not dumpable: true"), child.said);
+            }
+            assertFalse(readable(child.pid), "another process read its memory");
+            if (Platform.isWindows()) {
+                // What taskkill and Stop-Process ask for: without the second they
+                // refused to end a closed process (11.12.2026).
+                assertTrue(opens(child.pid, PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION),
+                        "the user can no longer end the process");
+                int[] threads = threads(child.pid);
+                assertTrue(threads[0] > 1, "no threads listed: " + threads[0]);
+                assertEquals(0, threads[1], threads[1] + " of " + threads[0]
+                        + " threads opened to suspend them and read and set their registers");
+            }
+        }
+    }
+
+    /**
+     * Windows: what the closed process makes from now on is closed too - the token's default
+     * DACL - and with it the pipe the JVM makes for a child: a process with pipes does not
+     * start ("CreatePipe error=5"). A console program without pipes starts and ends at once,
+     * its initialisation failed (0xC0000142): the console host, a process of the user, cannot
+     * open it. Measured 11.12.2026; {@code -Dseclume.startsProcesses=true} is the way out.
+     */
+    @Test
+    void aClosedProcessCannotStartProcesses() throws Throwable {
+        assumeTrue(Platform.isWindows(), "the default DACL of a token is Windows'");
+        try (Child child = Child.start("-Dprobe.spawn=true")) {
+            assertTrue(child.said.contains("closed: true"), child.said);
+            assertTrue(child.said.contains("pipes refused: ")
+                    && child.said.contains("error=5"), "a start with pipes: " + child.said);
+            assertTrue(child.said.contains("no pipes: exit " + 0xC0000142), "a console "
+                    + "program without pipes ran: " + child.said);
+        }
+    }
+
+    /**
+     * Windows, {@code -Dseclume.startsProcesses=true}: the token's default is left alone. The
+     * process and the threads it had stay closed; processes start with pipes again, and they,
+     * and threads made later, are open - what the setting gives up.
+     */
+    @Test
+    void startingProcessesLeavesWhatComesLaterOpen() throws Throwable {
+        assumeTrue(Platform.isWindows(), "the default DACL of a token is Windows'");
+        try (Child child = Child.start("-Dseclume.startsProcesses=true", "-Dprobe.spawn=true")) {
+            assertTrue(child.said.contains("closed: true"), child.said);
+            assertFalse(readable(child.pid), "another process read its memory");
+            assertTrue(child.said.contains("no pipes: exit 7"), child.said);
+            assertTrue(child.said.contains("pipes: hello exit: 7"), "its output and its exit "
+                    + "code: " + child.said);
+            assertTrue(child.said.contains("\npipes: destroyed true"), "ended by it: "
+                    + child.said);
+            int[] threads = threads(child.pid);
+            assertTrue(threads[1] >= 1 && threads[1] < threads[0], threads[1] + " of "
+                    + threads[0] + " threads open: the ones made later, and only those");
+            assertTrue(readable(grandchild(child.said)), "a process it started is closed");
+        }
+        try (Child child = Child.start("-Dseclume.dumpable=true", "-Dprobe.spawn=true")) {
+            assertTrue(child.said.contains("closed: false"), child.said);
+            long grandchild = grandchild(child.said);
+            assertTrue(readable(grandchild), "the control: unreadable even opened up");
+            int[] threads = threads(grandchild);
+            assertEquals(threads[0], threads[1], "the control: threads closed even opened up");
+        }
+    }
+
+    @Test
+    void aStartsProcessesThatIsNoneOfTheValuesIsRefused() throws Exception {
+        try (Child child = Child.start("-Dseclume.startsProcesses=yes")) {
+            assertTrue(child.said.contains("refused: seclume.startsProcesses is true or false"),
+                    child.said);
+        }
+    }
+
+    private static long grandchild(String said) {
+        Matcher started = Pattern.compile("grandchild: (\\d+)").matcher(said);
+        assertTrue(started.find(), "it started nothing: " + said);
+        return Long.parseLong(started.group(1));
+    }
+
+    @Test
+    void openWhenOptedOut() throws Throwable {
+        try (Child child = Child.start("-Dseclume.dumpable=true")) {
+            assertTrue(child.said.contains("closed: false"), child.said);
+            assertTrue(child.said.contains("not dumpable: false"), child.said);
+            if (Platform.isLinux() || Platform.isWindows()) {
+                assertTrue(readable(child.pid), "the control: memory unreadable even opened up");
+            }
+            if (Platform.isWindows()) {
+                int[] threads = threads(child.pid);
+                assertEquals(threads[0], threads[1], "the control: threads closed even opened up");
+            }
+        }
+    }
+
+    @Test
+    void requiredIsHadWhereThePlatformHasAWay() throws Throwable {
+        try (Child child = Child.start("-Dseclume.dumpable=false")) {
+            if (Platform.isLinux() || Platform.isWindows() || Platform.isMac()) {
+                assertTrue(child.said.contains("closed: true"), child.said);
+                assertFalse(readable(child.pid));
+            } else {
+                assertTrue(child.said.contains("refused: "), child.said);
+            }
+        }
+    }
+
+    @Test
+    void aSettingThatIsNoneOfTheValuesIsRefused() throws Exception {
+        try (Child child = Child.start("-Dseclume.dumpable=yes")) {
+            assertTrue(child.said.contains("refused: seclume.dumpable is true or false"),
+                    child.said);
+        }
+    }
+
+    @Test
+    void theSettingIsRead() {
+        assertEquals(ProcessHardening.Mode.CLOSE, ProcessHardening.mode(null));
+        assertEquals(ProcessHardening.Mode.REQUIRED, ProcessHardening.mode(" FALSE "));
+        assertEquals(ProcessHardening.Mode.OPEN, ProcessHardening.mode("true"));
+        assertNull(ProcessHardening.mode("no"));
+        assertEquals(Boolean.FALSE, ProcessHardening.startsProcesses(null));
+        assertEquals(Boolean.TRUE, ProcessHardening.startsProcesses(" TRUE "));
+        assertEquals(Boolean.FALSE, ProcessHardening.startsProcesses("false"));
+        assertNull(ProcessHardening.startsProcesses("no"));
+    }
+
+    /** Whether another process of the user can read the child's memory. */
+    private static boolean readable(long pid) throws Throwable {
+        if (Platform.isLinux()) {
+            try (RandomAccessFile _ = new RandomAccessFile("/proc/" + pid + "/mem", "r")) {
+                return true;
+            } catch (IOException refused) {
+                return false;
+            }
+        }
+        if (Platform.isWindows()) {
+            return opens(pid, PROCESS_VM_READ);
+        }
+        return false;
+    }
+
+    /**
+     * The child's threads, listed and opened to hijack them: {listed, opened}. Listing needs
+     * no right on the process, opening is what the thread's DACL decides.
+     */
+    private static int[] threads(long pid) throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        SymbolLookup kernel = SymbolLookup.libraryLookup("kernel32.dll",
+                java.lang.foreign.Arena.global());
+        MethodHandle snapshot = linker.downcallHandle(
+                kernel.find("CreateToolhelp32Snapshot").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT));
+        FunctionDescriptor walk = FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+        MethodHandle first = linker.downcallHandle(kernel.find("Thread32First").orElseThrow(),
+                walk);
+        MethodHandle next = linker.downcallHandle(kernel.find("Thread32Next").orElseThrow(),
+                walk);
+        MethodHandle open = linker.downcallHandle(kernel.find("OpenThread").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        MethodHandle close = linker.downcallHandle(kernel.find("CloseHandle").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        int listed = 0;
+        int opened = 0;
+        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+            MemorySegment entry = arena.allocate(28, 4);
+            entry.set(ValueLayout.JAVA_INT, 0, 28);
+            MemorySegment list = (MemorySegment) snapshot.invokeExact(0x4, 0);
+            try {
+                for (int more = (int) first.invokeExact(list, entry); more != 0;
+                        more = (int) next.invokeExact(list, entry)) {
+                    if (entry.get(ValueLayout.JAVA_INT, 12) != (int) pid) {
+                        continue;
+                    }
+                    listed++;
+                    MemorySegment thread = (MemorySegment) open.invokeExact(THREAD_HIJACK, 0,
+                            entry.get(ValueLayout.JAVA_INT, 8));
+                    if (!thread.equals(MemorySegment.NULL)) {
+                        opened++;
+                        int _ = (int) close.invokeExact(thread);
+                    }
+                }
+            } finally {
+                int _ = (int) close.invokeExact(list);
+            }
+        }
+        return new int[] {listed, opened};
+    }
+
+    private static boolean opens(long pid, int access) throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        SymbolLookup kernel = SymbolLookup.libraryLookup("kernel32.dll",
+                java.lang.foreign.Arena.global());
+        MethodHandle open = linker.downcallHandle(kernel.find("OpenProcess").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        MethodHandle close = linker.downcallHandle(kernel.find("CloseHandle").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        MemorySegment handle = (MemorySegment) open.invokeExact(access, 0, (int) pid);
+        if (handle.equals(MemorySegment.NULL)) {
+            return false;
+        }
+        int _ = (int) close.invokeExact(handle);
+        return true;
+    }
+
+    /** A JVM that makes a secret, says what became of it, and waits until its input ends. */
+    private static final class Child implements AutoCloseable {
+        final Process process;
+        final long pid;
+        final String said;
+
+        private Child(Process process, String said) {
+            this.process = process;
+            this.pid = process.pid();
+            this.said = said;
+        }
+
+        static Child start(String... options) throws IOException {
+            List<String> command = new ArrayList<>(List.of(
+                    Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                    "--enable-native-access=ALL-UNNAMED"));
+            command.addAll(List.of(options));
+            command.addAll(List.of("-cp", System.getProperty("java.class.path"),
+                    Probe.class.getName()));
+            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            BufferedReader out = new BufferedReader(new InputStreamReader(
+                    process.getInputStream(), StandardCharsets.UTF_8));
+            StringBuilder said = new StringBuilder();
+            for (String line; (line = out.readLine()) != null; ) {
+                said.append(line).append('\n');
+                if (line.startsWith("ready")) {
+                    break;
+                }
+            }
+            return new Child(process, said.toString());
+        }
+
+        @Override
+        public void close() throws IOException {
+            process.getOutputStream().close();
+            try {
+                if (!process.waitFor(30, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                }
+            } catch (InterruptedException interrupted) {
+                process.destroyForcibly();
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /** The child. */
+    public static final class Probe {
+        public static void main(String[] args) throws Exception {
+            try (SecretScope scope = SecretScope.allocate(16)) {
+                System.out.println("closed: " + ProcessHardening.closed()
+                        + " not dumpable: " + ProcessHardening.notDumpableNow()
+                        + " " + scope.segment().byteSize());
+            } catch (IllegalStateException refused) {
+                System.out.println("refused: " + refused.getMessage());
+            }
+            // A thread made after the process was closed: the token's default DACL is
+            // what closes it.
+            Thread later = Thread.ofPlatform().daemon().name("made-after-the-secret")
+                    .start(() -> {
+                        try {
+                            Thread.sleep(Long.MAX_VALUE);
+                        } catch (InterruptedException ended) {
+                            Thread.currentThread().interrupt();
+                        }
+                    });
+            Process staying = Boolean.getBoolean("probe.spawn") ? spawn() : null;
+            System.out.println("ready " + later.isAlive());
+            System.out.flush();
+            while (System.in.read() >= 0) {
+                // until the parent closes our input
+            }
+            if (staying != null) {
+                staying.destroy();
+            }
+        }
+
+        /**
+         * Processes of its own. Without pipes: one waited for, one ended, and one left
+         * running, for the test to try. With pipes: one read and waited for, one ended - or
+         * what the start said.
+         */
+        private static Process spawn() throws Exception {
+            System.out.println("no pipes: exit " + noPipes("exit 7").start().waitFor());
+            Process ended = noPipes("set /p x=").start();
+            ended.destroy();
+            System.out.println("no pipes: destroyed " + ended.waitFor(10, TimeUnit.SECONDS));
+            try {
+                Process once = new ProcessBuilder("cmd.exe", "/d", "/c", "echo hello& exit 7")
+                        .start();
+                String line = new BufferedReader(new InputStreamReader(once.getInputStream(),
+                        StandardCharsets.UTF_8)).readLine();
+                System.out.println("pipes: " + line + " exit: " + once.waitFor());
+                Process piped = new ProcessBuilder("cmd.exe", "/d", "/c", "set /p x=").start();
+                piped.destroy();
+                System.out.println("pipes: destroyed " + piped.waitFor(10, TimeUnit.SECONDS));
+            } catch (IOException refused) {
+                System.out.println("pipes refused: " + refused.getMessage());
+            }
+            // Its input is ours: it ends when the parent closes it, if not before.
+            Process staying = noPipes("set /p x=").start();
+            System.out.println("grandchild: " + staying.pid());
+            return staying;
+        }
+
+        private static ProcessBuilder noPipes(String command) {
+            return new ProcessBuilder("cmd.exe", "/d", "/c", command)
+                    .redirectInput(ProcessBuilder.Redirect.INHERIT)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD);
+        }
+    }
+}

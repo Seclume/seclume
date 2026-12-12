@@ -9,7 +9,9 @@ import java.util.Locale;
  *   <li>{@code native} (the default) - OpenSSL or CNG, or the connection is refused;</li>
  *   <li>{@code auto} - native where there is a library, the Java implementation
  *       elsewhere (what seclume did before 0.16, a weakened setting);</li>
- *   <li>{@code java} - always the Java implementation (a weakened setting).</li>
+ *   <li>{@code java} - always the Java implementation (a weakened setting);</li>
+ *   <li>{@code kernel} - Linux: the kernel's, through AF_ALG, which keeps the key out of
+ *       this process's memory; refused where the kernel does not offer it.</li>
  * </ul>
  */
 final class AesGcmMode {
@@ -23,8 +25,9 @@ final class AesGcmMode {
     static String of(String value) {
         String mode = value == null || value.isBlank() ? "native"
                 : value.strip().toLowerCase(Locale.ROOT);
-        if (!mode.equals("native") && !mode.equals("auto") && !mode.equals("java")) {
-            throw new IllegalStateException(PROPERTY + " is native, auto or java, not '"
+        if (!mode.equals("native") && !mode.equals("auto") && !mode.equals("java")
+                && !mode.equals("kernel")) {
+            throw new IllegalStateException(PROPERTY + " is native, kernel, auto or java, not '"
                     + value.strip() + "'");
         }
         return mode;

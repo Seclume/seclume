@@ -29,9 +29,11 @@ import space.seclume.secret.SecretScope;
  *       Bleichenbacher oracle and forward secrecy always;</li>
  *   <li><b>AES-GCM</b> records ({@link RecordProtection#forTls12}) - no CBC, no
  *       MAC-then-encrypt, so no padding oracle and no Lucky13;</li>
- *   <li><b>the extended master secret</b> (RFC 7627) is required, and a server
- *       that does not offer it is refused - the master secret is then bound to
- *       this handshake's transcript;</li>
+ *   <li><b>the extended master secret</b> (RFC 7627) is asked for and used
+ *       whenever the server has it - the master secret is then bound to this
+ *       handshake's transcript. A server without it is accepted unless
+ *       {@code -Dseclume.tls.requireExtendedMasterSecret=true} says otherwise
+ *       ({@link #requireExtendedMasterSecret}, which says why);</li>
  *   <li><b>secure renegotiation</b> (RFC 5746) is required of the server, and
  *       this client never renegotiates;</li>
  *   <li>no resumption, no session tickets, no compression.</li>
@@ -110,8 +112,9 @@ final class Tls12Handshake {
     }
 
     /**
-     * Checks a TLS 1.2 ServerHello's extensions: the extended master secret
-     * and secure renegotiation present, nothing unasked for.
+     * Checks a TLS 1.2 ServerHello's extensions: secure renegotiation
+     * present, the extended master secret noted (and required only where
+     * {@link #requireExtendedMasterSecret} says so), nothing unasked for.
      *
      * @return the protocol the server selected by ALPN, or null, and whether the
      *         extended master secret is in force

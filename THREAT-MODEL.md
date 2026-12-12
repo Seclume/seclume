@@ -102,15 +102,40 @@ answers seclume.
     settings. Where the kernel has none, that is said once, and the next two points apply.
   - Otherwise secret pages are locked (`mlock`/`VirtualLock`) so they do not go to swap, and
     marked `MADV_DONTDUMP` so they stay out of core dumps.
-  - `-Dseclume.dumpable=false` (opt-in) makes the process not dumpable before its first secret:
-    `ptrace` and `/proc/<pid>/mem` are refused to other processes of the same user - and so are
-    `jcmd` and `seclume-heapcheck --pid`, which is why it is not the default.
+  - By default, before its first secret, the process is closed to other processes of the same
+    user. Linux: not dumpable - `ptrace`, `/proc/<pid>/mem`, `/proc/<pid>/maps` and core dumps
+    are refused; the JVM's attach mechanism is a socket and still answers, so `jcmd` and
+    `seclume-heapcheck --pid` keep working (measured on JDK 25). Windows: a process DACL leaves the
+    user only ending and querying the process - no `ReadProcessMemory`, no injected thread, and so
+    no `jcmd` or `heapcheck --pid` either - and its threads get the same DACL: the ones there, and
+    through the token's default DACL every later one and every process started from it. No thread
+    is suspended, its registers neither read nor set (with that right another process of the user
+    steers a thread to read the memory the process DACL closes). The price: a closed process cannot
+    start processes - the pipe the JVM makes for a child is closed to the JVM too, and a console
+    program without pipes ends at once. `-Dseclume.startsProcesses=true` leaves the token's default
+    alone: processes start, and they and threads made later are open (the process and the threads
+    it had stay closed). macOS: `PT_DENY_ATTACH`. Where it cannot be done that
+    is said once; `-Dseclume.dumpable=false` refuses the first secret instead, `=true` leaves the
+    process open and is named among the weakened settings (`ProcessHardeningTest` reads a child's
+    memory both ways).
   - Secrets are zeroed when their scope closes.
   - heapcheck never takes a secret on its command line, where every process could read it.
-- **Residual:** without secret pages and without `seclume.dumpable=false`, same-user processes
-  with `ptrace` or `/proc/<pid>/mem` access can read native memory as well as the heap. With
-  them, the heap - where seclume puts no secret - is still readable to a debugger the process
-  lets attach.
+- **Residual:** opened up with `seclume.dumpable=true`, or where the process could not be
+  closed, same-user processes with `ptrace` or `/proc/<pid>/mem` access read native memory as
+  well as the heap. On Linux and macOS the JVM's attach mechanism stays open to them either way:
+  it dumps the heap - where seclume puts no secret - and, unless the JVM is started with
+  `-XX:-EnableDynamicAgentLoading`, loads an agent that runs code in the process.
+  `-XX:+DisableAttachMechanism` closes it (`ProcessExposure` names both).
+- **Residual - keys in the crypto library's memory:** secret pages protect what seclume
+  allocates. Three kinds of key live in memory the operating system's crypto library allocates
+  instead ([TLS.md](TLS.md) lists them): the AES-GCM key schedule of a live TLS connection on
+  Linux and macOS, where OpenSSL keeps it in its own `EVP_CIPHER_CTX`; the ephemeral key
+  exchange keys, for the milliseconds of a handshake; and a client key loaded from a file or
+  secret provider, for as long as its identity is open. That memory is wiped when freed but not
+  locked, not kept out of core dumps and not in secret pages. Closing the process keeps other
+  processes of the user from it; root, an administrator, swap or a core file taken anyway can
+  still find these keys even where secret pages are in use. On Windows the AES-GCM key schedule
+  is not among them: CNG's key object is put in a `SecretScope`.
 
 ### A6 - Hostile files handed to the tools
 

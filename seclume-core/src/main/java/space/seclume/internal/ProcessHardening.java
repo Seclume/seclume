@@ -2,31 +2,113 @@ package space.seclume.internal;
 
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
+import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.StructLayout;
+import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 
 /**
- * {@code -Dseclume.dumpable=false}: the process made not dumpable,
- * {@code prctl(PR_SET_DUMPABLE, 0)}, before the first secret. Another process
- * of the same user can then neither attach with {@code ptrace} nor read
- * {@code /proc/<pid>/mem}, and the process leaves no core dump.
+ * The process closed to other processes of the same user, before its first
+ * secret - by default, wherever the operating system has a way:
  *
- * <p>Opt-in, as it takes more than an attacker's way in: {@code jcmd},
- * {@code jstack} and {@code seclume-heapcheck --pid} cannot attach to the
- * process either. Asked for and not to be had - not Linux, or prctl refused -
- * the first secret is refused rather than made in a process that is not what
- * was asked for.
+ * <ul>
+ *   <li><b>Linux</b>: {@code prctl(PR_SET_DUMPABLE, 0)}. Another process of
+ *       the user can no longer {@code ptrace} it or read
+ *       {@code /proc/<pid>/mem}, {@code /proc/<pid>/maps} or
+ *       {@code /proc/<pid>/root}, and it leaves no core dump. The JVM's attach
+ *       mechanism is a socket, not ptrace: {@code jcmd} and
+ *       {@code seclume-heapcheck --pid} still attach in the same mount
+ *       namespace (measured on JDK 25), {@code heapcheck --in-target} does not.</li>
+ *   <li><b>Windows</b>: a process DACL that gives the user - through OWNER
+ *       RIGHTS, so the owner's implicit right to change it goes too - only
+ *       {@code PROCESS_TERMINATE}, {@code PROCESS_QUERY_INFORMATION} (with
+ *       which {@code taskkill} and {@code Stop-Process} end it),
+ *       {@code PROCESS_QUERY_LIMITED_INFORMATION} and {@code SYNCHRONIZE};
+ *       SYSTEM keeps everything. No {@code ReadProcessMemory}, no thread
+ *       injected: {@code jcmd}, {@code jps}, {@code heapcheck --pid} and
+ *       debuggers do not reach it either. Its threads get the same DACL - each
+ *       is an object of its own, and one the user may suspend and whose
+ *       registers they may read or set is a way into the memory the process
+ *       DACL closes: the threads already there, and through the token's
+ *       default DACL every thread made later, and every process it starts.
+ *       Administrators with SeDebugPrivilege pass any DACL.</li>
+ *   <li><b>macOS</b>: {@code ptrace(PT_DENY_ATTACH)}: debuggers cannot attach
+ *       (a process already being traced is ended by the call). The JVM's
+ *       attach mechanism is a socket there too.</li>
+ * </ul>
+ *
+ * <p>{@code -Dseclume.dumpable}: not set, it is done where it can be and said
+ * once, as a warning, where it cannot; {@code false} refuses the first secret
+ * where it cannot be had; {@code true} leaves the process as it is - a
+ * weakened setting, for a debugger or a profiler that attaches.
  */
 public final class ProcessHardening {
 
     private static final Logger LOG = System.getLogger(ProcessHardening.class.getName());
     private static final int PR_SET_DUMPABLE = 4;
     private static final int PR_GET_DUMPABLE = 3;
+    private static final int PT_DENY_ATTACH = 31;
 
-    /** Whether {@code -Dseclume.dumpable=false} asks for it. */
-    static final boolean ASKED = "false".equalsIgnoreCase(System.getProperty("seclume.dumpable"));
+    /** The property and its three answers. */
+    static final String PROPERTY = "seclume.dumpable";
+
+    /** What {@code -Dseclume.dumpable} says. */
+    enum Mode {
+        /** Not set: closed where the platform can, a warning where it cannot. */
+        CLOSE,
+        /** {@code false}: closed, or no secret. */
+        REQUIRED,
+        /** {@code true}: left as it is. */
+        OPEN
+    }
+
+    static final String SETTING = System.getProperty(PROPERTY);
+
+    /** Null for a value that is none of the three; refused at the first secret. */
+    static final Mode MODE = mode(SETTING);
+
+    /**
+     * Windows: SYSTEM everything; the owner - whoever owns the process object,
+     * the user, or Administrators for an elevated process - only
+     * PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION |
+     * PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE: taskkill and
+     * Stop-Process ask for the second and do not end the process without it,
+     * and none of the four reads memory or starts a thread in it. An
+     * OWNER RIGHTS entry replaces the owner's implicit READ_CONTROL and
+     * WRITE_DAC, so the DACL cannot simply be put back. Protected: nothing
+     * inherited.
+     */
+    static final String WINDOWS_DACL = "D:P(A;;0x1FFFFF;;;SY)(A;;0x101401;;;OW)";
+
+    /**
+     * Windows: {@code true} leaves the token's default DACL as it is - the process can start
+     * processes again (ProcessBuilder, Runtime.exec), and threads made later are not closed.
+     * Closed, the pipe the JVM makes for a child is closed to the JVM too ("CreatePipe
+     * error=5"): the rights a pipe needs to be written are, on a thread, suspend and
+     * set-context, so one default cannot allow the one and refuse the other. A console program
+     * started without pipes ends at once (0xC0000142, its initialisation failed: the console
+     * host, a process of the user, cannot open it).
+     */
+    static final String STARTS_PROCESSES = "seclume.startsProcesses";
+    static final String STARTS_SETTING = System.getProperty(STARTS_PROCESSES);
+    /** Null for a value that is neither; refused at the first secret. */
+    static final Boolean STARTS = startsProcesses(STARTS_SETTING);
+
+    static Boolean startsProcesses(String setting) {
+        if (setting == null) {
+            return Boolean.FALSE;
+        }
+        return switch (setting.strip().toLowerCase(java.util.Locale.ROOT)) {
+            case "false" -> Boolean.FALSE;
+            case "true" -> Boolean.TRUE;
+            default -> null;
+        };
+    }
 
     private static volatile String refused;
     private static volatile boolean applied;
@@ -34,32 +116,94 @@ public final class ProcessHardening {
     private ProcessHardening() {
     }
 
-    /** Applies what was asked for, once; throws if it was asked for and cannot be had. */
+    static Mode mode(String setting) {
+        if (setting == null) {
+            return Mode.CLOSE;
+        }
+        return switch (setting.strip().toLowerCase(java.util.Locale.ROOT)) {
+            case "false" -> Mode.REQUIRED;
+            case "true" -> Mode.OPEN;
+            default -> null;
+        };
+    }
+
+    /**
+     * Closes the process, once, before the first secret: called by every
+     * {@link space.seclume.secret.SecretScope}. Throws where
+     * {@code -Dseclume.dumpable=false} asked for it and it cannot be had, or
+     * the setting is none of its values.
+     */
     public static void apply() {
-        if (!ASKED) {
+        if (MODE == null) {
+            throw new IllegalStateException("seclume.dumpable is true or false, or not set, not '"
+                    + SETTING + "' - no secret is made");
+        }
+        if (STARTS == null) {
+            throw new IllegalStateException(STARTS_PROCESSES + " is true or false, or not set, "
+                    + "not '" + STARTS_SETTING + "' - no secret is made");
+        }
+        if (MODE == Mode.OPEN) {
             return;
         }
         if (!applied) {
             synchronized (ProcessHardening.class) {
                 if (!applied) {
-                    refused = notDumpable();
+                    refused = close();
                     applied = true;
-                    if (refused == null) {
-                        LOG.log(Level.INFO, "seclume: the process is not dumpable "
-                                + "(-Dseclume.dumpable=false): ptrace and /proc/<pid>/mem are "
-                                + "refused to other processes of this user, and so are jcmd and "
-                                + "seclume-heapcheck --pid");
-                    }
+                    report();
                 }
             }
         }
-        if (refused != null) {
-            throw new IllegalStateException("-Dseclume.dumpable=false asks for a process that is "
-                    + "not dumpable, and " + refused + " - no secret is made");
+        if (refused != null && MODE == Mode.REQUIRED) {
+            throw new IllegalStateException("-Dseclume.dumpable=false asks for a process closed "
+                    + "to other processes of its user, and " + refused + " - no secret is made");
         }
     }
 
-    /** Whether the process is not dumpable now - for tests and diagnostics. */
+    private static void report() {
+        if (refused == null) {
+            LOG.log(Level.INFO, "seclume: this process is closed to other processes of its user ("
+                    + how() + "); -Dseclume.dumpable=true leaves it open");
+        } else if (MODE == Mode.CLOSE) {
+            LOG.log(Level.WARNING, "seclume could not close this process to other processes of "
+                    + "its user: " + refused + ". They may read its memory, and with it keys the "
+                    + "crypto library holds (TLS.md, \"Where each key lives\"). "
+                    + "-Dseclume.dumpable=false refuses instead, -Dseclume.dumpable=true says "
+                    + "nothing");
+        }
+    }
+
+    /** The JVM's attach socket is not closed by either: what it still lets in (THREAT-MODEL A5). */
+    private static final String ATTACH = "the JVM's attach socket still answers - jcmd, and an "
+            + "agent that runs code here unless -XX:-EnableDynamicAgentLoading or "
+            + "-XX:+DisableAttachMechanism";
+
+    private static String how() {
+        if (Platform.isWindows()) {
+            return STARTS
+                    ? "a DACL on the process and the threads it has now: no memory reads, no "
+                    + "registers, no debugger, no jcmd; it can still be ended. -D"
+                    + STARTS_PROCESSES + "=true: threads made later, and processes it starts, "
+                    + "stay open"
+                    : "a DACL on the process, its threads and what it makes from now on: no "
+                    + "memory reads, no registers, no debugger, no jcmd; it can still be ended. "
+                    + "It cannot start processes: ProcessBuilder and Runtime.exec fail with "
+                    + "CreatePipe error=5, and a console program without pipes ends at once "
+                    + "(0xC0000142) - -D" + STARTS_PROCESSES + "=true lets them run, and leaves "
+                    + "threads made later open";
+        }
+        if (Platform.isLinux()) {
+            return "not dumpable: no ptrace, no /proc/<pid>/mem, no core dump; " + ATTACH;
+        }
+        return "PT_DENY_ATTACH: no debugger; " + ATTACH;
+    }
+
+    /** Whether the process was closed - for the diagnostics and the tests. */
+    public static boolean closed() {
+        return applied && refused == null && MODE != Mode.OPEN;
+    }
+
+    /** Whether the process is not dumpable now: Linux's own answer, for tests and diagnostics. */
     public static boolean notDumpableNow() {
         try {
             return Platform.isLinux() && (int) prctl().invokeExact(PR_GET_DUMPABLE, 0L) == 0; // mutation-equivalent: a test JVM is dumpable; the other answer is the child JVM's, in SecretMemoryTest
@@ -68,16 +212,22 @@ public final class ProcessHardening {
         }
     }
 
-    /** prctl(PR_SET_DUMPABLE, 0): null when done, else why not. */
-    private static String notDumpable() {
-        if (!Platform.isLinux()) {
-            return "that is Linux's, and this is " + System.getProperty("os.name");
-        }
+    /** Null when done, else why not. */
+    private static String close() {
         try {
-            int result = (int) prctl().invokeExact(PR_SET_DUMPABLE, 0L);
-            return result == 0 ? null : "prctl(PR_SET_DUMPABLE) failed";
+            if (Platform.isLinux()) {
+                int result = (int) prctl().invokeExact(PR_SET_DUMPABLE, 0L);
+                return result == 0 ? null : "prctl(PR_SET_DUMPABLE) failed";
+            }
+            if (Platform.isWindows()) {
+                return restrictDacl();
+            }
+            if (Platform.isMac()) {
+                return denyAttach();
+            }
+            return "there is no way to do it known here on " + System.getProperty("os.name");
         } catch (Throwable t) {
-            return "prctl could not be called: " + t.getMessage();
+            return "the call failed: " + t;
         }
     }
 
@@ -87,5 +237,219 @@ public final class ProcessHardening {
         return linker.downcallHandle(linker.defaultLookup().find("prctl").orElseThrow(), // mutation-equivalent: a null handle is a Throwable caught as "not dumpable: no"; the answer that counts is the child JVM's, in SecretMemoryTest
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                         ValueLayout.JAVA_LONG), Linker.Option.firstVariadicArg(1));
+    }
+
+    private static String denyAttach() throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        // int ptrace(int request, pid_t pid, caddr_t addr, int data);
+        MethodHandle ptrace = linker.downcallHandle(linker.defaultLookup().find("ptrace")
+                        .orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        int result = (int) ptrace.invokeExact(PT_DENY_ATTACH, 0, MemorySegment.NULL, 0);
+        return result == 0 ? null : "ptrace(PT_DENY_ATTACH) failed";
+    }
+
+    /**
+     * The DACL on what is made from now on, on the process and on its threads - in that order,
+     * so that no thread is made between the listing and the default. SetSecurityInfo on the
+     * process's own pseudo handle, which carries every right whatever the DACL says - the
+     * process itself loses nothing; its threads it holds by handles from their creation.
+     *
+     * <p>The threads are why the default DACL is set: a thread is an object of its own, and
+     * with {@code THREAD_SUSPEND_RESUME}, {@code THREAD_GET_CONTEXT} and
+     * {@code THREAD_SET_CONTEXT} another process of the user read its registers - key material
+     * in the middle of AES-NI - and steered it to write and run what it liked, past the process
+     * DACL (measured 11.12.2026: every thread of a closed process opened that way). A thread made
+     * without a security descriptor of its own, as the JVM makes them, gets the token's default
+     * DACL; so does a process started from here, and its threads.
+     */
+    private static String restrictDacl() throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup advapi = SymbolLookup.libraryLookup("advapi32.dll", arena);
+            SymbolLookup kernel = SymbolLookup.libraryLookup("kernel32.dll", arena);
+            // BOOL ConvertStringSecurityDescriptorToSecurityDescriptorW(LPCWSTR, DWORD,
+            //     PSECURITY_DESCRIPTOR*, PULONG);
+            MethodHandle parse = linker.downcallHandle(advapi
+                            .find("ConvertStringSecurityDescriptorToSecurityDescriptorW").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                            ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            // BOOL GetSecurityDescriptorDacl(PSECURITY_DESCRIPTOR, LPBOOL, PACL*, LPBOOL);
+            MethodHandle daclOf = linker.downcallHandle(advapi
+                            .find("GetSecurityDescriptorDacl").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                            ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            // DWORD SetSecurityInfo(HANDLE, SE_OBJECT_TYPE, SECURITY_INFORMATION, PSID, PSID,
+            //     PACL, PACL);
+            MethodHandle set = linker.downcallHandle(advapi.find("SetSecurityInfo").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                            ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                            ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            // HLOCAL LocalFree(HLOCAL);
+            MethodHandle free = linker.downcallHandle(kernel.find("LocalFree").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+
+            MemorySegment sddl = arena.allocate((WINDOWS_DACL.length() + 1L) * 2, 2);
+            for (int i = 0; i < WINDOWS_DACL.length(); i++) {
+                sddl.set(ValueLayout.JAVA_CHAR, 2L * i, WINDOWS_DACL.charAt(i));
+            }
+            MemorySegment descriptorOut = arena.allocate(ValueLayout.ADDRESS);
+            if ((int) parse.invokeExact(sddl, 1, descriptorOut, MemorySegment.NULL) == 0) {
+                return "the security descriptor could not be built";
+            }
+            MemorySegment descriptor = descriptorOut.get(ValueLayout.ADDRESS, 0);
+            try {
+                MemorySegment present = arena.allocate(ValueLayout.JAVA_INT);
+                MemorySegment daclOut = arena.allocate(ValueLayout.ADDRESS);
+                MemorySegment defaulted = arena.allocate(ValueLayout.JAVA_INT);
+                if ((int) daclOf.invokeExact(descriptor, present, daclOut, defaulted) == 0
+                        || present.get(ValueLayout.JAVA_INT, 0) == 0) {
+                    return "the security descriptor has no DACL";
+                }
+                MemorySegment dacl = daclOut.get(ValueLayout.ADDRESS, 0);
+                String failed = STARTS ? null : defaultDacl(linker, advapi, kernel, arena, dacl);
+                if (failed != null) {
+                    return failed;
+                }
+                int error = (int) set.invokeExact(SELF, SE_KERNEL_OBJECT, PROTECTED_DACL,
+                        MemorySegment.NULL, MemorySegment.NULL, dacl, MemorySegment.NULL);
+                if (error != 0) {
+                    return "SetSecurityInfo failed with error " + error;
+                }
+                return closeThreads(linker, kernel, set, arena, dacl);
+            } finally {
+                MemorySegment _ = (MemorySegment) free.invokeExact(descriptor);
+            }
+        }
+    }
+
+    /** GetCurrentProcess(): a pseudo handle with every right. */
+    private static final MemorySegment SELF = MemorySegment.ofAddress(-1L);
+    private static final int SE_KERNEL_OBJECT = 6;
+    /** DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION. */
+    private static final int PROTECTED_DACL = 0x4 | 0x80000000;
+    private static final int TOKEN_ADJUST_DEFAULT = 0x0080;
+    /** TOKEN_INFORMATION_CLASS TokenDefaultDacl. */
+    private static final int TOKEN_DEFAULT_DACL = 6;
+    private static final int TH32CS_SNAPTHREAD = 0x4;
+    /** sizeof(THREADENTRY32): dwSize, cntUsage, th32ThreadID, th32OwnerProcessID, two LONGs, dwFlags. */
+    private static final int THREADENTRY32 = 28;
+    private static final int WRITE_DAC = 0x40000;
+    /** THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT: what hijacks a thread. */
+    private static final int THREAD_HIJACK = 0x0002 | 0x0008 | 0x0010;
+    /** OpenThread on a thread that has ended since it was listed. */
+    private static final int ERROR_INVALID_PARAMETER = 87;
+
+    /** The token's default DACL: what a thread or process made from now on without one gets. */
+    private static String defaultDacl(Linker linker, SymbolLookup advapi, SymbolLookup kernel,
+                                      Arena arena, MemorySegment dacl) throws Throwable {
+        // BOOL OpenProcessToken(HANDLE, DWORD, PHANDLE);
+        MethodHandle openToken = linker.downcallHandle(advapi.find("OpenProcessToken")
+                        .orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        // BOOL SetTokenInformation(HANDLE, TOKEN_INFORMATION_CLASS, LPVOID, DWORD);
+        MethodHandle setToken = linker.downcallHandle(advapi.find("SetTokenInformation")
+                        .orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        MethodHandle close = closeHandle(linker, kernel);
+        MemorySegment tokenOut = arena.allocate(ValueLayout.ADDRESS);
+        if ((int) openToken.invokeExact(SELF, TOKEN_ADJUST_DEFAULT, tokenOut) == 0) {
+            return "the process token could not be opened to set its default DACL";
+        }
+        MemorySegment token = tokenOut.get(ValueLayout.ADDRESS, 0);
+        try {
+            MemorySegment info = arena.allocate(ValueLayout.ADDRESS);   // TOKEN_DEFAULT_DACL
+            info.set(ValueLayout.ADDRESS, 0, dacl);
+            if ((int) setToken.invokeExact(token, TOKEN_DEFAULT_DACL, info,
+                    (int) ValueLayout.ADDRESS.byteSize()) == 0) {
+                return "the token's default DACL could not be set";
+            }
+            return null;
+        } finally {
+            int _ = (int) close.invokeExact(token);
+        }
+    }
+
+    /** The DACL on every thread of this process there is now. */
+    private static String closeThreads(Linker linker, SymbolLookup kernel, MethodHandle set,
+                                       Arena arena, MemorySegment dacl) throws Throwable {
+        // HANDLE CreateToolhelp32Snapshot(DWORD, DWORD);
+        MethodHandle snapshot = linker.downcallHandle(kernel.find("CreateToolhelp32Snapshot")
+                        .orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT));
+        // BOOL Thread32First(HANDLE, LPTHREADENTRY32); BOOL Thread32Next(...);
+        FunctionDescriptor walk = FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+        MethodHandle first = linker.downcallHandle(kernel.find("Thread32First").orElseThrow(),
+                walk);
+        MethodHandle next = linker.downcallHandle(kernel.find("Thread32Next").orElseThrow(),
+                walk);
+        // HANDLE OpenThread(DWORD, BOOL, DWORD);
+        Linker.Option lastError = Linker.Option.captureCallState("GetLastError");
+        StructLayout stateLayout = Linker.Option.captureStateLayout();
+        MethodHandle openThread = linker.downcallHandle(kernel.find("OpenThread").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT), lastError);
+        MethodHandle close = closeHandle(linker, kernel);
+        MemorySegment state = arena.allocate(stateLayout);
+        java.lang.invoke.VarHandle errorOf = stateLayout.varHandle(
+                MemoryLayout.PathElement.groupElement("GetLastError"));
+
+        MemorySegment threads = (MemorySegment) snapshot.invokeExact(TH32CS_SNAPTHREAD, 0);
+        if (threads.address() == -1L) {                       // INVALID_HANDLE_VALUE
+            return "the process's threads could not be listed";
+        }
+        try {
+            int pid = (int) ProcessHandle.current().pid();
+            MemorySegment entry = arena.allocate(THREADENTRY32, 4);
+            entry.set(ValueLayout.JAVA_INT, 0, THREADENTRY32);
+            int left = 0;
+            for (int more = (int) first.invokeExact(threads, entry); more != 0;
+                    more = (int) next.invokeExact(threads, entry)) {
+                if (entry.get(ValueLayout.JAVA_INT, 12) != pid) {
+                    continue;
+                }
+                int id = entry.get(ValueLayout.JAVA_INT, 8);
+                MemorySegment thread = (MemorySegment) openThread.invokeExact(state, WRITE_DAC, 0,
+                        id);
+                if (thread.equals(MemorySegment.NULL)) {
+                    if ((int) errorOf.get(state, 0L) == ERROR_INVALID_PARAMETER) {
+                        continue;                                 // ended since it was listed
+                    }
+                    // Made after the default DACL, and closed by it - also to this process,
+                    // which is why WRITE_DAC is refused. Asked as another process of the user
+                    // would ask, to hijack it: refused too, or it counts as left open.
+                    MemorySegment probe = (MemorySegment) openThread.invokeExact(state,
+                            THREAD_HIJACK, 0, id);
+                    if (!probe.equals(MemorySegment.NULL)) {
+                        int _ = (int) close.invokeExact(probe);
+                        left++;
+                    }
+                    continue;
+                }
+                try {
+                    int error = (int) set.invokeExact(thread, SE_KERNEL_OBJECT, PROTECTED_DACL,
+                            MemorySegment.NULL, MemorySegment.NULL, dacl, MemorySegment.NULL);
+                    if (error != 0) {
+                        left++;
+                    }
+                } finally {
+                    int _ = (int) close.invokeExact(thread);
+                }
+            }
+            return left == 0 ? null : left + " of the process's threads could not be closed";
+        } finally {
+            int _ = (int) close.invokeExact(threads);
+        }
+    }
+
+    // BOOL CloseHandle(HANDLE);
+    private static MethodHandle closeHandle(Linker linker, SymbolLookup kernel) {
+        return linker.downcallHandle(kernel.find("CloseHandle").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
     }
 }

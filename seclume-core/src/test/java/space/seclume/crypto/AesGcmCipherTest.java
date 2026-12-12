@@ -32,9 +32,11 @@ class AesGcmCipherTest {
         assertEquals("native", AesGcmMode.of(" "));
         assertEquals("auto", AesGcmMode.of("AUTO"));
         assertEquals("java", AesGcmMode.of(" java "));
+        assertEquals("kernel", AesGcmMode.of("Kernel"));
         IllegalStateException typo = org.junit.jupiter.api.Assertions.assertThrows(
                 IllegalStateException.class, () -> AesGcmMode.of("jav"));
-        assertEquals(AesGcmMode.PROPERTY + " is native, auto or java, not 'jav'", typo.getMessage());
+        assertEquals(AesGcmMode.PROPERTY + " is native, kernel, auto or java, not 'jav'",
+                typo.getMessage());
     }
 
     @Test

@@ -61,15 +61,44 @@ class ProcessExposureTest {
         assertEquals(ProcessExposure.Severity.MEDIUM, found.get("routine-heap-dumps"));
         assertEquals(ProcessExposure.Severity.INFO, found.get("oom-heap-dumps"));
         assertEquals(ProcessExposure.Severity.INFO, found.get("attach"));
-        assertEquals(ProcessExposure.Severity.INFO, found.get("core-dumps"));
+        assertFalse(found.containsKey("core-dumps"), "a closed process leaves no core dump");
+        assertFalse(found.containsKey("process-open"));
     }
 
+    /**
+     * Closed is the default; opened up, the process may be read and dumped.
+     * The attach mechanism is a finding either way: on Linux a process that is
+     * not dumpable still answers it (JDK 25, measured 11.12.2026).
+     */
     @Test
-    void aProcessThatIsNotDumpableHasNoAttachOrCoreFinding() {
-        Map<String, ProcessExposure.Severity> found = found(List.of(),
+    void aProcessLeftOpenIsNamedAndAttachIsNamedEitherWay() {
+        Map<String, ProcessExposure.Severity> open = found(List.of(),
+                Map.of("seclume.dumpable", "true"), true, "unlimited");
+        assertEquals(ProcessExposure.Severity.MEDIUM, open.get("process-open"));
+        assertEquals(ProcessExposure.Severity.INFO, open.get("core-dumps"));
+        assertEquals(ProcessExposure.Severity.INFO, open.get("attach"));
+        Map<String, ProcessExposure.Severity> closed = found(List.of(),
                 Map.of("seclume.dumpable", "false"), true, "unlimited");
-        assertFalse(found.containsKey("attach"));
-        assertFalse(found.containsKey("core-dumps"));
+        assertFalse(closed.containsKey("process-open"));
+        assertFalse(closed.containsKey("core-dumps"));
+        assertEquals(ProcessExposure.Severity.INFO, closed.get("attach"));
+        assertFalse(found(List.of("-XX:+DisableAttachMechanism"), Map.of(), true, "0")
+                .containsKey("attach"));
+    }
+
+    /** Windows: starting processes leaves the threads made later open - a weakening, named. */
+    @Test
+    void startingProcessesIsNamedOnWindows() {
+        assertEquals(ProcessExposure.Severity.MEDIUM, found(List.of(), Map.of("os.name",
+                "Windows 11", "seclume.startsProcesses", "true"), true, null)
+                .get("later-threads-open"));
+        assertFalse(found(List.of(), Map.of("os.name", "Windows 11"), true, null)
+                .containsKey("later-threads-open"));
+        assertFalse(found(List.of(), Map.of("os.name", "Linux", "seclume.startsProcesses",
+                "true"), true, null).containsKey("later-threads-open"), "it does nothing there");
+        assertFalse(found(List.of(), Map.of("os.name", "Windows 11", "seclume.startsProcesses",
+                "true", "seclume.dumpable", "true"), true, null).containsKey("later-threads-open"),
+                "an open process is named once, as open");
     }
 
     @Test

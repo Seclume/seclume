@@ -101,14 +101,17 @@ public final class RecordProtection implements AutoCloseable {
         this.hash = hash;
         this.keyLength = keyLength;
         int digest = hash.digestLength();
-        this.keys = space.seclume.secret.SecretScope.allocate(digest + 2 * AesGcm.NONCE + keyLength);
+        long state = AesGcmCipher.stateSize(keyLength);
+        this.keys = space.seclume.secret.SecretScope.allocate(
+                Math.toIntExact(digest + 2L * AesGcm.NONCE + keyLength + state));
         MemorySegment all = keys.segment();
         this.secret = all.asSlice(0, digest);
         MemorySegment.copy(trafficSecret, 0, secret, 0, digest);
 
         MemorySegment material = all.asSlice(digest + 2L * AesGcm.NONCE, keyLength);
         Hkdf.expandLabel(hash, secret, "key", null, material, 0, keyLength);
-        this.key = cipher(arena, keys, material, keyLength);
+        this.key = cipher(arena, keys, material, keyLength,
+                all.asSlice(digest + 2L * AesGcm.NONCE + keyLength, state));
         material.fill((byte) 0);
 
         this.iv = all.asSlice(digest, AesGcm.NONCE);
@@ -122,12 +125,15 @@ public final class RecordProtection implements AutoCloseable {
         this.hash = hash;
         this.keyLength = keyLength;
         // No traffic secret in TLS 1.2: the key and the salt are what is kept.
-        this.keys = space.seclume.secret.SecretScope.allocate(keyLength + SALT + AesGcm.NONCE);
+        long state = AesGcmCipher.stateSize(keyLength);
+        this.keys = space.seclume.secret.SecretScope.allocate(
+                Math.toIntExact(keyLength + SALT + AesGcm.NONCE + state));
         MemorySegment all = keys.segment();
         this.secret = all.asSlice(0, keyLength + SALT);
         MemorySegment.copy(keyBlock, keyAt, secret, 0, keyLength);
         MemorySegment.copy(keyBlock, saltAt, secret, keyLength, SALT);
-        this.key = cipher(arena, keys, secret, keyLength);
+        this.key = cipher(arena, keys, secret, keyLength,
+                all.asSlice(keyLength + SALT + AesGcm.NONCE, state));
         this.iv = secret.asSlice(keyLength, SALT);
         this.nonce = all.asSlice(keyLength + SALT, AesGcm.NONCE);
         this.additional = arena.allocate(ADDITIONAL);
@@ -137,11 +143,14 @@ public final class RecordProtection implements AutoCloseable {
      * The cipher, or nothing left behind: this object is not there yet to be
      * closed when the cipher is refused (no native library, a key the library
      * would not take), and the traffic secret is in {@link #keys} already.
+     * What the cipher keeps of the key goes into {@code state}, a part of
+     * {@link #keys} - one secret segment per direction, not two: Windows
+     * keeps only 512 blocks per process out of crash dumps.
      */
     static AesGcmCipher cipher(Arena arena, space.seclume.secret.SecretScope keys,
-                               MemorySegment material, int length) {
+                               MemorySegment material, int length, MemorySegment state) {
         try {
-            return AesGcmCipher.of(material, 0, length);
+            return AesGcmCipher.of(material, 0, length, state);
         } catch (RuntimeException | Error refused) {
             keys.close();
             arena.close();

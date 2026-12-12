@@ -109,7 +109,8 @@ public final class CryptoInventory {
     /**
      * A field encryption key ring was built.
      *
-     * @param ring    the ring, held weakly; {@code closed} says whether it still is one
+     * @param ring    the ring, held weakly; {@code closed} says whether it still is one - and
+     *                must not reach the ring, or the ring is never let go of
      * @param sources the kind of provider each key came from, by the key's number
      */
     public static void ring(Object ring, java.util.function.BooleanSupplier closed,

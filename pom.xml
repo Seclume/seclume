@@ -114,6 +114,8 @@
   <properties>
     <!-- Extra JVM arguments for test runs; see surefire below. -->
     <seclume.test.argLine></seclume.test.argLine>
+    <!-- Set on Windows by the profile windows-tests; see there. -->
+    <seclume.test.processArg></seclume.test.processArg>
     <!-- Set by JaCoCo in the coverage profile, empty otherwise; read late
          (@{...}) by surefire, so that the agent's arguments are the ones it
          made for this module. -->
@@ -230,7 +232,7 @@
                  operator does, the JVM is started to allow the providers with
                  local resources; the default refusal is tested on its own
                  (ProviderAllowlistTest). -->
-            <argLine>@{seclume.coverage.agent} --enable-native-access=ALL-UNNAMED --add-exports java.base/sun.security.tools.keytool=ALL-UNNAMED -Dseclume.mysql.allowCleartextOverUnverifiedTls=true -Dseclume.secret.providers=file,env-file,unix-socket,dpapi,credential-manager,libsecret,keychain,shamir,spiffe-jwt,azure-managed-identity,gcp-metadata,aws-instance,aws-container,aws-web-identity ${seclume.test.argLine}</argLine>
+            <argLine>@{seclume.coverage.agent} --enable-native-access=ALL-UNNAMED --add-exports java.base/sun.security.tools.keytool=ALL-UNNAMED -Dseclume.mysql.allowCleartextOverUnverifiedTls=true -Dseclume.secret.providers=file,env-file,unix-socket,dpapi,credential-manager,libsecret,keychain,shamir,spiffe-jwt,azure-managed-identity,gcp-metadata,aws-instance,aws-container,aws-web-identity ${seclume.test.processArg} ${seclume.test.argLine}</argLine>
           </configuration>
         </plugin>
         <plugin>
@@ -273,6 +275,24 @@
   </build>
 
   <profiles>
+    <!--
+      Windows: a process seclume has closed refuses an agent that attaches to it at
+      run time - its own JVM's included, and Jazzer attaches its agent that way in
+      the fuzz tests. The test JVMs run open there; that the process is closed by
+      default is tested in JVMs of their own (ProcessHardeningTest). On Linux the
+      attach mechanism still answers a closed process, and the tests run closed.
+    -->
+    <profile>
+      <id>windows-tests</id>
+      <activation>
+        <os>
+          <family>windows</family>
+        </os>
+      </activation>
+      <properties>
+        <seclume.test.processArg>-Dseclume.dumpable=true</seclume.test.processArg>
+      </properties>
+    </profile>
     <!--
       The whole fuzz corpus, instead of the sample an ordinary run takes.
 

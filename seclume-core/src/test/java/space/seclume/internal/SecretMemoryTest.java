@@ -66,28 +66,56 @@ class SecretMemoryTest {
      * The point of it: a secret block cannot be read through /proc/self/mem -
      * nor, then, by another process or root through it - while a page of
      * ordinary native memory beside it can.
+     *
+     * <p>In a JVM of its own, opened up with {@code -Dseclume.dumpable=true}:
+     * a process closed to others (the default, {@link ProcessHardening}) may
+     * not open its own /proc/self/mem either, and the control would fail for
+     * a reason that is not the one tested here.
      */
     @Test
     void aSecretBlockIsNotReadableThroughProcMem() throws Exception {
         Assumptions.assumeTrue(SecretMemory.inUse(), "no secret pages here: "
                 + SecretMemory.unavailableBecause());
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment secret = SecretMemory.allocate(PATTERN.length, arena);
-            MemorySegment.copy(PATTERN, 0, secret, ValueLayout.JAVA_BYTE, 0, PATTERN.length);
-            MemorySegment ordinary = arena.allocate(PATTERN.length);
-            MemorySegment.copy(PATTERN, 0, ordinary, ValueLayout.JAVA_BYTE, 0, PATTERN.length);
-            assertArrayEquals(PATTERN, read(ordinary.address(), PATTERN.length),
-                    "the control: ordinary memory is readable through /proc/self/mem");
-            byte[] seen = null;
-            try {
-                seen = read(secret.address(), PATTERN.length);
-            } catch (IOException refused) {
-                // what memfd_secret promises
+        Process child = new ProcessBuilder(
+                java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "--enable-native-access=ALL-UNNAMED", "-Dseclume.dumpable=true",
+                "-cp", System.getProperty("java.class.path"), ProcMemProbe.class.getName())
+                .redirectErrorStream(true).start();
+        String out = new String(child.getInputStream().readAllBytes(),
+                java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(child.waitFor(60, java.util.concurrent.TimeUnit.SECONDS));
+        assertTrue(out.contains("ordinary read: true"),
+                "the control: ordinary memory is readable through /proc/self/mem\n" + out);
+        assertTrue(out.contains("secret read: false"),
+                "a secret block was read through /proc/self/mem\n" + out);
+        assertTrue(out.contains("itself: true"), "the process itself reads it\n" + out);
+    }
+
+    /** The child of {@link #aSecretBlockIsNotReadableThroughProcMem()}. */
+    public static final class ProcMemProbe {
+        public static void main(String[] args) throws IOException {
+            if (!SecretMemory.inUse()) {
+                System.out.println("no secret pages: " + SecretMemory.unavailableBecause());
+                return;
             }
-            assertTrue(seen == null || !java.util.Arrays.equals(PATTERN, seen),
-                    "a secret block was read through /proc/self/mem");
-            assertArrayEquals(PATTERN, secret.asSlice(0, PATTERN.length)
-                    .toArray(ValueLayout.JAVA_BYTE), "the process itself reads it");
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment secret = SecretMemory.allocate(PATTERN.length, arena);
+                MemorySegment.copy(PATTERN, 0, secret, ValueLayout.JAVA_BYTE, 0, PATTERN.length);
+                MemorySegment ordinary = arena.allocate(PATTERN.length);
+                MemorySegment.copy(PATTERN, 0, ordinary, ValueLayout.JAVA_BYTE, 0, PATTERN.length);
+                System.out.println("ordinary read: " + java.util.Arrays.equals(PATTERN,
+                        read(ordinary.address(), PATTERN.length)));
+                byte[] seen = null;
+                try {
+                    seen = read(secret.address(), PATTERN.length);
+                } catch (IOException refused) {
+                    // what memfd_secret promises
+                }
+                System.out.println("secret read: " + (seen != null
+                        && java.util.Arrays.equals(PATTERN, seen)));
+                System.out.println("itself: " + java.util.Arrays.equals(PATTERN,
+                        secret.asSlice(0, PATTERN.length).toArray(ValueLayout.JAVA_BYTE)));
+            }
         }
     }
 
@@ -565,43 +593,6 @@ class SecretMemoryTest {
         }
         try (Arena arena = Arena.ofConfined(); SecretScope scope = SecretScope.in(arena, 32)) {
             assertEquals(32, scope.segment().byteSize());
-        }
-    }
-
-    /**
-     * -Dseclume.dumpable=false, in a JVM of its own: on Linux the process is
-     * not dumpable once it holds a secret; elsewhere the first secret is
-     * refused rather than made in a process that is not what was asked for.
-     */
-    @Test
-    void notDumpableWhenAskedOrNoSecret() throws Exception {
-        Process child = new ProcessBuilder(
-                java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "--enable-native-access=ALL-UNNAMED", "-Dseclume.dumpable=false",
-                "-cp", System.getProperty("java.class.path"), DumpableProbe.class.getName())
-                .redirectErrorStream(true).start();
-        String out = new String(child.getInputStream().readAllBytes(),
-                java.nio.charset.StandardCharsets.UTF_8);
-        assertTrue(child.waitFor(60, java.util.concurrent.TimeUnit.SECONDS));
-        if (Platform.isLinux()) {
-            assertTrue(out.contains("not dumpable: true"), out);
-        } else {
-            assertTrue(out.contains("refused: ") && out.contains("seclume.dumpable=false"), out);
-        }
-        assertFalse(ProcessHardening.ASKED, "this JVM was not asked");
-        ProcessHardening.apply(); // not asked: neither refuses nor changes anything
-        assertFalse(ProcessHardening.notDumpableNow(), "this JVM was made not dumpable");
-    }
-
-    /** The child of {@link #notDumpableWhenAskedOrNoSecret()}. */
-    public static final class DumpableProbe {
-        public static void main(String[] args) {
-            try (SecretScope scope = SecretScope.allocate(16)) {
-                System.out.println("not dumpable: " + ProcessHardening.notDumpableNow()
-                        + " " + scope.segment().byteSize());
-            } catch (IllegalStateException refused) {
-                System.out.println("refused: " + refused.getMessage());
-            }
         }
     }
 }

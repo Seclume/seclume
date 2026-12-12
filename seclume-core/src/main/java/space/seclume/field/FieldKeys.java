@@ -83,6 +83,13 @@ public final class FieldKeys implements AutoCloseable {
     /** Values are encrypted under the read lock; {@link #close} wipes under the write lock. */
     private final ReentrantReadWriteLock use = new ReentrantReadWriteLock();
     private volatile boolean closed;
+    /**
+     * Whether this ring is closed, for the inventory - an object of its own, as it must not
+     * hold the ring: the inventory keeps it weakly, and a check that reached the ring kept
+     * every ring ever built (the nightly fuzzing ran out of memory, 09.12.2026).
+     */
+    private final java.util.concurrent.atomic.AtomicBoolean shut =
+            new java.util.concurrent.atomic.AtomicBoolean();
 
     private FieldKeys(SortedMap<Integer, SecretScope> keys, int primary,
             SortedMap<Integer, SecretProvider> providers) {
@@ -379,6 +386,7 @@ public final class FieldKeys implements AutoCloseable {
         use.writeLock().lock();
         try {
             closed = true;
+            shut.set(true);
             for (EncryptedColumn column : columns.values()) {
                 column.wipe();
             }
@@ -506,7 +514,7 @@ public final class FieldKeys implements AutoCloseable {
             Map<Integer, String> sources = new TreeMap<>();
             providers.forEach((id, provider) -> sources.put(id,
                     space.seclume.inventory.CryptoInventory.kindOf(provider)));
-            space.seclume.inventory.CryptoInventory.ring(keys, () -> keys.closed, sources, chosen,
+            space.seclume.inventory.CryptoInventory.ring(keys, keys.shut::get, sources, chosen,
                     "AES-256-GCM-SIV");
             return keys;
         }

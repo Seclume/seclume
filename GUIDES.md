@@ -48,7 +48,10 @@ read (it is read from the file, never from the command line, and never printed).
    ```sh
    curl -LO https://repo1.maven.org/maven2/space/seclume/seclume-heapcheck/0.15.0/seclume-heapcheck-0.15.0.jar
    ```
-2. Find the application's process id: `jcmd -l`.
+2. Find the application's process id: `jcmd -l`. On Windows an application on seclume is
+   closed to other processes by default and does not show up there; start it with
+   `-Dseclume.dumpable=true` for the check, or check a dump it wrote itself
+   (`/actuator/heapdump`) with `--dump`. On Linux the check works either way.
 3. Search its heap for the password - the tool takes a dump, searches it in every encoding, and
    deletes it again:
    ```sh

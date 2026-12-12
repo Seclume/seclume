@@ -335,7 +335,8 @@ It does **not** make the process a vault:
   as with any driver. Columns that hold secrets can be read and bound off the heap
   (`Sensitive`, `SensitiveParameters`), but that is opt-in, per column.
 - **Every server gets seclume's own TLS, never the JDK's by surprise.** TLS 1.3 where the
-  server has it, and a small TLS 1.2 profile (ECDHE, AES-GCM, extended master secret) where it
+  server has it, and a small TLS 1.2 profile (ECDHE, AES-GCM, the extended master secret where
+  the server offers it) where it
   does not - SQL Server's TDS 7.4, PostgreSQL 9.6 to 11 on an older OpenSSL, any server held
   to TLS 1.2. A server that speaks neither is
   refused; `tlsStack=jsse` reaches it, and then the session keys are on the heap, and so,
@@ -349,10 +350,13 @@ It does **not** make the process a vault:
   `seclume-heapcheck` finds any secret you name in a running process.
 - **Someone who can read the process's memory, or the secret's source, has the secret.**
   On Linux with `memfd_secret` (by default from 6.5), seclume keeps secrets in secret pages
-  that neither another process nor root reads through `ptrace` or `/proc/<pid>/mem`;
-  `-Dseclume.dumpable=false` refuses such access to the whole process, at the cost of `jcmd`
-  and `heapcheck --pid`. Without them, root, `ptrace` or `/proc/<pid>/mem` read native memory
-  as well, and the kernel always can. What seclume does narrow
+  that neither another process nor root reads through `ptrace` or `/proc/<pid>/mem`. And by
+  default, before its first secret, the process is closed to other processes of its user: on
+  Linux it is not dumpable, on Windows the DACL of the process and its threads refuses memory
+  reads and access to thread registers, on macOS debuggers are
+  denied (`-Dseclume.dumpable=true` opens it; on Windows a closed process cannot start processes,
+  `-Dseclume.startsProcesses=true` lets it and leaves the threads made later open). Root, and an administrator on Windows, still read
+  native memory, and the kernel always can. What seclume does narrow
   is *when*: once a login is done, the password is nowhere in the process - not in the heap
   and not in native memory, which `ProcessMemoryTest` checks by reading all of it. During a
   login it is. Someone who can read

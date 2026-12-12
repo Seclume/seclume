@@ -22,11 +22,15 @@ import space.seclume.secret.SecretScope;
  * {@link Tls12Handshake}, in a deliberately small profile described there.
  *
  * <p>What it does not do is as much the design as what it does. There is no
- * PSK, no session resumption, no 0-RTT, no client certificate, no
- * HelloRetryRequest and one key-exchange group. Each of those is a branch
- * with its own transcript rules, and a branch that exists but is never
- * exercised is worse than one that is refused out loud - so the ones that
- * are missing say so when a server asks for them.
+ * PSK, no session resumption, no 0-RTT and no post-handshake client
+ * authentication. Each of those is a branch with its own transcript rules,
+ * and a branch that exists but is never exercised is worse than one that is
+ * refused out loud - so the ones that are missing say so when a server asks
+ * for them. What it does do beyond the plainest handshake, each with its
+ * transcript rule named where it happens: shares for several groups (the
+ * post-quantum hybrid, X25519 and P-256, with P-384 offered without one), at
+ * most one HelloRetryRequest, and a client certificate when the server asks
+ * for one during the handshake.
  *
  * <p><b>The transcript is the thing to be careful with.</b> Four of the
  * steps below take a hash of the handshake so far, and each wants it at a
@@ -76,6 +80,14 @@ public final class ClientHandshake {
      */
     private static final byte[] DOWNGRADE_TLS12 = {
         0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x01};
+
+    /**
+     * The same, for TLS 1.1 and below. This client never accepts those, but
+     * RFC 8446 section 4.1.3 has a client check for both endings ("MUST"), and
+     * a ServerHello that carries this one names a downgrade just the same.
+     */
+    private static final byte[] DOWNGRADE_TLS11 = {
+        0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x00};
 
     private ClientHandshake() {
     }
@@ -606,10 +618,12 @@ public final class ClientHandshake {
                         + " and no supported_versions");
     }
 
-    /** The RFC 8446 downgrade sentinel, refused when TLS 1.3 was on offer. */
+    /** The RFC 8446 downgrade sentinels - either of them - refused when TLS 1.3 was on offer. */
     private static void refuseDowngrade(MemorySegment serverHello) throws TlsProtocolException {
         long tail = Handshake.randomOffset(Handshake.HEADER) + 24;
-        if (serverHello.asSlice(tail, 8).mismatch(MemorySegment.ofArray(DOWNGRADE_TLS12)) == -1) {
+        MemorySegment ending = serverHello.asSlice(tail, 8);
+        if (ending.mismatch(MemorySegment.ofArray(DOWNGRADE_TLS12)) == -1
+                || ending.mismatch(MemorySegment.ofArray(DOWNGRADE_TLS11)) == -1) {
             throw new TlsProtocolException(TlsAlertException.ILLEGAL_PARAMETER,
                     "the server negotiated TLS 1.2 and its random says it supports TLS 1.3 - "
                             + "somebody between us removed TLS 1.3 from the ClientHello");
@@ -807,9 +821,12 @@ public final class ClientHandshake {
         long body = Handshake.HEADER;
         if (serverHello.asSlice(Handshake.randomOffset(body), 32)
                 .mismatch(MemorySegment.ofArray(HELLO_RETRY_REQUEST)) == -1) {
-            throw new TlsProtocolException(TlsAlertException.HANDSHAKE_FAILURE,
-                    "the server asked for a different key share (HelloRetryRequest); this "
-                            + "client offers its groups up front and does not retry");
+            // Not reached while the caller answers the one HelloRetryRequest
+            // and refuses a second; kept so that a ServerHello read here can
+            // never be a retry request taken for an answer.
+            throw new TlsProtocolException(TlsAlertException.UNEXPECTED_MESSAGE,
+                    "a HelloRetryRequest where the ServerHello was due - this client "
+                            + "answers at most one, before the ServerHello");
         }
         int sessionLength = Handshake.sessionIdLength(serverHello, body);
         if (sessionLength != sentSessionId.byteSize()

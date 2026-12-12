@@ -44,8 +44,9 @@ public final class ClientHello {
     /**
      * Which versions a ClientHello offers.
      *
-     * <p>TLS 1.2 is offered as a deliberately small profile: ECDHE on P-256,
-     * AES-GCM, the extended master secret, and nothing else - no static RSA
+     * <p>TLS 1.2 is offered as a deliberately small profile: ECDHE on X25519,
+     * P-256 or P-384, AES-GCM, the extended master secret asked for, and
+     * nothing else - no static RSA
      * key exchange, no CBC, no renegotiation, no resumption. Those are the
      * parts of TLS 1.2 whose history is padding oracles and Lucky13; leaving
      * them out leaves a protocol whose record layer is the same AEAD as TLS
