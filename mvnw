@@ -177,7 +177,7 @@ verbose "Downloading to: $TMP_DOWNLOAD_DIR/$distributionUrlName"
 
 # Git Bash on Windows has no unzip, and the .tar.gz has another checksum than the
 # .zip that distributionSha256Sum names: Windows' own tar reads zip files.
-windowsTar="$(cygpath -u "${SYSTEMROOT:-C:/Windows}" 2>/dev/null)/System32/tar.exe"
+windowsTar="$(cygpath -u "${SYSTEMROOT:-C:/Windows}" 2>/dev/null || :)/System32/tar.exe"
 if ! command -v unzip >/dev/null && [ -x "$windowsTar" ]; then
   unzip() {
     [ "$1" != -q ] || shift
