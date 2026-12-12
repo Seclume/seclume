@@ -65,6 +65,29 @@ class KernelAesGcmTest {
         }
     }
 
+    /**
+     * An empty record without additional data is still checked: with no room to receive into
+     * the kernel would return 0 without looking at the tag, and the record would open.
+     */
+    @Test
+    void anEmptyRecordWithAForgedTagIsRefused() {
+        Random random = new Random(12);
+        try (Arena arena = Arena.ofShared();
+             KernelAesGcm kernel = new KernelAesGcm(bytes(arena, random, 32), 0, 32)) {
+            MemorySegment nonce = bytes(arena, random, AesGcm.NONCE);
+            MemorySegment none = arena.allocate(0);
+            MemorySegment sealed = arena.allocate(AesGcm.TAG);
+            kernel.encrypt(nonce, 0, none, 0, 0, none, 0, 0, sealed, 0);
+            assertTrue(kernel.decrypt(nonce, 0, none, 0, 0, sealed, 0, 0, none, 0));
+            sealed.set(ValueLayout.JAVA_BYTE, 3,
+                    (byte) (sealed.get(ValueLayout.JAVA_BYTE, 3) ^ 1));
+            assertFalse(kernel.decrypt(nonce, 0, none, 0, 0, sealed, 0, 0, none, 0));
+            // and the socket is clean for the next record
+            MemorySegment again = arena.allocate(16 + AesGcm.TAG);
+            kernel.encrypt(nonce, 0, none, 0, 0, bytes(arena, random, 16), 0, 16, again, 0);
+        }
+    }
+
     @Test
     void aChangedByteIsRefusedAndNothingIsLeft() {
         Random random = new Random(7);

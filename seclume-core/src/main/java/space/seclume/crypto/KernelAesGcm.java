@@ -247,12 +247,19 @@ final class KernelAesGcm implements AesGcmCipher {
         }
     }
 
-    /** The result after the additional data the kernel writes back first; -errno on failure. */
+    /**
+     * The result after the additional data the kernel writes back first; -errno on failure.
+     * An empty record without additional data - nothing to write back - still gets one byte
+     * to receive into: the kernel works only while the reader has room left, and with none it
+     * returns 0 at once, the tag never checked and the record left queued (CI, 12.12.2026). With
+     * one byte it runs the operation once, checks the tag, writes nothing and says 0 or EBADMSG.
+     */
     private long receive(long aadLength, MemorySegment into) {
-        if (echo.byteSize() < aadLength) {
-            echo = arena.allocate(aadLength);
+        if (echo.byteSize() < Math.max(1, aadLength)) {
+            echo = arena.allocate(Math.max(1, aadLength));
         }
-        return io(Native.RECVMSG, echo.asSlice(0, aadLength), into, false);
+        return io(Native.RECVMSG, echo.asSlice(0, aadLength == 0 && into.byteSize() == 0 ? 1
+                : aadLength), into, false);
     }
 
     /** One sendmsg or recvmsg of two pieces; again where a signal broke in before anything moved. */
