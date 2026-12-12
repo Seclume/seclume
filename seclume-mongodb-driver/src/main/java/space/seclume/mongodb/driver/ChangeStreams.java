@@ -99,6 +99,7 @@ final class ChangeStreams {
         Collation collation;
         BsonValue comment;
         boolean showExpandedEvents;
+        final java.util.Map<String, Object> commandOptions = new java.util.LinkedHashMap<>();
 
         Stream(Topology topology, LogicalSession session, ReadPreference preference,
                 CodecRegistry registry, Class<T> documentClass, Target target,
@@ -142,6 +143,7 @@ final class ChangeStreams {
                     .append("pipeline", stages).append("cursor", cursor);
             Bsons.put(command, "collation", collation);
             Bsons.put(command, "comment", comment);
+            Bsons.options(command, commandOptions, registry);
             BsonDocument concern = readConcern.get();
             if (concern != null) {
                 command.put("readConcern", concern);
@@ -263,6 +265,12 @@ final class ChangeStreams {
         @Override
         public ChangeStreamIterable<T> comment(BsonValue comment) {
             this.comment = comment;
+            return this;
+        }
+
+        @Override
+        public ChangeStreamIterable<T> commandOption(String name, Object value) {
+            commandOptions.put(java.util.Objects.requireNonNull(name, "name"), value);
             return this;
         }
 

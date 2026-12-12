@@ -49,6 +49,11 @@ public final class RedactionSecrets implements OffHeapSecrets, AutoCloseable {
         DATA_SOURCES.put(provider, label);
     }
 
+    /** A data source's provider no longer looked for: its pool closed with its context. */
+    static void unregister(SecretProvider provider) {
+        DATA_SOURCES.remove(provider);
+    }
+
     /**
      * Every provider, by label - the data sources' and the configured ones -
      * for a masker that reads them itself. Nothing is read here.

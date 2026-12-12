@@ -20,9 +20,9 @@
   </description>
 
   <properties>
-    <mongodb.version>5.15.0</mongodb.version>
+    <mongodb.version>5.17.0</mongodb.version>
     <opentelemetry-javaagent.version>2.34.0</opentelemetry-javaagent.version>
-    <aircompressor.version>3.16</aircompressor.version>
+    <aircompressor.version>3.17</aircompressor.version>
   </properties>
 
   <dependencies>

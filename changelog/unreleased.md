@@ -14,6 +14,11 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Changed
 
+- **MongoDB: `commandOption(name, value)` on aggregations and change streams** (MongoDB Java driver 5.17,
+  which seclume-mongodb-driver now builds against). A field set by name reaches the `aggregate` command,
+  encoded through the codec registry as the official driver encodes it - on `AggregateIterable`,
+  `ChangeStreamIterable` and their reactive publishers.
+
 - **XA branch state can be read and restored.** `AbstractXaResource.branch()` describes the open branch (its
   Xid and whether it was ended), and `continueBranch(Branch)` restores it on a resource over a resumed session.
   Each driver's XA data source builds that resource over an open connection
@@ -28,3 +33,10 @@ Everything merged since the last release, in full - each pull request adds its e
   first request, so nothing is left holding resources or locks. The result sets themselves end with the
   detached session, as every result set of a detached session does. `TdsSession.cursorsOpen()` says how many
   cursors are open.
+
+## Fixed
+
+- **Spring: a closed context's data source no longer blocks heap dump redaction.** Its secret stayed on
+  the redaction's list until the next garbage collection; once its source was gone (a deleted file),
+  redaction refused every dump, as it does for any secret it cannot read. A data source now leaves the
+  list when its context closes.

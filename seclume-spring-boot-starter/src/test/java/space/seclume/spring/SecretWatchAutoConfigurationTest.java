@@ -67,6 +67,24 @@ class SecretWatchAutoConfigurationTest {
         }
     }
 
+    /**
+     * A closed context's data source is no longer looked for by a heap dump's redaction: its
+     * file may be gone, and a secret that cannot be read stops the redaction.
+     */
+    @Test
+    void aClosedContextLeavesNothingForTheRedaction() throws Exception {
+        Path password = directory.resolve("password");
+        Files.writeString(password, "before");
+        try (AnnotationConfigApplicationContext context = context(properties(password))) {
+            context.getBean(SeclumePool.class);
+            assertTrue(new RedactionSecrets(Map.of()).labels().contains("seclume.datasources.main"));
+        }
+        Files.delete(password);
+        try (var opened = new RedactionSecrets(Map.of()).open()) {
+            assertTrue(opened.needles().stream().noneMatch(n -> n.label().equals("seclume.datasources.main")));
+        }
+    }
+
     @Test
     void withoutTheIntervalNothingIsWatched() throws Exception {
         Path password = directory.resolve("password");

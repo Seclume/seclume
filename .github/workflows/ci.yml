@@ -1166,7 +1166,9 @@ jobs:
           zip="mongodb-windows-x86_64-$MONGODB_VERSION.zip"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/$zip" "https://fastdl.mongodb.org/windows/$zip"
           echo "$MONGODB_SHA256  $RUNNER_TEMP/$zip" | sha256sum -c -
-          unzip -q "$RUNNER_TEMP/$zip" -d "$RUNNER_TEMP/mongodb-dist"
+          # Windows' own tar reads zip files; the image's Git Bash has no unzip.
+          mkdir -p "$RUNNER_TEMP/mongodb-dist"
+          "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$RUNNER_TEMP/$zip" -C "$RUNNER_TEMP/mongodb-dist"
           bin="$(ls -d "$RUNNER_TEMP"/mongodb-dist/*/bin | head -1)"
           "$bin/mongod.exe" --version | head -1
           command -v mongosh
