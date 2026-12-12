@@ -192,8 +192,8 @@ class ProcessHardeningTest {
         if (!Platform.isWindows()) {
             return;
         }
-        Process whoami = new ProcessBuilder(System.getenv("SystemRoot") + "\\System32\\whoami.exe",
-                "/priv", "/fo", "csv", "/nh")
+        Process whoami = new ProcessBuilder(java.nio.file.Path.of(System.getenv("SystemRoot"), "System32",
+                "whoami.exe").toString(), "/priv", "/fo", "csv", "/nh")
                 .redirectErrorStream(true).start();
         String privileges = new String(whoami.getInputStream().readAllBytes(),
                 java.nio.charset.StandardCharsets.UTF_8);
