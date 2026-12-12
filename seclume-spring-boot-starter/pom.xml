@@ -18,9 +18,9 @@
   <properties>
     <spring.boot.version>4.2.0</spring.boot.version>
     <spring-framework.version>7.1.0</spring-framework.version>
-    <tomcat.version>11.0.29</tomcat.version>
+    <tomcat.version>11.0.30</tomcat.version>
     <spring-cloud-aws.version>4.2.2</spring-cloud-aws.version>
-    <aws-sdk.version>2.59.15</aws-sdk.version>
+    <aws-sdk.version>2.60.2</aws-sdk.version>
     <spring-ldap.version>4.2.0</spring-ldap.version>
     <sshd-core.version>2.20.1</sshd-core.version>
     <spring-integration.version>7.2.0</spring-integration.version>
@@ -38,7 +38,7 @@
     <jackson.version>2.18.12</jackson.version>
     <jackson3.version>3.3.0</jackson3.version>
     <amqp-client.version>5.38.0</amqp-client.version>
-    <netty.version>4.1.141.Final</netty.version>
+    <netty.version>4.1.142.Final</netty.version>
     <log4j.version>2.26.1</log4j.version>
   </properties>
 
