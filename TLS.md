@@ -169,6 +169,27 @@ that is why it is tried first. The traffic secrets, IVs and nonces are held in `
 like every other key: locked in RAM, kept out of core dumps, counted by `SecretScope.open()`
 and wiped when the connection closes or a KeyUpdate replaces them.
 
+**Where each key lives.** Not every key is in memory seclume owns. Some are kept by the
+operating system's crypto library, and that memory is the library's: wiped when it is freed,
+but neither locked, nor kept out of core dumps, nor in secret pages.
+
+| Key | Lives in | For how long |
+|---|---|---|
+| Traffic secrets (TLS 1.2: the key and the salt), IVs, nonces | a `SecretScope` | the connection, or until a KeyUpdate |
+| AES-GCM key schedule, Windows (CNG) | the same `SecretScope`: CNG's key object is put in memory seclume hands it | the connection |
+| AES-GCM key schedule, Java AES (`aesGcm=java` or `auto`) | the same `SecretScope` | the connection |
+| AES-GCM key schedule, Linux and macOS (OpenSSL) | **OpenSSL's own memory** (`EVP_CIPHER_CTX`), which has no way to take a buffer | the connection |
+| AES-GCM key schedule, Linux with `-Dseclume.crypto.aesGcm=kernel` | the kernel (AF_ALG); what it is made from stays in the `SecretScope` of the first row, as in every mode | the connection |
+| Ephemeral key exchange keys (X25519, P-256, P-384, ML-KEM) | the library's memory; the shared secret is copied into a `SecretScope` at once | the handshake, milliseconds |
+| Client key from a file or secret provider | the library's memory (`EVP_PKEY`, a CNG key handle) | until the identity is closed |
+| Client key by thumbprint or PKCS#11 | the certificate store, TPM, smart card or HSM | not in the process |
+
+The rows in the library's memory are what is left for an attacker who can read the process's
+memory: another process of the same user through `ptrace` or `/proc/<pid>/mem`, root, a core
+dump or swap. [THREAT-MODEL.md](THREAT-MODEL.md#a5---another-unprivileged-process-on-the-same-host)
+says what closes the same-user case. For a client key, a key that never enters the process -
+thumbprint, PKCS#11 - is the one that is not there to be read.
+
 **All four drivers are proven on it against real servers**, with TLS 1.3 and with servers held
 to TLS 1.2: PostgreSQL and MySQL, Oracle over a TCPS listener, and SQL Server on both `tds=7.4`
 and `tds=8.0` (see below).

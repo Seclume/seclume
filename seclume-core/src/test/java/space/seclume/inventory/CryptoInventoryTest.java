@@ -169,6 +169,36 @@ class CryptoInventoryTest {
         }), "an anonymous provider");
     }
 
+    /**
+     * The inventory holds a ring weakly: one nobody uses any more is let go of. Its check of
+     * "closed" reached the ring, and every ring ever built stayed - the nightly fuzzing ran out
+     * of memory after some millions (09.12.2026).
+     */
+    @Test
+    void aRingNobodyHoldsIsLetGoOf() throws InterruptedException {
+        java.lang.ref.WeakReference<FieldKeys> gone = buildAndDrop();
+        long until = System.nanoTime() + 10_000_000_000L;
+        while (gone.get() != null && System.nanoTime() < until) {
+            System.gc();
+            Thread.sleep(20);
+        }
+        assertNull(gone.get(), "the inventory keeps a ring nobody holds");
+    }
+
+    private static java.lang.ref.WeakReference<FieldKeys> buildAndDrop() {
+        FieldKeys keys = FieldKeys.builder().key(1, new CanaryProvider(null) {
+            @Override
+            public int writeSecret(MemorySegment target) {
+                for (int i = 0; i < 32; i++) {
+                    target.set(java.lang.foreign.ValueLayout.JAVA_BYTE, i, (byte) (5 + i * 31));
+                }
+                return 32;
+            }
+        }).build();
+        keys.close();
+        return new java.lang.ref.WeakReference<>(keys);
+    }
+
     @Test
     void aRingIsItsKeysWhileItIsOpen() {
         FieldKeys keys = FieldKeys.builder().key(1, new CanaryProvider(null) {

@@ -47,6 +47,22 @@ class Tls12ServerHelloTest {
         assertEquals(TlsAlertException.ILLEGAL_PARAMETER, peer.alertSent());
     }
 
+    /**
+     * RFC 8446 section 4.1.3 names two sentinels, and a client "MUST" check
+     * for both: the one ending in 00 (TLS 1.1 and below) was let through.
+     */
+    @Test
+    void theOlderDowngradeSentinelIsRefusedAsWell() {
+        byte[] random = downgradeRandom();
+        random[31] = 0x00;
+        Peer peer = new Peer(id -> serverHello(0x0303, random, 0xC02F,
+                concat(extendedMasterSecret(), renegotiationInfo())));
+        TlsProtocolException refused = refused(peer);
+        assertEquals(TlsAlertException.ILLEGAL_PARAMETER, refused.alert());
+        assertTrue(refused.getMessage().contains("removed TLS 1.3"), refused.getMessage());
+        assertEquals(TlsAlertException.ILLEGAL_PARAMETER, peer.alertSent());
+    }
+
     /** Offering TLS 1.2 alone, the sentinel says nothing: the server did not downgrade us. */
     @Test
     void theSentinelMeansNothingWhenOnlyTwelveWasOffered() {

@@ -20,8 +20,9 @@ public final class AesKey implements AutoCloseable {
      * on seclume's own TLS stack fail with {@code WrongThreadException} the
      * first time a second thread touched it. Closing a shared arena costs a
      * little more; it happens a few times per connection, not per record.
+     * Null where the round keys were put into memory the caller owns.
      */
-    private final Arena arena = Arena.ofShared();
+    private final Arena arena;
     private final MemorySegment roundKeys;
     private final int rounds;
     private boolean closed;
@@ -30,16 +31,30 @@ public final class AesKey implements AutoCloseable {
      * @param key the key material, 16, 24 or 32 bytes from {@code offset}
      */
     public AesKey(MemorySegment key, long offset, int length) {
-        int words = switch (length) {
-            case 16 -> 4;
-            case 24 -> 6;
-            case 32 -> 8;
-            default -> throw new IllegalArgumentException(
-                    "AES key must be 16, 24 or 32 bytes, got " + length);
-        };
+        this(key, offset, length, null);
+    }
+
+    /**
+     * With the round keys in {@code into} - a secret segment of the caller's,
+     * at least {@link #roundKeyBytes} long - instead of an arena of their own.
+     * {@link #close} then wipes them and leaves the memory to its owner, who
+     * must keep it alive until then.
+     */
+    AesKey(MemorySegment key, long offset, int length, MemorySegment into) {
+        int words = words(length);
         this.rounds = words + 6;
         int total = 4 * (rounds + 1);
-        this.roundKeys = arena.allocate(total * 4L);
+        if (into == null) {
+            this.arena = Arena.ofShared();
+            this.roundKeys = arena.allocate(total * 4L);
+        } else {
+            if (into.byteSize() < total * 4L) {
+                throw new IllegalArgumentException("the round keys of a " + length
+                        + "-byte AES key take " + total * 4L + " bytes, not " + into.byteSize());
+            }
+            this.arena = null;
+            this.roundKeys = into.asSlice(0, total * 4L);
+        }
 
         for (int i = 0; i < words; i++) {
             roundKeys.set(BlockDigest.BE_INT, i * 4L, key.get(BlockDigest.BE_INT, offset + i * 4L));
@@ -61,6 +76,21 @@ public final class AesKey implements AutoCloseable {
         this(key, 0, (int) key.byteSize());
     }
 
+    /** How much memory the round keys of a key this long take. */
+    static long roundKeyBytes(int length) {
+        return 16L * (words(length) + 7);
+    }
+
+    private static int words(int length) {
+        return switch (length) {
+            case 16 -> 4;
+            case 24 -> 6;
+            case 32 -> 8;
+            default -> throw new IllegalArgumentException(
+                    "AES key must be 16, 24 or 32 bytes, got " + length);
+        };
+    }
+
     int rounds() {
         return rounds;
     }
@@ -79,7 +109,9 @@ public final class AesKey implements AutoCloseable {
         }
         closed = true;
         roundKeys.fill((byte) 0);
-        arena.close();
+        if (arena != null) {
+            arena.close();
+        }
     }
 
     @Override

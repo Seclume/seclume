@@ -2,17 +2,43 @@ package space.seclume.crypto;
 
 import java.lang.foreign.MemorySegment;
 import java.util.concurrent.atomic.AtomicBoolean;
+import space.seclume.secret.SecretScope;
 
-/** {@link AesGcm} behind {@link AesGcmCipher}: constant time, portable, slow. */
+/**
+ * {@link AesGcm} behind {@link AesGcmCipher}: constant time, portable, slow.
+ * The round keys are in secret memory: the state segment the caller gave, or
+ * a {@link SecretScope} of this cipher's own.
+ */
 final class JavaAesGcm implements AesGcmCipher {
 
     private static final System.Logger LOG = System.getLogger(AesGcmCipher.class.getName());
     private static final AtomicBoolean WARNED = new AtomicBoolean();
 
     private final AesKey key;
+    /** The secret memory of the round keys, where nobody gave any; else null. */
+    private final SecretScope owned;
 
     JavaAesGcm(MemorySegment key, long offset, int length) {
-        this.key = new AesKey(key, offset, length);
+        this(key, offset, length, null);
+    }
+
+    JavaAesGcm(MemorySegment key, long offset, int length, MemorySegment state) {
+        long size = AesKey.roundKeyBytes(length);
+        this.owned = state == null ? SecretScope.allocate(Math.toIntExact(size)) : null;
+        try {
+            this.key = new AesKey(key, offset, length,
+                    owned != null ? owned.segment() : state);
+        } catch (RuntimeException | Error refused) {
+            if (owned != null) {
+                owned.close();
+            }
+            throw refused;
+        }
+    }
+
+    /** The secret memory the round keys of a key this long take. */
+    static long stateSize(int length) {
+        return AesKey.roundKeyBytes(length);
     }
 
     @Override
@@ -51,6 +77,12 @@ final class JavaAesGcm implements AesGcmCipher {
 
     @Override
     public void close() {
-        key.close();
+        try {
+            key.close();
+        } finally {
+            if (owned != null) {
+                owned.close();
+            }
+        }
     }
 }

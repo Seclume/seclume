@@ -108,6 +108,10 @@ class ProcessMemoryTest {
                 // The probe reads its password with provider=file from the URL:
                 // allowed only where the JVM says so, as in the test JVM itself.
                 "-Dseclume.secret.providers=file",
+                // Left open, so that this test can read it: a closed process
+                // refuses /proc/<pid>/mem to its parent as well (ProcessHardeningTest),
+                // and the question here is what memory holds, not who may read it.
+                "-Dseclume.dumpable=true",
                 "-cp", System.getProperty("java.class.path"),
                 ProcessMemoryProbe.class.getName(),
                 mode, HOST, Integer.toString(PORT), passwordFile.toString(),

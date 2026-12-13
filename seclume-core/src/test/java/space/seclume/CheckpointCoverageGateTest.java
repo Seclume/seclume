@@ -32,20 +32,30 @@ class CheckpointCoverageGateTest {
                     + "[A-Za-z.<>, ]*\\bSecretScope\\b[A-Za-z.<>, ]*\\s+[a-zA-Z_]\\w*\\s*[=;]");
 
     /** Classes whose SecretScope fields need no registration, and why. */
-    static final Map<String, String> NEEDS_NONE = Map.of(
-            "KeySchedule.java", "per TLS connection; its keys go with the connection, and an "
-                    + "open connection refuses the checkpoint (LiveTls)",
-            "RecordProtection.java", "per direction of a TLS connection; closed with it, and an "
-                    + "open connection refuses the checkpoint (LiveTls)",
-            "DiffieHellman.java", "per handshake; closed when the handshake ends",
-            "HttpFraming.java", "per request being rewritten; freed when the request is written",
-            "MailWire.java", "per mail connection; closed with it",
-            "EncryptedColumn.java", "its keys are derived from FieldKeys, which registers and "
-                    + "wipes them for every column",
-            "BlindIndex.java", "its keys are derived from FieldKeys, which registers and wipes them",
-            "SaslPlaceholders.java", "per login; a placeholder's secret is taken by the login "
-                    + "that registered it, an open one is counted by SecretScope.open()",
-            "SecretScope.java", "the debug map of where scopes were opened - keys, no contents");
+    static final Map<String, String> NEEDS_NONE = Map.ofEntries(
+            Map.entry("KeySchedule.java", "per TLS connection; its keys go with the "
+                    + "connection, and an open connection refuses the checkpoint (LiveTls)"),
+            Map.entry("RecordProtection.java", "per direction of a TLS connection; closed with "
+                    + "it, and an open connection refuses the checkpoint (LiveTls)"),
+            Map.entry("DiffieHellman.java", "per handshake; closed when the handshake ends"),
+            Map.entry("CngAesGcm.java", "its key object is in memory the caller gives - "
+                    + "RecordProtection's, per direction of a TLS connection; a scope of its "
+                    + "own only where none is given, closed with the cipher"),
+            Map.entry("JavaAesGcm.java", "its round keys are in memory the caller gives - "
+                    + "RecordProtection's, per direction of a TLS connection; a scope of its "
+                    + "own only where none is given, closed with the cipher"),
+            Map.entry("HttpFraming.java", "per request being rewritten; freed when the request "
+                    + "is written"),
+            Map.entry("MailWire.java", "per mail connection; closed with it"),
+            Map.entry("EncryptedColumn.java", "its keys are derived from FieldKeys, which "
+                    + "registers and wipes them for every column"),
+            Map.entry("BlindIndex.java", "its keys are derived from FieldKeys, which registers "
+                    + "and wipes them"),
+            Map.entry("SaslPlaceholders.java", "per login; a placeholder's secret is taken by "
+                    + "the login that registered it, an open one is counted by "
+                    + "SecretScope.open()"),
+            Map.entry("SecretScope.java", "the debug map of where scopes were opened - keys, "
+                    + "no contents"));
 
     @Test
     void everyClassKeepingASecretRegistersOrSaysWhyNot() throws IOException {
