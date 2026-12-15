@@ -26,9 +26,8 @@
 
   <dependencies>
     <!--
-      The measuring rig has one thing worth a unit test: the record it writes
-      about a run. A benchmark page is read on trust, so the part that decides
-      what reaches it gets a control - see BenchRecordTest.
+      Test the records published about each run and the TLS setup shared
+      between separate JMH state instances.
     -->
     <dependency>
       <groupId>org.junit.jupiter</groupId>
