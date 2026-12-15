@@ -180,8 +180,12 @@ class ReturnRestoresTheSessionTest {
         source.tracksOpenStatements = true;
         source.failListing = true;
         try (SeclumePool pool = new SeclumePool(source, settings(0))) {
+            Statement forgotten;
             try (Connection handle = pool.getConnection()) {
-                handle.createStatement();
+                forgotten = handle.createStatement();
+            }
+            try (forgotten) {
+                assertTrue(forgotten.isClosed(), "the pool closed the abandoned statement");
             }
             Recording.Physical first = source.physical.getFirst();
             assertTrue(first.created.getFirst().isClosed());
@@ -197,14 +201,18 @@ class ReturnRestoresTheSessionTest {
         source.tracksOpenStatements = true;
         try (SeclumePool pool = new SeclumePool(source, settings(0))) {
             Recording.Physical first;
+            Statement forgotten;
             try (Connection handle = pool.getConnection()) {
-                handle.createStatement();
+                forgotten = handle.createStatement();
                 first = source.physical.getFirst();
                 first.stub.statementsHandedOut.getFirst().failClose = true;
             }
-            assertEquals(1, pool.statementLeaks());
-            try (Connection next = pool.getConnection()) {
-                assertNotSame(first.connection, ((PooledConnection) next).delegate());
+            try (forgotten) {
+                first.stub.statementsHandedOut.getFirst().failClose = false;
+                assertEquals(1, pool.statementLeaks());
+                try (Connection next = pool.getConnection()) {
+                    assertNotSame(first.connection, ((PooledConnection) next).delegate());
+                }
             }
         }
     }

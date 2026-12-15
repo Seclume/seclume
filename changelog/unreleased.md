@@ -34,13 +34,12 @@ Everything merged since the last release, in full - each pull request adds its e
   first secret where the process cannot be closed; a value that is neither is refused. On Linux the process's
   own `/proc/self/mem`, `environ` and `auxv` are closed to it as well: seclume reads none of them.
 
-## Changed
-
 - Use the HTTP placeholder overload with explicit servers. The first-request overload is deprecated.
 - TLS record sequence restoration is package-private. Oracle native encryption requires integrity
   whenever AES is selected. Use TCPS to authenticate the server.
-
-- NATS challenge logins require TLS unless explicitly allowed with allowPlaintext=true.
+- NATS challenge logins require TLS unless explicitly allowed with `allowPlaintext=true`.
+- RDS IAM checks all URL endpoints and Aurora instance patterns and rejects Patroni address ranges.
+  Inline credentials are refused across spelling variants, including integrated SQL Server logins.
 
 - **What a pooled borrow hands out belongs to that borrow.** Kept past its return, it ran in the session of
   whoever borrowed the connection next - another tenant's - because the driver connection refused only while
@@ -50,6 +49,8 @@ Everything merged since the last release, in full - each pull request adds its e
   `RoundTrips`, ...), a view that refuses after the borrow - no longer the driver's own object, so `==`
   against it no longer holds. Unwrapping the driver's own connection, its session or an unknown
   extension retires the physical connection on return.
+
+## Changed
 
 - **MongoDB: `commandOption(name, value)` on aggregations and change streams** (MongoDB Java driver 5.17,
   which seclume-mongodb-driver now builds against). A field set by name reaches the `aggregate` command,
@@ -61,7 +62,7 @@ Everything merged since the last release, in full - each pull request adds its e
   kernel's - no copy in memory seclume does not own, as OpenSSL's context keeps one. What the key is made from - the
   traffic secret, under TLS 1.2 the key itself - stays in seclume's `SecretScope`, as in every mode: a KeyUpdate
   and a hand-over need it. It works for every
-  socket, a mobility tunnel's included. Where the kernel has no `algif_aead` or a sandbox refuses the socket, the
+  socket. Where the kernel has no `algif_aead` or a sandbox refuses the socket, the
   connection is refused and says why.
 
 - **XA branch state can be read and restored.** `AbstractXaResource.branch()` describes the open branch (its
@@ -90,9 +91,6 @@ Everything merged since the last release, in full - each pull request adds its e
 - Read/write routing keeps replicas read-only after a flag reset. Suspended pools retire new
   borrows on return. Checkpoint preparation also waits for logins, replacements and physical
   closes to finish. Stop application traffic before starting a checkpoint.
-
-- RDS IAM checks all URL endpoints and Aurora instance patterns and rejects Patroni address ranges.
-  Inline credentials are refused across spelling variants, including integrated SQL Server logins.
 
 - The pool refuses retained statements after return and closes abandoned statements on foreign drivers.
   A connection is retired if those statements cannot all be tracked or closed.

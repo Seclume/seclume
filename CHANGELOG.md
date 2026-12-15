@@ -64,7 +64,7 @@ Full list: [changelog/0.16.0.md](changelog/0.16.0.md).
 
 **Security**: seclume's TLS - a `close` or a refusal racing `freeze` or `snapshot` on another
 thread could send a record under a record number already given away, an AES-GCM nonce used
-twice; only connections being moved or copied (seclume Mobility) were exposed.
+twice. This affected only connections during a state transfer or copy.
 
 **Added**: secret pages on Linux (`memfd_secret`) by default, `-Dseclume.dumpable=false`
 (opt-in), Oracle implicit results, MySQL `zeroDateTimeBehavior`, vendor options compared

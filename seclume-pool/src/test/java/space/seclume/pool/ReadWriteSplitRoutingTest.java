@@ -454,14 +454,14 @@ class ReadWriteSplitRoutingTest {
     void aResetDoesNotMakeTheReplicaWritable() throws Exception {
         try (Connection connection = split.getConnection()) {
             connection.setReadOnly(true);
-            connection.createStatement();
+            connection.createStatement().close();
             connection.setReadOnly(false);
             assertFalse(replica.calls.contains("setReadOnly[false]"));
             SQLException error = assertThrows(SQLException.class,
                     () -> connection.prepareStatement("update t set x = 1"));
             assertEquals("25006", error.getSQLState());
             connection.setReadOnly(true);
-            connection.createStatement();
+            connection.createStatement().close();
             assertEquals(0, primary.opened);
         }
     }

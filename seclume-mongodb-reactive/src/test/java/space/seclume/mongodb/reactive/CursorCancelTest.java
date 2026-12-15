@@ -55,13 +55,14 @@ class CursorCancelTest {
             }
             return cursor;
         }).subscribe(new Subscriber<>() {
+            @Override
             public void onSubscribe(Subscription value) {
                 subscription.complete(value);
                 value.request(1);
             }
-            public void onNext(Long value) { pause.run(); }
-            public void onError(Throwable error) { closed.completeExceptionally(error); }
-            public void onComplete() { closed.completeExceptionally(new AssertionError()); }
+            @Override public void onNext(Long value) { pause.run(); }
+            @Override public void onError(Throwable error) { closed.completeExceptionally(error); }
+            @Override public void onComplete() { closed.completeExceptionally(new AssertionError()); }
         });
         try {
             org.junit.jupiter.api.Assertions.assertTrue(started.await(5, TimeUnit.SECONDS));

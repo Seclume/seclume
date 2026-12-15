@@ -86,14 +86,18 @@ class HandedStatementAfterReturnTest {
         StubDataSource source = new StubDataSource();
         try (SeclumePool pool = new SeclumePool(source, config)) {
             StubDataSource.StubConnection first;
+            PreparedStatement forgotten;
             try (Connection handle = pool.getConnection()) {
-                handle.prepareStatement("select 1");
+                forgotten = handle.prepareStatement("select 1");
                 first = source.handedOut().getFirst();
                 first.statementsHandedOut.getFirst().failClose = true;
             }
-            try (Connection next = pool.getConnection()) {
-                assertNotSame(first.proxy, ((PooledConnection) next).delegate());
-                assertTrue(first.closed.get());
+            try (forgotten) {
+                first.statementsHandedOut.getFirst().failClose = false;
+                try (Connection next = pool.getConnection()) {
+                    assertNotSame(first.proxy, ((PooledConnection) next).delegate());
+                    assertTrue(first.closed.get());
+                }
             }
         }
     }
@@ -106,15 +110,22 @@ class HandedStatementAfterReturnTest {
     void aBorrowThatHandedOutTooManyToTrackIsNotLentAgain() throws Exception {
         StubDataSource source = new StubDataSource();
         try (SeclumePool pool = new SeclumePool(source, settings())) {
-            Connection first;
-            try (Connection handle = pool.getConnection()) {
-                first = ((PooledConnection) handle).delegate();
-                for (int i = 0; i < 70; i++) {
-                    handle.createStatement();
+            var retained = new java.util.ArrayList<Statement>();
+            try {
+                Connection first;
+                try (Connection handle = pool.getConnection()) {
+                    first = ((PooledConnection) handle).delegate();
+                    for (int i = 0; i < 70; i++) {
+                        retained.add(handle.createStatement());
+                    }
                 }
-            }
-            try (Connection next = pool.getConnection()) {
-                assertNotSame(first, ((PooledConnection) next).delegate());
+                try (Connection next = pool.getConnection()) {
+                    assertNotSame(first, ((PooledConnection) next).delegate());
+                }
+            } finally {
+                for (Statement statement : retained) {
+                    statement.close();
+                }
             }
         }
     }

@@ -48,7 +48,6 @@ public class RecordBenchmark {
     private MemorySegment wire;
     private MemorySegment opened;
     private MemorySegment sealed;
-    private int sealedLength;
     private RecordProtection sealer;
     private RecordProtection opener;
 
@@ -88,9 +87,11 @@ public class RecordBenchmark {
     /** Prepare the matching record outside the measured open operation. */
     @State(Scope.Thread)
     public static class Incoming {
+        private int sealedLength;
+
         @Setup(Level.Invocation)
         public void prepare(RecordBenchmark records) {
-            records.sealedLength = records.sealer.seal(RecordProtection.APPLICATION_DATA,
+            sealedLength = records.sealer.seal(RecordProtection.APPLICATION_DATA,
                     records.plain, 0, records.payload, records.sealed, 0);
         }
     }
@@ -102,7 +103,7 @@ public class RecordBenchmark {
 
     @Benchmark
     public int open(Incoming incoming) {
-        return opener.open(sealed, 0, sealedLength, opened, 0).length();
+        return opener.open(sealed, 0, incoming.sealedLength, opened, 0).length();
     }
 
     @TearDown(Level.Trial)
