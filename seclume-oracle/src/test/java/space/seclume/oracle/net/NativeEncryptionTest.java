@@ -122,4 +122,15 @@ class NativeEncryptionTest {
         AdvancedNegotiation.requireOffered("encryption", NativeEncryption.AES256,
                 new byte[] {NativeEncryption.AES256});
     }
+
+    @Test
+    void optionalEncryptionStillRequiresIntegrityWhenChosen() throws IOException {
+        byte[] offered = {NativeEncryption.SHA256, 0};
+        AdvancedNegotiation.requireIntegrity(0, 0, offered);
+        AdvancedNegotiation.requireIntegrity(NativeEncryption.AES128, NativeEncryption.SHA256, offered);
+        assertThrows(IOException.class,
+                () -> AdvancedNegotiation.requireIntegrity(NativeEncryption.AES128, 0, offered));
+        assertThrows(IOException.class,
+                () -> AdvancedNegotiation.requireIntegrity(0, NativeEncryption.SHA512, offered));
+    }
 }

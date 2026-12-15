@@ -66,10 +66,23 @@ public final class PgLargeObjects {
      */
     static final int CHUNK = 1 << 20;
 
-    private final Connection connection;
+    private final PgConnection connection;
+    /**
+     * The borrow this was made in. A Blob read from a result set is read later, slice by
+     * slice - after a pool lent the connection to someone else, in that borrower's session
+     * and transaction. Refused instead (review, 15.12.2026).
+     */
+    private final long borrow;
 
-    PgLargeObjects(Connection connection) {
+    PgLargeObjects(PgConnection connection) {
         this.connection = connection;
+        this.borrow = connection.borrow();
+    }
+
+    /** Every statement of this object starts here - after the borrow check. */
+    private PreparedStatement prepare(String sql) throws SQLException {
+        connection.checkBorrow(borrow);
+        return connection.prepareStatement(sql);
     }
 
     /**
@@ -80,7 +93,7 @@ public final class PgLargeObjects {
      * object stays in the database until {@link #delete} removes it.
      */
     public long create(byte[] content) throws SQLException {
-        try (PreparedStatement s = connection.prepareStatement("select lo_from_bytea(0, ?)")) {
+        try (PreparedStatement s = prepare("select lo_from_bytea(0, ?)")) {
             s.setBytes(1, content);
             try (ResultSet rows = s.executeQuery()) {
                 rows.next();
@@ -91,7 +104,7 @@ public final class PgLargeObjects {
 
     /** The bytes of a large object, whole. */
     public byte[] read(long oid) throws SQLException {
-        try (PreparedStatement s = connection.prepareStatement("select lo_get(?)")) {
+        try (PreparedStatement s = prepare("select lo_get(?)")) {
             s.setLong(1, oid);
             try (ResultSet rows = s.executeQuery()) {
                 rows.next();
@@ -115,7 +128,7 @@ public final class PgLargeObjects {
      * would fail in the case most callers are in.
      */
     public long length(long oid) throws SQLException {
-        try (PreparedStatement s = connection.prepareStatement(
+        try (PreparedStatement s = prepare(
                 "select lo_lseek64(lo_open(?, " + INV_READ + "), 0, 2)")) {
             s.setLong(1, oid);
             try (ResultSet rows = s.executeQuery()) {
@@ -132,7 +145,7 @@ public final class PgLargeObjects {
      * remember to call: no row deletion does it, and no cascade reaches it.
      */
     public void delete(long oid) throws SQLException {
-        try (PreparedStatement s = connection.prepareStatement("select lo_unlink(?)")) {
+        try (PreparedStatement s = prepare("select lo_unlink(?)")) {
             s.setLong(1, oid);
             s.executeQuery().close();
         }
@@ -145,7 +158,7 @@ public final class PgLargeObjects {
      * how the stream above knows it has arrived.
      */
     byte[] slice(long oid, long offset, int length) throws SQLException {
-        try (PreparedStatement s = connection.prepareStatement("select lo_get(?, ?, ?)")) {
+        try (PreparedStatement s = prepare("select lo_get(?, ?, ?)")) {
             s.setLong(1, oid);
             s.setLong(2, offset);
             s.setInt(3, length);

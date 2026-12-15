@@ -97,6 +97,7 @@ final class StubDataSource implements DataSource {
 
         final java.sql.Statement proxy;
         final AtomicBoolean closed = new AtomicBoolean();
+        boolean failClose;
 
         StubStatement() {
             this.proxy = (java.sql.Statement) Proxy.newProxyInstance(
@@ -104,6 +105,9 @@ final class StubDataSource implements DataSource {
                     new Class<?>[] {java.sql.PreparedStatement.class},
                     (self, method, args) -> switch (method.getName()) {
                         case "close" -> {
+                            if (failClose) {
+                                throw new SQLException("the statement is still open");
+                            }
                             closed.set(true);
                             yield null;
                         }

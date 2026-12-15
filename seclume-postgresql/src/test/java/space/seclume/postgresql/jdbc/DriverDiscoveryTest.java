@@ -123,4 +123,24 @@ class DriverDiscoveryTest {
             throw new AssertionError("cannot read " + SERVICE, e);
         }
     }
+
+    @Test
+    void iamChecksAllLoginTargets() throws SQLException {
+        String base = "jdbc:seclume:postgresql://db.cluster-id.eu-central-1.rds.amazonaws.com";
+        String login = "/app?user=app&provider=rds-iam&region=eu-central-1&credentials=instance";
+        for (String url : java.util.List.of(base + ",other.example" + login + "&connection-other-targets=false",
+                base + ",db.cluster-id.eu-central-1.rds.amazonaws.com:5439" + login,
+                base + login + "&aurora=true&auroraInstanceHost=?.other.example",
+                base + login + "&aurora=true&auroraInstanceHost=?.id.eu-central-1.rds.amazonaws.com:5439",
+                base + login + "&patroniHosts=10.0.0.0/8")) {
+            SQLException error = assertThrows(SQLException.class, () -> SeclumeUrl.settings(url, null));
+            assertTrue(error.getMessage().contains(
+                    space.seclume.secret.SecretProviders.RDS_IAM_OTHER_HOST_PROPERTY), error.getMessage());
+        }
+        SeclumeUrl.settings(base + login + "&aurora=true", null);
+        SeclumeUrl.settings(base + login + "&aurora=true&auroraInstanceHost=?.id.eu-central-1.rds.amazonaws.com", null);
+        for (String key : java.util.List.of("Password", "PASSWORD", "Pass-word")) {
+            assertThrows(SQLException.class, () -> SeclumeUrl.settings(base + login + "&" + key + "=ignored", null));
+        }
+    }
 }

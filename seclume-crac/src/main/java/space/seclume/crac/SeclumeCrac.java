@@ -178,17 +178,26 @@ public final class SeclumeCrac {
      */
     static void quiesce(SeclumePool pool, long millis) throws InterruptedException {
         pool.suspend();
+        try {
+            awaitQuiescence(pool, millis);
+        } catch (InterruptedException | RuntimeException | Error failure) {
+            pool.resume();
+            throw failure;
+        }
+    }
+
+    private static void awaitQuiescence(SeclumePool pool, long millis) throws InterruptedException {
         long deadline = space.seclume.internal.Deadlines.afterMillis(millis);
         while (true) {
             // Again on every round: a login that ran meanwhile may have
             // filled a cache the previous round had wiped.
             Checkpoint.wipeAll();
-            int borrowed = pool.activeCount();
+            boolean drained = pool.isDrained();
             long secrets = SecretScope.open();
             // Keys in OpenSSL's or CNG's memory: a reloadable one was freed by
             // wipeAll above; one that cannot be read again is still here.
             int keys = PrivateSigningKey.held();
-            if (borrowed == 0 && secrets == 0 && keys == 0) {
+            if (drained && secrets == 0 && keys == 0) {
                 if (!HOLD_SECRETS) {
                     return;
                 }
@@ -196,7 +205,7 @@ public final class SeclumeCrac {
                 // made from here on. Checked once more under the hold, since
                 // a login may have started between the count and the hold.
                 Checkpoint.hold();
-                if (SecretScope.open() == 0 && pool.activeCount() == 0
+                if (SecretScope.open() == 0 && pool.isDrained()
                         && PrivateSigningKey.held() == 0) {
                     return;
                 }
@@ -204,10 +213,9 @@ public final class SeclumeCrac {
                 continue;
             }
             if (System.nanoTime() - deadline >= 0) {
-                pool.resume();
                 throw new IllegalStateException("seclume refuses the checkpoint: after "
-                        + millis + " ms " + borrowed + " connection(s) are still "
-                        + "borrowed, " + secrets + " secret(s) still open" + secretsOpenedAt()
+                        + millis + " ms " + (drained ? "" : poolActivity(pool) + ", ")
+                        + secrets + " secret(s) still open" + secretsOpenedAt()
                         + " and " + keys
                         + " private key(s) held" + heldBy() + "; an image taken now would "
                         + "contain them (seclume.crac.quiesceMillis sets the wait). A key read "
@@ -260,21 +268,27 @@ public final class SeclumeCrac {
         }
     }
 
-    /**
-     * The pool's part: suspended, and its borrowed connections back - within
-     * {@link #QUIESCE_MILLIS}, or the checkpoint is refused and it resumes.
-     */
+    private static String poolActivity(SeclumePool pool) {
+        int borrowed = pool.activeCount();
+        return borrowed > 0 ? borrowed + " connection(s) are still borrowed"
+                : "the pool is still opening, checking or closing connections";
+    }
+
+    /** Wait for all pool connections and driver operations before a checkpoint. */
     static void quiescePool(SeclumePool pool, long millis) throws InterruptedException {
         pool.suspend();
-        long deadline = space.seclume.internal.Deadlines.afterMillis(millis);
-        while (pool.activeCount() > 0) {
-            if (System.nanoTime() - deadline >= 0) {
-                pool.resume();
-                throw new IllegalStateException("seclume refuses the checkpoint: after " + millis
-                        + " ms " + pool.activeCount() + " connection(s) are still borrowed "
-                        + "(seclume.crac.quiesceMillis sets the wait)");
+        try {
+            long deadline = space.seclume.internal.Deadlines.afterMillis(millis);
+            while (!pool.isDrained()) {
+                if (System.nanoTime() - deadline >= 0) {
+                    throw new IllegalStateException("seclume refuses the checkpoint: after " + millis
+                            + " ms " + poolActivity(pool) + " (seclume.crac.quiesceMillis sets the wait)");
+                }
+                Thread.sleep(20);
             }
-            Thread.sleep(20);
+        } catch (InterruptedException | RuntimeException | Error failure) {
+            pool.resume();
+            throw failure;
         }
     }
 

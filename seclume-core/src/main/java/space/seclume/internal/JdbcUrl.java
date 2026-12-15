@@ -30,6 +30,21 @@ public final class JdbcUrl {
             this(host, port, database, options, HostList.of(host, port));
         }
 
+        /** Bind all login targets from the parsed URL, overwriting any supplied routing hints. */
+        public void bindSecretTarget(Map<String, String> settings) {
+            settings.putIfAbsent("host", host);
+            settings.putIfAbsent("port", String.valueOf(port));
+            settings.put(space.seclume.secret.SecretProviders.CONNECTION_HOST, host);
+            settings.put(space.seclume.secret.SecretProviders.CONNECTION_PORT, String.valueOf(port));
+            boolean same = hosts.hosts().stream().allMatch(target ->
+                    host.equalsIgnoreCase(target.host()) && port == target.port());
+            if (hosts.topology() instanceof space.seclume.internal.jdbc.AuroraTopology aurora) {
+                same &= aurora.matchesCluster(host, port);
+            }
+            settings.put(space.seclume.secret.SecretProviders.OTHER_TARGETS,
+                    Boolean.toString(!same || !option("patroniHosts", "").isBlank()));
+        }
+
         /** A value, even when the URL spelled it with a hyphen. */
         public String option(String key) {
             return value(options, key);

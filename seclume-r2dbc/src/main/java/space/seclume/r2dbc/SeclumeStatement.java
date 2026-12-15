@@ -30,6 +30,7 @@ final class SeclumeStatement implements Statement {
 
     private final Connection connection;
     private final Lane lane;
+    private final String originalSql;
     private final Placeholders.Parsed parsed;
     private final List<Map<String, Object>> sets = new ArrayList<>();
     private Map<String, Object> current = new HashMap<>();
@@ -54,6 +55,7 @@ final class SeclumeStatement implements Statement {
         }
         this.connection = connection;
         this.lane = lane;
+        this.originalSql = sql;
         this.parsed = Placeholders.parse(sql, dialect);
         this.dialect = dialect;
     }
@@ -199,7 +201,7 @@ final class SeclumeStatement implements Statement {
     private List<Result> runScript() throws SQLException {
         List<Result> results = new ArrayList<>();
         try (java.sql.Statement statement = connection.createStatement()) {
-            boolean rows = statement.execute(parsed.sql());
+            boolean rows = statement.execute(originalSql);
             while (true) {
                 if (rows) {
                     try (java.sql.ResultSet set = statement.getResultSet()) {

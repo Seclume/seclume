@@ -449,4 +449,20 @@ class ReadWriteSplitRoutingTest {
         assertEquals(3, ReadWriteSplit.transactions("a:tag:1-3"));
         assertEquals(0, ReadWriteSplit.transactions(""));
     }
+
+    @Test
+    void aResetDoesNotMakeTheReplicaWritable() throws Exception {
+        try (Connection connection = split.getConnection()) {
+            connection.setReadOnly(true);
+            connection.createStatement();
+            connection.setReadOnly(false);
+            assertFalse(replica.calls.contains("setReadOnly[false]"));
+            SQLException error = assertThrows(SQLException.class,
+                    () -> connection.prepareStatement("update t set x = 1"));
+            assertEquals("25006", error.getSQLState());
+            connection.setReadOnly(true);
+            connection.createStatement();
+            assertEquals(0, primary.opened);
+        }
+    }
 }

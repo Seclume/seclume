@@ -39,4 +39,15 @@ class KerberosOptionTest {
                         + "&authenticationScheme=NTLM", new Properties()));
         assertTrue(refused.getMessage().contains("Kerberos"), refused.getMessage());
     }
+
+    @Test
+    void integratedLoginsAlsoRefuseInlineCredentials() {
+        for (String key : java.util.List.of("password", "Password", "PASSWORD", "Pass-Word", "SeCret", "VALUE")) {
+            SQLException error = assertThrows(SQLException.class, () -> TdsUrl.settings(
+                    "jdbc:seclume:sqlserver://sql.example/app?authentication=kerberos&" + key + "=ignored",
+                    new Properties()));
+            assertEquals("08001", error.getSQLState());
+            assertTrue(error.getMessage().contains("provider=file"));
+        }
+    }
 }

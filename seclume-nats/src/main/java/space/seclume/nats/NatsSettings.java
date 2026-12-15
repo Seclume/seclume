@@ -25,8 +25,9 @@ import space.seclume.secret.SecretProviders;
  *   <li>{@code tls://} or {@code nats://} (4222 by default). A password or a
  *       token travels inside {@code CONNECT} and therefore requires
  *       {@code tls://}; {@code nats://} is permitted only for challenge-response
- *       logins ({@code auth=nkey} or {@code auth=creds}), where only the
- *       Ed25519 signature goes over the wire;
+ *       logins ({@code auth=nkey} or {@code auth=creds}) with explicit
+ *       {@code allowPlaintext=true}. A peer can relay the challenge and signature
+ *       to the real server without ever learning the key;
  *   <li>{@code auth=nkey} or {@code auth=creds} signs the server's challenge in
  *       native memory; {@code user=} (or {@code auth=password}) writes the
  *       password into {@code CONNECT} from native memory; {@code auth=token}
@@ -96,6 +97,10 @@ final class NatsSettings {
             throw new IllegalArgumentException("a NATS password or token login requires tls:// "
                     + "(not nats://): the secret is sent inside CONNECT and is never sent in the "
                     + "clear");
+        }
+        if (!tls && !Boolean.parseBoolean(options.remove("allowPlaintext"))) {
+            throw new IllegalArgumentException("NATS challenge logins require tls:// to prevent relay "
+                    + "of the challenge and signature. Only on a trusted network, set allowPlaintext=true");
         }
         if (mode == AuthMode.PASSWORD && (user == null || user.isEmpty())) {
             throw new IllegalArgumentException("a NATS password login needs user=");

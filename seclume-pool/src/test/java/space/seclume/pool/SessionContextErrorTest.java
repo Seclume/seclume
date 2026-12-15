@@ -1,5 +1,6 @@
 package space.seclume.pool;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -27,14 +28,29 @@ class SessionContextErrorTest {
     private static final class Source implements DataSource {
         final AtomicInteger opened = new AtomicInteger();
         final AtomicBoolean fail = new AtomicBoolean(true);
+        final AtomicBoolean rejectConfirmation = new AtomicBoolean();
 
         @Override
         public Connection getConnection() {
             opened.incrementAndGet();
             AtomicBoolean closed = new AtomicBoolean();
-            space.seclume.SessionContext context = (name, value) -> {
-                if (fail.get()) {
-                    throw new AssertionError("the driver broke (decoy)");
+            space.seclume.SessionContext context = new space.seclume.internal.jdbc.DeferredSessionContext() {
+                private int assigned;
+
+                @Override
+                public void setSessionContext(String name, String value) {
+                    if (fail.get()) {
+                        throw new AssertionError("the driver broke (decoy)");
+                    }
+                    assigned++;
+                }
+
+                @Override
+                public void confirmSessionContext() throws SQLException {
+                    if (rejectConfirmation.get()) {
+                        assertEquals(2, assigned);
+                        throw new SQLException("context rejected", "22023");
+                    }
                 }
             };
             return (Connection) Proxy.newProxyInstance(getClass().getClassLoader(),
@@ -95,11 +111,33 @@ class SessionContextErrorTest {
     }
 
     @Test
+    void aFailedConfirmationRetiresThePartlyConfiguredSession() throws SQLException {
+        Source source = new Source();
+        source.fail.set(false);
+        source.rejectConfirmation.set(true);
+        PoolSettings settings = new PoolSettings();
+        settings.setMaximumPoolSize(1);
+        settings.setMinimumIdle(0);
+        settings.setShutdownTimeout(Duration.ZERO);
+        settings.setConnectionTimeout(Duration.ofSeconds(2));
+        settings.setSessionContext(() -> Map.of("app.tenant", "acme", "app.user", "a"));
+        try (SeclumePool pool = new SeclumePool(source, settings)) {
+            assertEquals("22023", assertThrows(SQLException.class, pool::getConnection).getSQLState());
+            source.rejectConfirmation.set(false);
+            try (Connection next = pool.getConnection()) {
+                assertTrue(next.isValid(1));
+                assertEquals(2, source.opened.get());
+            }
+        }
+    }
+
+    @Test
     void anErrorFromTheDriverDoesNotKeepTheEntry() throws SQLException {
         Source source = new Source();
         PoolSettings settings = new PoolSettings();
         settings.setMaximumPoolSize(1);
         settings.setMinimumIdle(0);
+        settings.setShutdownTimeout(Duration.ZERO);
         settings.setConnectionTimeout(Duration.ofSeconds(2));
         settings.setSessionContext(() -> Map.of("app.tenant_id", "acme"));
         try (SeclumePool pool = new SeclumePool(source, settings)) {

@@ -2,6 +2,7 @@ package space.seclume.r2dbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.io.PrintWriter;
 import java.lang.reflect.Proxy;
@@ -38,8 +39,19 @@ class ReactiveSessionContextTest {
     /** Every setSessionContext the driver was asked for, as name=value. */
     private final List<String> set = new CopyOnWriteArrayList<>();
 
+    private final List<Thread> confirmations = new CopyOnWriteArrayList<>();
     private final space.seclume.SessionContext writer =
-            (name, value) -> set.add(name + "=" + value);
+            new space.seclume.internal.jdbc.DeferredSessionContext() {
+                @Override
+                public void setSessionContext(String name, String value) {
+                    set.add(name + "=" + value);
+                }
+
+                @Override
+                public void confirmSessionContext() {
+                    confirmations.add(Thread.currentThread());
+                }
+            };
 
     private Connection connection() {
         DatabaseMetaData meta = (DatabaseMetaData) Proxy.newProxyInstance(
@@ -149,7 +161,7 @@ class ReactiveSessionContextTest {
             SeclumeConnectionFactory factory = SeclumeConnectionFactory.over(pool, "postgresql")
                     .withSessionContext(FROM_REACTOR);
 
-            close(borrow(factory, "acme"));                    // free: the subscriber's thread
+            close(borrow(factory, "acme"));                    // leave one ready for reuse
 
             io.r2dbc.spi.Connection held = borrow(factory, "globex");
             Mono<io.r2dbc.spi.Connection> waiting = factory.create()
@@ -162,6 +174,9 @@ class ReactiveSessionContextTest {
             assertEquals(List.of("app.tenant_id=acme", "app.tenant_id=globex",
                     "app.tenant_id=initech"), set);
             assertEquals(0, threadAsked.get(), "the thread's supplier was asked");
+            assertEquals(3, confirmations.size());
+            assertFalse(confirmations.contains(Thread.currentThread()),
+                    "confirming a tenant can wait for a server reply on a warm pool too");
         }
     }
 

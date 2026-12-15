@@ -22,6 +22,7 @@ import space.seclume.internal.Platform;
  * for, never as a silent stand-in: {@code -Dseclume.crypto.aesGcm=auto} takes
  * it where no library is there (the behaviour before 0.16), {@code =java}
  * always. Both are named among the weakened settings.
+ * Select the kernel implementation explicitly with {@code -Dseclume.crypto.aesGcm=kernel}.
  * {@link #implementation()} says which one a connection got.
  */
 public interface AesGcmCipher extends AutoCloseable {
@@ -48,7 +49,7 @@ public interface AesGcmCipher extends AutoCloseable {
                     MemorySegment in, long inOffset, long length,
                     MemorySegment out, long outOffset);
 
-    /** {@code openssl}, {@code cng} or {@code java}. */
+    /** {@code openssl}, {@code cng}, {@code kernel} or {@code java}. */
     String implementation();
 
     /** Destroys the key. */

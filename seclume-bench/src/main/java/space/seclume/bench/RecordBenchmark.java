@@ -83,9 +83,16 @@ public class RecordBenchmark {
         wire = arena.allocate(max);
         opened = arena.allocate(max);
         sealed = arena.allocate(max);
-        // One record sealed ahead, always opened under sequence 0.
-        sealedLength = sealer.seal(RecordProtection.APPLICATION_DATA, plain, 0, payload, sealed, 0);
-        sealer.sequence(0);
+    }
+
+    /** Prepare the matching record outside the measured open operation. */
+    @State(Scope.Thread)
+    public static class Incoming {
+        @Setup(Level.Invocation)
+        public void prepare(RecordBenchmark records) {
+            records.sealedLength = records.sealer.seal(RecordProtection.APPLICATION_DATA,
+                    records.plain, 0, records.payload, records.sealed, 0);
+        }
     }
 
     @Benchmark
@@ -94,8 +101,7 @@ public class RecordBenchmark {
     }
 
     @Benchmark
-    public int open() {
-        opener.sequence(0);
+    public int open(Incoming incoming) {
         return opener.open(sealed, 0, sealedLength, opened, 0).length();
     }
 

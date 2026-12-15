@@ -28,7 +28,8 @@ import space.seclume.internal.TrustChoice;
  *
  * <pre>
  * SSLContext tls = SeclumeSslContext.of("tlsRootCert=/etc/es/ca.pem");
- * String key = SeclumeSslSocketFactory.placeholder("provider=file&amp;path=/run/secrets/es-key");
+ * String key = SeclumeSslSocketFactory.placeholder("provider=file&amp;path=/run/secrets/es-key",
+ *         java.util.List.of("search.example.com:9200"));
  * // the client's default header: Authorization: ApiKey &lt;key&gt;
  * </pre>
  *

@@ -34,6 +34,61 @@ class HandedDelegationTest {
     }
 
     @Test
+    void everyConnectionExtensionDelegatesOnlyDuringItsBorrow() throws Exception {
+        PoolSettings settings = new PoolSettings();
+        settings.setMinimumIdle(0);
+        settings.setMaximumPoolSize(1);
+        try (var pool = new SeclumePool(new StubDataSource(), settings)) {
+            for (Class<?> type : List.of(space.seclume.SessionContext.class, space.seclume.RoundTrips.class,
+                    space.seclume.ServerCapacity.class, space.seclume.ServerIdleLimit.class,
+                    space.seclume.Pipelined.class, space.seclume.Flight.class, space.seclume.Secured.class,
+                    space.seclume.OpenStatements.class, space.seclume.SessionReset.class)) {
+                for (boolean yes : new boolean[] {true, false}) {
+                    checkExtension(pool, type, yes);
+                }
+            }
+        }
+    }
+
+    private static void checkExtension(SeclumePool pool, Class<?> type, boolean yes) throws Exception {
+        List<Call> calls = new ArrayList<>();
+        Map<Method, Object> answers = new java.util.HashMap<>();
+        Object driver = Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
+                (self, method, args) -> {
+                    calls.add(new Call(method, args));
+                    return answers.computeIfAbsent(method, m -> answer(m.getReturnType(), yes));
+                });
+        List<Method> methods = Arrays.stream(type.getMethods())
+                .filter(m -> !Modifier.isStatic(m.getModifiers())).toList();
+        Object view;
+        try (Connection handle = pool.getConnection()) {
+            view = BorrowViews.view((PooledConnection) handle, type, driver);
+            assertTrue(type.isInstance(view), type.getName());
+            for (Method method : methods) {
+                Object[] args = arguments(method.getParameterTypes());
+                Object result = method.invoke(view, args);
+                assertEquals(1, calls.size(), method.toString());
+                Call call = calls.removeFirst();
+                assertEquals(method, call.method());
+                if (args.length > 0) {
+                    org.junit.jupiter.api.Assertions.assertArrayEquals(args, call.arguments());
+                }
+                assertEquals(answers.get(method), result, method.toString());
+            }
+        }
+        for (Method method : methods) {
+            Throwable failure = org.junit.jupiter.api.Assertions.assertThrows(InvocationTargetException.class,
+                    () -> method.invoke(view, arguments(method.getParameterTypes())), method.toString()).getCause();
+            if (Arrays.asList(method.getExceptionTypes()).contains(java.sql.SQLException.class)) {
+                assertEquals("08003", ((java.sql.SQLException) failure).getSQLState());
+            } else {
+                assertTrue(failure instanceof IllegalStateException, method.toString());
+            }
+        }
+        assertTrue(calls.isEmpty(), calls.toString());
+    }
+
+    @Test
     void everyMethodOfAStatementReachesTheDriversStatement() throws Exception {
         check(Statement.class, (driver, handle) -> new HandedStatement(driver, handle));
     }
@@ -71,8 +126,7 @@ class HandedDelegationTest {
                     calls.add(new Call(method, arguments == null ? new Object[0] : arguments));
                     return answers.computeIfAbsent(method, m -> answer(m.getReturnType(), yes));
                 }));
-        Connection handle = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
-                new Class<?>[] {Connection.class}, (self, method, arguments) -> null);
+        Connection handle = handle(false);
         S handed = wrapping.wrap(driver, handle);
         assertSame(handle, handed.getConnection(), "getConnection() is the pool's handle");
         assertTrue(calls.isEmpty(), "getConnection() asked the driver's statement");
@@ -112,6 +166,67 @@ class HandedDelegationTest {
             checked++;
         }
         assertTrue(checked > 40, "only " + checked + " methods were checked");
+    }
+
+    /** A pool handle that answers isClosed() with {@code closed}, and null to the rest. */
+    private static Connection handle(boolean closed) {
+        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class},
+                (self, method, arguments) -> method.getName().equals("isClosed") ? closed : null);
+    }
+
+    @Test
+    void afterTheReturnNoMethodOfAStatementReachesTheDriver() throws Exception {
+        refusesAfterTheReturn(Statement.class, HandedStatement::new);
+    }
+
+    @Test
+    void afterTheReturnNoMethodOfAPreparedStatementReachesTheDriver() throws Exception {
+        refusesAfterTheReturn(PreparedStatement.class, HandedPreparedStatement::new);
+    }
+
+    @Test
+    void afterTheReturnNoMethodOfACallableStatementReachesTheDriver() throws Exception {
+        refusesAfterTheReturn(CallableStatement.class, HandedCallableStatement::new);
+    }
+
+    /**
+     * The connection is back in the pool: every call but close(), isClosed() and
+     * getConnection() is refused with 08003 and never reaches the driver's statement, which
+     * is the next borrower's session by now (review, 15.12.2026).
+     */
+    private static <S extends Statement> void refusesAfterTheReturn(Class<S> type,
+            Wrapping<S> wrapping) throws Exception {
+        List<Method> reached = new ArrayList<>();
+        S driver = type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
+                (self, method, arguments) -> {
+                    reached.add(method);
+                    return answer(method.getReturnType(), false);
+                }));
+        S handed = wrapping.wrap(driver, handle(true));
+        int refused = 0;
+        for (Method method : type.getMethods()) {
+            String name = method.getName();
+            if (Modifier.isStatic(method.getModifiers()) || name.equals("getConnection")
+                    || name.equals("close") || name.equals("isClosed")) {
+                continue;
+            }
+            try {
+                handed.getClass().getMethod(name, method.getParameterTypes())
+                        .invoke(handed, arguments(method.getParameterTypes()));
+                throw new AssertionError(describe(method) + " was not refused");
+            } catch (InvocationTargetException e) {
+                assertTrue(e.getCause() instanceof java.sql.SQLException, describe(method)
+                        + " threw " + e.getCause());
+                assertEquals("08003", ((java.sql.SQLException) e.getCause()).getSQLState(),
+                        describe(method));
+            }
+            refused++;
+        }
+        assertTrue(reached.isEmpty(), "reached the driver after the return: " + reached);
+        assertTrue(refused > 40, "only " + refused + " methods were checked");
+        handed.close();
+        assertEquals(1, reached.size(), "close() still reaches the driver");
     }
 
     /** Arguments no two parameters of one method share where it matters: each its own value. */
@@ -176,8 +291,23 @@ class HandedDelegationTest {
         if (type == void.class) {
             return null;
         }
-        if (type == boolean.class) {
+        if (type == boolean.class || type == Boolean.class) {
             return yes;
+        }
+        if (type == space.seclume.ServerCapacity.Capacity.class) {
+            return new space.seclume.ServerCapacity.Capacity(100, 10);
+        }
+        if (type == java.time.Duration.class) {
+            return java.time.Duration.ofSeconds(30);
+        }
+        if (type == java.security.cert.X509Certificate.class) {
+            try {
+                var factory = javax.net.ssl.TrustManagerFactory.getInstance("PKIX");
+                factory.init((java.security.KeyStore) null);
+                return ((javax.net.ssl.X509TrustManager) factory.getTrustManagers()[0]).getAcceptedIssuers()[0];
+            } catch (java.security.GeneralSecurityException e) {
+                throw new AssertionError(e);
+            }
         }
         if (type.isInterface()) {
             return Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},

@@ -369,13 +369,13 @@ public final class RecordProtection implements AutoCloseable {
         return tls12 ? keyLength + SALT : hash.digestLength();
     }
 
-    /** Which AES-GCM this protection runs on: {@code openssl}, {@code cng} or {@code java}. */
+    /** Which AES-GCM this protection runs on: {@code openssl}, {@code cng}, {@code kernel} or {@code java}. */
     public String cipherImplementation() {
         return key.implementation();
     }
 
     /** Sets it - for a connection rebuilt from a written-down state. */
-    public void sequence(long value) {
+    void sequence(long value) {
         this.sequence = value;
     }
 

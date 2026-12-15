@@ -43,7 +43,7 @@ public final class PgConnection
         implements Connection, space.seclume.internal.jdbc.Fronted,
         space.seclume.internal.jdbc.BranchGuarded, RoundTrips, Pipelined, Secured, space.seclume.Flight,
         space.seclume.SessionReset, space.seclume.ServerCapacity, space.seclume.ServerIdleLimit,
-        space.seclume.SessionContext,
+        space.seclume.internal.jdbc.DeferredSessionContext,
         space.seclume.OpenStatements {
 
     /**
@@ -106,7 +106,16 @@ public final class PgConnection
                 java.time.Duration.ofMillis(1));
     }
 
-    /** See {@link space.seclume.SessionContext}: {@code set_config}, with the next statement. */
+    @Override
+    public void confirmSessionContext() throws SQLException {
+        checkOpen();
+        session.flushPending();
+    }
+
+    /**
+     * Server parameters such as role are checked immediately. Application settings
+     * are collected and confirmed together before the next statement or pool checkout.
+     */
     @Override
     public void setSessionContext(String name, String value) throws SQLException {
         checkOpen();
@@ -120,7 +129,11 @@ public final class PgConnection
         String sql = "select set_config('" + name + "', "
                 + space.seclume.internal.jdbc.ContextValues.dollarQuoted(value) + ", false)";
         sessionState.note(sql);
-        session.runLater(sql);
+        if (name.indexOf('.') < 0) {
+            session.execute(sql);
+        } else {
+            session.runLater(sql);
+        }
     }
 
     /**
@@ -767,7 +780,7 @@ public final class PgConnection
             session.setBeginStatement(beginStatement());
             return;
         }
-        // Rides along with the next statement - see PgSession.runLater.
+        // Confirmed before work starts - see PgSession.runLater.
         session.runLater("set session characteristics as transaction isolation level " + name);
     }
 
@@ -1022,7 +1035,7 @@ public final class PgConnection
 
     /**
      * Back in its pool - see {@link space.seclume.internal.jdbc.Fronted#lent}:
-     * what unwrap() returned during a borrow is refused after it.
+     * what was made during a borrow is refused after it - see checkBorrow.
      */
     private final space.seclume.internal.jdbc.LentFlag parked =
             new space.seclume.internal.jdbc.LentFlag();
@@ -1048,6 +1061,20 @@ public final class PgConnection
             throw new SQLException("this connection is back in its pool: what unwrap() returned "
                     + "belongs to the borrow and is not to be used after it", "08003");
         }
+    }
+
+    /** Which borrow this connection is in - see {@link space.seclume.internal.jdbc.LentFlag#check}. */
+    long borrow() {
+        return parked.borrow();
+    }
+
+    /**
+     * For what was made from this connection during one borrow and reaches the server later
+     * - metadata, a LOB: refused once the connection is back in its pool or lent again.
+     */
+    void checkBorrow(long borrow) throws SQLException {
+        checkOpen();
+        parked.check(borrow);
     }
 
     @Override

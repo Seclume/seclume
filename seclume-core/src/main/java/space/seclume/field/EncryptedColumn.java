@@ -77,8 +77,8 @@ import space.seclume.secret.SecretScope;
  *   [ 1 version = 1 ][ 1 flags ][ 4 key number, big endian ][ 12 nonce ][ 32 commitment ][ ciphertext ][ 16 tag ]
  * </pre>
  *
- * <p>Flags: bit 0 is set for deterministic; no other bit is defined, and a
- * value with another set is refused. The first six bytes are the associated
+ * <p>Bit 0 marks deterministic encryption. Bit 1 marks padding, with a four-byte
+ * length before the plaintext and zeros after it. Other bits are refused. The first six bytes are the associated
  * data, followed by the caller's {@code context} if there is one. The
  * commitment is HMAC-SHA-256 of the first eighteen bytes under the column's
  * commitment key: AES-GCM-SIV alone does not bind a ciphertext to one key, and

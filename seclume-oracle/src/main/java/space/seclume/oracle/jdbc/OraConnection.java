@@ -902,7 +902,7 @@ public final class OraConnection implements Connection, space.seclume.internal.j
 
     /**
      * Back in its pool - see {@link space.seclume.internal.jdbc.Fronted#lent}:
-     * what unwrap() returned during a borrow is refused after it.
+     * what was made during a borrow is refused after it - see checkBorrow.
      */
     private final space.seclume.internal.jdbc.LentFlag parked =
             new space.seclume.internal.jdbc.LentFlag();
@@ -931,6 +931,20 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         if (loginOwed) {
             settleReset();
         }
+    }
+
+    /** Which borrow this connection is in - see {@link space.seclume.internal.jdbc.LentFlag#check}. */
+    long borrow() {
+        return parked.borrow();
+    }
+
+    /**
+     * For what was made from this connection during one borrow and reaches the server later
+     * - metadata, a LOB: refused once the connection is back in its pool or lent again.
+     */
+    void checkBorrow(long borrow) throws SQLException {
+        checkOpen();
+        parked.check(borrow);
     }
 
     @Override

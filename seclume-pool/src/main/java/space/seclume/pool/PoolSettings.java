@@ -219,9 +219,8 @@ public final class PoolSettings {
     /**
      * What every borrowed connection is to carry as session context - the
      * tenant of the current request, say - asked on each borrow; null or an
-     * empty map for none. See {@link space.seclume.SessionContext}: the value
-     * goes with the borrower's first statement where the protocol lets it,
-     * and the pool's reset on return takes it off again.
+     * empty map for none. PostgreSQL and MySQL confirm the values during
+     * checkout. The pool resets them on return. See {@link space.seclume.SessionContext}.
      */
     public Supplier<java.util.Map<String, String>> getSessionContext() {
         return sessionContext;

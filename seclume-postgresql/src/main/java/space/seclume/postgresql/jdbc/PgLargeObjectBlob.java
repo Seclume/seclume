@@ -17,7 +17,8 @@ import java.sql.SQLFeatureNotSupportedException;
  * that for a {@code bytea}; a large object is why the distinction was worth
  * keeping.
  *
- * <p>The object stays readable for as long as its connection does. It is not
+ * <p>The object stays readable for as long as its connection does - and, behind a pool,
+ * for as long as the borrow it was read in: after it, every read is refused (08003). It is not
  * tied to the result set it came from, which is the behaviour an application
  * that hands a {@code Blob} to something else depends on - but it does mean a
  * closed connection turns every later read into an error rather than into

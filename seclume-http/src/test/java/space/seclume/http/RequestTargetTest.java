@@ -24,6 +24,7 @@ import space.seclume.secret.SecretScope;
  * and back in every response that echoes the request ("no index named ...").
  * HTTP/1.1's request line and HTTP/2's pseudo-headers stay as they are.
  */
+@SuppressWarnings("deprecation") // exercises the first-request API
 class RequestTargetTest {
 
     private static final String SECRET = "sk-live-0123456789abcdef";

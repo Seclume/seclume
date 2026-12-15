@@ -93,7 +93,7 @@ public final class SeclumeGrpc {
 
     private static CallCredentials header(Metadata.Key<String> key, String prefix, String spec,
                                           String server) {
-        String value = prefix + (server == null ? SeclumeSslSocketFactory.placeholder(spec)
+        String value = prefix + (server == null ? SeclumeSslSocketFactory.placeholder(spec, java.util.List.of())
                 : SeclumeSslSocketFactory.placeholder(spec, java.util.List.of(server)));
         return new CallCredentials() {
             @Override

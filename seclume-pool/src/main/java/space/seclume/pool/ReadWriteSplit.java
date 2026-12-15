@@ -36,6 +36,10 @@ import javax.sql.DataSource;
  * it is known: Spring's {@code @Transactional(readOnly = true)} calls
  * {@code setReadOnly(true)} after taking the connection, before using it.
  *
+ * <p>Run replicas with read-only permissions. Once routed to one, a connection
+ * stays read-only. Resetting the flag during cleanup is allowed, but further
+ * statements need a new connection or an explicit return to read-only mode.
+ *
  * <p><b>Read your writes</b> ({@link #readYourWrites}): a replica is behind
  * the primary by however long replication takes, so a request that writes and
  * then reads from the replica may not see its own write. With this switched
@@ -162,11 +166,10 @@ public final class ReadWriteSplit implements DataSource {
 
         @Override
         public void setReadOnly(boolean value) throws SQLException {
-            if (target == null) {
-                readOnly = value;
-            } else {
+            if (target != null && toThePrimary) {
                 target.setReadOnly(value);
             }
+            readOnly = value;
         }
 
         @Override
@@ -462,6 +465,9 @@ public final class ReadWriteSplit implements DataSource {
                 throw new SQLException("this connection is closed", "08003");
             }
             if (target != null) {
+                if (!toThePrimary && !readOnly) {
+                    throw new SQLException("this connection went to the replica and must stay read-only", "25006");
+                }
                 return target;
             }
             Duration wait = readYourWrites;

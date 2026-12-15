@@ -30,6 +30,7 @@ import space.seclume.secret.SecretScope;
  * placeholder is bound to the first host and port it is written for, or to
  * the servers it was registered for, and elsewhere it goes as it is.
  */
+@SuppressWarnings("deprecation") // exercises the first-request API
 class PlaceholderServerTest {
 
     private static final String SECRET = "ghp_0123456789abcdefSECRET";

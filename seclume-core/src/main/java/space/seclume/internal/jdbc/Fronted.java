@@ -32,6 +32,13 @@ public interface Fronted {
      * with that tenant's context and rights. Not lent, the connection refuses
      * every call that reaches the server. The pool's own checks between two
      * borrows ({@code isValid}, the owed reset's answer) are not such calls.
+     *
+     * <p>That alone covered only the time in the pool: from the next borrow on,
+     * a kept object worked again. What the driver makes during a borrow
+     * (metadata, LOBs) remembers the borrow and refuses after it - see
+     * {@link LentFlag#check}; the seclume pool hands out views of its
+     * interfaces that refuse after the borrow, and does not lend again a
+     * connection whose own object {@code unwrap} handed out.
      */
     default void lent(boolean lent) {
     }

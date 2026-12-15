@@ -46,6 +46,7 @@ public final class MySession implements AutoCloseable {
     /** Asks the server to keep the rows and hand them out in blocks. */
     private static final byte CURSOR_TYPE_READ_ONLY = 0x01;
     private static final byte COM_STMT_FETCH = 0x1c;
+    private static final int SERVER_STATUS_AUTOCOMMIT = 0x0002;
     /** The EOF flag that says this block was the last one. */
     private static final int SERVER_STATUS_LAST_ROW_SENT = 0x0080;
     private static final byte COM_STMT_CLOSE = 0x19;
@@ -519,14 +520,12 @@ public final class MySession implements AutoCloseable {
     private boolean pipelining;
     /** How many executions are waiting to be sent. */
     private int pipelineGroup;
-    /** Whether a session setting rode along at the front of the group. */
-    private boolean pipelineCarried;
     private long[] pipelineCounts = new long[0]; // seclume-allow: update counts, not a secret
     private int pipelineCount;
     private final java.util.List<String> pipelineSql = new java.util.ArrayList<>();
     private ResultLimit resultLimit = ResultLimit.NONE;
     private final MyChannel channel;
-    /** A session setting that rides along with the next statement. */
+    /** Assignments to confirm before the next statement. */
     private final java.util.Map<String, String> pending = new java.util.LinkedHashMap<>();
     /** Plans to release with the next command - they need no answer. */
     private final java.util.List<Integer> pendingClose = new java.util.ArrayList<>();
@@ -613,7 +612,8 @@ public final class MySession implements AutoCloseable {
     private List<Field> fields = List.of();
     private long affectedRows;
     private long lastInsertId;
-    private int statusFlags;
+    // Until the first server status (including after resume), never assume manual mode.
+    private int statusFlags = SERVER_STATUS_AUTOCOMMIT;
     private int warnings;
 
     private MySession(MyChannel channel, int capabilities, String serverVersion,
@@ -1634,14 +1634,11 @@ public final class MySession implements AutoCloseable {
         flushPipeline();
 
         try {
-            boolean carried = writePending();
+            confirmPending();
             WireBuffer out = command(COM_QUERY);
             out.putText(sql);
             channel.end();
             channel.flush();
-            if (carried) {
-                readCarriedSetting();
-            }
             readResult(handler, false);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
@@ -1801,14 +1798,11 @@ public final class MySession implements AutoCloseable {
             // 0" was waiting for the next execute - was refused with 1792 at
             // prepare time, the transaction after any read-only one. Found by
             // Spring Data JDBC, whose save follows its findById.
-            boolean carried = writePending();
+            confirmPending();
             WireBuffer out = command(COM_STMT_PREPARE);
             out.putText(sql);
             channel.end();
             channel.flush();
-            if (carried) {
-                readCarriedSetting();
-            }
             Prepared prepared = readPrepared();
             this.fields = prepared.fields();
             return prepared;
@@ -1844,7 +1838,7 @@ public final class MySession implements AutoCloseable {
             throws SQLException {
         flushPipeline();
         try {
-            boolean carried = writePending();
+            confirmPending();
             WireBuffer out = command(COM_STMT_EXECUTE);
             out.putIntLe(statement.statementId());
             out.putByte((byte) 0);                   // no cursor
@@ -1853,9 +1847,6 @@ public final class MySession implements AutoCloseable {
             parameters.write(out, statement.parameterCount());
             channel.end();
             channel.flush();
-            if (carried) {
-                readCarriedSetting();
-            }
             readResult(handler, true);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
@@ -1863,19 +1854,9 @@ public final class MySession implements AutoCloseable {
     }
 
     /**
-     * Runs a session setting with the <b>next</b> statement, not now.
-     *
-     * <p>{@code SET autocommit=0} on its own is a full round trip in which the
-     * database does nothing, and a framework sends it twice per transaction -
-     * once to open one and once to put the connection back as it found it.
-     * Sent together with the statement that follows, it is free: two commands
-     * in one flush, one wait.
-     *
-     * <p>Only settings go through here - things whose answer nobody looks
-     * at - and they are collected as <b>assignments</b>, one per variable, and
-     * sent as a single {@code SET a = ..., b = ...}. That is still one command
-     * and one answer, which is what every caller of {@link #writePending}
-     * counts on.
+     * Collects assignments for one SET before the next statement. MySQL executes
+     * independent commands even after a failed SET, so its OK must arrive before
+     * any dependent command is sent.
      *
      * <p>It used to hold one statement, and each new one replaced the last.
      * Spring prepares a transaction with {@code setReadOnly},
@@ -1892,6 +1873,13 @@ public final class MySession implements AutoCloseable {
      * @param value    its new value, as SQL
      */
     public void runLater(String variable, String value) {
+        // A commit followed by setAutoCommit(true), then false before any work,
+        // leaves the server in manual mode. Cancel the unsent switch in that case.
+        if (variable.equals("autocommit") && value.equals("0") && "1".equals(pending.get(variable))
+                && (statusFlags & SERVER_STATUS_AUTOCOMMIT) == 0 && !resetOwed && pipelineGroup == 0) {
+            pending.remove(variable);
+            return;
+        }
         pending.put(variable, value);
     }
 
@@ -1904,17 +1892,16 @@ public final class MySession implements AutoCloseable {
         pending.keySet().removeIf(variable -> variable.startsWith("@"));
     }
 
-    /** Whether a setting is waiting for a statement to ride along with. */
+    /** Whether a setting still awaits confirmation. */
     public boolean hasPending() {
         return !pending.isEmpty();
     }
 
-    /** Sends what is pending right now, for whoever cannot wait. */
+    /** Confirms the pending assignments before exporting the session. */
     public void flushPending() throws SQLException {
         if (!pending.isEmpty()) {
-            String sql = pendingStatement();
-            pending.clear();
-            query(sql, null);
+            flushPipeline();
+            confirmPending();
         }
     }
 
@@ -1930,7 +1917,7 @@ public final class MySession implements AutoCloseable {
         return sql.toString();
     }
 
-    private boolean writePending() throws SQLException {
+    private void confirmPending() throws SQLException {
         for (int statementId : pendingClose) {
             WireBuffer out = command(COM_STMT_CLOSE);
             out.putIntLe(statementId);
@@ -1938,15 +1925,25 @@ public final class MySession implements AutoCloseable {
         }
         pendingClose.clear();
         if (pending.isEmpty()) {
-            return false;
+            return;
         }
-        WireBuffer out = command(COM_QUERY);
-        out.putText(pendingStatement());
-        channel.end();
-        pending.clear();
-        return true;
+        try {
+            WireBuffer out = command(COM_QUERY);
+            out.putText(pendingStatement());
+            channel.end();
+            channel.flush();
+            readOkOrError("the session setting");
+            pending.clear();
+        } catch (IOException | WireBuffer.Truncated e) {
+            throw brokenConnection(e);
+        } catch (SQLException failure) {
+            // JDBC already reports the requested transaction modes. Retry them before
+            // any later work, even if a different assignment in the same SET failed.
+            pending.keySet().retainAll(java.util.Set.of("autocommit", "session transaction_isolation",
+                    "session transaction_read_only"));
+            throw failure;
+        }
     }
-
 
     /**
      * An upper bound for a single result - off unless it is configured.
@@ -2004,8 +2001,11 @@ public final class MySession implements AutoCloseable {
      */
     public int pipelineExecute(Prepared statement, MyParameters parameters, String sql)
             throws SQLException {
+        if (!pending.isEmpty()) {
+            flushPipeline();
+        }
         if (pipelineGroup == 0) {
-            pipelineCarried = writePending();
+            confirmPending();
         }
         WireBuffer out = pipelinedCommand(COM_STMT_EXECUTE);
         out.putIntLe(statement.statementId());
@@ -2041,10 +2041,6 @@ public final class MySession implements AutoCloseable {
         int failedAt = -1;
         try {
             channel.flush();
-            if (pipelineCarried) {
-                readCarriedSetting();
-                pipelineCarried = false;
-            }
             for (int i = 0; i < group; i++) {
                 try {
                     readResult(null, true);
@@ -2117,7 +2113,7 @@ public final class MySession implements AutoCloseable {
             throws SQLException {
         flushPipeline();
         try {
-            boolean carried = writePending();
+            confirmPending();
             WireBuffer out = command(COM_STMT_EXECUTE);
             out.putIntLe(statement.statementId());
             out.putByte(CURSOR_TYPE_READ_ONLY);
@@ -2126,9 +2122,6 @@ public final class MySession implements AutoCloseable {
             parameters.write(out, statement.parameterCount());
             channel.end();
             channel.flush();
-            if (carried) {
-                readCarriedSetting();
-            }
             readResult(null, true);
             // The execute answered with the descriptions and an EOF; whether
             // there are rows is what the first fetch says.
@@ -2218,17 +2211,8 @@ public final class MySession implements AutoCloseable {
         int at = 0;
         SQLException failure = null;
         try {
-            // The pending session setting goes FIRST, in the same flush.
-            //
-            // Leaving it out was a bug worth writing down: setAutoCommit(false)
-            // only announces itself and rides along with the next statement, so
-            // a batch that skipped it ran with autocommit still ON - and every
-            // one of five hundred rows became its own durable transaction. The
-            // round trips looked perfect (two for five hundred rows) while the
-            // server paid an fsync per row: 1.9 ms each, measured, which made
-            // the batch three times slower than Connector/J instead of faster.
-            // A counter that only counts round trips cannot see this.
-            boolean carried = writePending();
+            // Even the first row must wait for SET autocommit=0 to succeed.
+            confirmPending();
             while (at < count) {
                 int start = at;
                 int sent = 0;
@@ -2246,10 +2230,6 @@ public final class MySession implements AutoCloseable {
                     sent++;
                 }
                 channel.flush();
-                if (carried) {
-                    readCarriedSetting();
-                    carried = false;
-                }
                 for (int i = 0; i < sent; i++) {
                     try {
                         readResult(null, true);
@@ -2941,24 +2921,6 @@ public final class MySession implements AutoCloseable {
         }
     }
 
-    /**
-     * The answer to a setting that rode in front of a statement.
-     *
-     * <p>Read like any OK - but it does not end the wait: the statement it
-     * rode with has not answered yet. Ending it here made the cancellation
-     * think nothing was running, so a query timeout inside a transaction
-     * (whose {@code set autocommit=0} always rides along) never cancelled
-     * anything and the statement ran to its end. Found by the Spring JDBC
-     * suite.
-     */
-    private void readCarriedSetting() throws SQLException, IOException {
-        try {
-            readOkOrError("the session setting");
-        } finally {
-            channel.answerStillExpected();
-        }
-    }
-
     private void readOkOrError(String what) throws SQLException, IOException {
         int first = channel.nextPacket();
         WireBuffer in = channel.packet();
@@ -2967,6 +2929,9 @@ public final class MySession implements AutoCloseable {
             channel.endPacket();
             closeIfConnectionFailure(failure);
             throw failure;
+        }
+        if (first != MyPackets.OK) {
+            throw new IOException("expected a MySQL OK packet");
         }
         readOk(in);
         channel.endPacket();

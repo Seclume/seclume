@@ -560,12 +560,14 @@ public final class SecretProviders {
     }
 
     /**
-     * The reason a password in the configuration does not work - as a message
-     * you read once and then understand.
+     * Rejects inline credentials even for logins that do not construct a provider.
+     * @param settings the URL options and connection properties
+     * @throws IllegalArgumentException if a credential is present
      */
-    private static void rejectInlineSecrets(Map<String, String> settings) {
-        for (String forbidden : List.of("password", "secret", "value")) {
-            if (settings.containsKey(forbidden)) {
+    public static void rejectInlineSecrets(Map<String, String> settings) {
+        for (String key : settings.keySet()) {
+            String forbidden = key.replace("-", "").toLowerCase(Locale.ROOT);
+            if (List.of("password", "secret", "value").contains(forbidden)) {
                 throw new IllegalArgumentException(
                         "'" + forbidden + "' is not a seclume setting. A password in the "
                         + "configuration is a String in the environment and stays in the heap "
@@ -618,6 +620,8 @@ public final class SecretProviders {
     public static final String CONNECTION_HOST = "connection-host";
     /** The port of that - see {@link #CONNECTION_HOST}. */
     public static final String CONNECTION_PORT = "connection-port";
+    /** Whether the driver could send a login outside the first endpoint's scope. */
+    public static final String OTHER_TARGETS = "connection-other-targets";
 
     /**
      * An RDS token is a password for one host and port, and the host it is
@@ -638,10 +642,10 @@ public final class SecretProviders {
         boolean sameHost = host == null || host.trim().equalsIgnoreCase(connected.trim());
         boolean samePort = port == null || connectedPort == null
                 || port.trim().equals(connectedPort.trim());
-        if (!sameHost || !samePort) {
+        if (!sameHost || !samePort || Boolean.parseBoolean(settings.get(OTHER_TARGETS))) {
             throw new IllegalArgumentException("rds-iam would make a token for " + host + ":"
                     + port + " and send it to " + connected + ":" + connectedPort + ", where "
-                    + "the connection goes. A token is a password for its host; through a tunnel "
+                    + "the connection or its failover route may differ. A token is a password for its host; through a tunnel "
                     + "or a proxy, start the JVM with -D" + RDS_IAM_OTHER_HOST_PROPERTY + "=true");
         }
     }

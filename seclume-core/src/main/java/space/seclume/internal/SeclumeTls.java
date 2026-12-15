@@ -159,8 +159,9 @@ public final class SeclumeTls implements TlsLayer {
      * <p>{@code TlsConnection.freeze} writes the traffic secrets and the
      * record sequence numbers out, and {@code thaw} takes them up over a
      * transport that reaches the same peer. The peer is told nothing and
-     * notices nothing; if any of it is wrong the very next record fails its
-     * tag, which is what makes it safe to attempt at all.
+     * notices nothing. A wrong read state fails authentication. Restore write
+     * state at most once and never after the source may have written again,
+     * because using a sequence number twice with the same key reuses a nonce.
      */
     @Override
     public boolean movable() {

@@ -160,4 +160,17 @@ class DataSourceForEveryUrlTest {
         properties.getSecret().setPath(secretFile.toString());
         return properties;
     }
+
+    @Test
+    void iamChecksEveryHostEvenWhenTheProviderComesFromSpring() {
+        var secret = new SeclumeProperties.Secret();
+        secret.setProvider("rds-iam");
+        for (String driver : java.util.List.of("postgresql", "mysql", "mariadb")) {
+            var failure = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> new SecretProviderFactory(null).create("main", secret,
+                            "jdbc:seclume:" + driver + "://db.example,other.example/app", "app"));
+            org.junit.jupiter.api.Assertions.assertTrue(failure.getMessage().contains(
+                    space.seclume.secret.SecretProviders.RDS_IAM_OTHER_HOST_PROPERTY));
+        }
+    }
 }

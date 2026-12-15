@@ -29,7 +29,8 @@ import space.seclume.secret.SecretProviders;
  *
  * <pre>
  * SeclumeSslSocketFactory tls = SeclumeSslSocketFactory.of("");          // or "tlsRootCert=/etc/ca.pem"
- * String token = SeclumeSslSocketFactory.placeholder("provider=file&amp;path=/run/secrets/token");
+ * String token = SeclumeSslSocketFactory.placeholder("provider=file&amp;path=/run/secrets/token",
+ *         java.util.List.of("api.example.com:443"));
  *
  * OkHttpClient client = new OkHttpClient.Builder()
  *         .sslSocketFactory(tls, tls.trustManager())
@@ -114,7 +115,11 @@ public final class SeclumeSslSocketFactory extends SSLSocketFactory {
      * <p><b>Make it once and keep it.</b> A placeholder stays registered -
      * it may still be in a client's hands - until {@link #forget(String)}
      * takes it back; one made per request grows the registry without end.
+     *
+     * @deprecated The first request could target an unintended server. Use
+     *             {@link #placeholder(String, Collection)} with an explicit server list.
      */
+    @Deprecated(since = "0.18.0")
     public static String placeholder(String spec) {
         return placeholder(spec, java.util.List.of());
     }

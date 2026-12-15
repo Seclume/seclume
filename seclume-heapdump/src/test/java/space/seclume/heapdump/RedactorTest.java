@@ -428,4 +428,18 @@ class RedactorTest {
         System.arraycopy(data, (int) from, out, 0, length);
         return out;
     }
+
+    @Test
+    void refusesLinkedInputBeforeScanning(@TempDir Path directory) throws IOException {
+        Path link = directory.resolve("linked.hprof");
+        Path out = directory.resolve("out.hprof");
+        try {
+            Files.createSymbolicLink(link, Files.writeString(directory.resolve("source"), "sensitive"));
+        } catch (UnsupportedOperationException | java.nio.file.FileSystemException unavailable) {
+            org.junit.jupiter.api.Assumptions.abort("symbolic links unavailable");
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class, () -> Redactor.redact(
+                link, out, List.of(Redactor.Needle.text("name", "sensitive")), false, Set.of()));
+        assertFalse(Files.exists(out));
+    }
 }

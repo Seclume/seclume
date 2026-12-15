@@ -210,4 +210,10 @@ final class StatementCache {
             // not close cannot be helped and must not hide that.
         }
     }
+
+    /** An abandoned handle must never put its statement back into circulation. */
+    void discard(PreparedStatement statement) throws SQLException {
+        settings.remove(statement);
+        statement.close();
+    }
 }

@@ -399,7 +399,7 @@ public final class MyChannel implements AutoCloseable {
 
     private volatile boolean awaitingAnswer;
 
-    /** Part of the answer came, and more is still owed - a carried setting's OK. */
+    /** Part of the answer arrived and more packets are expected. */
     public void answerStillExpected() {
         awaitingAnswer = true;
     }

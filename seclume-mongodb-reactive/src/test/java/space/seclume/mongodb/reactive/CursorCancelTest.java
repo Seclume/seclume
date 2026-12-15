@@ -1,0 +1,78 @@
+package space.seclume.mongodb.reactive;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.reactivestreams.Subscriber;
+import org.reactivestreams.Subscription;
+
+import com.mongodb.client.MongoCursor;
+
+class CursorCancelTest {
+    @ParameterizedTest
+    @ValueSource(strings = {"open", "hasNext", "next", "onNext"})
+    @SuppressWarnings("unchecked")
+    void interruptsOnlyCursorCallsAndClosesWithClearStatus(String stage) throws Exception {
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var interrupted = new CompletableFuture<Boolean>();
+        var closed = new CompletableFuture<Boolean>();
+        var subscription = new CompletableFuture<Subscription>();
+        Runnable pause = () -> {
+            started.countDown();
+            try {
+                release.await();
+                interrupted.complete(false);
+            } catch (InterruptedException expected) {
+                Thread.currentThread().interrupt();
+                interrupted.complete(true);
+            }
+        };
+        MongoCursor<Long> cursor = (MongoCursor<Long>) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {MongoCursor.class}, (proxy, method, args) -> {
+                    if (stage.equals(method.getName())) {
+                        pause.run();
+                    }
+                    return switch (method.getName()) {
+                        case "hasNext" -> true;
+                        case "next" -> 1L;
+                        case "close" -> {
+                            closed.complete(Thread.currentThread().isInterrupted());
+                            yield null;
+                        }
+                        default -> throw new AssertionError(method);
+                    };
+                });
+        Publishers.many(() -> {
+            if (stage.equals("open")) {
+                pause.run();
+            }
+            return cursor;
+        }).subscribe(new Subscriber<>() {
+            public void onSubscribe(Subscription value) {
+                subscription.complete(value);
+                value.request(1);
+            }
+            public void onNext(Long value) { pause.run(); }
+            public void onError(Throwable error) { closed.completeExceptionally(error); }
+            public void onComplete() { closed.completeExceptionally(new AssertionError()); }
+        });
+        try {
+            org.junit.jupiter.api.Assertions.assertTrue(started.await(5, TimeUnit.SECONDS));
+            subscription.join().cancel();
+            if (stage.equals("onNext")) {
+                release.countDown();
+            }
+            assertEquals(!stage.equals("onNext"), interrupted.get(5, TimeUnit.SECONDS));
+            assertFalse(closed.get(5, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+        }
+    }
+}

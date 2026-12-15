@@ -189,4 +189,11 @@ public final class AuroraTopology implements ClusterTopology {
         CLUSTERS.clear();
         REFUSED.clear();
     }
+
+    /** Only the instance names derived from the token's cluster endpoint and port. */
+    public boolean matchesCluster(String host, int clusterPort) {
+        Matcher cluster = CLUSTER_ENDPOINT.matcher(host);
+        return cluster.matches() && port == clusterPort
+                && pattern.equalsIgnoreCase("?." + cluster.group(1));
+    }
 }

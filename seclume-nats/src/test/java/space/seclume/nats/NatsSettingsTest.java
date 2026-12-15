@@ -25,7 +25,7 @@ class NatsSettingsTest {
         assertEquals(4443, token.port);
         assertEquals(NatsSettings.AuthMode.TOKEN, token.mode);
 
-        NatsSettings nkey = NatsSettings.of("nats://bus.example.com?auth=nkey&" + FILE_PROVIDER);
+        NatsSettings nkey = NatsSettings.of("nats://bus.example.com?auth=nkey&allowPlaintext=true&" + FILE_PROVIDER);
         assertFalse(nkey.tls);
         assertEquals(NatsSettings.AuthMode.NKEY, nkey.mode);
 
@@ -57,5 +57,17 @@ class NatsSettingsTest {
     private static void assertMessage(String part, Executable action) {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, action);
         assertTrue(ex.getMessage().contains(part), ex.getMessage());
+    }
+
+    @Test
+    void plaintextChallengeLoginsRequireExplicitConsent() {
+        for (String mode : java.util.List.of("nkey", "creds")) {
+            String url = "nats://bus.example.com?auth=" + mode + "&" + FILE_PROVIDER;
+            assertMessage("allowPlaintext", () -> NatsSettings.of(url));
+            assertMessage("allowPlaintext", () -> NatsSettings.of(url + "&allowPlaintext=false"));
+            assertFalse(NatsSettings.of(url + "&allowPlaintext=true").tls);
+        }
+        assertMessage("requires tls://", () -> NatsSettings.of(
+                "nats://bus.example.com?auth=token&allowPlaintext=true&" + FILE_PROVIDER));
     }
 }

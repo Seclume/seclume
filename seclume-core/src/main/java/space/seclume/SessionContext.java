@@ -27,9 +27,10 @@ import java.sql.SQLException;
  *       context needs a namespace a DBA creates, with a package of its own</td></tr>
  * </table>
  *
- * <p>PostgreSQL and MySQL send it with the next statement, in the same round
- * trip; SQL Server with the next plain statement, or at once before a prepared
- * one; Oracle at once.
+ * <p>PostgreSQL and MySQL confirm pending values in one round trip before the
+ * next statement, or during pool checkout. PostgreSQL sets server parameters
+ * such as {@code role} immediately. SQL Server sends the context with the next
+ * plain statement or before a prepared one. Oracle sets it immediately.
  */
 public interface SessionContext {
 

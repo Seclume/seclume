@@ -177,7 +177,13 @@ class ProviderAllowlistTest {
                 assertEquals(RdsIamSecretProvider.class,
                         SecretProviders.of(url.apply("ATTACKER.example", "5432")).getClass(),
                         "the same host, whatever its case");
+                var failover = url.apply("first.example", "5432");
+                failover.put(SecretProviders.OTHER_TARGETS, "false");
+                parsed("first.example,other.example/db").bindSecretTarget(failover);
+                assertEquals("first.example", failover.get(SecretProviders.CONNECTION_HOST));
+                assertThrows(IllegalArgumentException.class, () -> SecretProviders.of(failover));
                 System.setProperty(SecretProviders.RDS_IAM_OTHER_HOST_PROPERTY, "true");
+                assertEquals(RdsIamSecretProvider.class, SecretProviders.of(failover).getClass());
                 assertEquals(RdsIamSecretProvider.class,
                         SecretProviders.of(url.apply("prod.abc.rds.amazonaws.com", "5432"))
                                 .getClass(), "a tunnel, allowed at start-up");
@@ -189,6 +195,43 @@ class ProviderAllowlistTest {
                 System.setProperty(SecretProviders.RDS_IAM_OTHER_HOST_PROPERTY, before);
             }
         }
+    }
+
+    @Test
+    void onlyTargetsWithinTheFirstEndpointsScopeCanShareItsToken() {
+        String domain = "abc.eu-central-1.rds.amazonaws.com";
+        String cluster = "db.cluster-" + domain;
+        var settings = new java.util.HashMap<String, String>();
+        for (String route : java.util.List.of("db,DB:5432/app", cluster + "/app?aurora=true",
+                cluster + "/app?aurora=true&auroraInstanceHost=?." + domain + ":5432")) {
+            settings.clear();
+            settings.put(SecretProviders.OTHER_TARGETS, "true");
+            parsed(route).bindSecretTarget(settings);
+            assertEquals("false", settings.get(SecretProviders.OTHER_TARGETS), route);
+            assertEquals("5432", settings.get(SecretProviders.CONNECTION_PORT));
+        }
+        for (String route : java.util.List.of("db,db:5433/app", "db,other/app",
+                "db/app?patroni-hosts=192.0.2.0/24", "db/app?aurora=true&auroraInstanceHost=?.example",
+                cluster + "/app?aurora=true&auroraInstanceHost=?.other.example",
+                cluster + "/app?aurora=true&auroraInstanceHost=?." + domain + ":5433")) {
+            settings.put(SecretProviders.OTHER_TARGETS, "false");
+            parsed(route).bindSecretTarget(settings);
+            assertEquals("true", settings.get(SecretProviders.OTHER_TARGETS), route);
+        }
+    }
+
+    private static space.seclume.internal.JdbcUrl.Parsed parsed(String route) {
+        String prefix = "jdbc:seclume:postgresql:";
+        return space.seclume.internal.JdbcUrl.parse(prefix + "//" + route, null, prefix, 5432);
+    }
+
+    @Test
+    void inlineCredentialsAreRefusedRegardlessOfCaseAndHyphens() {
+        for (String key : java.util.List.of("PassWord", "pass-word", "S-eCrEt", "VaLUE")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> SecretProviders.rejectInlineSecrets(Map.of(key, "inline")), key);
+        }
+        SecretProviders.rejectInlineSecrets(Map.of("secret-name", "reference"));
     }
 
     @Test

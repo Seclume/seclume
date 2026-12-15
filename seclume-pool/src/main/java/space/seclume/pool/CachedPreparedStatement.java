@@ -80,6 +80,10 @@ final class CachedPreparedStatement implements PreparedStatement {
      */
     private Connection handle;
 
+    private boolean returned() {
+        return handle instanceof PooledConnection pooled && pooled.isClosed();
+    }
+
     /**
      * The statement, if this handle may still be used.
      *
@@ -87,6 +91,9 @@ final class CachedPreparedStatement implements PreparedStatement {
      * out per method would be a hundred chances to leave it out.
      */
     private PreparedStatement open() throws SQLException {
+        if (returned()) {
+            throw new SQLException("this connection was returned to the pool", "08003");
+        }
         if (given) {
             throw new SQLException("this prepared statement was closed", "HY010");
         }
@@ -98,7 +105,9 @@ final class CachedPreparedStatement implements PreparedStatement {
     public void close() throws SQLException {
         if (!given) {
             given = true;
-            if (!cache.give(sql, statement)) {
+            if (returned()) {
+                cache.discard(statement);
+            } else if (!cache.give(sql, statement)) {
                 statement.close();
             }
         }
@@ -106,7 +115,7 @@ final class CachedPreparedStatement implements PreparedStatement {
 
     @Override
     public boolean isClosed() throws SQLException {
-        return given || statement.isClosed();
+        return given || returned() || statement.isClosed();
     }
 
     // ---- everything else goes straight through ----------------------------
@@ -213,6 +222,9 @@ final class CachedPreparedStatement implements PreparedStatement {
 
     @Override
     public Connection getConnection() throws SQLException {
+        if (returned()) {
+            return handle;
+        }
         Connection underneath = open().getConnection();
         return handle != null ? handle : underneath;
     }
