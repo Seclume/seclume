@@ -724,7 +724,7 @@ final class HandedCallableStatement implements java.sql.CallableStatement {
     @Override
     public boolean isWrapperFor(java.lang.Class<?> a0) throws java.sql.SQLException {
         open();
-        return statement.isWrapperFor(a0);
+        return a0.isInstance(this) || statement.isWrapperFor(a0);
     }
 
     @Override
@@ -1440,7 +1440,7 @@ final class HandedCallableStatement implements java.sql.CallableStatement {
     @Override
     public <T> T unwrap(java.lang.Class<T> a0) throws java.sql.SQLException {
         open();
-        return statement.unwrap(a0);
+        return PooledConnection.unwrapStatement(handle, this, statement, a0);
     }
 
     @Override

@@ -966,6 +966,19 @@ final class PooledConnection implements Connection {
         return call(Connection::getNetworkTimeout);
     }
 
+    /** A vendor statement may expose the physical connection through getConnection(). */
+    static <T> T unwrapStatement(Connection handle, Statement view, Statement driver, Class<T> type)
+            throws SQLException {
+        if (type.isInstance(view)) {
+            return type.cast(view);
+        }
+        T extension = driver.unwrap(type);
+        if (handle instanceof PooledConnection pooled) {
+            pooled.set(RAW, true);
+        }
+        return extension;
+    }
+
     @Override
     public <T> T unwrap(Class<T> iface) throws SQLException {
         checkOpen();

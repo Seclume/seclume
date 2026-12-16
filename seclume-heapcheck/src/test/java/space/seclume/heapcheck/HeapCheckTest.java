@@ -273,13 +273,18 @@ class HeapCheckTest {
         Files.writeString(secretFile, SECRET, StandardCharsets.UTF_8);
         Path dumps = Files.createDirectory(directory.resolve("dumps"));
         Path json = directory.resolve("beside.json");
+        Path copy = directory.resolve("redacted.hprof");
         withProbe(secretFile, Holder.class, pid -> {
             HeapCheck.Options options = new HeapCheck.Options(pid, null, List.of(secretFile),
                     List.of(json), null, false, java.util.Set.of(), true, null, dumps, true);
             assertEquals(Path.of("/proc", pid, "root", secretFile.toString().substring(1)),
                     options.local(secretFile));
             assertEquals(1, HeapCheck.run(options));
+            assertEquals(0, HeapCheck.run(new HeapCheck.Options(pid, null, List.of(secretFile),
+                    List.of(), null, false, java.util.Set.of(), true, copy, dumps, true)));
         });
+        assertEquals(0, HeapCheck.run(new HeapCheck.Options(null, copy, List.of(secretFile),
+                List.of(), null, false, java.util.Set.of())));
         String report = Files.readString(json);
         assertTrue(report.contains("\"source\": " + AuditReport.quote(secretFile.toString())),
                 "the secret is not named as it was given: " + report);

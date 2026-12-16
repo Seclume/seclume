@@ -24,8 +24,8 @@ import org.junit.jupiter.api.Test;
  * and each must hand its call on to the driver's statement: the same method,
  * the same arguments, the driver's answer back. Written out by hand, one
  * could call a neighbour - setInt handing on to setLong, getString(String)
- * to getString(int) - and nothing else would notice. Only getConnection()
- * answers otherwise: the pool's handle.
+ * to getString(int) - and nothing else would notice. getConnection() and
+ * unwrapping to a JDBC interface return pool handles.
  */
 class HandedDelegationTest {
 
@@ -264,7 +264,7 @@ class HandedDelegationTest {
             return "argument-" + position;
         }
         if (type == Class.class) {
-            return Object.class;
+            return String.class; // Exercise delegation for a type the handle does not implement.
         }
         if (type == int[].class) {
             return new int[] {position};

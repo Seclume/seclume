@@ -14,13 +14,7 @@ LEVELS = ("info", "low", "moderate", "high", "critical")
 
 # Keep in step with .github/ci-tools/osv-scanner.toml, the same list for
 # osv-scanner and Scorecard.
-ACCEPTED = {
-    # sprintf-js <= 1.1.3, no patched version. Reached only through tedious,
-    # the SQL Server client of Azurite's optional SQL metadata store. The CI
-    # leaves AZURITE_DB unset, so Azurite keeps its metadata in its own files
-    # and tedious is never loaded.
-    "https://github.com/advisories/GHSA-hp3w-g68c-fv3c",
-}
+ACCEPTED = set()
 
 
 def findings(report, level="moderate"):

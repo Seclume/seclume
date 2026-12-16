@@ -83,7 +83,9 @@ Everything merged since the last release, in full - each pull request adds its e
 ## Fixed
 
 - Windows uses separate process, thread and token default ACLs. Dump redaction reads the source
-  once without following a symbolic link and scans the restricted copy.
+  once without following a symbolic link and scans the restricted copy. On Linux,
+  `seclume-heapcheck --in-target` can redact a dump through the file descriptor
+  already verified inside the target container.
 
 - Reactive MongoDB cancellation interrupts cursor calls only and clears the interrupt before closing the cursor.
 
@@ -94,6 +96,8 @@ Everything merged since the last release, in full - each pull request adds its e
 
 - The pool refuses retained statements after return and closes abandoned statements on foreign drivers.
   A connection is retired if those statements cannot all be tracked or closed.
+  Unwrapping a statement to a JDBC interface keeps the pool handle. A successful vendor-specific
+  unwrap retires the connection on return because the driver statement can expose it.
 
 - **A rejected session setting stops the dependent statement.** Previously PostgreSQL and MySQL could
   commit writes despite a setting error and leave an unread answer for the next call or borrower.

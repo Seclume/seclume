@@ -73,7 +73,7 @@ class DelegationIsCompleteTest {
         String source = java.nio.file.Files.readString(java.nio.file.Path.of(
                 "src/main/java/space/seclume/pool/CachedPreparedStatement.java"));
         int overrides = source.split("@Override", -1).length - 1;
-        int guarded = source.split("open\\(\\)\\.", -1).length - 1;
+        int guarded = source.split("open\\(\\)[.;,]", -1).length - 1;
         assertEquals(overrides - 2, guarded,
                 "every overridden method but close and isClosed has to go through open(): "
                 + overrides + " overrides, " + guarded + " guarded");

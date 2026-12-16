@@ -321,7 +321,8 @@ final class CachedPreparedStatement implements PreparedStatement {
 
     @Override
     public boolean isWrapperFor(Class<?> a0) throws SQLException {
-        return open().isWrapperFor(a0);
+        PreparedStatement driver = open();
+        return a0.isInstance(this) || driver.isWrapperFor(a0);
     }
 
     @Override
@@ -609,7 +610,7 @@ final class CachedPreparedStatement implements PreparedStatement {
 
     @Override
     public <T> T unwrap(Class<T> a0) throws SQLException {
-        return open().unwrap(a0);
+        return PooledConnection.unwrapStatement(handle, this, open(), a0);
     }
 
     // ---- the methods the interfaces give a default -------------------------

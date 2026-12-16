@@ -248,6 +248,27 @@ class CredentialExpiryTest {
         }
     }
 
+    @Test
+    void neitherPrewarmNorRefillCanOpenWhileTheLastPermitIsBorrowed() throws Exception {
+        StubDataSource source = new StubDataSource();
+        PoolSettings settings = settings();
+        settings.setMaximumPoolSize(1);
+        settings.setMinimumIdle(1);
+        settings.setCredentialExpiry(() -> Instant.now().minusSeconds(1));
+        settings.setCredentialMargin(Duration.ZERO);
+        settings.setCredentialSpread(Duration.ZERO);
+        try (SeclumePool pool = new SeclumePool(source, settings);
+             Connection held = pool.getConnection()) {
+            PoolEntry entry = ((PooledConnection) held).entry();
+            waitUntil(entry::isRetiringOnReturn, "housekeeping never noticed the lapsed credential");
+            // Marking follows prewarm. Give the following refill a chance to open a second login.
+            Thread.sleep(350);
+            assertEquals(1, source.openedCount());
+            assertEquals(0, pool.statistics().prewarmed());
+            assertEquals(0, pool.idleCount());
+        }
+    }
+
     /**
      * At the maximum there is nowhere to put a replacement, and it says so by
      * not pretending.

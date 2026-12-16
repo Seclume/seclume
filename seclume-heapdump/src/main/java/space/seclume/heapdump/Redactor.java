@@ -210,20 +210,41 @@ public final class Redactor {
      */
     public static Report redact(Path dump, Path out, List<Needle> needles,
             OffHeapSecrets offHeap, boolean discover, Set<String> ignore) throws IOException {
+        return redact(dump, null, out, needles, offHeap, discover, ignore);
+    }
+
+    /**
+     * Redacts an already opened dump from the beginning, preserving its position.
+     * The caller owns the channel and must keep it open until the copy is complete.
+     * This lets a caller use a file pinned inside another process's file system.
+     */
+    public static Report redactChannel(FileChannel source, Path out, List<Needle> needles,
+            boolean discover, Set<String> ignore) throws IOException {
+        return redact(null, java.util.Objects.requireNonNull(source), out, needles, null, discover, ignore);
+    }
+
+    private static Report redact(Path dump, FileChannel pinned, Path out, List<Needle> needles,
+            OffHeapSecrets offHeap, boolean discover, Set<String> ignore) throws IOException {
+        String name = pinned == null ? String.valueOf(dump.getFileName()) : "open channel";
         RedactionEvent event = new RedactionEvent();
         event.begin();
         try {
             Report report;
-            if (offHeap == null) {
-                report = redactOnly(dump, out, needles, List.of(), discover, ignore);
-            } else {
-                try (OffHeapSecrets.Opened opened = offHeap.open()) {
-                    report = redactOnly(dump, out, needles, opened.needles(), discover, ignore);
+            // Only a path supplied to the path API is opened here. Never follow its final link.
+            try (FileChannel local = pinned == null ? FileChannel.open(dump, StandardOpenOption.READ,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS) : null) {
+                FileChannel from = pinned == null ? local : pinned;
+                if (offHeap == null) {
+                    report = redactOnly(from, out, needles, List.of(), discover, ignore);
+                } else {
+                    try (OffHeapSecrets.Opened opened = offHeap.open()) {
+                        report = redactOnly(from, out, needles, opened.needles(), discover, ignore);
+                    }
                 }
             }
             event.end();
             if (event.shouldCommit()) {
-                event.dump = String.valueOf(dump.getFileName());
+                event.dump = name;
                 event.succeeded = true;
                 event.places = report.regions();
                 event.echoes = report.echoes();
@@ -235,7 +256,7 @@ public final class Redactor {
         } catch (IOException | RuntimeException e) {
             event.end();
             if (event.shouldCommit()) {
-                event.dump = String.valueOf(dump.getFileName());
+                event.dump = name;
                 event.succeeded = false;
                 event.reason = e.getMessage() == null ? e.getClass().getSimpleName()
                         : e.getMessage();
@@ -245,7 +266,7 @@ public final class Redactor {
         }
     }
 
-    private static Report redactOnly(Path dump, Path out, List<Needle> needles,
+    private static Report redactOnly(FileChannel from, Path out, List<Needle> needles,
             List<OffHeapSecrets.Needle> offHeap, boolean discover, Set<String> ignore)
             throws IOException {
         if (Files.exists(out)) {
@@ -259,9 +280,7 @@ public final class Redactor {
             restrict(partial);
             // Into the file made above, not over it: replacing it would make
             // a new file with the default permissions.
-            try (FileChannel from = FileChannel.open(dump, StandardOpenOption.READ,
-                    java.nio.file.LinkOption.NOFOLLOW_LINKS);
-                 FileChannel to = FileChannel.open(partial, StandardOpenOption.WRITE,
+            try (FileChannel to = FileChannel.open(partial, StandardOpenOption.WRITE,
                          StandardOpenOption.TRUNCATE_EXISTING, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 long size = from.size();
                 for (long at = 0; at < size; ) {

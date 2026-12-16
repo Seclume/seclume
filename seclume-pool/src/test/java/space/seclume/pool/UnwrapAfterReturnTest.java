@@ -12,6 +12,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -25,6 +26,26 @@ import org.junit.jupiter.params.provider.MethodSource;
  */
 @Timeout(120)
 class UnwrapAfterReturnTest {
+
+    @Test
+    void aVendorExtensionRetiresThePhysicalConnectionEvenWithoutALiveServer() throws Exception {
+        StubDataSource source = new StubDataSource();
+        source.beforeReturn(stub -> stub.takesContext = true);
+        PoolSettings settings = new PoolSettings();
+        settings.setMaximumPoolSize(1);
+        settings.setMinimumIdle(0);
+        try (SeclumePool pool = new SeclumePool(source, settings)) {
+            StubDataSource.StubContext vendor;
+            try (Connection first = pool.getConnection()) {
+                vendor = first.unwrap(StubDataSource.StubContext.class);
+                assertSame(source.handedOut().getFirst(), vendor.stub());
+            }
+            try (Connection next = pool.getConnection()) {
+                assertNotSame(vendor.stub().proxy, ((PooledConnection) next).delegate());
+                assertTrue(vendor.stub().closed.get());
+            }
+        }
+    }
 
     static java.util.List<SessionContextTest.Db> databases() {
         return SessionContextTest.databases();

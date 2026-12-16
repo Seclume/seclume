@@ -92,6 +92,9 @@ final class StubDataSource implements DataSource {
         StubConnection stub();
     }
 
+    interface VendorStatement {
+    }
+
     /** The little of a statement that these tests need: is it still open. */
     static final class StubStatement {
 
@@ -99,11 +102,19 @@ final class StubDataSource implements DataSource {
         final AtomicBoolean closed = new AtomicBoolean();
         boolean failClose;
 
-        StubStatement() {
+        StubStatement(Class<?> type) {
             this.proxy = (java.sql.Statement) Proxy.newProxyInstance(
                     StubStatement.class.getClassLoader(),
-                    new Class<?>[] {java.sql.PreparedStatement.class},
+                    new Class<?>[] {type, VendorStatement.class},
                     (self, method, args) -> switch (method.getName()) {
+                        case "isWrapperFor" -> ((Class<?>) args[0]).isInstance(self);
+                        case "unwrap" -> {
+                            Class<?> requested = (Class<?>) args[0];
+                            if (!requested.isInstance(self)) {
+                                throw new SQLException("unsupported statement type");
+                            }
+                            yield self;
+                        }
                         case "close" -> {
                             if (failClose) {
                                 throw new SQLException("the statement is still open");
@@ -158,7 +169,7 @@ final class StubDataSource implements DataSource {
                 }
                 case "createStatement", "prepareStatement", "prepareCall" -> {
                     state.statements.incrementAndGet();
-                    StubStatement statement = new StubStatement();
+                    StubStatement statement = new StubStatement(method.getReturnType());
                     state.statementsHandedOut.add(statement);
                     yield statement.proxy;
                 }

@@ -62,6 +62,60 @@ class HandedStatementAfterReturnTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, 64})
+    void jdbcUnwrapKeepsTheBorrowGuardAndAllowsReuse(int capacity) throws Exception {
+        PoolSettings config = settings();
+        config.setStatementCacheSize(capacity);
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool pool = new SeclumePool(source, config)) {
+            PreparedStatement retained;
+            try (Connection handle = pool.getConnection();
+                 Statement plain = handle.createStatement();
+                 PreparedStatement prepared = handle.prepareStatement("select 1");
+                 var call = handle.prepareCall("{call example()}")) {
+                for (Statement statement : java.util.List.of(plain, prepared, call)) {
+                    assertTrue(statement.isWrapperFor(Statement.class));
+                    assertSame(statement, statement.unwrap(Statement.class));
+                    assertThrows(SQLException.class, () -> statement.unwrap(Runnable.class));
+                }
+                assertSame(call, call.unwrap(java.sql.CallableStatement.class));
+                retained = prepared.unwrap(PreparedStatement.class);
+                assertSame(prepared, retained);
+            }
+            try (Connection next = pool.getConnection()) {
+                assertFalse(next.isClosed());
+                assertEquals(1, source.openedCount());
+                assertEquals("08003", assertThrows(SQLException.class, retained::execute).getSQLState());
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"plain", "prepared", "cached", "callable"})
+    void exposingAVendorStatementRetiresItsConnection(String kind) throws Exception {
+        PoolSettings config = settings();
+        config.setStatementCacheSize(kind.equals("cached") ? 64 : 0);
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool pool = new SeclumePool(source, config)) {
+            Connection first;
+            try (Connection handle = pool.getConnection();
+                 Statement statement = switch (kind) {
+                     case "plain" -> handle.createStatement();
+                     case "callable" -> handle.prepareCall("{call example()}");
+                     default -> handle.prepareStatement("select 1");
+                 }) {
+                first = ((PooledConnection) handle).delegate();
+                assertTrue(statement.isWrapperFor(StubDataSource.VendorStatement.class));
+                assertSame(source.handedOut().getFirst().statementsHandedOut.getFirst().proxy,
+                        statement.unwrap(StubDataSource.VendorStatement.class));
+            }
+            try (Connection next = pool.getConnection()) {
+                assertNotSame(first, ((PooledConnection) next).delegate());
+            }
+        }
+    }
+
     @Test
     void aStatementClosedByTheBorrowerIsNotAProblem() throws Exception {
         StubDataSource source = new StubDataSource();
@@ -110,22 +164,21 @@ class HandedStatementAfterReturnTest {
     void aBorrowThatHandedOutTooManyToTrackIsNotLentAgain() throws Exception {
         StubDataSource source = new StubDataSource();
         try (SeclumePool pool = new SeclumePool(source, settings())) {
-            var retained = new java.util.ArrayList<Statement>();
-            try {
-                Connection first;
-                try (Connection handle = pool.getConnection()) {
-                    first = ((PooledConnection) handle).delegate();
-                    for (int i = 0; i < 70; i++) {
-                        retained.add(handle.createStatement());
+            Connection first;
+            Statement overflow;
+            try (Connection handle = pool.getConnection()) {
+                first = ((PooledConnection) handle).delegate();
+                // Every statement issued counts towards the limit, even one closed immediately.
+                for (int i = 0; i < 64; i++) {
+                    try (Statement tracked = handle.createStatement()) {
+                        assertFalse(tracked.isClosed());
                     }
                 }
-                try (Connection next = pool.getConnection()) {
-                    assertNotSame(first, ((PooledConnection) next).delegate());
-                }
-            } finally {
-                for (Statement statement : retained) {
-                    statement.close();
-                }
+                overflow = handle.createStatement();
+            }
+            try (overflow; Connection next = pool.getConnection()) {
+                assertNotSame(first, ((PooledConnection) next).delegate());
+                assertThrows(SQLException.class, () -> overflow.execute("select 1"));
             }
         }
     }
