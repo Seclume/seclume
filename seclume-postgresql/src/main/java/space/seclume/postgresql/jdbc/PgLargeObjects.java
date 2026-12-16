@@ -147,7 +147,9 @@ public final class PgLargeObjects {
     public void delete(long oid) throws SQLException {
         try (PreparedStatement s = prepare("select lo_unlink(?)")) {
             s.setLong(1, oid);
-            s.executeQuery().close();
+            try (ResultSet rows = s.executeQuery()) {
+                rows.next(); // Consume the single lo_unlink result before closing the statement.
+            }
         }
     }
 

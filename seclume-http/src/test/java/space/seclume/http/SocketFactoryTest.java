@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -34,7 +35,6 @@ import space.seclume.tck.NoSecretInHeap;
  * OkHttp and HttpsURLConnection over {@link SeclumeSslSocketFactory}: they hold
  * placeholders, and the server - another process - sees the secrets.
  */
-@SuppressWarnings("deprecation") // exercises the first-request API
 class SocketFactoryTest {
 
     @TempDir
@@ -67,12 +67,13 @@ class SocketFactoryTest {
             assertTrue(server.isAlive() && System.nanoTime() < deadline, "the server did not start");
             Thread.sleep(50);
         }
-        base = "https://localhost:" + Files.readString(port).trim();
+        String endpoint = "localhost:" + Files.readString(port).trim();
+        base = "https://" + endpoint;
         tls = SeclumeSslSocketFactory.of("tlsRootCert=" + directory.resolve("cert.pem"));
         token = SeclumeSslSocketFactory.placeholder("provider=file&path="
-                + directory.resolve("token"));
+                + directory.resolve("token"), List.of(endpoint));
         password = SeclumeSslSocketFactory.placeholder("provider=file&path="
-                + directory.resolve("password"));
+                + directory.resolve("password"), List.of(endpoint));
     }
 
     @AfterAll

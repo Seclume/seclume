@@ -82,6 +82,9 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixed
 
+- **PostgreSQL large object deletion** now consumes the single row returned by `lo_unlink`
+  and closes the result set in its own resource block before closing the prepared statement.
+
 - Windows uses separate process, thread and token default ACLs. Dump redaction reads the source
   once without following a symbolic link and scans the restricted copy. On Linux,
   `seclume-heapcheck --in-target` can redact a dump through the file descriptor
