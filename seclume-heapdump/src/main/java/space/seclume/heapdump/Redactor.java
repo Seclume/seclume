@@ -210,20 +210,44 @@ public final class Redactor {
      */
     public static Report redact(Path dump, Path out, List<Needle> needles,
             OffHeapSecrets offHeap, boolean discover, Set<String> ignore) throws IOException {
+        return recordRedaction(String.valueOf(dump.getFileName()), () -> {
+            try (FileChannel from = FileChannel.open(dump, StandardOpenOption.READ,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                if (offHeap == null) {
+                    return redactOnly(from, out, needles, List.of(), discover, ignore);
+                }
+                try (OffHeapSecrets.Opened opened = offHeap.open()) {
+                    return redactOnly(from, out, needles, opened.needles(), discover, ignore);
+                }
+            }
+        });
+    }
+
+    /**
+     * Redacts an already opened dump from the beginning, preserving its position.
+     * The caller owns the channel and must keep it open until the copy is complete.
+     * This lets a caller use a file pinned inside another process's file system.
+     */
+    public static Report redactChannel(FileChannel source, Path out, List<Needle> needles,
+            boolean discover, Set<String> ignore) throws IOException {
+        java.util.Objects.requireNonNull(source);
+        return recordRedaction("open channel",
+                () -> redactOnly(source, out, needles, List.of(), discover, ignore));
+    }
+
+    @FunctionalInterface
+    private interface Redaction {
+        Report run() throws IOException;
+    }
+
+    private static Report recordRedaction(String name, Redaction redaction) throws IOException {
         RedactionEvent event = new RedactionEvent();
         event.begin();
         try {
-            Report report;
-            if (offHeap == null) {
-                report = redactOnly(dump, out, needles, List.of(), discover, ignore);
-            } else {
-                try (OffHeapSecrets.Opened opened = offHeap.open()) {
-                    report = redactOnly(dump, out, needles, opened.needles(), discover, ignore);
-                }
-            }
+            Report report = redaction.run();
             event.end();
             if (event.shouldCommit()) {
-                event.dump = String.valueOf(dump.getFileName());
+                event.dump = name;
                 event.succeeded = true;
                 event.places = report.regions();
                 event.echoes = report.echoes();
@@ -235,7 +259,7 @@ public final class Redactor {
         } catch (IOException | RuntimeException e) {
             event.end();
             if (event.shouldCommit()) {
-                event.dump = String.valueOf(dump.getFileName());
+                event.dump = name;
                 event.succeeded = false;
                 event.reason = e.getMessage() == null ? e.getClass().getSimpleName()
                         : e.getMessage();
@@ -245,76 +269,81 @@ public final class Redactor {
         }
     }
 
-    private static Report redactOnly(Path dump, Path out, List<Needle> needles,
+    private static Report redactOnly(FileChannel from, Path out, List<Needle> needles,
             List<OffHeapSecrets.Needle> offHeap, boolean discover, Set<String> ignore)
             throws IOException {
-        boolean recording = Recordings.isRecording(dump);
-        if (recording) {
-            // A Flight Recorder file carries the environment, the system
-            // properties and the command line in events of their own: a value
-            // under a name that says secret is looked for as a named one.
-            List<Needle> all = new ArrayList<>(needles);
-            all.addAll(Recordings.needles(dump));
-            needles = all;
-        }
-        if (needles.isEmpty() && offHeap.isEmpty() && !discover) {
-            throw new IllegalArgumentException("nothing to redact: name a secret or discover");
-        }
         if (Files.exists(out)) {
             throw new IOException(out + " exists already; a redaction does not overwrite a file");
         }
-        List<Region> regions = new ArrayList<>();
-        Map<String, Long> named = new LinkedHashMap<>();
-        for (Needle needle : needles) {
-            named.put(needle.label(), find(dump, needle, regions));
-        }
-        for (OffHeapSecrets.Needle needle : offHeap) {
-            named.merge(needle.label(), find(dump, needle, regions, WINDOW), Long::sum);
-        }
-        Discovery.Result discovered = null;
-        Echoes echoes = null;
-        long echoed = 0;
-        if (discover) {
-            List<Region> found = new ArrayList<>();
-            discovered = Discovery.scan(dump, ignore, at -> add(found,
-                    new Region(at.valuePosition(), at.valueLength(), Fill.of(at.encoding()))));
-            regions.addAll(found);
-            echoes = Echoes.of(dump, found);
-            if (echoes != null) {
-                Covered covered = new Covered(found);
-                List<Region> elsewhere = new ArrayList<>();
-                echoes.find(dump, elsewhere, WINDOW);
-                for (Region region : elsewhere) {
-                    if (!covered.covers(region)) {
-                        add(regions, region);
-                        echoed++;
-                    }
-                }
-            }
-        }
-
-        long[] starts = regions.stream().mapToLong(Region::position).distinct().toArray();
-        // A String's cached hash is a heap dump's; a recording has none.
-        List<Long> hashes = starts.length == 0 || recording ? List.of()
-                : Attribution.analyse(dump, starts).stringHashes();
-
         Path directory = out.toAbsolutePath().getParent();
         Path partial = Files.createTempFile(directory, ".seclume-redact-",
-                recording ? ".jfr.part" : ".hprof.part");
+                ".dump.part");
         boolean done = false;
         try {
             restrict(partial);
             // Into the file made above, not over it: replacing it would make
             // a new file with the default permissions.
-            try (FileChannel from = FileChannel.open(dump, StandardOpenOption.READ);
-                 FileChannel to = FileChannel.open(partial, StandardOpenOption.WRITE,
-                         StandardOpenOption.TRUNCATE_EXISTING)) {
+            try (FileChannel to = FileChannel.open(partial, StandardOpenOption.WRITE,
+                         StandardOpenOption.TRUNCATE_EXISTING, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 long size = from.size();
                 for (long at = 0; at < size; ) {
-                    at += from.transferTo(at, size - at, to);
+                    long copied = from.transferTo(at, size - at, to);
+                    if (copied == 0) {
+                        throw new IOException("the dump could not be copied in full");
+                    }
+                    at += copied;
                 }
             }
-            try (FileChannel channel = FileChannel.open(partial, StandardOpenOption.WRITE)) {
+            // All parsers (including JFR) now see the same private snapshot.
+            boolean recording = Recordings.isRecording(partial);
+            if (recording) {
+                // A Flight Recorder file carries the environment, the system
+                // properties and the command line in events of their own: a value
+                // under a name that says secret is looked for as a named one.
+                List<Needle> all = new ArrayList<>(needles);
+                all.addAll(Recordings.needles(partial));
+                needles = all;
+            }
+            if (needles.isEmpty() && offHeap.isEmpty() && !discover) {
+                throw new IllegalArgumentException("nothing to redact: name a secret or discover");
+            }
+            List<Region> regions = new ArrayList<>();
+            Map<String, Long> named = new LinkedHashMap<>();
+            for (Needle needle : needles) {
+                named.put(needle.label(), find(partial, needle, regions));
+            }
+            for (OffHeapSecrets.Needle needle : offHeap) {
+                named.merge(needle.label(), find(partial, needle, regions, WINDOW), Long::sum);
+            }
+            Discovery.Result discovered = null;
+            Echoes echoes = null;
+            long echoed = 0;
+            if (discover) {
+                List<Region> found = new ArrayList<>();
+                discovered = Discovery.scan(partial, ignore, at -> add(found,
+                        new Region(at.valuePosition(), at.valueLength(), Fill.of(at.encoding()))));
+                regions.addAll(found);
+                echoes = Echoes.of(partial, found);
+                if (echoes != null) {
+                    Covered covered = new Covered(found);
+                    List<Region> elsewhere = new ArrayList<>();
+                    echoes.find(partial, elsewhere, WINDOW);
+                    for (Region region : elsewhere) {
+                        if (!covered.covers(region)) {
+                            add(regions, region);
+                            echoed++;
+                        }
+                    }
+                }
+            }
+
+            long[] starts = regions.stream().mapToLong(Region::position).distinct().toArray();
+            // A String's cached hash is a heap dump's; a recording has none.
+            List<Long> hashes = starts.length == 0 || recording ? List.of()
+                    : Attribution.analyse(partial, starts).stringHashes();
+
+            try (FileChannel channel = FileChannel.open(partial, StandardOpenOption.WRITE,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 for (Region region : regions) {
                     byte[] fill = new byte[region.length()];
                     region.fill().write(fill);
@@ -480,7 +509,7 @@ public final class Redactor {
         long count = 0;
         int known = regions.size();
         try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined();
-             FileChannel channel = FileChannel.open(dump, StandardOpenOption.READ)) {
+             FileChannel channel = FileChannel.open(dump, StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             long size = channel.size();
             java.lang.foreign.MemorySegment window = arena.allocate(
                     Math.min((long) windowSize + longest, Math.max(size, 1)));
@@ -540,7 +569,7 @@ public final class Redactor {
      */
     private static void windows(Path file, int longest, int windowSize, Window each)
             throws IOException {
-        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             long size = channel.size();
             byte[] window = new byte[(int) Math.min((long) windowSize + longest,
                     Math.max(size, 1))];
@@ -641,7 +670,7 @@ public final class Redactor {
         static Echoes of(Path dump, List<Region> found) throws IOException {
             Set<ByteBuffer> wholes = new LinkedHashSet<>();
             Set<ByteBuffer> pieces = new LinkedHashSet<>();
-            try (FileChannel channel = FileChannel.open(dump, StandardOpenOption.READ)) {
+            try (FileChannel channel = FileChannel.open(dump, StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 for (Region region : found) {
                     byte[] raw = new byte[region.length()];
                     if (read(channel, raw, region.position(), raw.length) != raw.length) {

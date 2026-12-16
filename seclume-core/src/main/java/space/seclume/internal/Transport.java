@@ -11,13 +11,9 @@ import java.nio.ByteBuffer;
  * exactly four places, reached through four methods. This interface is those
  * four methods.
  *
-  * <p>It is not an abstraction for its own sake. Something other than a
- * {@code SocketChannel} can carry a session - see the note on session
- * mobility in the README - and the ways to reach a channel's descriptor
- * inside the JDK, reflection into {@code sun.nio.ch} or
- * {@code jdk.internal.access}, are the kind of grip that breaks with the next
- * JDK. So a second implementation has to be possible from outside, and this
- * is the seam it goes into - see {@link TransportProvider}.
+ * <p>A session can use another transport through {@link TransportProvider}.
+ * This avoids depending on JDK internals such as {@code sun.nio.ch} or
+ * {@code jdk.internal.access} to reach a channel's descriptor.
  *
  * <p>The seam is worth having before the implementation exists, which is why it
  * lands on its own: it changes no behaviour, every existing test has to stay

@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
@@ -644,7 +645,7 @@ public final class HeapCheck {
                 System.out.println("report written to " + file);
             }
             if (options.redact() != null) {
-                return redact(dump, options, secrets);
+                return redact(dump, options, secrets, rooted != null && takesDump);
             }
             return report.clean() ? 0 : 1;
         } catch (IOException | RuntimeException e) {
@@ -677,7 +678,7 @@ public final class HeapCheck {
      * checked - the copy is then safe to hand on as far as anything looked for
      * goes, whatever the original held; 2 when it could not be made clean.
      */
-    private static int redact(Path dump, Options options, List<Secret> secrets)
+    private static int redact(Path dump, Options options, List<Secret> secrets, boolean pinned)
             throws IOException {
         List<Redactor.Needle> needles = new ArrayList<>();
         for (Secret secret : secrets) {
@@ -688,8 +689,18 @@ public final class HeapCheck {
         System.out.println();
         System.out.println("writing a redacted copy to " + options.redact() + " ...");
         try {
-            Redactor.Report redacted = Redactor.redact(dump, options.redact(), needles,
-                    options.discover(), options.ignore());
+            Redactor.Report redacted;
+            if (pinned) {
+                // RootedFiles holds this descriptor until run() returns. Its /proc link is
+                // the pinned file, even if the target process has replaced the original name.
+                try (FileChannel source = FileChannel.open(dump)) {
+                    redacted = Redactor.redactChannel(source, options.redact(), needles,
+                            options.discover(), options.ignore());
+                }
+            } else {
+                redacted = Redactor.redact(dump, options.redact(), needles,
+                        options.discover(), options.ignore());
+            }
             System.out.println("REDACTED - " + redacted.regions() + " place(s) overwritten"
                     + (redacted.echoes() > 0 ? " (" + redacted.echoes() + " of them copies or "
                             + "parts of a discovered credential, found where it has no shape)"

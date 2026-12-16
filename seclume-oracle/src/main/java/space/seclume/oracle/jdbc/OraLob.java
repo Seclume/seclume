@@ -42,7 +42,13 @@ final class OraLob implements AutoCloseable {
     /** How much one block of a stream fetches - characters or bytes. */
     private static final int BLOCK = 8000;
 
-    private final OracleSession session;
+    private final OraConnection connection;
+    /**
+     * The borrow the LOB was read in. It went to the session itself, past every check of the
+     * connection: a LOB kept after the borrow read on while the connection was back in its
+     * pool, or another borrower's, on the same socket (review, 15.12.2026).
+     */
+    private final long borrow;
     private final WireBuffer locator;
     /**
      * How long the locator is, as the row said: 112 bytes from 23ai, but an
@@ -54,20 +60,27 @@ final class OraLob implements AutoCloseable {
     private final int locatorLength;
     private boolean freed;
 
-    private OraLob(OracleSession session, WireBuffer source, int at, int length) {
-        this.session = session;
+    private OraLob(OraConnection connection, WireBuffer source, int at, int length) {
+        this.connection = connection;
+        this.borrow = connection.borrow();
         this.locatorLength = length > 0 ? length : TtcLob.LOCATOR_LENGTH;
         this.locator = new WireBuffer(locatorLength);
         this.locator.putBytes(source.segment(), at, locatorLength);
     }
 
     /** Takes its own copy of the locator: the row it came from moves on. */
-    static Clob clob(OracleSession session, WireBuffer source, int at, int length) {
-        return new AsClob(new OraLob(session, source, at, length));
+    static Clob clob(OraConnection connection, WireBuffer source, int at, int length) {
+        return new AsClob(new OraLob(connection, source, at, length));
     }
 
-    static Blob blob(OracleSession session, WireBuffer source, int at, int length) {
-        return new AsBlob(new OraLob(session, source, at, length));
+    static Blob blob(OraConnection connection, WireBuffer source, int at, int length) {
+        return new AsBlob(new OraLob(connection, source, at, length));
+    }
+
+    /** The session, for this borrow only. */
+    private OracleSession session() throws SQLException {
+        connection.checkBorrow(borrow);
+        return connection.session();
     }
 
     /**
@@ -81,7 +94,7 @@ final class OraLob implements AutoCloseable {
         }
         WireBuffer value = new WireBuffer(1024);
         try {
-            session.readLob(locator, 0, locatorLength, offset, amount, value);
+            session().readLob(locator, 0, locatorLength, offset, amount, value);
         } catch (SQLException | RuntimeException e) {
             value.close();                 // native memory - see NsChannel.writeBreak
             throw e;
@@ -156,7 +169,7 @@ final class OraLob implements AutoCloseable {
         if (freed) {
             throw new SQLException("this LOB has been freed", "HY000");
         }
-        return session.lobLength(locator, 0, locatorLength);
+        return session().lobLength(locator, 0, locatorLength);
     }
 
     /** Reads in blocks, one round trip each, and stops when a block comes back empty. */

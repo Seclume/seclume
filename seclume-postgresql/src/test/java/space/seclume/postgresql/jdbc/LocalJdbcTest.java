@@ -72,6 +72,116 @@ class LocalJdbcTest {
         return DriverManager.getConnection(url);
     }
 
+    @Test
+    void aSettingBetweenPipelinedWritesAppliesBeforeTheSecond() throws Exception {
+        try (Connection connection = connect();
+             Statement plain = connection.createStatement()) {
+            plain.execute("create temporary table pending_pipeline (n int)");
+            connection.setAutoCommit(false);
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "insert into pending_pipeline values (?)")) {
+                insert.setInt(1, 0);
+                insert.executeUpdate();
+                connection.commit();
+                var unit = space.seclume.Pipeline.open(connection);
+                try (unit) {
+                    insert.setInt(1, 1);
+                    assertEquals(Statement.SUCCESS_NO_INFO, insert.executeUpdate());
+                    connection.unwrap(space.seclume.SessionContext.class).setSessionContext("app..tenant", "x");
+                    insert.setInt(1, 2);
+                    assertThrows(SQLException.class, insert::executeUpdate);
+                }
+                assertEquals(1, unit.counts().length);
+                assertEquals(1, unit.counts()[0]);
+                connection.rollback();
+                try (ResultSet rows = plain.executeQuery("select count(*) from pending_pipeline")) {
+                    assertTrue(rows.next());
+                    assertEquals(1, rows.getInt(1));
+                }
+            }
+        }
+    }
+
+    @Test
+    void aRefusedBeginNeverLeavesTheRetryInAutoCommit() throws Exception {
+        try (Connection connection = connect();
+             Statement plain = connection.createStatement()) {
+            plain.execute("create temporary table pending_begin (n int)");
+            connection.setAutoCommit(false);
+            var session = ((PgConnection) connection).session();
+            for (boolean prepared : new boolean[] {true, false}) {
+                try (PreparedStatement insert = connection.prepareStatement(
+                        "insert into pending_begin values (?)")) {
+                    session.setBeginStatement("BEGIN invalid_mode");
+                    insert.setInt(1, 1);
+                    if (prepared) {
+                        assertThrows(SQLException.class, insert::executeUpdate);
+                    } else {
+                        assertThrows(SQLException.class,
+                                () -> plain.executeUpdate("insert into pending_begin values (1)"));
+                    }
+                    session.setBeginStatement("BEGIN");
+                    insert.setInt(1, 2);
+                    assertEquals(1, insert.executeUpdate());
+                    connection.rollback();
+                }
+            }
+            try (ResultSet rows = plain.executeQuery("select count(*) from pending_begin")) {
+                assertTrue(rows.next());
+                assertEquals(0, rows.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    void aRejectedContextStopsBothBatchShapes() throws Exception {
+        try (Connection connection = connect();
+             Statement plain = connection.createStatement()) {
+            plain.execute("create temporary table pending_batch (n int)");
+            for (boolean rewrite : new boolean[] {true, false}) {
+                ((PgConnection) connection).rewriteBatchedInserts(rewrite);
+                try (PreparedStatement insert = connection.prepareStatement(
+                        "insert into pending_batch values (?)")) {
+                    for (int i = 0; i < 300; i++) {
+                        insert.setInt(1, i);
+                        insert.addBatch();
+                    }
+                    connection.unwrap(space.seclume.SessionContext.class).setSessionContext("app..tenant", "x");
+                    assertEquals("42602", assertThrows(SQLException.class, insert::executeBatch).getSQLState());
+                }
+            }
+            try (ResultSet rows = plain.executeQuery("select count(*) from pending_batch")) {
+                assertTrue(rows.next());
+                assertEquals(0, rows.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    void aRejectedContextNeverLetsTheWriteReachTheTable() throws Exception {
+        try (Connection connection = connect();
+             Statement plain = connection.createStatement();
+             PreparedStatement insert = connection.prepareStatement("insert into pending_context values (?)")) {
+            plain.execute("create temporary table pending_context (n int)");
+            var context = connection.unwrap(space.seclume.SessionContext.class);
+            // A dotted name can still be refused by the server.
+            context.setSessionContext("app..tenant", "one");
+            SQLException failure = assertThrows(SQLException.class,
+                    () -> plain.executeUpdate("insert into pending_context values (1)"));
+            assertEquals("42602", failure.getSQLState());
+            context.setSessionContext("app..tenant", "two");
+            insert.setInt(1, 2);
+            assertThrows(SQLException.class, insert::executeUpdate);
+            insert.setInt(1, 3);
+            assertEquals(1, insert.executeUpdate());
+            try (ResultSet rows = plain.executeQuery("select count(*), sum(n) from pending_context")) {
+                assertTrue(rows.next());
+                assertEquals(1, rows.getInt(1), "a write ran without its context");
+                assertEquals(3, rows.getInt(2));
+            }
+        }
+    }
+
     /**
      * A reused plan keeps its own columns, even when another one ran between.
      *
@@ -273,8 +383,8 @@ class LocalJdbcTest {
      * <ul>
      *   <li><b>A transaction with one statement</b> - the shape of most
      *       {@code @Transactional} methods - needs <b>two</b>: the statement,
-     *       and the commit. The {@code BEGIN}, the isolation level and
-     *       read-only ride along with the statement.</li>
+     *       and the commit. BEGIN shares the prepared statement's Sync.
+     *       Changes to isolation and read-only need one earlier confirmation.</li>
      *   <li><b>The first use of a prepared statement</b> needs <b>one</b>:
      *       parse, bind and execute travel together.</li>
      *   <li><b>Closing a statement</b> needs <b>none</b>: the
@@ -316,9 +426,25 @@ class LocalJdbcTest {
             connection.setReadOnly(false);
             connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             connection.setAutoCommit(true);
+            assertEquals(3, RoundTrips.of(connection) - before,
+                    "one confirmation for both settings, one query and one commit");
+
+            before = RoundTrips.of(connection);
+            try (Statement plain = connection.createStatement()) {
+                plain.execute("select 1");
+            }
             assertEquals(2, RoundTrips.of(connection) - before,
-                    "a read-only transaction with one query costs the statement "
-                    + "and the commit, nothing else");
+                    "restoring the defaults also needs a confirmation");
+
+            before = RoundTrips.of(connection);
+            connection.setAutoCommit(false);
+            try (PreparedStatement query = connection.prepareStatement("select 1")) {
+                query.executeQuery().close();
+            }
+            connection.commit();
+            connection.setAutoCommit(true);
+            assertEquals(2, RoundTrips.of(connection) - before,
+                    "a transaction without setting changes costs the query and commit");
 
             before = RoundTrips.of(connection);
             try (PreparedStatement insert = connection.prepareStatement(

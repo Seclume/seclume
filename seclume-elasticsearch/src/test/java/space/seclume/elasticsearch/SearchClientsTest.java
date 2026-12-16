@@ -30,6 +30,7 @@ import space.seclume.http.SeclumeSslSocketFactory;
  * the placeholder, so no body was touched.
  */
 @Timeout(120)
+@SuppressWarnings("deprecation") // exercises the first-request API
 class SearchClientsTest {
 
     private static final String KEY = "VnVhQ2ZHY0JDZGJrUW0tZTVhT3g6dWkybHAyYXhUTm1zeWFrdzl0dk5udw==";

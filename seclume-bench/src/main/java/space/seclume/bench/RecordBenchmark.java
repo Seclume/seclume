@@ -47,8 +47,6 @@ public class RecordBenchmark {
     private MemorySegment plain;
     private MemorySegment wire;
     private MemorySegment opened;
-    private MemorySegment sealed;
-    private int sealedLength;
     private RecordProtection sealer;
     private RecordProtection opener;
 
@@ -82,10 +80,23 @@ public class RecordBenchmark {
         plain = arena.allocate(payload);
         wire = arena.allocate(max);
         opened = arena.allocate(max);
-        sealed = arena.allocate(max);
-        // One record sealed ahead, always opened under sequence 0.
-        sealedLength = sealer.seal(RecordProtection.APPLICATION_DATA, plain, 0, payload, sealed, 0);
-        sealer.sequence(0);
+    }
+
+    /**
+     * JMH supplies a separate sender to this fixture. Pass its bytes and
+     * length together to the receiver, keeping sealing outside the timed call.
+     */
+    @State(Scope.Thread)
+    public static class Incoming {
+        private MemorySegment wire;
+        private int sealedLength;
+
+        @Setup(Level.Invocation)
+        public void prepare(RecordBenchmark sender) {
+            wire = sender.wire;
+            sealedLength = sender.sealer.seal(RecordProtection.APPLICATION_DATA,
+                    sender.plain, 0, sender.payload, wire, 0);
+        }
     }
 
     @Benchmark
@@ -94,9 +105,8 @@ public class RecordBenchmark {
     }
 
     @Benchmark
-    public int open() {
-        opener.sequence(0);
-        return opener.open(sealed, 0, sealedLength, opened, 0).length();
+    public int open(Incoming incoming) {
+        return opener.open(incoming.wire, 0, incoming.sealedLength, opened, 0).length();
     }
 
     @TearDown(Level.Trial)

@@ -50,6 +50,19 @@ class CachedPreparedStatementTest {
     private static final Set<String> OWN = Set.of("close", "isClosed", "getConnection");
 
     @Test
+    void onlyVendorTypesNeedTheDriversAnswer() throws SQLException {
+        List<Seen> seen = new ArrayList<>();
+        try (PreparedStatement handle = CachedPreparedStatement.wrap(new StatementCache(4),
+                "select 1", recording(seen, new Object[] {false}), null)) {
+            assertTrue(handle.isWrapperFor(PreparedStatement.class));
+            assertSame(handle, handle.unwrap(PreparedStatement.class));
+            assertTrue(seen.isEmpty());
+            assertFalse(handle.isWrapperFor(String.class));
+            assertEquals(1, seen.size());
+        }
+    }
+
+    @Test
     void everyMethodReachesTheStatementWithItsArgumentsAndItsAnswer() throws Exception {
         int checked = 0;
         for (Method method : PreparedStatement.class.getMethods()) {
@@ -192,7 +205,7 @@ class CachedPreparedStatementTest {
             return "text";
         }
         if (type == Class.class) {
-            return Object.class;
+            return String.class; // Exercise delegation for a type the handle does not implement.
         }
         if (type.isArray()) {
             return Array.newInstance(type.getComponentType(), 1);

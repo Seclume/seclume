@@ -28,6 +28,7 @@ import space.seclume.secret.SecretScope;
  * be encrypted, in order - and the written pieces as the client chose them,
  * down to a byte at a time.
  */
+@SuppressWarnings("deprecation") // exercises the first-request API
 class HttpCredentialRewriterTest {
 
     private static final String SECRET = "es-api-key-VnVXaGxvbFRScE1nQWJVZ2Q6dWk1";

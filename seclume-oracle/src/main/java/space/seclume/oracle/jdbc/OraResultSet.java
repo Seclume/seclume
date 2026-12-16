@@ -33,13 +33,13 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
 
     @Override
     protected java.sql.Clob clobAt(int column) throws SQLException {
-        return OraLob.clob(lobSession(), block.data(), block.offset(column),
+        return OraLob.clob(lobConnection(), block.data(), block.offset(column),
                 block.length(column));
     }
 
     @Override
     protected java.sql.Blob blobAt(int column) throws SQLException {
-        return OraLob.blob(lobSession(), block.data(), block.offset(column),
+        return OraLob.blob(lobConnection(), block.data(), block.offset(column),
                 block.length(column));
     }
 
@@ -58,6 +58,13 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
             return new java.io.ByteArrayInputStream(bytesAt(column));
         }
         return blobAt(column).getBinaryStream();
+    }
+
+    private OraConnection lobConnection() throws SQLException {
+        if (owner == null) {
+            throw new SQLException("this result has no statement to read the LOB with", "HY000");
+        }
+        return owner.connection;
     }
 
     private space.seclume.oracle.OracleSession lobSession() throws SQLException {

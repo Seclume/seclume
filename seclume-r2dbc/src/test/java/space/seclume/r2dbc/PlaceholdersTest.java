@@ -179,4 +179,13 @@ class PlaceholdersTest {
         assertThrows(UnsupportedOperationException.class, () -> first.positions().clear(),
                 "a cached parse that one statement can change for the next");
     }
+
+    @Test
+    void postgresOperatorsSurviveTheJdbcRewrite() {
+        var parsed = Placeholders.parse("select data ? 'k', data ?| keys, ?- line, '?' /* ? */ where id = $1",
+                Dialect.POSTGRESQL);
+        assertEquals("select data ?? 'k', data ??| keys, ??- line, '?' /* ? */ where id = ?", parsed.sql());
+        assertEquals(1, parsed.count());
+        assertEquals("$1", parsed.nameOf(0));
+    }
 }

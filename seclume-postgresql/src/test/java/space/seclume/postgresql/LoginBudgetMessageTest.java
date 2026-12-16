@@ -37,8 +37,11 @@ class LoginBudgetMessageTest {
     @Test
     void aLoginPastItsBudgetSaysSo() throws Exception {
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            Thread.ofVirtual().start(() -> {
+            // Keep the sender independent of the virtual-thread scheduler on
+            // busy runners. A gap of 500 ms would test the read timeout instead.
+            Thread.ofPlatform().daemon().start(() -> {
                 try (Socket client = listener.accept()) {
+                    client.setTcpNoDelay(true);
                     DataInputStream in = new DataInputStream(client.getInputStream());
                     int length = in.readInt();
                     in.skipNBytes(length - 4);
@@ -46,11 +49,11 @@ class LoginBudgetMessageTest {
                     // An authentication request announced at 1000 bytes ...
                     out.write(new byte[] {'R', 0, 0, 0x03, (byte) 0xe8});
                     out.flush();
-                    // ... and then sent a byte every 150 ms.
+                    // ... and then sent a byte every 50 ms.
                     for (int i = 0; i < 400; i++) {
                         out.write(0);
                         out.flush();
-                        Thread.sleep(150);
+                        Thread.sleep(50);
                     }
                 } catch (IOException | InterruptedException clientGone) {
                     // closed by the budget - what the test wants
@@ -72,7 +75,7 @@ class LoginBudgetMessageTest {
             assertTrue(late.getMessage().contains("did not finish within its budget of 2 s")
                     && late.getMessage().contains("seclume.loginBudgetFactor 3"),
                     late.getMessage());
-            assertTrue(took < 10_000, "the login was held for " + took + " ms");
+            assertTrue(took >= 1_500 && took < 10_000, "the login was held for " + took + " ms");
         }
     }
 }

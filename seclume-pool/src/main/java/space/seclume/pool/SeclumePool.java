@@ -14,6 +14,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
@@ -159,6 +160,10 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     private final CopyOnWriteArrayList<PoolEntry> entries = new CopyOnWriteArrayList<>();
     /** This many connections may exist; every <b>connection</b> holds one. */
     private final Semaphore permits;
+    private final int capacity;
+    // A replacement may outlive its entry, and retirement releases the slot
+    // before closing the driver connection. Neither touches the borrow fast path.
+    private final AtomicInteger changing = new AtomicInteger();
     /** Who is waiting for one to come back - only touched when none is free. */
     private final java.util.Queue<Waiter> waiters = new ConcurrentLinkedQueue<>();
     /** How many of them there are - read on every return, written almost never. */
@@ -220,7 +225,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         this.source = source;
         this.settings = settings;
         this.keepaliveNanos = settings.getKeepaliveTime().toNanos();
-        this.permits = new Semaphore(settings.getMaximumPoolSize());
+        this.capacity = settings.getMaximumPoolSize();
+        this.permits = new Semaphore(capacity);
         // More slots than connections, on purpose: threads pick their slot by
         // a hash, and eight threads in sixteen slots collide far more often
         // than the numbers suggest. With room to spare each thread mostly
@@ -241,8 +247,20 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         return factory.newThread(this::housekeeping);
     }
 
+    /** A checkpoint must see a permit for any background login already under way. */
+    private boolean reserveIdleLogin() {
+        if (!permits.tryAcquire()) {
+            return false;
+        }
+        if (suspended) {
+            permits.release();
+            return false;
+        }
+        return true;
+    }
+
     /**
-     * Opens {@code minimumIdle} connections up front.
+     * Opens {@code minimumIdle} connections up front unless the pool is suspended.
      *
      * <p>Separate from the constructor because it can fail: if the database is
      * unreachable at startup, the application should get to decide - abort, or
@@ -251,7 +269,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     public void warmup() throws SQLException {
         int target = settings.getMinimumIdle();
         for (int i = 0; i < target; i++) {
-            if (!permits.tryAcquire()) {
+            if (!reserveIdleLogin()) {
                 return;
             }
             PoolEntry entry;
@@ -314,11 +332,19 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      * that settling is a read out of a buffer; lifetime and credential are
      * checked; a connection idle past the validation window is not validated
      * here - that is a round trip - but put back for an ordinary borrow.
+     * A nonempty context or a context supplier also requires an ordinary
+     * borrow because the server may have to confirm the settings.
      */
     @Override
     public Connection getConnectionIfReady() throws SQLException {
         if (closed) {
             throw new SQLException("this pool is closed", "08003");
+        }
+        // A tenant may require a server round trip, even on a warm connection.
+        // Leave the supplier and confirmation to an ordinary borrow off the event loop.
+        var context = space.seclume.BorrowContext.named();
+        if (context == null ? settings.getSessionContext() != null : !context.isEmpty()) {
+            return null;
         }
         long now = System.nanoTime();
         // Every free connection is looked at, not only the first: the first
@@ -391,8 +417,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         PooledConnection handle = new PooledConnection(this, entry,
                 entry.statements(settings.getStatementCacheSize()));
         if (withContext) {
-            // Set, so to be reset on return - even when the borrower runs
-            // nothing and the context is still waiting to be sent.
+            // The context needs resetting even if the borrower runs no statement.
             handle.markUsed();
         }
         return handle;
@@ -433,6 +458,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                     connection.unwrap(space.seclume.SessionContext.class);
             for (java.util.Map.Entry<String, String> one : context.entrySet()) {
                 target.setSessionContext(one.getKey(), one.getValue());
+            }
+            if (target instanceof space.seclume.internal.jdbc.DeferredSessionContext deferred) {
+                deferred.confirmSessionContext();
             }
             return true;
         } catch (Throwable e) {
@@ -798,6 +826,11 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         for (int i = 0; i < size; i++) {
             int slot = indexOf(start + i);
             if (free.get(slot) == null && free.compareAndSet(slot, null, entry)) {
+                // A suspension can have passed this slot between release and publication.
+                if (suspended && free.compareAndSet(slot, entry, null)) {
+                    retire(entry);
+                    return;
+                }
                 signal();
                 return;
             }
@@ -1218,6 +1251,15 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      * - it is broken, and saying so a second time helps nobody.
      */
     void renew(PoolEntry entry) throws SQLException {
+        changing.incrementAndGet();
+        try {
+            replace(entry);
+        } finally {
+            changing.decrementAndGet();
+        }
+    }
+
+    private void replace(PoolEntry entry) throws SQLException {
         Connection fresh = source.getConnection();
         CredentialTimes times;
         try {
@@ -1276,7 +1318,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         // return-mark, so that the replacement is opened first. The end itself
         // is not: a connection whose credential has actually expired does not
         // go back into the pool, whatever housekeeping has got round to.
-        if (broken || closed || isPastLifetime(entry, now) || entry.isRetiringOnReturn()
+        if (broken || closed || suspended || isPastLifetime(entry, now) || entry.isRetiringOnReturn()
                 || entry.credentialExpired(now)) {
             retire(entry);
         } else {
@@ -1412,6 +1454,15 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
 
     /** Closes a connection for good and removes it from the inventory. */
     private void retire(PoolEntry entry) {
+        changing.incrementAndGet();
+        try {
+            removeAndClose(entry);
+        } finally {
+            changing.decrementAndGet();
+        }
+    }
+
+    private void removeAndClose(PoolEntry entry) {
         entry.set(PoolEntry.State.CLOSED);
         if (entries.remove(entry)) {
             // The permit belongs to the connection, so it goes back with it -
@@ -1508,7 +1559,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             }
         }
         for (int i = 0; i < lapsing && !closed; i++) {
-            if (!permits.tryAcquire()) {
+            if (!reserveIdleLogin()) {
                 return;        // at the maximum: the sweep does it the old way
             }
             try {
@@ -1618,7 +1669,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
         int missing = settings.getMinimumIdle() - idleCount();
         for (int i = 0; i < missing && !closed; i++) {
-            if (!permits.tryAcquire()) {
+            if (!reserveIdleLogin()) {
                 return;        // every connection is out
             }
             try {
@@ -1999,6 +2050,19 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 entry.retireOnReturn();
             }
         }
+    }
+
+    /**
+     * Whether all physical connections are gone, including logins and closes in
+     * progress. Use after {@link #suspend()} with application traffic stopped.
+     * A new borrow can start another login at any time.
+     *
+     * <p>A login holds a permit before it appears in {@link #totalCount()}.
+     * Check permits first: a retiring connection records its close in progress
+     * before it gives the permit back.
+     */
+    public boolean isDrained() {
+        return permits.availablePermits() == capacity && changing.get() == 0;
     }
 
     /** After a restore: housekeeping fills the pool again, from new logins. */

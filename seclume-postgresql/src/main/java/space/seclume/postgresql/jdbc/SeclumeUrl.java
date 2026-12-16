@@ -54,11 +54,7 @@ final class SeclumeUrl {
         SecretProvider secret;
         try {
             HashMap<String, String> secretOptions = new HashMap<>(parsed.options());
-            secretOptions.putIfAbsent("host", parsed.host());
-            secretOptions.putIfAbsent("port", String.valueOf(parsed.port()));
-            // Where the connection goes, as the driver knows it - never what the URL says.
-            secretOptions.put(SecretProviders.CONNECTION_HOST, parsed.host());
-            secretOptions.put(SecretProviders.CONNECTION_PORT, String.valueOf(parsed.port()));
+            parsed.bindSecretTarget(secretOptions);
             secret = SecretProviders.of(secretOptions);
         } catch (IllegalArgumentException e) {
             // The DriverManager only passes SQLException on; the caller still

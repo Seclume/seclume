@@ -1,6 +1,8 @@
 package space.seclume.internal.jdbc;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.CountDownLatch;
@@ -15,6 +17,20 @@ import org.junit.jupiter.api.Test;
  * thread of whoever kept the driver connection past its borrow.
  */
 class LentFlagTest {
+
+    @Test
+    void onlyLendingStartsANewBorrow() throws java.sql.SQLException {
+        LentFlag flag = new LentFlag();
+        long first = flag.borrow();
+        flag.check(first);
+        flag.lent(false);
+        assertEquals(first, flag.borrow());
+        assertEquals("08003", assertThrows(java.sql.SQLException.class, () -> flag.check(first)).getSQLState());
+        flag.lent(true);
+        assertEquals(first + 1, flag.borrow());
+        flag.check(first + 1);
+        assertEquals("08003", assertThrows(java.sql.SQLException.class, () -> flag.check(first)).getSQLState());
+    }
 
     @Test
     void aConnectionNoPoolToldIsLent() {

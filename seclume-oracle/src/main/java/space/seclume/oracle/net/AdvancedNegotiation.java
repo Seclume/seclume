@@ -253,7 +253,7 @@ public final class AdvancedNegotiation {
                                 + "nativeEncryption=required");
             }
             requireOffered("encryption", chosenEncryption, encryption);
-            requireOffered("checksum", chosenIntegrity, integrity);
+            requireIntegrity(chosenEncryption, chosenIntegrity, integrity);
             boolean kerberosChosen = loginChosen && KERBEROS5.equals(authService);
             boolean ntsChosen = loginChosen && NTS.equals(authService);
             boolean encrypted = chosenEncryption != 0 || chosenIntegrity != 0;
@@ -622,5 +622,13 @@ public final class AdvancedNegotiation {
         MemorySegment.copy(in.segment(), in.position(), target, 0, length);
         in.skip(length);
         return target;
+    }
+
+    /** The options travel together, but a peer choosing AES must also choose integrity. */
+    static void requireIntegrity(int encryption, int checksum, byte[] offered) throws IOException {
+        if (encryption != 0 && checksum == 0) {
+            throw new IOException("the server chose native encryption without a checksum (none)");
+        }
+        requireOffered("checksum", checksum, offered);
     }
 }

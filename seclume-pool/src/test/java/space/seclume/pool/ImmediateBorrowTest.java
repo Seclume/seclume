@@ -97,6 +97,30 @@ class ImmediateBorrowTest {
     }
 
     @Test
+    void aContextThatMightNeedTheServerStaysForAnOrdinaryBorrow() throws Exception {
+        StubDataSource source = new StubDataSource();
+        source.beforeReturn(stub -> stub.takesContext = true);
+        PoolSettings settings = settings(1);
+        settings.setValidationBypassWindow(Duration.ofMinutes(1));
+        try (SeclumePool pool = new SeclumePool(source, settings)) {
+            pool.getConnection().close();
+            var tenant = java.util.Map.of("app.tenant", "one");
+            assertNull(space.seclume.BorrowContext.with(tenant, pool::getConnectionIfReady));
+            assertTrue(source.handedOut().getFirst().context.isEmpty());
+            settings.setSessionContext(() -> {
+                throw new AssertionError("an immediate borrow must not call a blocking supplier");
+            });
+            assertNull(pool.getConnectionIfReady());
+            // An explicitly empty context overrides the supplier and costs no I/O.
+            try (Connection ready = space.seclume.BorrowContext.with(
+                    java.util.Map.of(), pool::getConnectionIfReady)) {
+                assertNotNull(ready);
+            }
+            assertEquals(1, source.openedCount());
+        }
+    }
+
+    @Test
     void anEmptyPoolLendsNothingAndOpensNothing() throws SQLException {
         StubDataSource source = new StubDataSource();
         try (SeclumePool pool = new SeclumePool(source, settings(2))) {

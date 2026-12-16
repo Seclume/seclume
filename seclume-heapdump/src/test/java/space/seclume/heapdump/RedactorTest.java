@@ -428,4 +428,39 @@ class RedactorTest {
         System.arraycopy(data, (int) from, out, 0, length);
         return out;
     }
+
+    @Test
+    void anOpenDumpIsReadFromTheBeginningWithoutTakingOwnership(@TempDir Path directory)
+            throws IOException {
+        String secret = alnum(24);
+        Fixture input = fixture(directory, secret, secret);
+        Path copy = directory.resolve("redacted.hprof");
+        try (var source = java.nio.channels.FileChannel.open(input.dump())) {
+            long length = source.size();
+            source.position(length);
+            Redactor.Report report = Redactor.redactChannel(source, copy,
+                    List.of(Redactor.Needle.text("name", secret)), false, Set.of());
+            assertTrue(report.changed());
+            assertEquals(length, source.position());
+            assertEquals(length, Files.size(copy));
+            assertFalse(contains(Files.readAllBytes(copy), secret.getBytes(StandardCharsets.UTF_8)));
+            assertThrows(IOException.class, () -> Redactor.redactChannel(source, copy,
+                    List.of(Redactor.Needle.text("name", secret)), false, Set.of()));
+            assertTrue(source.isOpen());
+        }
+    }
+
+    @Test
+    void refusesLinkedInputBeforeScanning(@TempDir Path directory) throws IOException {
+        Path link = directory.resolve("linked.hprof");
+        Path out = directory.resolve("out.hprof");
+        try {
+            Files.createSymbolicLink(link, Files.writeString(directory.resolve("source"), "sensitive"));
+        } catch (UnsupportedOperationException | java.nio.file.FileSystemException unavailable) {
+            org.junit.jupiter.api.Assumptions.abort("symbolic links unavailable");
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class, () -> Redactor.redact(
+                link, out, List.of(Redactor.Needle.text("name", "sensitive")), false, Set.of()));
+        assertFalse(Files.exists(out));
+    }
 }

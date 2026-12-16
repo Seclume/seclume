@@ -134,6 +134,7 @@ final class TdsUrl {
         SecretProvider secret;
         try {
             if (kerberos) {
+                SecretProviders.rejectInlineSecrets(parsed.options());
                 String spn = parsed.option("serverSpn",
                         "MSSQLSvc/" + parsed.host() + ":" + parsed.port());
                 secret = space.seclume.sqlserver.tds.Kerberos.of(spn);

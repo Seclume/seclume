@@ -95,8 +95,8 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
     }
 
     /**
-     * Whether settings and preparations may ride along with the next
-     * statement - on by default, and the reason the common shapes are cheap.
+     * Whether settings and preparations may wait until first use. By default
+     * settings are confirmed together and Parse shares the execution's Sync.
      *
      * <p>Switching it off costs a round trip per setting and gives back the
      * strict order: a syntax error then shows at {@code prepareStatement}

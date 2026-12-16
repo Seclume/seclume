@@ -58,10 +58,9 @@ final class Publishers {
     /** A cursor's documents, as many as are asked for at a time. */
     static <T> Publisher<T> many(Supplier<MongoCursor<T>> open) {
         return subscriber -> subscribe(subscriber, emit -> {
-            try (MongoCursor<T> cursor = open.get()) {
-                emit.onCancel(cursor::close);
-                while (emit.awaitDemand() && cursor.hasNext()) {
-                    T next = cursor.next();
+            try (MongoCursor<T> cursor = emit.cursorCall(open)) {
+                while (emit.awaitDemand() && emit.cursorCall(cursor::hasNext)) {
+                    T next = emit.cursorCall(cursor::next);
                     if (!emit.next(next)) {
                         return;
                     }
@@ -105,8 +104,7 @@ final class Publishers {
         private final Condition wanted = lock.newCondition();
         private volatile boolean cancelled;
         private volatile IllegalArgumentException badRequest;
-        private volatile Runnable onCancel;
-        private volatile Thread thread;
+        private Thread inCursor;
 
         Worker(Subscriber<? super T> subscriber, Work<T> work) {
             this.subscriber = subscriber;
@@ -129,7 +127,7 @@ final class Publishers {
 
         void start() {
             if (started.compareAndSet(false, true)) {
-                thread = Thread.ofVirtual().name("seclume-mongodb-reactive").start(this::work);
+                Thread.ofVirtual().name("seclume-mongodb-reactive").start(this::work);
             }
         }
 
@@ -137,11 +135,30 @@ final class Publishers {
         public void cancel() {
             cancelled = true;
             wake();
-            Thread running = thread;
-            if (running != null && running != Thread.currentThread()) {
-                // A tailable cursor waits on the server for data: the interrupt
-                // ends that wait, and the connection with it.
-                running.interrupt();
+            synchronized (this) {
+                if (inCursor != null && inCursor != Thread.currentThread()) {
+                    inCursor.interrupt();
+                }
+            }
+        }
+
+        /** Cancellation may interrupt blocking cursor I/O, never callbacks or close. */
+        <V> V cursorCall(Supplier<V> call) {
+            synchronized (this) {
+                if (cancelled) {
+                    throw new java.util.concurrent.CancellationException("the cursor subscription was cancelled");
+                }
+                inCursor = Thread.currentThread();
+            }
+            try {
+                return call.get();
+            } finally {
+                synchronized (this) {
+                    inCursor = null;
+                    if (cancelled) {
+                        Thread.interrupted();
+                    }
+                }
             }
         }
 
@@ -152,10 +169,6 @@ final class Publishers {
             } finally {
                 lock.unlock();
             }
-        }
-
-        void onCancel(Runnable action) {
-            onCancel = action;
         }
 
         /** Waits until something is asked for; false when the subscription is over. */
@@ -197,14 +210,6 @@ final class Publishers {
                 return;
             }
             if (cancelled) {
-                Runnable action = onCancel;
-                if (action != null) {
-                    try {
-                        action.run();
-                    } catch (RuntimeException ignored) {
-                        // the cursor is given up either way
-                    }
-                }
                 return;
             }
             cancelled = true;

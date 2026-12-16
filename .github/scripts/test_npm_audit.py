@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 
-from npm_audit import ACCEPTED, findings
+from npm_audit import findings
 
 
 def advisory(name, url, severity):
@@ -9,13 +10,15 @@ def advisory(name, url, severity):
 
 class NpmAuditGateTest(unittest.TestCase):
     def test_accepted_advisory_and_its_dependents_pass(self):
-        accepted = next(iter(ACCEPTED))
+        accepted = "https://github.com/advisories/GHSA-test"
         report = {"vulnerabilities": {
             "sprintf-js": {"via": [advisory("sprintf-js", accepted, "moderate")]},
             "tedious": {"via": ["sprintf-js"]},
             "azurite": {"via": ["tedious"]},
         }}
-        self.assertEqual([], findings(report))
+        with patch("npm_audit.ACCEPTED", {accepted}):
+            self.assertEqual([], findings(report))
+        self.assertEqual(["sprintf-js: " + accepted], findings(report))
 
     def test_other_moderate_or_higher_advisories_fail(self):
         report = {"vulnerabilities": {

@@ -175,6 +175,49 @@ class ReturnRestoresTheSessionTest {
     }
 
     @Test
+    void whenTheDriverCannotListStatementsThePoolClosesItsOwnList() throws SQLException {
+        Recording source = new Recording();
+        source.tracksOpenStatements = true;
+        source.failListing = true;
+        try (SeclumePool pool = new SeclumePool(source, settings(0))) {
+            Statement forgotten;
+            try (Connection handle = pool.getConnection()) {
+                forgotten = handle.createStatement();
+            }
+            try (forgotten) {
+                assertTrue(forgotten.isClosed(), "the pool closed the abandoned statement");
+            }
+            Recording.Physical first = source.physical.getFirst();
+            assertTrue(first.created.getFirst().isClosed());
+            try (Connection next = pool.getConnection()) {
+                assertSame(first.connection, ((PooledConnection) next).delegate());
+            }
+        }
+    }
+
+    @Test
+    void aStatementTheDriverListsButCannotCloseRetiresTheConnection() throws SQLException {
+        Recording source = new Recording();
+        source.tracksOpenStatements = true;
+        try (SeclumePool pool = new SeclumePool(source, settings(0))) {
+            Recording.Physical first;
+            Statement forgotten;
+            try (Connection handle = pool.getConnection()) {
+                forgotten = handle.createStatement();
+                first = source.physical.getFirst();
+                first.stub.statementsHandedOut.getFirst().failClose = true;
+            }
+            try (forgotten) {
+                first.stub.statementsHandedOut.getFirst().failClose = false;
+                assertEquals(1, pool.statementLeaks());
+                try (Connection next = pool.getConnection()) {
+                    assertNotSame(first.connection, ((PooledConnection) next).delegate());
+                }
+            }
+        }
+    }
+
+    @Test
     void aStatementTheCacheKeepsIsNoLeakAndStaysOpen() throws SQLException {
         Recording source = new Recording();
         source.tracksOpenStatements = true;
@@ -419,6 +462,7 @@ class ReturnRestoresTheSessionTest {
         final StubDataSource stubs = new StubDataSource();
         final List<Physical> physical = new CopyOnWriteArrayList<>();
         boolean tracksOpenStatements;
+        boolean failListing;
         boolean fakeStatements;
 
         static final class Physical {
@@ -451,6 +495,9 @@ class ReturnRestoresTheSessionTest {
             OpenStatements open = new OpenStatements() {
                 @Override
                 public List<Opened> openStatements() {
+                    if (failListing) {
+                        throw new IllegalStateException("statement inventory unavailable");
+                    }
                     try {
                         return one.open();
                     } catch (SQLException e) {

@@ -7,9 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -132,7 +130,11 @@ class ProcessHardeningTest {
     private static long grandchild(String said) {
         Matcher started = Pattern.compile("grandchild: (\\d+)").matcher(said);
         assertTrue(started.find(), "it started nothing: " + said);
-        return Long.parseLong(started.group(1));
+        try {
+            return Long.parseLong(started.group(1));
+        } catch (NumberFormatException invalid) {
+            throw new AssertionError("invalid grandchild PID in probe output: " + said, invalid);
+        }
     }
 
     @Test
@@ -192,16 +194,25 @@ class ProcessHardeningTest {
         if (!Platform.isWindows()) {
             return;
         }
-        Process whoami = new ProcessBuilder(java.nio.file.Path.of(System.getenv("SystemRoot"), "System32",
-                "whoami.exe").toString(), "/priv", "/fo", "csv", "/nh")
+        Process whoami = new ProcessBuilder(systemTool("whoami.exe"), "/priv", "/fo", "csv", "/nh")
                 .redirectErrorStream(true).start();
-        String privileges = new String(whoami.getInputStream().readAllBytes(),
-                java.nio.charset.StandardCharsets.UTF_8);
+        String privileges;
+        try (var output = whoami.getInputStream()) {
+            privileges = new String(output.readAllBytes(), StandardCharsets.UTF_8);
+        }
         whoami.waitFor();
         boolean enabled = privileges.lines().anyMatch(line -> line.startsWith("\"SeDebugPrivilege\"")
                 && !line.contains("Disabled") && !line.contains("Deaktiviert"));
         assumeFalse(enabled, "this process has SeDebugPrivilege enabled (an administrator): it "
                 + "opens any process, the DACL notwithstanding");
+    }
+
+    private static String systemTool(String name) throws IOException {
+        String root = System.getenv("SystemRoot");
+        if (root == null || !Path.of(root).isAbsolute()) {
+            throw new IOException("expected an absolute Windows SystemRoot");
+        }
+        return Path.of(root, "System32", name).toString();
     }
 
     /** Whether another process of the user can read the child's memory. */
@@ -306,14 +317,17 @@ class ProcessHardeningTest {
             command.addAll(List.of("-cp", System.getProperty("java.class.path"),
                     Probe.class.getName()));
             Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            BufferedReader out = new BufferedReader(new InputStreamReader(
-                    process.getInputStream(), StandardCharsets.UTF_8));
             StringBuilder said = new StringBuilder();
-            for (String line; (line = out.readLine()) != null; ) {
-                said.append(line).append('\n');
-                if (line.startsWith("ready")) {
-                    break;
+            try (var out = process.inputReader(StandardCharsets.UTF_8)) {
+                for (String line; (line = out.readLine()) != null; ) {
+                    said.append(line).append('\n');
+                    if (line.startsWith("ready")) {
+                        break;
+                    }
                 }
+            } catch (IOException failure) {
+                process.destroyForcibly();
+                throw failure;
             }
             return new Child(process, said.toString());
         }
@@ -374,12 +388,11 @@ class ProcessHardeningTest {
             ended.destroy();
             System.out.println("no pipes: destroyed " + ended.waitFor(10, TimeUnit.SECONDS));
             try {
-                Process once = new ProcessBuilder("cmd.exe", "/d", "/c", "echo hello& exit 7")
-                        .start();
-                String line = new BufferedReader(new InputStreamReader(once.getInputStream(),
-                        StandardCharsets.UTF_8)).readLine();
-                System.out.println("pipes: " + line + " exit: " + once.waitFor());
-                Process piped = new ProcessBuilder("cmd.exe", "/d", "/c", "set /p x=").start();
+                Process once = shell("echo hello& exit 7").start();
+                try (var output = once.inputReader(StandardCharsets.UTF_8)) {
+                    System.out.println("pipes: " + output.readLine() + " exit: " + once.waitFor());
+                }
+                Process piped = shell("set /p x=").start();
                 piped.destroy();
                 System.out.println("pipes: destroyed " + piped.waitFor(10, TimeUnit.SECONDS));
             } catch (IOException refused) {
@@ -391,11 +404,23 @@ class ProcessHardeningTest {
             return staying;
         }
 
-        private static ProcessBuilder noPipes(String command) {
-            return new ProcessBuilder("cmd.exe", "/d", "/c", command)
+        private static ProcessBuilder shell(String command) throws IOException {
+            return new ProcessBuilder(systemTool("cmd.exe"), "/d", "/c", command);
+        }
+
+        private static ProcessBuilder noPipes(String command) throws IOException {
+            return shell(command)
                     .redirectInput(ProcessBuilder.Redirect.INHERIT)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD);
         }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void threadAndTokenAccessMasksAreDistinctFromProcessRights() {
+        assertEquals("D:P(A;;0x1FFFFF;;;SY)(A;;0x101401;;;OW)", ProcessHardening.WINDOWS_DACL);
+        assertEquals("D:P(A;;0x1FFFFF;;;SY)(A;;0x100800;;;OW)", ProcessHardening.THREAD_DACL);
+        assertEquals("D:P(A;;0x1FFFFF;;;SY)(A;;0x100000;;;OW)", ProcessHardening.DEFAULT_DACL);
     }
 }

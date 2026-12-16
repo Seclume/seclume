@@ -678,9 +678,10 @@ public final class TlsConnection implements Transport {
      * reaches the same peer.
      *
      * <p>The peer is told nothing and notices nothing: the keys and the
-     * record sequence numbers continue exactly where they stopped. If any of
-     * them is wrong the very next record fails its tag, which is the
-     * property that makes this safe to attempt at all.
+     * record sequence numbers continue exactly where they stopped. A wrong read
+     * state fails authentication. Restore write state at most once and never
+     * after the source may have written again. Two writers using the same
+     * traffic key and sequence number would reuse a nonce.
      */
     public static TlsConnection thaw(Transport transport, MemorySegment in, long offset,
             int available) {

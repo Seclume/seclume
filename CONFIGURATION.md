@@ -51,7 +51,7 @@ is named among the weakened settings at start-up and in `/actuator/seclume`.
 | `tlsNegotiation` | `postgres` | PostgreSQL 17+: `direct` starts TLS without the protocol's request first (one round trip less). libpq's `sslnegotiation` is accepted. |
 | `trustServerCertificate` | `false` | SQL Server: `true` accepts any certificate (weakened), as mssql-jdbc's option. A SQL login then also needs `allowCleartextOverUnverifiedTls=true` (since 0.17.0); `tlsPin` keeps the check instead. |
 | `tds` | `7.4` | SQL Server: `7.4` puts TLS inside the login packets, as every SQL Server since 2016 speaks it; `8.0` (also `strict`) starts with TLS, as SQL Server 2022 offers - the only route to a client certificate. |
-| `nativeEncryption` | `accepted` | Oracle: Native Network Encryption on a listener without TCPS - `off`, `accepted` (if the server asks), `requested`, `required`. |
+| `nativeEncryption` | `accepted` | Oracle: Native Network Encryption on a listener without TCPS - `off`, `accepted` (if the server asks), `requested`, `required`. Encryption requires a checksum but does not authenticate the server. Use TCPS for server authentication. |
 
 ## The login
 

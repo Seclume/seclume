@@ -10,6 +10,9 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
@@ -32,13 +35,17 @@ class QuiesceTest {
 
     /** Connections that do nothing but know whether they were closed. */
     private static final class Source implements DataSource {
+        Runnable opening = () -> { };
+        Runnable closing = () -> { };
 
         @Override
         public Connection getConnection() {
+            opening.run();
             AtomicBoolean closed = new AtomicBoolean();
             return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
                     new Class<?>[] {Connection.class}, (self, method, args) -> switch (method.getName()) {
                         case "close" -> {
+                            closing.run();
                             closed.set(true);
                             yield null;
                         }
@@ -108,11 +115,66 @@ class QuiesceTest {
     }
 
     private static SeclumePool pool() {
+        return pool(new Source());
+    }
+
+    private static SeclumePool pool(Source source) {
         PoolSettings settings = new PoolSettings();
         settings.setMaximumPoolSize(2);
         settings.setMinimumIdle(0);
         settings.setConnectionTimeout(Duration.ofSeconds(2));
-        return new SeclumePool(new Source(), settings);
+        return new SeclumePool(source, settings);
+    }
+
+    @Test
+    void aLoginBeforeRegistrationHoldsTheCheckpoint() throws Exception {
+        checkTransition(true);
+    }
+
+    @Test
+    void aPhysicalCloseAfterRemovalHoldsTheCheckpoint() throws Exception {
+        checkTransition(false);
+    }
+
+    private static void checkTransition(boolean opening) throws Exception {
+        Source source = new Source();
+        CountDownLatch insideDriver = new CountDownLatch(1);
+        CountDownLatch proceed = new CountDownLatch(1);
+        Runnable pause = () -> {
+            insideDriver.countDown();
+            try {
+                assertTrue(proceed.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+            }
+        };
+        if (opening) {
+            source.opening = pause;
+        } else {
+            source.closing = pause;
+        }
+        try (SeclumePool pool = pool(source);
+             var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            pool.suspend();
+            var job = executor.submit(() -> {
+                pool.getConnection().close();
+                return null;
+            });
+            try {
+                assertTrue(insideDriver.await(5, TimeUnit.SECONDS));
+                assertEquals(0, pool.activeCount());
+                assertEquals(0, pool.totalCount());
+                assertThrows(IllegalStateException.class, () -> SeclumeCrac.quiescePool(pool, 40));
+                assertThrows(IllegalStateException.class, () -> SeclumeCrac.quiesce(pool, 40));
+            } finally {
+                proceed.countDown();
+                SeclumeCrac.restored(pool);
+            }
+            job.get(5, TimeUnit.SECONDS);
+            SeclumeCrac.quiescePool(pool, 1000);
+            pool.resume();
+        }
     }
 
     @Test
@@ -295,6 +357,31 @@ class QuiesceTest {
                         "a refused checkpoint kept new secrets waiting");
             } finally {
                 borrowed.close();
+            }
+        }
+    }
+
+    @Test
+    void interruptedCheckpointRestoresIdleReuseOnBothPaths() throws Exception {
+        for (boolean combined : new boolean[] {false, true}) {
+            try (SeclumePool pool = pool()) {
+                try (Connection held = pool.getConnection()) {
+                    assertTrue(held.isValid(1));
+                    assertThrows(InterruptedException.class, () -> {
+                        Thread.currentThread().interrupt();
+                        try {
+                            if (combined) {
+                                SeclumeCrac.quiesce(pool, 2000);
+                            } else {
+                                SeclumeCrac.quiescePool(pool, 2000);
+                            }
+                        } finally {
+                            Thread.interrupted();
+                        }
+                    });
+                }
+                pool.getConnection().close();
+                assertEquals(1, pool.idleCount(), "an interrupted checkpoint left the pool suspended");
             }
         }
     }

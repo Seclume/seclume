@@ -31,7 +31,7 @@ import java.lang.invoke.MethodHandle;
  *       {@code PROCESS_QUERY_LIMITED_INFORMATION} and {@code SYNCHRONIZE};
  *       SYSTEM keeps everything. No {@code ReadProcessMemory}, no thread
  *       injected: {@code jcmd}, {@code jps}, {@code heapcheck --pid} and
- *       debuggers do not reach it either. Its threads get the same DACL - each
+ *       debuggers do not reach it either. Its threads get a separate DACL - each
  *       is an object of its own, and one the user may suspend and whose
  *       registers they may read or set is a way into the memory the process
  *       DACL closes: the threads already there, and through the token's
@@ -84,6 +84,10 @@ public final class ProcessHardening {
      * inherited.
      */
     static final String WINDOWS_DACL = "D:P(A;;0x1FFFFF;;;SY)(A;;0x101401;;;OW)";
+    // Access masks have different meanings on threads and processes.
+    static final String THREAD_DACL = "D:P(A;;0x1FFFFF;;;SY)(A;;0x100800;;;OW)";
+    // SYNCHRONIZE alone is common to both object types.
+    static final String DEFAULT_DACL = "D:P(A;;0x1FFFFF;;;SY)(A;;0x100000;;;OW)";
 
     /**
      * Windows: {@code true} leaves the token's default DACL as it is - the process can start
@@ -329,46 +333,63 @@ public final class ProcessHardening {
             MethodHandle free = linker.downcallHandle(kernel.find("LocalFree").orElseThrow(),
                     FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
 
-            MemorySegment sddl = arena.allocate((WINDOWS_DACL.length() + 1L) * 2, 2);
-            for (int i = 0; i < WINDOWS_DACL.length(); i++) {
-                sddl.set(ValueLayout.JAVA_CHAR, 2L * i, WINDOWS_DACL.charAt(i));
-            }
-            MemorySegment descriptorOut = arena.allocate(ValueLayout.ADDRESS);
-            if ((int) parse.invokeExact(sddl, 1, descriptorOut, MemorySegment.NULL) == 0) {
-                return "the security descriptor could not be built";
-            }
-            MemorySegment descriptor = descriptorOut.get(ValueLayout.ADDRESS, 0);
-            try {
-                MemorySegment present = arena.allocate(ValueLayout.JAVA_INT);
-                MemorySegment daclOut = arena.allocate(ValueLayout.ADDRESS);
-                MemorySegment defaulted = arena.allocate(ValueLayout.JAVA_INT);
-                if ((int) daclOf.invokeExact(descriptor, present, daclOut, defaulted) == 0
-                        || present.get(ValueLayout.JAVA_INT, 0) == 0) {
-                    return "the security descriptor has no DACL";
-                }
-                MemorySegment dacl = daclOut.get(ValueLayout.ADDRESS, 0);
-                String failed = STARTS ? null : defaultDacl(linker, advapi, kernel, arena, dacl);
+            if (!STARTS) {
+                String failed = withDacl(arena, parse, daclOf, free, DEFAULT_DACL,
+                        acl -> defaultDacl(linker, advapi, kernel, arena, acl));
                 if (failed != null) {
                     return failed;
                 }
-                // From here a refusal leaves the process partly closed - not opened again,
-                // which would weaken it, but said as it is: what a step after the token's
-                // default DACL leaves, processes it cannot start included.
-                String partly = STARTS ? "" : "; the process is left partly closed: threads made "
-                        + "from now on are, and it cannot start processes (-D" + STARTS_PROCESSES
-                        + "=true lets it)";
+            }
+            // From here a refusal leaves the process partly closed - not opened again,
+            // which would weaken it, but said as it is: what a step after the token's
+            // default DACL leaves, processes it cannot start included.
+            String partly = STARTS ? "" : "; the process is left partly closed: threads made "
+                    + "from now on are, and it cannot start processes (-D" + STARTS_PROCESSES
+                    + "=true lets it)";
+            String process = withDacl(arena, parse, daclOf, free, WINDOWS_DACL, dacl -> {
                 int error = (int) set.invokeExact(SELF, SE_KERNEL_OBJECT, PROTECTED_DACL,
                         MemorySegment.NULL, MemorySegment.NULL, dacl, MemorySegment.NULL);
-                if (error != 0) {
-                    return "SetSecurityInfo failed with error " + error + partly;
-                }
-                String threads = closeThreads(linker, kernel, set, arena, dacl);
-                return threads == null ? null : threads + "; the process itself is closed"
-                        + (STARTS ? "" : ", threads made from now on too, and it cannot start "
-                        + "processes (-D" + STARTS_PROCESSES + "=true lets it)");
-            } finally {
-                MemorySegment _ = (MemorySegment) free.invokeExact(descriptor);
+                return error == 0 ? null : "SetSecurityInfo failed with error " + error;
+            });
+            if (process != null) {
+                return process + partly;
             }
+            String threads = withDacl(arena, parse, daclOf, free, THREAD_DACL,
+                    acl -> closeThreads(linker, kernel, set, arena, acl));
+            return threads == null ? null : threads + "; the process itself is closed"
+                    + (STARTS ? "" : ", threads made from now on too, and it cannot start "
+                    + "processes (-D" + STARTS_PROCESSES + "=true lets it)");
+        }
+    }
+
+    @FunctionalInterface
+    private interface ApplyDacl {
+        String apply(MemorySegment acl) throws Throwable;
+    }
+
+    private static String withDacl(Arena arena, MethodHandle parse, MethodHandle daclOf,
+                                   MethodHandle free, String text, ApplyDacl apply) throws Throwable {
+        MemorySegment sddl = arena.allocate((text.length() + 1L) * 2, 2);
+        for (int i = 0; i < text.length(); i++) {
+            sddl.set(ValueLayout.JAVA_CHAR, 2L * i, text.charAt(i));
+        }
+        MemorySegment descriptorOut = arena.allocate(ValueLayout.ADDRESS);
+        if ((int) parse.invokeExact(sddl, 1, descriptorOut, MemorySegment.NULL) == 0) {
+            return "the security descriptor could not be built";
+        }
+        MemorySegment descriptor = descriptorOut.get(ValueLayout.ADDRESS, 0);
+        try {
+            MemorySegment present = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment daclOut = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment defaulted = arena.allocate(ValueLayout.JAVA_INT);
+            if ((int) daclOf.invokeExact(descriptor, present, daclOut, defaulted) == 0
+                    || present.get(ValueLayout.JAVA_INT, 0) == 0) {
+                return "the security descriptor has no DACL";
+            }
+            MemorySegment dacl = daclOut.get(ValueLayout.ADDRESS, 0);
+            return apply.apply(dacl);
+        } finally {
+            MemorySegment _ = (MemorySegment) free.invokeExact(descriptor);
         }
     }
 

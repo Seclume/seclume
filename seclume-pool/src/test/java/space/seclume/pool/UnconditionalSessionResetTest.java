@@ -58,6 +58,24 @@ class UnconditionalSessionResetTest {
     }
 
     @Test
+    void onlyANonemptyContextRequiresResetOnAnOtherwiseUnusedBorrow() throws Exception {
+        StubDataSource source = new StubDataSource();
+        Reset reset = new Reset();
+        source.beforeReturn(stub -> {
+            stub.takesContext = true;
+            stub.sessionReset = reset;
+        });
+        try (SeclumePool pool = new SeclumePool(source, settings())) {
+            space.seclume.BorrowContext.with(java.util.Map.of(), pool::getConnection).close();
+            assertEquals(0, reset.calls);
+            space.seclume.BorrowContext.with(java.util.Map.of("app.tenant", "a"),
+                    pool::getConnection).close();
+            assertEquals(1, reset.calls);
+            assertEquals(1, source.openedCount());
+        }
+    }
+
+    @Test
     void hiddenTenantIsRemovedBeforeTheNextBorrow() throws Exception {
         StubDataSource source = new StubDataSource();
         Reset reset = new Reset();
@@ -108,12 +126,19 @@ class UnconditionalSessionResetTest {
         try (SeclumePool pool = new SeclumePool(source, settings())) {
             Connection handle = pool.getConnection();
             source.handedOut().getFirst().sessionReset = reset;
-            assertSame(reset, handle.unwrap(SessionReset.class));
+            SessionReset unwrapped = handle.unwrap(SessionReset.class);
+            assertTrue(unwrapped.sessionStateChanged() == reset.sessionStateChanged(),
+                    "the view reaches the driver's own");
             reset.tenant = "tenant-a";
             handle.close();
             assertNull(reset.tenant);
             assertEquals(1, reset.calls);
             assertThrows(SQLException.class, () -> handle.unwrap(SessionReset.class));
+            // what unwrap gave belongs to the borrow too
+            SQLException refused = assertThrows(SQLException.class, unwrapped::resetSessionState);
+            assertEquals("08003", refused.getSQLState());
+            assertEquals(1, reset.calls);
+            assertThrows(IllegalStateException.class, unwrapped::sessionStateChanged);
         }
     }
 

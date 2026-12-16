@@ -138,11 +138,8 @@ public final class HandshakeSignature {
      * understood is a handshake that fails against a perfectly ordinary
      * server, and one understood but not offered is dead code.
      *
-     * <p>The curve a scheme names is <b>not</b> checked against the key's
-     * actual curve - {@code SHA256withECDSA} will verify with a P-384 key
-     * just as happily. Named because it is a real gap, and a small one: the
-     * signature still has to verify under the certificate the chain
-     * validation already accepted.
+     * <p>For TLS 1.3, the caller also checks the ECDSA curve with
+     * {@link #curveFits}. The signature algorithm alone does not enforce it.
      */
     private static Signature verifierFor(int scheme) throws GeneralSecurityException {
         return switch (scheme) {

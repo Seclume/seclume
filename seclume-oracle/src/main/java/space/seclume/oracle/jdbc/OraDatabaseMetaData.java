@@ -29,12 +29,21 @@ import java.sql.Statement;
 final class OraDatabaseMetaData implements DatabaseMetaData {
 
     private final OraConnection connection;
+    /** The borrow this was made in: refused after it - see the connection's checkBorrow. */
+    private final long borrow;
     /** The connection this was made through, as the application sees it - see {@link space.seclume.internal.jdbc.Fronted}. */
     private final Connection owner;
 
     OraDatabaseMetaData(OraConnection connection) {
         this.connection = connection;
+        this.borrow = connection.borrow();
         this.owner = connection.frontOrSelf();
+    }
+
+    /** Every query of this object starts here - after the borrow check. */
+    private Statement statement() throws SQLException {
+        connection.checkBorrow(borrow);
+        return connection.createStatement();
     }
 
     /**
@@ -77,7 +86,7 @@ final class OraDatabaseMetaData implements DatabaseMetaData {
             end""";
 
     private ResultSet query(String sql) throws SQLException {
-        Statement statement = connection.createStatement();
+        Statement statement = statement();
         return statement.executeQuery(sql);
     }
 
@@ -524,7 +533,7 @@ final class OraDatabaseMetaData implements DatabaseMetaData {
 
     @Override
     public String getUserName() throws SQLException {
-        try (Statement statement = connection.createStatement();
+        try (Statement statement = statement();
              ResultSet result = statement.executeQuery("select user from dual")) {
             return result.next() ? result.getString(1) : null;
         }
@@ -537,7 +546,7 @@ final class OraDatabaseMetaData implements DatabaseMetaData {
 
     @Override
     public String getDatabaseProductVersion() throws SQLException {
-        try (Statement statement = connection.createStatement();
+        try (Statement statement = statement();
              ResultSet result = statement.executeQuery(
                      "select version from product_component_version "
                      + "where product like 'Oracle%'")) {

@@ -1033,9 +1033,10 @@ public final class TdsSession implements AutoCloseable {
             putAllHeaders(out);
             String waiting = takePending();
             if (waiting != null) {
-                // One text, two statements - and one wait instead of two.
+                // One text, two statements - and one wait instead of two; the second
+                // only when the first went through.
                 putUtf16(out, waiting);
-                putUtf16(out, "; ");
+                putUtf16(out, THEN);
             }
             putUtf16(out, sql);
             channel.send(Tds.TYPE_SQL_BATCH);
@@ -1102,8 +1103,17 @@ public final class TdsSession implements AutoCloseable {
      * <p>Only settings go through here: things whose answer nobody looks at.
      */
     public void runLater(String sql) {
-        pending = pending == null ? sql : pending + "; " + sql;
+        pending = pending == null ? sql : pending + THEN + sql;
     }
+
+    /**
+     * What stands between settings, and between the settings and the statement they ride
+     * with. Most errors end only their own statement, not the batch: a setting or context
+     * that failed and the statement behind it still ran - without it, under the login's
+     * defaults, its rows delivered with the error (review, 15.12.2026). {@code @@error} is
+     * the outcome of the statement just before; {@code return} ends the batch.
+     */
+    private static final String THEN = "; if @@error <> 0 return; ";
 
     /**
      * A session context to set with the next statement - kept apart from the
@@ -1111,7 +1121,7 @@ public final class TdsSession implements AutoCloseable {
      * context meant for the previous borrower would reach the next one.
      */
     public void contextLater(String sql) {
-        pendingContext = pendingContext == null ? sql : pendingContext + "; " + sql;
+        pendingContext = pendingContext == null ? sql : pendingContext + THEN + sql;
     }
 
     /** Drops a context not yet sent - see contextLater. */
@@ -1135,7 +1145,7 @@ public final class TdsSession implements AutoCloseable {
     /** Takes the pending text and clears it - the caller sends it along. */
     private String takePending() {
         String sql = pending == null ? pendingContext
-                : pendingContext == null ? pending : pending + "; " + pendingContext;
+                : pendingContext == null ? pending : pending + THEN + pendingContext;
         pending = null;
         pendingContext = null;
         return sql;

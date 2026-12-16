@@ -34,6 +34,22 @@ Everything merged since the last release, in full - each pull request adds its e
   first secret where the process cannot be closed; a value that is neither is refused. On Linux the process's
   own `/proc/self/mem`, `environ` and `auxv` are closed to it as well: seclume reads none of them.
 
+- Use the HTTP placeholder overload with explicit servers. The first-request overload is deprecated.
+- TLS record sequence restoration is package-private. Oracle native encryption requires integrity
+  whenever AES is selected. Use TCPS to authenticate the server.
+- NATS challenge logins require TLS unless explicitly allowed with `allowPlaintext=true`.
+- RDS IAM checks all URL endpoints and Aurora instance patterns and rejects Patroni address ranges.
+  Inline credentials are refused across spelling variants, including integrated SQL Server logins.
+
+- **What a pooled borrow hands out belongs to that borrow.** Kept past its return, it ran in the session of
+  whoever borrowed the connection next - another tenant's - because the driver connection refused only while
+  it was in the pool. Now `DatabaseMetaData`, PostgreSQL large objects and their `Blob`s, and Oracle LOBs
+  remember the borrow they were made in and refuse after it (`08003`), during the next borrow too. `unwrap`
+  on a pooled connection returns, for seclume's public interfaces (`SessionContext`, `Pipelined`,
+  `RoundTrips`, ...), a view that refuses after the borrow - no longer the driver's own object, so `==`
+  against it no longer holds. Unwrapping the driver's own connection, its session or an unknown
+  extension retires the physical connection on return.
+
 ## Changed
 
 - **MongoDB: `commandOption(name, value)` on aggregations and change streams** (MongoDB Java driver 5.17,
@@ -46,7 +62,7 @@ Everything merged since the last release, in full - each pull request adds its e
   kernel's - no copy in memory seclume does not own, as OpenSSL's context keeps one. What the key is made from - the
   traffic secret, under TLS 1.2 the key itself - stays in seclume's `SecretScope`, as in every mode: a KeyUpdate
   and a hand-over need it. It works for every
-  socket, a mobility tunnel's included. Where the kernel has no `algif_aead` or a sandbox refuses the socket, the
+  socket. Where the kernel has no `algif_aead` or a sandbox refuses the socket, the
   connection is refused and says why.
 
 - **XA branch state can be read and restored.** `AbstractXaResource.branch()` describes the open branch (its
@@ -65,6 +81,38 @@ Everything merged since the last release, in full - each pull request adds its e
   cursors are open.
 
 ## Fixed
+
+- Windows uses separate process, thread and token default ACLs. Dump redaction reads the source
+  once without following a symbolic link and scans the restricted copy. On Linux,
+  `seclume-heapcheck --in-target` can redact a dump through the file descriptor
+  already verified inside the target container.
+
+- Reactive MongoDB cancellation interrupts cursor calls only and clears the interrupt before closing the cursor.
+
+- PostgreSQL R2DBC preserves question-mark operators through JDBC rewriting, including scripts.
+- Read/write routing keeps replicas read-only after a flag reset. Suspended pools retire new
+  borrows on return. Checkpoint preparation also waits for logins, replacements and physical
+  closes to finish. Stop application traffic before starting a checkpoint.
+
+- The pool refuses retained statements after return and closes abandoned statements on foreign drivers.
+  A connection is retired if those statements cannot all be tracked or closed.
+  Unwrapping a statement to a JDBC interface keeps the pool handle. A successful vendor-specific
+  unwrap retires the connection on return because the driver statement can expose it.
+
+- **A rejected session setting stops the dependent statement.** Previously PostgreSQL and MySQL could
+  commit writes despite a setting error and leave an unread answer for the next call or borrower.
+  Both drivers now wait for confirmation before sending dependent work, including batches and pipelines.
+  This costs one round trip per group of pending settings. The pool confirms session context during
+  checkout and retires the connection on failure. R2DBC borrows that need a tenant context
+  use a worker thread even when the pool has an idle connection.
+  PostgreSQL still sends a standalone `BEGIN` and
+  the first prepared statement together under one Sync. SQL Server stops its batch on a setting error.
+  PostgreSQL also closes the connection (`08006`) on an unexpected reset reply or unsolicited COPY input.
+
+- **PostgreSQL: `copyIn` given a `COPY ... TO` leaves the connection usable.** It threw at the server's first
+  answer, and the rows the server streamed after it were read by the next call. They are now read to the end
+  and dropped before the error (`42601`). A `COPY BOTH` (replication), which neither `copyIn` nor `copyOut`
+  speaks, closes the connection (`08006`); before, `copyOut` waited for ever.
 
 - **Spring: a closed context's data source no longer blocks heap dump redaction.** Its secret stayed on
   the redaction's list until the next garbage collection; once its source was gone (a deleted file),

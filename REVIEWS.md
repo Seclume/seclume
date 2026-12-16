@@ -1087,6 +1087,35 @@ against MySQL 8.4 and MariaDB 11.8 (parsec, native, ed25519 accounts).
 Open from this round: the Javadoc of `CredentialPlaceholders` and its unused fields, and the
 copies `OpMsg.decompress` makes - neither a defect.
 
+## Round 20 - 15 December 2026
+
+The review followed session setup and reset through the drivers and pool,
+including Spring configuration and reactive callers. Live tests counted
+committed rows after a rejected setting and exercised objects kept past return.
+
+| # | Area | Finding | Severity | Fixed in |
+|---|------|---------|----------|----------|
+| 1 | RDS IAM | A second endpoint, Aurora instance pattern or Patroni range could escape the credential target check. | medium | #405 |
+| 2 | PostgreSQL, MySQL | Work could commit after a failed session setting. Drivers now confirm setup before dependent work, and the pool confirms context at checkout. | medium | #405 |
+| 3 | Pool | A retained statement on a third-party driver could run in the next borrow. | medium | #405 |
+| 4 | JDBC drivers and pool | Metadata, LOBs and unwrapped objects could regain access when another borrower checked out the connection. | medium | #405 |
+| 5 | Windows | Thread and default token ACLs used process access rights. | low | #405 |
+| 6 | PostgreSQL | A COPY direction mismatch could leave unread responses on the connection. | low | #405 |
+| 7 | R2DBC | PostgreSQL question-mark operators could become bind parameters. | low | #405 |
+| 8 | JDBC URLs | Inline password rejection missed spelling variants and SQL Server integrated logins. | low | #405 |
+| 9 | Reactive MongoDB | Cancellation could interrupt subscriber code and leave a cursor open. | low | #405 |
+| 10 | TLS | The record sequence setter was public. The state restoration contract also needed to explain single use. | advisory | #405 |
+| 11 | Pool and CRaC | A replica could leave read-only mode. Suspension could miss a login or return during checkpoint preparation. | advisory | #405 |
+| 12 | NATS and HTTP | Challenge authentication could use cleartext, and the one-argument HTTP placeholder trusted the first server. | advisory | #405 |
+| 13 | Heap dumps | A second open by path could follow a link after the file check. | advisory | #405 |
+| 14 | Oracle | The TCPS authentication warning already existed. Native AES negotiation now requires integrity as well. | advisory | #405 |
+| 15 | Documentation | Corrected the signature curve check, kernel AES-GCM option and field padding flag descriptions. | advisory | #405 |
+
+SQL Server already guarded dependent batch work after setup errors. The live
+regressions retain that behavior. PostgreSQL still shares a Sync between a
+standalone BEGIN and the first prepared statement, with a rollback test for
+the case where the server refuses BEGIN.
+
 ## The next review
 
 `SeclumeCollection`, `Iterables` and `BatchCursor` of `seclume-mongodb-driver` have been

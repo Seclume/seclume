@@ -34,6 +34,7 @@ import space.seclume.tck.NoSecretInHeap;
  * OkHttp and HttpsURLConnection over {@link SeclumeSslSocketFactory}: they hold
  * placeholders, and the server - another process - sees the secrets.
  */
+@SuppressWarnings("deprecation") // exercises the first-request API
 class SocketFactoryTest {
 
     @TempDir

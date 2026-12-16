@@ -32,6 +32,7 @@ import space.seclume.tck.TestHosts;
  * placeholder, not the key; and a wrong key refused by the server.
  */
 @Timeout(180)
+@SuppressWarnings("deprecation") // exercises the first-request API
 class LocalSearchTest {
 
     private static final String HOST = System.getProperty("seclume.search.host",

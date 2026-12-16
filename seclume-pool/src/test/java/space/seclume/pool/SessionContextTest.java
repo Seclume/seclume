@@ -43,7 +43,7 @@ class SessionContextTest {
     private static final String AWKWARD = "a'b$seclume$c\"\\ü";
 
     record Db(String name, String url, String passwordFile, String key, String read,
-              boolean free) {
+              boolean confirmedOnBorrow) {
 
         @Override
         public String toString() {
@@ -85,8 +85,7 @@ class SessionContextTest {
             tenant.set(null);
             assertNull(read(pool, db), "the tenant of the last borrower is still there");
 
-            // Borrowed with a tenant and given back untouched: the context is
-            // still waiting to be sent, and must not be sent for the next one.
+            // Even a borrow returned untouched must leave no context behind.
             tenant.set("7");
             pool.getConnection().close();
             tenant.set(null);
@@ -95,13 +94,13 @@ class SessionContextTest {
             tenant.set(AWKWARD);
             assertEquals(AWKWARD, read(pool, db));
 
-            if (db.free()) {
+            if (db.confirmedOnBorrow()) {
                 tenant.set("9");
                 try (Connection c = pool.getConnection()) {
                     long before = c.unwrap(RoundTrips.class).roundTrips();
                     assertEquals("9", ask(c, db.read()));
                     assertEquals(1, c.unwrap(RoundTrips.class).roundTrips() - before,
-                            "the context cost a round trip of its own");
+                            "the context should already be confirmed at checkout");
                 }
             }
         }
@@ -115,6 +114,16 @@ class SessionContextTest {
         try (SeclumePool pool = new SeclumePool(new UrlSource(url(db)), settings)) {
             SQLException refused = assertThrows(SQLException.class, pool::getConnection);
             assertEquals("22023", refused.getSQLState(), refused.getMessage());
+        }
+        if (db.name().equals("PostgreSQL")) {
+            AtomicReference<String> key = new AtomicReference<>("app..tenant");
+            settings.setSessionContext(() -> Map.of(key.get(), "42"));
+            try (SeclumePool pool = new SeclumePool(new UrlSource(url(db)), settings)) {
+                SQLException refused = assertThrows(SQLException.class, pool::getConnection);
+                assertEquals("42602", refused.getSQLState());
+                key.set(db.key());
+                assertEquals("42", read(pool, db));
+            }
         }
         if (db.name().equals("Oracle")) {
             settings.setSessionContext(() -> Map.of("app.tenant_id", "1"));

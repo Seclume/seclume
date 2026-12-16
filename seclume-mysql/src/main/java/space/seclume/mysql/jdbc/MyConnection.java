@@ -42,7 +42,7 @@ import space.seclume.mysql.MySession;
 public final class MyConnection implements Connection, space.seclume.internal.jdbc.Fronted,
         space.seclume.internal.jdbc.BranchGuarded, RoundTrips, Pipelined, Secured, space.seclume.Flight,
         space.seclume.SessionReset, space.seclume.ServerCapacity, space.seclume.ServerIdleLimit,
-        space.seclume.SessionContext,
+        space.seclume.internal.jdbc.DeferredSessionContext,
         space.seclume.OpenStatements {
 
     /**
@@ -126,7 +126,13 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
     /** Which context name each user variable was set for, until the session is reset. */
     private final java.util.Map<String, String> contextNames = new java.util.HashMap<>();
 
-    /** See {@link space.seclume.SessionContext}: a user variable, with the next statement. */
+    @Override
+    public void confirmSessionContext() throws SQLException {
+        checkOpen();
+        session.flushPending();
+    }
+
+    /** See {@link space.seclume.SessionContext}. Confirm user variables together. */
     @Override
     public void setSessionContext(String name, String value) throws SQLException {
         checkOpen();
@@ -522,9 +528,8 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
                 throw space.seclume.TransactionResolutionUnknownException.duringCommit(failure);
             }
         }
-        // Announced, not sent: it rides along with the next statement instead
-        // of costing a round trip of its own. With nothing open there is
-        // nothing for it to commit, so deferring it can lose nothing.
+        // With no transaction left to commit, this can share one SET with
+        // changes to read-only and isolation before the next statement.
         session.runLater("autocommit", value ? "1" : "0");
         autoCommit = value;
     }
@@ -545,7 +550,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         requireManualCommit("commit");
         // Whatever the block still holds belongs to this transaction.
         session.flushPipeline();
-        if (session.hasPending()) {
+        if (session.hasPending() && !session.inTransaction()) {
             // The switch to manual mode never went out, so nothing was run in
             // a transaction and there is nothing to commit. Sending one anyway
             // would be a round trip for nothing.
@@ -568,7 +573,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         requireManualCommit("rollback");
         // Sent, so that a failure in the block is seen before it is discarded.
         session.flushPipeline();
-        if (session.hasPending()) {
+        if (session.hasPending() && !session.inTransaction()) {
             return;
         }
         session.execute("rollback");
@@ -784,7 +789,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
 
     /**
      * Back in its pool - see {@link space.seclume.internal.jdbc.Fronted#lent}:
-     * what unwrap() returned during a borrow is refused after it.
+     * what was made during a borrow is refused after it - see checkBorrow.
      */
     private final space.seclume.internal.jdbc.LentFlag parked =
             new space.seclume.internal.jdbc.LentFlag();
@@ -810,6 +815,20 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
             throw new SQLException("this connection is back in its pool: what unwrap() returned "
                     + "belongs to the borrow and is not to be used after it", "08003");
         }
+    }
+
+    /** Which borrow this connection is in - see {@link space.seclume.internal.jdbc.LentFlag#check}. */
+    long borrow() {
+        return parked.borrow();
+    }
+
+    /**
+     * For what was made from this connection during one borrow and reaches the server later
+     * - metadata, a LOB: refused once the connection is back in its pool or lent again.
+     */
+    void checkBorrow(long borrow) throws SQLException {
+        checkOpen();
+        parked.check(borrow);
     }
 
     @Override

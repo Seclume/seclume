@@ -83,6 +83,13 @@ final class PooledConnection implements Connection {
      * a reset, but either can leave the driver closed underneath.
      */
     private static final int REACHED = 1 << 15;
+    /**
+     * {@code unwrap} handed out the driver's own connection, its session, or another object
+     * of the driver's that no view can stand in for. Nothing can bind such an object to this
+     * borrow: kept by the application, it ran in the next borrower's session. The connection
+     * is therefore closed at the return rather than lent again (review, 15.12.2026).
+     */
+    private static final int RAW = 1 << 16;
 
     private boolean is(int bit) {
         return (flags & bit) != 0;
@@ -237,6 +244,9 @@ final class PooledConnection implements Connection {
             // pool with it. Found by ChaosBenchmark.
             set(BROKEN, true);
         }
+        if (is(RAW)) {
+            set(BROKEN, true);              // see RAW: never lent again
+        }
         front(null);
         if (!is(BROKEN) && settling != null && settling.resetOwed()) {
             // The reset is on its way; its answer is read before the
@@ -263,10 +273,12 @@ final class PooledConnection implements Connection {
         java.util.List<space.seclume.OpenStatements.Opened> left;
         try {
             if (!delegate.isWrapperFor(space.seclume.OpenStatements.class)) {
+                closeHandedOut();
                 return;
             }
             left = delegate.unwrap(space.seclume.OpenStatements.class).openStatements();
         } catch (SQLException | RuntimeException notOffered) {
+            closeHandedOut();
             return;
         }
         java.util.List<space.seclume.OpenStatements.Opened> leaked = new java.util.ArrayList<>();
@@ -282,10 +294,34 @@ final class PooledConnection implements Connection {
             try {
                 one.statement().close();
             } catch (SQLException ignored) {
-                // closing anyway; the connection may be the next to go
+                set(BROKEN, true);
             }
         }
         pool.statementsLeaked(leaked);
+    }
+
+    /**
+     * A driver that cannot list its open statements: the ones this borrow was handed are
+     * closed - closing a closed one changes nothing. Kept by the application, they ran on
+     * the next borrower's session (review, 15.12.2026); the handed statements refuse after
+     * the return anyway, this frees what they hold on the server. When there were more than
+     * the list keeps, not all of them are known: the connection is not lent again.
+     */
+    private void closeHandedOut() {
+        if (is(TOO_MANY_STATEMENTS)) {
+            set(BROKEN, true);
+        }
+        if (handedOut == null) {
+            return;
+        }
+        for (Statement statement : handedOut) {
+            try {
+                statement.close();
+            } catch (SQLException | RuntimeException failedClose) {
+                // A foreign driver cannot confirm which statements are still open.
+                set(BROKEN, true);
+            }
+        }
     }
 
     /**
@@ -930,6 +966,19 @@ final class PooledConnection implements Connection {
         return call(Connection::getNetworkTimeout);
     }
 
+    /** A vendor statement may expose the physical connection through getConnection(). */
+    static <T> T unwrapStatement(Connection handle, Statement view, Statement driver, Class<T> type)
+            throws SQLException {
+        if (type.isInstance(view)) {
+            return type.cast(view);
+        }
+        T extension = driver.unwrap(type);
+        if (handle instanceof PooledConnection pooled) {
+            pooled.set(RAW, true);
+        }
+        return extension;
+    }
+
     @Override
     public <T> T unwrap(Class<T> iface) throws SQLException {
         checkOpen();
@@ -937,7 +986,13 @@ final class PooledConnection implements Connection {
             return iface.cast(this);
         }
         set(USED, true);
-        return delegate.unwrap(iface);
+        T found = delegate.unwrap(iface);
+        Object view = BorrowViews.view(this, iface, found);
+        if (view != null) {
+            return iface.cast(view);
+        }
+        set(RAW, true);
+        return found;
     }
 
     @Override

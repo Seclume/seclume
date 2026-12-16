@@ -174,6 +174,9 @@ final class Placeholders {
                 name = sql.substring(i + 1, next).toLowerCase(Locale.ROOT);
             }
             if (name == null) {
+                if (dialect == Dialect.POSTGRESQL && c == '?') {
+                    out.append('?');       // JDBC escapes a literal question mark as ??
+                }
                 out.append(c);
                 i++;
                 continue;
