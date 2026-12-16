@@ -32,7 +32,6 @@ import space.seclume.tck.TestHosts;
  * placeholder, not the key; and a wrong key refused by the server.
  */
 @Timeout(180)
-@SuppressWarnings("deprecation") // exercises the first-request API
 class LocalSearchTest {
 
     private static final String HOST = System.getProperty("seclume.search.host",
@@ -74,7 +73,7 @@ class LocalSearchTest {
         String index = "zl_seclume_" + Long.toHexString(System.nanoTime());
         // A placeholder for the same key, inside a document: stored as it is.
         String planted = SeclumeSslSocketFactory.placeholder("provider=file&path="
-                + slashes(key));
+                + slashes(key), List.of(HOST + ":9201"));
         ElasticsearchClient es = SeclumeElasticsearch.client(url);
         try {
             assertTrue(es.ping().value());

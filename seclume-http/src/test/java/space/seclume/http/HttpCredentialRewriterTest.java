@@ -28,7 +28,6 @@ import space.seclume.secret.SecretScope;
  * be encrypted, in order - and the written pieces as the client chose them,
  * down to a byte at a time.
  */
-@SuppressWarnings("deprecation") // exercises the first-request API
 class HttpCredentialRewriterTest {
 
     private static final String SECRET = "es-api-key-VnVXaGxvbFRScE1nQWJVZ2Q6dWk1";
@@ -76,7 +75,7 @@ class HttpCredentialRewriterTest {
         Path file = dir.resolve("es.key");
         Files.writeString(file, SECRET);
         return SeclumeSslSocketFactory.placeholder("provider=file&path="
-                + file.toString().replace('\\', '/'));
+                + file.toString().replace('\\', '/'), List.of("es:9200"));
     }
 
     private static String request(String authorization, String body) {

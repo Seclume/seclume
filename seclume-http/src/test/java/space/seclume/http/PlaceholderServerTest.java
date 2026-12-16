@@ -30,7 +30,6 @@ import space.seclume.secret.SecretScope;
  * placeholder is bound to the first host and port it is written for, or to
  * the servers it was registered for, and elsewhere it goes as it is.
  */
-@SuppressWarnings("deprecation") // exercises the first-request API
 class PlaceholderServerTest {
 
     private static final String SECRET = "ghp_0123456789abcdefSECRET";
@@ -66,9 +65,14 @@ class PlaceholderServerTest {
                         .getBytes(StandardCharsets.UTF_8)) + "\r\n\r\n";
     }
 
+    // An empty server list deliberately exercises binding to the first request.
+    private String bindOnFirstRequest() {
+        return SeclumeSslSocketFactory.placeholder(spec, List.of());
+    }
+
     @Test
     void theFirstServerHasItAndAnotherGetsThePlaceholder() throws IOException {
-        String placeholder = SeclumeSslSocketFactory.placeholder(spec);
+        String placeholder = bindOnFirstRequest();
         assertEquals(bearer(SECRET), rewritten(bearer(placeholder), "git.example.com:443"));
         // A submodule elsewhere, a redirect: the placeholder, not the secret.
         assertEquals(bearer(placeholder), rewritten(bearer(placeholder), "evil.example.org:443"));
@@ -79,7 +83,7 @@ class PlaceholderServerTest {
 
     @Test
     void basicIsBoundTheSameWay() throws IOException {
-        String placeholder = SeclumeSslSocketFactory.placeholder(spec);
+        String placeholder = bindOnFirstRequest();
         assertEquals(basic("deploy", SECRET), rewritten(basic("deploy", placeholder),
                 "git.example.com:443"));
         assertEquals(basic("deploy", placeholder), rewritten(basic("deploy", placeholder),
@@ -88,13 +92,20 @@ class PlaceholderServerTest {
 
     @Test
     void theHostIsComparedWithoutRegardToCase() throws IOException {
-        String placeholder = SeclumeSslSocketFactory.placeholder(spec);
+        String placeholder = bindOnFirstRequest();
         assertEquals(bearer(SECRET), rewritten(bearer(placeholder),
                 CredentialPlaceholders.server("Git.Example.COM", 443)));
         assertEquals(bearer(SECRET), rewritten(bearer(placeholder),
                 CredentialPlaceholders.server("git.example.com", 443)));
         assertEquals("[2001:db8::1]:443", CredentialPlaceholders.server("2001:DB8::1", 443));
         assertEquals("[2001:db8::1]:443", CredentialPlaceholders.server("[2001:db8::1]", 443));
+    }
+
+    @Test
+    void anUnlistedFirstRequestCannotClaimTheSecret() throws IOException {
+        String placeholder = SeclumeSslSocketFactory.placeholder(spec, List.of("git.example.com:443"));
+        assertEquals(bearer(placeholder), rewritten(bearer(placeholder), "other.example.com:443"));
+        assertEquals(bearer(SECRET), rewritten(bearer(placeholder), "git.example.com:443"));
     }
 
     @Test
@@ -129,7 +140,7 @@ class PlaceholderServerTest {
 
     @Test
     void racingFirstRequestsBindOneServer() throws Exception {
-        String placeholder = SeclumeSslSocketFactory.placeholder(spec);
+        String placeholder = bindOnFirstRequest();
         int threads = 16;
         CountDownLatch start = new CountDownLatch(1);
         AtomicInteger withSecret = new AtomicInteger();
@@ -158,7 +169,7 @@ class PlaceholderServerTest {
 
     @Test
     void overHttp2TheFieldOfAnotherServerKeepsThePlaceholder() throws IOException {
-        String placeholder = SeclumeSslSocketFactory.placeholder(spec);
+        String placeholder = bindOnFirstRequest();
         assertTrue(sentOverHttp2(placeholder, "api.example.com:443").contains(SECRET));
         String elsewhere = sentOverHttp2(placeholder, "other.example.com:443");
         assertTrue(!elsewhere.contains(SECRET), elsewhere);
@@ -174,7 +185,7 @@ class PlaceholderServerTest {
     @org.junit.jupiter.api.parallel.ResourceLock(
             org.junit.jupiter.api.parallel.Resources.SYSTEM_PROPERTIES)
     void overHttp2OnlyACredentialHeaderGetsTheSecret() throws IOException {
-        String placeholder = SeclumeSslSocketFactory.placeholder(spec);
+        String placeholder = SeclumeSslSocketFactory.placeholder(spec, List.of("api.example.com:443"));
         String echoed = sentOverHttp2("api.example.com:443", "x-opaque-id", placeholder);
         assertTrue(!echoed.contains(SECRET) && echoed.contains(placeholder), echoed);
         String vault = sentOverHttp2("api.example.com:443", "x-vault-token", placeholder);

@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.AfterAll;
@@ -30,7 +31,6 @@ import space.seclume.http.SeclumeSslSocketFactory;
  * the placeholder, so no body was touched.
  */
 @Timeout(120)
-@SuppressWarnings("deprecation") // exercises the first-request API
 class SearchClientsTest {
 
     private static final String KEY = "VnVhQ2ZHY0JDZGJrUW0tZTVhT3g6dWkybHAyYXhUTm1zeWFrdzl0dk5udw==";
@@ -79,7 +79,7 @@ class SearchClientsTest {
         expect("ApiKey " + KEY);
         // A placeholder for the same secret, in a document: it is stored as it is.
         String planted = SeclumeSslSocketFactory.placeholder("provider=file&path="
-                + keyFile.toString().replace('\\', '/'));
+                + keyFile.toString().replace('\\', '/'), List.of("localhost:" + server.port()));
         ElasticsearchClient es = SeclumeElasticsearch.client(url("", keyFile) + "&auth=apikey");
         try {
             assertEquals("c", es.info().clusterName());

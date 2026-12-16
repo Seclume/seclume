@@ -9,6 +9,7 @@ import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,7 +25,6 @@ import space.seclume.secret.SecretScope;
  * and back in every response that echoes the request ("no index named ...").
  * HTTP/1.1's request line and HTTP/2's pseudo-headers stay as they are.
  */
-@SuppressWarnings("deprecation") // exercises the first-request API
 class RequestTargetTest {
 
     private static final String SECRET = "sk-live-0123456789abcdef";
@@ -38,7 +38,8 @@ class RequestTargetTest {
     void aPlaceholder() throws IOException {
         Path file = dir.resolve("token");
         Files.writeString(file, SECRET);
-        placeholder = SeclumeSslSocketFactory.placeholder("provider=file&path=" + file);
+        placeholder = SeclumeSslSocketFactory.placeholder("provider=file&path=" + file,
+                List.of("api.example.com:443"));
     }
 
     private static String rewritten(String head) throws IOException {
