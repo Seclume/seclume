@@ -99,21 +99,32 @@ class HandedStatementAfterReturnTest {
         StubDataSource source = new StubDataSource();
         try (SeclumePool pool = new SeclumePool(source, config)) {
             Connection first;
-            try (Connection handle = pool.getConnection();
-                 Statement statement = switch (kind) {
-                     case "plain" -> handle.createStatement();
-                     case "callable" -> handle.prepareCall("{call example()}");
-                     default -> handle.prepareStatement("select 1");
-                 }) {
+            try (Connection handle = pool.getConnection()) {
                 first = ((PooledConnection) handle).delegate();
-                assertTrue(statement.isWrapperFor(StubDataSource.VendorStatement.class));
-                assertSame(source.handedOut().getFirst().statementsHandedOut.getFirst().proxy,
-                        statement.unwrap(StubDataSource.VendorStatement.class));
+                if (kind.equals("plain")) {
+                    try (Statement statement = handle.createStatement()) {
+                        exposeVendorStatement(source, statement);
+                    }
+                } else if (kind.equals("callable")) {
+                    try (Statement statement = handle.prepareCall("{call example()}")) {
+                        exposeVendorStatement(source, statement);
+                    }
+                } else {
+                    try (Statement statement = handle.prepareStatement("select 1")) {
+                        exposeVendorStatement(source, statement);
+                    }
+                }
             }
             try (Connection next = pool.getConnection()) {
                 assertNotSame(first, ((PooledConnection) next).delegate());
             }
         }
+    }
+
+    private static void exposeVendorStatement(StubDataSource source, Statement statement) throws SQLException {
+        assertTrue(statement.isWrapperFor(StubDataSource.VendorStatement.class));
+        assertSame(source.handedOut().getFirst().statementsHandedOut.getFirst().proxy,
+                statement.unwrap(StubDataSource.VendorStatement.class));
     }
 
     @Test

@@ -210,7 +210,17 @@ public final class Redactor {
      */
     public static Report redact(Path dump, Path out, List<Needle> needles,
             OffHeapSecrets offHeap, boolean discover, Set<String> ignore) throws IOException {
-        return redact(dump, null, out, needles, offHeap, discover, ignore);
+        return recordRedaction(String.valueOf(dump.getFileName()), () -> {
+            try (FileChannel from = FileChannel.open(dump, StandardOpenOption.READ,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                if (offHeap == null) {
+                    return redactOnly(from, out, needles, List.of(), discover, ignore);
+                }
+                try (OffHeapSecrets.Opened opened = offHeap.open()) {
+                    return redactOnly(from, out, needles, opened.needles(), discover, ignore);
+                }
+            }
+        });
     }
 
     /**
@@ -220,28 +230,21 @@ public final class Redactor {
      */
     public static Report redactChannel(FileChannel source, Path out, List<Needle> needles,
             boolean discover, Set<String> ignore) throws IOException {
-        return redact(null, java.util.Objects.requireNonNull(source), out, needles, null, discover, ignore);
+        java.util.Objects.requireNonNull(source);
+        return recordRedaction("open channel",
+                () -> redactOnly(source, out, needles, List.of(), discover, ignore));
     }
 
-    private static Report redact(Path dump, FileChannel pinned, Path out, List<Needle> needles,
-            OffHeapSecrets offHeap, boolean discover, Set<String> ignore) throws IOException {
-        String name = pinned == null ? String.valueOf(dump.getFileName()) : "open channel";
+    @FunctionalInterface
+    private interface Redaction {
+        Report run() throws IOException;
+    }
+
+    private static Report recordRedaction(String name, Redaction redaction) throws IOException {
         RedactionEvent event = new RedactionEvent();
         event.begin();
         try {
-            Report report;
-            // Only a path supplied to the path API is opened here. Never follow its final link.
-            try (FileChannel local = pinned == null ? FileChannel.open(dump, StandardOpenOption.READ,
-                    java.nio.file.LinkOption.NOFOLLOW_LINKS) : null) {
-                FileChannel from = pinned == null ? local : pinned;
-                if (offHeap == null) {
-                    report = redactOnly(from, out, needles, List.of(), discover, ignore);
-                } else {
-                    try (OffHeapSecrets.Opened opened = offHeap.open()) {
-                        report = redactOnly(from, out, needles, opened.needles(), discover, ignore);
-                    }
-                }
-            }
+            Report report = redaction.run();
             event.end();
             if (event.shouldCommit()) {
                 event.dump = name;
