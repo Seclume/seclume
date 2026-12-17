@@ -81,7 +81,8 @@ public final class MemoryLock {
                 // BOOL VirtualLock(LPVOID lpAddress, SIZE_T dwSize);
                 FunctionDescriptor descriptor = FunctionDescriptor.of(
                         ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG);
-                lock = linker.downcallHandle(kernel32.find("VirtualLock").orElseThrow(), descriptor);
+                lock = linker.downcallHandle(kernel32.find("VirtualLock").orElseThrow(), descriptor,
+                        Linker.Option.captureCallState("GetLastError"));
                 unlock = linker.downcallHandle(kernel32.find("VirtualUnlock").orElseThrow(), descriptor);
                 // HRESULT WerRegisterExcludedMemoryBlock(const void *address, DWORD size);
                 // HRESULT WerUnregisterExcludedMemoryBlock(const void *address);
@@ -169,15 +170,14 @@ public final class MemoryLock {
                         + "memory could not be "
                         + (!pinned && !excluded ? "locked into RAM or kept out of crash dumps"
                                 : !pinned ? "locked into RAM" : "kept out of crash dumps")
-                        + (ENABLED ? "" : " (seclume.mlock=false switches both off)"));
+                        + (ENABLED ? pinFailure : " (seclume.mlock=false switches both off)"));
             }
             if (!pinned && ENABLED && LOCK != null && !warned) {
                 warned = true;
                 LOG.log(Level.WARNING,
-                        "seclume could not lock the secret page into RAM; "
-                        + "the secret may reach swap. Raise the memlock limit, or set "
-                        + "-Dseclume.mlock=false to silence this, or "
-                        + "-Dseclume.mlock.required=true to refuse instead.");
+                        "seclume could not lock the secret page into RAM" + pinFailure
+                        + ". The secret may reach swap. Check the process memory lock limit. "
+                        + "Use -Dseclume.mlock.required=true to refuse unprotected allocations.");
             }
             if (!excluded && ENABLED && EXCLUDE != null && !warnedDump) {
                 warnedDump = true;
@@ -261,13 +261,26 @@ public final class MemoryLock {
         }
     }
 
+    // Both the call state and its diagnostic are used only while holding PAGES.
+    private static String pinFailure = "";
+
     private static boolean pinLocked(MemorySegment segment) {
+        pinFailure = "";
         if (!ENABLED || LOCK == null || failLockForTests) {
             return false;
         }
         try {
-            int result = (int) LOCK.invokeExact(segment, segment.byteSize());
-            return Platform.isWindows() ? result != 0 : result == 0;
+            if (!Platform.isWindows()) {
+                return (int) LOCK.invokeExact(segment, segment.byteSize()) == 0;
+            }
+            int error = WindowsWorkingSet.pin(LOCK, segment);
+            if (error == WindowsWorkingSet.QUOTA && WindowsWorkingSet.raiseOnce()) {
+                error = WindowsWorkingSet.pin(LOCK, segment);
+            }
+            if (error != 0) {
+                pinFailure = WindowsWorkingSet.diagnostic(error);
+            }
+            return error == 0;
         } catch (Throwable t) {
             return false;
         }

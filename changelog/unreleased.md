@@ -52,6 +52,13 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Changed
 
+- On Windows a failed `VirtualLock` now reports the native error code. After
+  error 1453, `-Dseclume.mlock.windowsMinKiB=1024` allows one attempt to raise
+  the current process's minimum working set to 1 MiB. The default leaves
+  the process limits unchanged. The configured minimum must be above the
+  current minimum and below the maximum. If locking still fails,
+  `-Dseclume.mlock.required=true` continues to refuse the allocation.
+
 - **MongoDB: `commandOption(name, value)` on aggregations and change streams** (MongoDB Java driver 5.17,
   which seclume-mongodb-driver now builds against). A field set by name reaches the `aggregate` command,
   encoded through the codec registry as the official driver encodes it - on `AggregateIterable`,
