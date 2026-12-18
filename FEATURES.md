@@ -328,6 +328,17 @@ Windows' 512 excluded blocks) makes them fail. By default that is a warning, onc
 locked and excluded is refused before anything is written into it. `-Dseclume.mlock=false`
 switches both off.
 
+On Windows, [VirtualLock](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtuallock)
+limits the number of locked pages according to the process's minimum working set.
+By default Seclume leaves that limit alone. To allow one increase on Windows
+error 1453, set a target such as `-Dseclume.mlock.windowsMinKiB=1024` at JVM
+startup. The target must exceed the current minimum and stay below the current
+maximum. The change lasts for this process, preserves the maximum and enforcement
+flags, and can require additional privileges. Seclume retries the failed lock
+once after a successful change. The normal warning or strict refusal still
+applies if a page cannot be locked. Size the target for the workload and test
+with `-Dseclume.mlock.required=true`.
+
 **A checkpoint image is not a crash dump.** CRaC and SnapStart write the process's memory by
 their own means, and dump exclusion is not something to rely on there. What keeps secrets
 out of a checkpoint image is `seclume-crac` (see [the pool](#the-pool)): nothing secret is

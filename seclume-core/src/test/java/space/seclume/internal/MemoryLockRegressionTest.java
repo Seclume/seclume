@@ -101,6 +101,8 @@ class MemoryLockRegressionTest {
                 () -> SecretScope.allocate(64));
 
         assertTrue(refused.getMessage().contains("locked into RAM"), refused.getMessage());
+        // Locking is switched on here, so the hint for the switched-off case would mislead.
+        assertFalse(refused.getMessage().contains("seclume.mlock=false"), refused.getMessage());
         assertEquals(pages, MemoryLock.pagesInUse(), "the refused segment's pages stayed counted");
         assertEquals(open, SecretScope.open(), "a refused scope counts as opened");
     }
@@ -129,6 +131,26 @@ class MemoryLockRegressionTest {
             assertFalse(MemoryLock.lock(segment), "reported as pinned although it was not");
             MemoryLock.unlock(segment);
         }
+    }
+
+    /**
+     * The operating system's own refusal, not the test switch: mlock of page
+     * zero, which Linux never maps for this process (vm.mmap_min_addr), fails
+     * with ENOMEM, and lock must report the page as not pinned. In this JVM,
+     * because the limit tests' child JVMs are out of mutation testing's sight.
+     */
+    @Test
+    void aPageTheKernelRefusesToLockIsReportedAsNotPinned() {
+        Assumptions.assumeTrue(Platform.isLinux(), "Linux only");
+        int before = MemoryLock.pagesInUse();
+        MemorySegment unmapped = MemorySegment.NULL.reinterpret(MemoryLock.pageSize());
+        boolean pinned = MemoryLock.lock(unmapped);
+        try {
+            assertFalse(pinned, "an unmapped page was reported as pinned");
+        } finally {
+            MemoryLock.unlock(unmapped);
+        }
+        assertEquals(before, MemoryLock.pagesInUse(), "the refused page stayed counted");
     }
 
     /**

@@ -58,6 +58,22 @@ class NativeDowncallMetadataTest {
             "\"returnType\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"parameterTypes\"\\s*:\\s*\\[([^\\]]*)\\]");
 
     @Test
+    void windowsMemoryLockCanCaptureLastError() throws IOException {
+        // The same signatures without call-state capture do not cover these handles.
+        Set<String> captured = new TreeSet<>();
+        Matcher entry = Pattern.compile(REGISTERED.pattern()
+                + "\\s*,\\s*\"options\"\\s*:\\s*\\{[^}]*\"captureCallState\"\\s*:\\s*true")
+                .matcher(Files.readString(root().resolve(METADATA)));
+        while (entry.find()) {
+            captured.add(entry.group(1) + "(" + entry.group(2).replaceAll("[\\s\"]", "") + ")");
+        }
+        for (String required : List.of("jint(void*,jlong)", "jint(void*,void*,void*,void*)",
+                "jint(void*,jlong,jlong,jint)")) {
+            assertTrue(captured.contains(required), "missing captureCallState for " + required);
+        }
+    }
+
+    @Test
     void everyDowncallInTheSourceIsRegistered() throws IOException {
         Path root = root();
         Set<String> wanted = new TreeSet<>();
