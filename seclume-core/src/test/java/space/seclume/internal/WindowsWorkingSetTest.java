@@ -70,15 +70,18 @@ class WindowsWorkingSetTest {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment block = arena.allocate(512 * 1024, MemoryLock.pageSize());
             for (int i = 0; i < 2; i++) {
+                boolean pinned;
                 try {
-                    assertTrue(MemoryLock.lock(block));
+                    pinned = MemoryLock.lock(block);
                 } catch (IllegalStateException refused) {
+                    // A refusal leaves nothing counted, so there is nothing to unlock.
                     assertEquals(0, MemoryLock.pagesInUse());
                     assertEquals(0, i, "the second lock lost the raised limit");
                     System.out.println(refused.getMessage());
                     return;
                 }
                 try {
+                    assertTrue(pinned, "required mode returned an unpinned block");
                     assertEquals(block.byteSize() / MemoryLock.pageSize(), MemoryLock.pagesInUse());
                     // A quota increase still cannot override a failed dump exclusion.
                     MemoryLock.failExcludeForTests = true;
