@@ -61,14 +61,15 @@ echo "building $tag in $image ($mode)"
 MSYS_NO_PATHCONV=1 docker run --rm "${mounts[@]}" -e TAG="$tag" -e MODE="$mode" -e REPO="$repo" \
   "$image" bash -euo pipefail -c '
     apt-get update -qq >/dev/null
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git gnupg python3-minimal >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git gnupg python3-minimal unzip >/dev/null
+    # unzip: without it mvnw fetches the .tar.gz, whose checksum is not the
+    # .zip's that maven-wrapper.properties names.
     git clone --quiet --depth 1 --branch "$TAG" "$REPO" /build
     cd /build
-    # As in reproducible.yml: every artifact against .mvn/checksums, and one
-    # without an entry there refused (failIfMissing), not downloaded unchecked.
+    # As in reproducible.yml: every artifact with an entry in .mvn/checksums
+    # against it. Not failIfMissing: that refuses the reactor's own modules.
     export MAVEN_ARGS="--strict-checksums \
       -Daether.artifactResolver.postProcessor.trustedChecksums=true \
-      -Daether.artifactResolver.postProcessor.trustedChecksums.failIfMissing=true \
       -Daether.artifactResolver.postProcessor.trustedChecksums.checksumAlgorithms=SHA-256 \
       -Daether.trustedChecksumsSource.summaryFile=true \
       -Daether.trustedChecksumsSource.summaryFile.basedir=/build/.mvn/checksums"

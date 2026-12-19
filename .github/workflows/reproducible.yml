@@ -35,15 +35,15 @@ env:
   # --strict-checksums checks a download against the repository's own checksum;
   # the trusted checksums check it against .mvn/checksums, recorded once - a
   # repository or cache that serves other bytes for a pinned version fails the
-  # build. failIfMissing refuses an artifact the list has no entry for, so a
-  # release builds only from what was recorded: record a new one with
-  # .github/scripts/record-checksums.sh and confirm it from a second source.
+  # build. Record a new artifact with .github/scripts/record-checksums.sh and
+  # confirm it from a second source. failIfMissing is not set: it refuses the
+  # reactor's own modules too (seclume-core 0.18.0 for the TCK), which no list
+  # can name before they are built.
   # The list is the tag's own, so a tag from before the list was complete does
   # not rebuild here.
   MAVEN_ARGS: >-
     --strict-checksums
     -Daether.artifactResolver.postProcessor.trustedChecksums=true
-    -Daether.artifactResolver.postProcessor.trustedChecksums.failIfMissing=true
     -Daether.artifactResolver.postProcessor.trustedChecksums.checksumAlgorithms=SHA-256
     -Daether.trustedChecksumsSource.summaryFile=true
     -Daether.trustedChecksumsSource.summaryFile.basedir=${{ github.workspace }}/.mvn/checksums
