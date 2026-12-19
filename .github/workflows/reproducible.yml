@@ -75,7 +75,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: _tools
-          sparse-checkout: .github/scripts/jar_entries_diff.py
+          sparse-checkout: |
+            .github/scripts/central_bundle.py
+            .github/scripts/jar_entries_diff.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       # No setup-java and no cache: the exact JDK, checked against the checksum
