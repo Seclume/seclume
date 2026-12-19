@@ -174,6 +174,45 @@ class ProcessHardeningTest {
     }
 
     @Test
+    void strictClosesTheProcessOrMakesNoSecret() throws Throwable {
+        try (Child child = Child.start("-Dseclume.strict=true")) {
+            if (Platform.isMac()) {
+                // macOS cannot keep a page out of a core dump: strict refuses the page.
+                assertTrue(child.said.contains("refused: "), child.said);
+            } else if (Platform.isLinux() || Platform.isWindows()) {
+                assertTrue(child.said.contains("closed: true"), child.said);
+                assumeNoDebugPrivilege();
+                assertFalse(readable(child.pid), "another process read a strict process's memory");
+            } else {
+                assertTrue(child.said.contains("refused: "), child.said);
+            }
+        }
+    }
+
+    @Test
+    void strictAndAnOpenedProcessContradictAndNoSecretIsMade() throws Exception {
+        try (Child child = Child.start("-Dseclume.strict=true", "-Dseclume.dumpable=true")) {
+            assertTrue(child.said.contains("refused: seclume.strict=true and seclume.dumpable=true"
+                    + " contradict each other"), child.said);
+            assertFalse(child.said.contains("closed: "), "a secret was made: " + child.said);
+        }
+    }
+
+    @Test
+    void aStrictThatIsNoneOfTheValuesIsRefused() throws Exception {
+        try (Child child = Child.start("-Dseclume.strict=yes")) {
+            assertTrue(child.said.contains("refused: seclume.strict is true or false"), child.said);
+        }
+    }
+
+    @Test
+    void underStrictNotSetMeansRequired() {
+        assertEquals(ProcessHardening.Mode.REQUIRED, ProcessHardening.mode(null, true));
+        assertEquals(ProcessHardening.Mode.REQUIRED, ProcessHardening.mode("false", true));
+        assertEquals(ProcessHardening.Mode.CLOSE, ProcessHardening.mode(null, false));
+    }
+
+    @Test
     void theSettingIsRead() {
         assertEquals(ProcessHardening.Mode.CLOSE, ProcessHardening.mode(null));
         assertEquals(ProcessHardening.Mode.REQUIRED, ProcessHardening.mode(" FALSE "));

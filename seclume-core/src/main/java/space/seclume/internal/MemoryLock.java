@@ -46,10 +46,11 @@ public final class MemoryLock {
 
     /**
      * Fail closed: a page that cannot be pinned and excluded from dumps is an
-     * error. Off by default, so that the default behaviour stays what it was.
+     * error. Off by default, so that the default behaviour stays what it was;
+     * on under {@code -Dseclume.strict=true}.
      */
     private static volatile boolean required =
-            Boolean.parseBoolean(System.getProperty("seclume.mlock.required", "false"));
+            required(System.getProperty("seclume.mlock.required"), Strict.requested());
 
     private static final MethodHandle LOCK;
     private static final MethodHandle UNLOCK;
@@ -296,6 +297,15 @@ public final class MemoryLock {
     /** The page size everything here is aligned to. */
     static long pageSize() {
         return PAGE;
+    }
+
+    /**
+     * Whether a page must be pinned and excluded. Under strict it must; a
+     * contradicting {@code seclume.mlock.required=false} is refused by
+     * {@link Strict#checkSettings()} before the first secret.
+     */
+    static boolean required(String setting, boolean strict) {
+        return strict || Boolean.parseBoolean(setting);
     }
 
     /** Tests only: switch the fail-closed mode without restarting the JVM. */

@@ -35,8 +35,26 @@ public enum TlsStack {
     /** The default, and the same as {@link #SECLUME}. */
     AUTO;
 
-    /** Parses the value of a URL option or a property. */
+    /**
+     * Parses the value of a URL option or a property. Under
+     * {@code -Dseclume.strict=true} the JDK's stack is refused.
+     */
     public static TlsStack of(String value) throws SQLException {
+        return of(value, space.seclume.internal.Strict.requested());
+    }
+
+    static TlsStack of(String value, boolean strict) throws SQLException {
+        TlsStack stack = parse(value);
+        if (stack == JSSE && strict) {
+            throw new SQLException("tlsStack=" + value + " is refused under "
+                    + space.seclume.internal.Strict.PROPERTY + "=true: the JDK's TLS keeps the "
+                    + "session keys, and briefly what it decrypts, on the heap. Use the default "
+                    + "stack, or reach this server without strict.", "08001");
+        }
+        return stack;
+    }
+
+    private static TlsStack parse(String value) throws SQLException {
         if (value == null || value.isEmpty()) {
             return AUTO;
         }

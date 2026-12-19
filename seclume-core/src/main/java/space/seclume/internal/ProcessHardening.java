@@ -70,7 +70,7 @@ public final class ProcessHardening {
     static final String SETTING = System.getProperty(PROPERTY);
 
     /** Null for a value that is none of the three; refused at the first secret. */
-    static final Mode MODE = mode(SETTING);
+    static final Mode MODE = mode(SETTING, Strict.requested());
 
     /**
      * Windows: SYSTEM everything; the owner - whoever owns the process object,
@@ -120,6 +120,11 @@ public final class ProcessHardening {
     private ProcessHardening() {
     }
 
+    /** As {@link #mode(String)}, but not set under {@code seclume.strict} means false. */
+    static Mode mode(String setting, boolean strict) {
+        return strict && setting == null ? Mode.REQUIRED : mode(setting);
+    }
+
     static Mode mode(String setting) {
         if (setting == null) {
             return Mode.CLOSE;
@@ -138,6 +143,7 @@ public final class ProcessHardening {
      * the setting is none of its values.
      */
     public static void apply() {
+        Strict.checkSettings();
         if (MODE == null) {
             throw new IllegalStateException("seclume.dumpable is true or false, or not set, not '"
                     + SETTING + "' - no secret is made");
