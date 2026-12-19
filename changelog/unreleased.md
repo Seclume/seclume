@@ -89,6 +89,11 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixed
 
+- **Micronaut: a seclume URL under `jdbc-url` is guarded too.** Micronaut's Hikari binds every
+  `HikariConfig` setter, so `datasources.<name>.jdbc-url` is the data source's URL as much as `url`.
+  The password guard read `url` alone. A password next to a seclume URL given as `jdbc-url` therefore
+  did not stop the start, and stayed on the heap as a `String` for the life of the application.
+
 - **PostgreSQL large object deletion** now consumes the single row returned by `lo_unlink`
   and closes the result set in its own resource block before closing the prepared statement.
 
