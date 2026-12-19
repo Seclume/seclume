@@ -1118,6 +1118,36 @@ the case where the server refuses BEGIN.
 
 ## The next review
 
+### Round 22 - 19 December 2026 (in progress)
+
+This round checked framework startup and cleanup, reactive demand and JDBC statement
+reuse and update counts. The table links the proposed changes. Each regression failed
+on the preceding implementation and passed with the corresponding change.
+
+| Component | Finding | Severity | PR |
+|---|---|---|---|
+| Helidon CDI | Failed pool setup or rejected bean registration could leave a field key ring, pools or the active extension behind. Startup now shares cleanup with shutdown. | low | [#415](https://github.com/Seclume/seclume/pull/415) |
+| MongoDB Reactive | The list publisher could create indexes before receiving valid demand. It now waits for a positive request before issuing the command. | low | [#416](https://github.com/Seclume/seclume/pull/416) |
+| PostgreSQL | After a plain batch failed, reusing the statement could repeat updates that had already committed. The driver now takes the batch off the statement before executing it. | medium | [#418](https://github.com/Seclume/seclume/pull/418) |
+| SQL Server | The key-option overloads of `executeLargeUpdate` capped a count of 2,147,483,648 at 2,147,483,647. They now preserve the long count and reject replacement SQL on prepared statements. | low | [#419](https://github.com/Seclume/seclume/pull/419) |
+| Spring Boot | A rejected secret watch interval left the pool housekeeper running after context startup failed. The supplier now closes the pool if setup fails before Spring takes ownership. | low | [#420](https://github.com/Seclume/seclume/pull/420) |
+
+Helidon SE already closed its key ring on pool setup failure. All 23 Helidon tests
+passed in the original Windows run with PostgreSQL. The reactive tests confirmed
+cursor cancellation and one command for successive single-item requests. A static
+comparison of 377 direct calls to the synchronous driver found no method name,
+argument order or session forwarding mismatch in the matched methods. Four MongoDB
+fixture tests and seven TCK cases were skipped.
+
+The PostgreSQL regression recorded commands across two batches. The SQL Server
+test supplied a synthetic long count. Neither required a live server. The Spring
+test started a real application context and checked for the pool thread after a
+failed refresh. Across these three modules 501 tests passed and 392 were skipped
+on Windows. Live database coverage, the other starter integrations and the remaining
+driver paths still need review.
+
+### Earlier backlog
+
 `SeclumeCollection`, `Iterables` and `BatchCursor` of `seclume-mongodb-driver` have been
 read line by line since (findings 29 to 31, each shown failing in the build by its test
 before the fix), except the overloads of `find`, `aggregate`, `distinct` and `watch` that
