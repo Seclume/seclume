@@ -1116,6 +1116,42 @@ regressions retain that behavior. PostgreSQL still shares a Sync between a
 standalone BEGIN and the first prepared statement, with a rollback test for
 the case where the server refuses BEGIN.
 
+## Round 21 - 17 to 19 December 2026
+
+The review read the release path against its claims: which JARs the release comparison and
+the local Linux release build select, which pool cases CI requires for each database, which
+security tests the gate manifest names, and which build inputs the trusted checksums cover.
+It then read the protections at run time: memory locking, process hardening, the TLS stack
+choice and log redaction, and what an operator can see of them. Path tests ran against every
+module of the tree. Each manifest was checked against the Java test sources and against real
+Surefire report names.
+
+| # | Area | Finding | Severity | Fixed in |
+|---|------|---------|----------|----------|
+| 1 | Release comparison | The comparison and the local export took 117 of the 123 JARs to be published. The two Quarkus submodules were left out, and the deployment module would have been compared under the wrong artifact ID. A fetch that failed was skipped, and the attestation did not require a full match. Both now read one list from the module tree. The comparison counts same, different, not built, not on Central and fetch failed separately, and attests only a complete match. | process | #412 |
+| 2 | Release build | `trustedChecksums.failIfMissing` was off, so a build input without a checksum entry was still accepted. The release build and the comparison now refuse it before any Maven call. Every explicitly versioned plugin and its dependencies now have an entry. | process | #412 |
+| 3 | Pool CI | 22 required pool cases. `UnwrapAfterReturnTest` is now required as well: 13 cases on PostgreSQL, 7 on MySQL, 7 on SQL Server and 9 on Oracle, 36 in all. Each database's job fails unless all of its cases ran and passed. | process | #412 |
+| 4 | Security gate | Six security test methods (memory lock, crypto inventory, converters, channel binding) and ten regression classes were not in the manifests, so removing them failed no check. | process | #412 |
+| 5 | Memory and process | Locking secret pages, keeping the process closed and avoiding the JDK's TLS (which keeps session keys and decrypted data on the heap) were separate opt-ins. A contradicting setting had no defined winner. `seclume.strict=true` now turns them all on and refuses a contradiction, naming both settings, before any secret is made. On macOS it refuses every secret, because the process cannot be closed there. | advisory | #413 |
+| 6 | Operations | Nothing showed which protections were in force. `seclume-verify doctor` now reports for each connection the strict profile, contradicting settings, the TLS stack, the process state and the kind of secret pages. Refusals and pool handovers are counted as metrics by rule, setting name, pool and direction, and never carry a value. | advisory | #413 |
+
+Looked at and found sound: the pool-report check refused all 88 broken variants of the
+report set and accepted the four complete ones. The 41 JAR modules match the BOM. The
+public key fingerprint is consistent. All external GitHub Actions are pinned by commit hash,
+except the three recorded test images.
+
+### Open
+
+- The rule for protected branches still needs an independent second reviewer for critical
+  files, and CODEOWNERS and the critical-file workflow still need to name the same files.
+- Every claim in the security matrix still has to be mapped to a job and a test report.
+  Logging, masking and macOS come first.
+- The difference between the CI inventory and the module SBOMs is not documented yet.
+- The container images still need a fixed digest for each matrix entry in release tests.
+- No independent review of the TLS stack and the native memory handling has been done yet.
+- `CryptoInventoryTest.aPrivateKeyIsItsAlgorithmAndSize` fails against libssl3 3.0.2
+  (Ubuntu 22.04). It passes against 3.0.13 and on Windows.
+
 ## The next review
 
 `SeclumeCollection`, `Iterables` and `BatchCursor` of `seclume-mongodb-driver` have been
