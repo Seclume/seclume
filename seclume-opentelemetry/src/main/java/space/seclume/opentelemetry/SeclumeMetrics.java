@@ -70,6 +70,8 @@ public final class SeclumeMetrics implements AutoCloseable {
     private final DoubleHistogram secretReads;
     private final DoubleHistogram tlsHandshakes;
     private final DoubleHistogram failover;
+    private final LongCounter protectionRefusals;
+    private final LongCounter poolHandovers;
 
     /**
      * Starts with the starter's defaults: statements slower than 10 ms, the
@@ -128,6 +130,13 @@ public final class SeclumeMetrics implements AutoCloseable {
                 "TLS handshakes, by the stack that made them");
         failover = seconds(meter, "seclume.failover",
                 "a server of the host list could not be reached and the next was tried");
+        protectionRefusals = meter.counterBuilder("seclume.protection.refusals")
+                .setDescription("protections that refused rather than let something weaker "
+                        + "through, by rule and setting name")
+                .build();
+        poolHandovers = meter.counterBuilder("seclume.pool.handovers")
+                .setDescription("live connections detached from or adopted into a pool")
+                .build();
 
         RecordingStream opened = new RecordingStream();
         opened.enable("space.seclume.Query").withThreshold(queryThreshold);
@@ -140,6 +149,8 @@ public final class SeclumeMetrics implements AutoCloseable {
         opened.enable("space.seclume.Signature");
         opened.enable("space.seclume.CredentialRotation");
         opened.enable("space.seclume.TlsHandshake");
+        opened.enable("space.seclume.ProtectionRefused");
+        opened.enable("space.seclume.PoolHandover");
         opened.onEvent("space.seclume.Query", this::query);
         opened.onEvent("space.seclume.StatementCache", this::cache);
         opened.onEvent("space.seclume.ConnectionOpen", this::connection);
@@ -150,6 +161,8 @@ public final class SeclumeMetrics implements AutoCloseable {
         opened.onEvent("space.seclume.Signature", this::signature);
         opened.onEvent("space.seclume.CredentialRotation", this::read);
         opened.onEvent("space.seclume.TlsHandshake", this::handshake);
+        opened.onEvent("space.seclume.ProtectionRefused", this::refusal);
+        opened.onEvent("space.seclume.PoolHandover", this::handover);
         stream = opened;
     }
 
@@ -188,6 +201,19 @@ public final class SeclumeMetrics implements AutoCloseable {
     private void rotation(RecordedEvent event) {
         secretRotations.add(1, Attributes.of(AttributeKey.stringKey("watch"),
                 string(event, "watch"), OUTCOME, outcome(event)));
+    }
+
+    /** Rule and setting name: a bounded set, and the event carries no value. */
+    private void refusal(RecordedEvent event) {
+        protectionRefusals.add(1, Attributes.of(AttributeKey.stringKey("rule"),
+                string(event, "rule"), AttributeKey.stringKey("setting"),
+                string(event, "setting")));
+    }
+
+    private void handover(RecordedEvent event) {
+        poolHandovers.add(1, Attributes.of(AttributeKey.stringKey("pool"), string(event, "pool"),
+                AttributeKey.stringKey("direction"), string(event, "direction"),
+                OUTCOME, outcome(event)));
     }
 
     private void login(RecordedEvent event) {

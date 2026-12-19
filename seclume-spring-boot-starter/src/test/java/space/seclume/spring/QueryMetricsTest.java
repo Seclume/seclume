@@ -90,6 +90,46 @@ class QueryMetricsTest {
         }
     }
 
+    /** A refusal counts by rule and setting name - the event has no value to leak. */
+    @Test
+    void aProtectionRefusalBecomesACounterByRuleAndSetting() throws Exception {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        try (SeclumeQueryMetrics metrics = new SeclumeQueryMetrics(Duration.ZERO, 100)) {
+            metrics.bindTo(registry);
+
+            Observed.protectionRefused("strict-tls", "tlsStack");
+
+            until(() -> registry.find("seclume.protection.refusals").counter() != null,
+                    "the refusal to reach the registry");
+            var counter = registry.find("seclume.protection.refusals").counter();
+            assertEquals("strict-tls", counter.getId().getTag("rule"));
+            assertEquals("tlsStack", counter.getId().getTag("setting"));
+            assertEquals(2, counter.getId().getTags().size(), "rule and setting, nothing else");
+        }
+    }
+
+    /** A detach and a refused adopt count by pool, direction and outcome. */
+    @Test
+    void aPoolHandoverBecomesACounterByPoolDirectionAndOutcome() throws Exception {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        try (SeclumeQueryMetrics metrics = new SeclumeQueryMetrics(Duration.ZERO, 100)) {
+            metrics.bindTo(registry);
+
+            Observed.poolHandover("orders", "detach", true);
+            Observed.poolHandover("orders", "adopt", false);
+
+            until(() -> registry.find("seclume.pool.handovers").counters().size() == 2,
+                    "both handovers to reach the registry");
+            var detached = registry.find("seclume.pool.handovers").tag("direction", "detach")
+                    .counter();
+            assertEquals("orders", detached.getId().getTag("pool"));
+            assertEquals("ok", detached.getId().getTag("outcome"));
+            var refused = registry.find("seclume.pool.handovers").tag("direction", "adopt")
+                    .counter();
+            assertEquals("failed", refused.getId().getTag("outcome"));
+        }
+    }
+
     /** Logins, secret uses, signatures and secret reads - from every extension. */
     @Test
     void theExtensionsEventsBecomeMeters() throws Exception {

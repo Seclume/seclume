@@ -167,6 +167,8 @@ public final class MemoryLock {
             boolean pinned = pinLocked(segment);
             if (required && !(excluded && pinned)) {
                 releaseLocked(segment);
+                space.seclume.jfr.Observed.protectionRefused("memory-lock",
+                        Strict.requested() ? Strict.PROPERTY : "seclume.mlock.required");
                 throw new IllegalStateException("seclume.mlock.required is set, and the secret's "
                         + "memory could not be "
                         + (!pinned && !excluded ? "locked into RAM or kept out of crash dumps"

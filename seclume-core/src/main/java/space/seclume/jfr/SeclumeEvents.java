@@ -329,6 +329,60 @@ public final class SeclumeEvents {
     }
 
     /**
+     * A protection that refused rather than let something weaker through:
+     * {@code -Dseclume.strict=true} refusing a setting or {@code tlsStack=jsse},
+     * a secret page that could not be locked or kept out of dumps under
+     * {@code seclume.mlock.required}. The rule and the name of the setting,
+     * never a value - a value could be anything an operator typed.
+     */
+    @Name("space.seclume.ProtectionRefused")
+    @Label("Protection Refused")
+    @Category({CATEGORY, "Secret"})
+    @Description("A protection refused instead of letting something weaker through")
+    @StackTrace(false)
+    public static final class ProtectionRefused extends Event {
+
+        /** Public and explicit because the Flight Recorder instantiates it. */
+        public ProtectionRefused() {
+        }
+
+        @Label("Rule")
+        @Description("strict-setting, strict-tls or memory-lock")
+        public String rule;
+
+        @Label("Setting")
+        @Description("The name of the setting refused, never its value")
+        public String setting;
+    }
+
+    /**
+     * A live connection handed out of a pool ({@code detach}) or taken into
+     * one ({@code adopt}) - the seam a session moves through. Pool, direction
+     * and whether it worked; nothing of the session.
+     */
+    @Name("space.seclume.PoolHandover")
+    @Label("Pool Handover")
+    @Category({CATEGORY, "Connection"})
+    @Description("A live connection detached from or adopted into a pool")
+    @StackTrace(false)
+    public static final class PoolHandover extends Event {
+
+        /** Public and explicit because the Flight Recorder instantiates it. */
+        public PoolHandover() {
+        }
+
+        @Label("Pool")
+        public String pool;
+
+        @Label("Direction")
+        @Description("detach or adopt")
+        public String direction;
+
+        @Label("Succeeded")
+        public boolean succeeded;
+    }
+
+    /**
      * A request that carried a credential placeholder this process never
      * handed out - refused. Not a typo: somebody guessing at, or replaying,
      * what seclume substitutes. Recorded every time, where the log only says

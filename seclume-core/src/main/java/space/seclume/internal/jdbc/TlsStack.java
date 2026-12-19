@@ -46,6 +46,7 @@ public enum TlsStack {
     static TlsStack of(String value, boolean strict) throws SQLException {
         TlsStack stack = parse(value);
         if (stack == JSSE && strict) {
+            space.seclume.jfr.Observed.protectionRefused("strict-tls", "tlsStack");
             throw new SQLException("tlsStack=" + value + " is refused under "
                     + space.seclume.internal.Strict.PROPERTY + "=true: the JDK's TLS keeps the "
                     + "session keys, and briefly what it decrypts, on the heap. Use the default "

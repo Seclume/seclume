@@ -52,6 +52,13 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Changed
 
+- **Refusals and handovers as metrics, without a secret in them.** Two new Flight Recorder events:
+  `space.seclume.ProtectionRefused` - strict refusing a contradicting setting or `tlsStack=jsse`, or a secret page
+  refused under `seclume.mlock.required`, by rule and the setting's name, never a value - and
+  `space.seclume.PoolHandover` for every `detach` and `adopt` of a pool, by pool, direction and outcome. The
+  starter's Micrometer bridge and `seclume-opentelemetry`'s `SeclumeMetrics` count them as
+  `seclume.protection.refusals{rule, setting}` and `seclume.pool.handovers{pool, direction, outcome}`.
+
 - **`-Dseclume.strict=true` holds the heap promise instead of describing it.** Off by default; nothing changes
   without it. With it, `tlsStack=jsse` is refused on all four drivers (SQLState `08001`): the JDK's TLS keeps the
   session keys, and briefly what it decrypts, on the heap. A secret page that cannot be both locked into RAM and

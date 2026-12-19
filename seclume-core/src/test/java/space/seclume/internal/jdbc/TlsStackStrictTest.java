@@ -39,6 +39,23 @@ class TlsStackStrictTest {
     }
 
     @Test
+    void theRefusalIsRecordedByRuleAndSettingName() throws Exception {
+        java.util.List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (jdk.jfr.consumer.RecordingStream stream = new jdk.jfr.consumer.RecordingStream()) {
+            stream.enable("space.seclume.ProtectionRefused");
+            stream.onEvent("space.seclume.ProtectionRefused", event -> seen.add(
+                    event.getString("rule") + " " + event.getString("setting")));
+            stream.startAsync();
+            long deadline = System.nanoTime() + java.time.Duration.ofSeconds(30).toNanos();
+            while (!seen.contains("strict-tls tlsStack") && System.nanoTime() < deadline) {
+                assertThrows(SQLException.class, () -> TlsStack.of("jsse", true));
+                Thread.sleep(100);
+            }
+            assertTrue(seen.contains("strict-tls tlsStack"), seen.toString());
+        }
+    }
+
+    @Test
     void anUnknownStackIsStillAnUnknownStack() {
         SQLException refused = assertThrows(SQLException.class, () -> TlsStack.of("bogus", true));
         assertTrue(refused.getMessage().contains("unknown tls stack"), refused.getMessage());

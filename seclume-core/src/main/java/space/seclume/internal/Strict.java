@@ -101,9 +101,13 @@ public final class Strict {
      */
     public static void checkSettings() {
         check();
-        String refused = refusals(System::getProperty, ON);
-        if (refused != null) {
-            throw new IllegalStateException(refused);
+        for (String[] weakening : WEAKENING) {
+            String refused = refusal(weakening[0], System.getProperty(weakening[0]), weakening[1],
+                    ON);
+            if (refused != null) {
+                space.seclume.jfr.Observed.protectionRefused("strict-setting", weakening[0]);
+                throw new IllegalStateException(refused);
+            }
         }
     }
 

@@ -31,6 +31,8 @@ java -XX:StartFlightRecording=filename=app.jfr,settings=profile ...
 | `space.seclume.CredentialRotation` | that a secret was fetched, how long it took, and when it expires |
 | `space.seclume.StatementCache` | whether server-side plans are actually being reused |
 | `space.seclume.SecretUse` | which credential seclume wrote into which request: HTTP (bearer, basic, API key, OAuth2, JWT), any client on `SeclumeSslSocketFactory` - Kubernetes, JGit, gRPC over HTTP/2 - AWS (SigV4, presign, session token), Azure Storage (Shared Key), LDAP bind, RabbitMQ login, Redis `AUTH` through Lettuce, Kafka's SASL PLAIN and OAUTHBEARER, the Elasticsearch and OpenSearch clients |
+| `space.seclume.ProtectionRefused` | a protection that refused rather than let something weaker through: `-Dseclume.strict=true` refusing a contradicting setting (`strict-setting`) or `tlsStack=jsse` (`strict-tls`), a secret page that could not be locked or kept out of dumps under `seclume.mlock.required` or strict (`memory-lock`) - the rule and the setting's name, never a value |
+| `space.seclume.PoolHandover` | a live connection detached from (`detach`) or adopted into (`adopt`) a pool, by pool, and whether it worked - nothing of the session |
 | `space.seclume.PlaceholderRefused` | a request carrying a credential placeholder this process never handed out - somebody guessing at or replaying what seclume substitutes: where it was going and how many so far, never the placeholder |
 | `space.seclume.Signature` | a signature made or checked with a key held off the heap: TLS server keys, SSH, Google service accounts, JWTs, webhook HMACs — and whether a check matched |
 | `space.seclume.SecretRotation` | a secret that changed at its source and was taken up without a restart, or refused |
@@ -107,6 +109,8 @@ into Micrometer meters as they happen: `seclume.query.slow`, `seclume.statement.
 | `seclume.secret.reads` (timer) | `provider` (file, vault …), `outcome` |
 | `seclume.secret.rotations` (counter) | `watch`, `outcome` |
 | `seclume.tls.handshakes` (timer) | `stack` |
+| `seclume.protection.refusals` (counter) | `rule` (strict-setting, strict-tls, memory-lock), `setting` (its name) |
+| `seclume.pool.handovers` (counter) | `pool`, `direction` (detach, adopt), `outcome` |
 
 No meter is tagged by a user, a target host or anything else that grows with traffic. The
 drivers and modules need no second instrumentation, and a meter carries nothing the events do
