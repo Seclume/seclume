@@ -86,6 +86,23 @@ class SecretWatchAutoConfigurationTest {
     }
 
     @Test
+    void rejectedWatchDoesNotLeaveAHousekeeperRunning() throws Exception {
+        Map<String, Object> invalid = new LinkedHashMap<>();
+        properties(directory.resolve("unused")).forEach((key, value) ->
+                invalid.put(key.replace(".main.", ".badwatch."), value));
+        invalid.put("seclume.datasources.badwatch.pool.secret-watch-interval", "-1s");
+        var failure = org.junit.jupiter.api.Assertions.assertThrows(
+                org.springframework.beans.factory.BeanCreationException.class, () -> context(invalid));
+        assertTrue(failure.getMostSpecificCause().getMessage().contains("interval greater than zero"));
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (thread.getName().equals("seclume-badwatch-housekeeper")) {
+                thread.join(2000);
+                org.junit.jupiter.api.Assertions.assertFalse(thread.isAlive(), "pool survived failed startup");
+            }
+        }
+    }
+
+    @Test
     void withoutTheIntervalNothingIsWatched() throws Exception {
         Path password = directory.resolve("password");
         Files.writeString(password, "before");
