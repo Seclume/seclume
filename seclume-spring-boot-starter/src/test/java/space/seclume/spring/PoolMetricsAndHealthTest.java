@@ -135,6 +135,24 @@ class PoolMetricsAndHealthTest {
         }
     }
 
+    @Test
+    void slowHealthChecksStillShareOneAnswerForTwoSeconds() {
+        var clock = new java.util.concurrent.atomic.AtomicLong();
+        OneConnection server = new OneConnection();
+        server.onConnect = () -> clock.addAndGet(3_000_000_000L);
+        try (SeclumePool pool = pool("slow", server)) {
+            SeclumePoolHealth probe = new SeclumePoolHealth(List.of(pool), clock::get);
+            assertEquals(Status.UP, probe.health().getStatus());
+            assertEquals(3_000_000_000L, clock.get());
+            clock.addAndGet(1_999_999_999L);
+            assertEquals(Status.UP, probe.health().getStatus());
+            assertEquals(1, pool.statistics().borrowed());
+            clock.incrementAndGet();
+            assertEquals(Status.UP, probe.health().getStatus());
+            assertEquals(2, pool.statistics().borrowed());
+        }
+    }
+
     private static SeclumePool pool(String name) {
         return pool(name, new OneConnection());
     }
@@ -225,9 +243,11 @@ class PoolMetricsAndHealthTest {
 
         /** Set: the server refuses every new connection, as one that is down does. */
         volatile boolean refusing;
+        Runnable onConnect = () -> { };
 
         @Override
         public Connection getConnection() throws SQLException {
+            onConnect.run();
             if (refusing) {
                 throw new java.sql.SQLNonTransientConnectionException("refused", "08001");
             }
