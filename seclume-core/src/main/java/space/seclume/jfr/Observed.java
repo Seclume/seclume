@@ -332,6 +332,29 @@ public final class Observed {
         event.commit();
     }
 
+    /** A protection that refused - see SeclumeEvents.ProtectionRefused. */
+    public static void protectionRefused(String rule, String setting) {
+        SeclumeEvents.ProtectionRefused event = new SeclumeEvents.ProtectionRefused();
+        if (!event.shouldCommit()) {
+            return;
+        }
+        event.rule = rule;
+        event.setting = setting == null ? "" : setting;
+        event.commit();
+    }
+
+    /** A connection detached from or adopted into a pool - see SeclumeEvents.PoolHandover. */
+    public static void poolHandover(String pool, String direction, boolean succeeded) {
+        SeclumeEvents.PoolHandover event = new SeclumeEvents.PoolHandover();
+        if (!event.shouldCommit()) {
+            return;
+        }
+        event.pool = pool == null ? "" : pool;
+        event.direction = direction;
+        event.succeeded = succeeded;
+        event.commit();
+    }
+
     /** A placeholder nobody here handed out, refused - see SeclumeEvents.PlaceholderRefused. */
     public static void placeholderRefused(String kind, String target, long refused) {
         SeclumeEvents.PlaceholderRefused event = new SeclumeEvents.PlaceholderRefused();

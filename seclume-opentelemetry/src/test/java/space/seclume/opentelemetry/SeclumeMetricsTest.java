@@ -77,6 +77,39 @@ class SeclumeMetricsTest {
         }
     }
 
+    /** A refusal counts by rule and setting name; the event has no value to leak. */
+    @Test
+    void aProtectionRefusalCountsByRuleAndSetting() throws Exception {
+        try (SeclumeMetrics _ = SeclumeMetrics.start(sdk)) {
+            awaitStarted();
+            space.seclume.jfr.Observed.protectionRefused("strict-setting", "seclume.dumpable");
+
+            MetricData data = await("seclume.protection.refusals");
+            LongPointData point = data.getLongSumData().getPoints().iterator().next();
+            assertEquals(1, point.getValue());
+            assertEquals("strict-setting", point.getAttributes().get(AttributeKey.stringKey("rule")));
+            assertEquals("seclume.dumpable",
+                    point.getAttributes().get(AttributeKey.stringKey("setting")));
+            assertEquals(2, point.getAttributes().size(), "rule and setting, nothing else");
+        }
+    }
+
+    /** A handover counts by pool, direction and outcome. */
+    @Test
+    void aPoolHandoverCountsByPoolDirectionAndOutcome() throws Exception {
+        try (SeclumeMetrics _ = SeclumeMetrics.start(sdk)) {
+            awaitStarted();
+            space.seclume.jfr.Observed.poolHandover("orders", "adopt", true);
+
+            MetricData data = await("seclume.pool.handovers");
+            LongPointData point = data.getLongSumData().getPoints().iterator().next();
+            assertEquals(1, point.getValue());
+            assertEquals("orders", point.getAttributes().get(AttributeKey.stringKey("pool")));
+            assertEquals("adopt", point.getAttributes().get(AttributeKey.stringKey("direction")));
+            assertEquals("ok", point.getAttributes().get(AttributeKey.stringKey("outcome")));
+        }
+    }
+
     /** A failed rotation counts, under its watch - and its reason stays in the recording. */
     @Test
     void aRotationCountsWithoutItsReason() throws Exception {

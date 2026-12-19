@@ -51,8 +51,9 @@ public class SeclumeLogRedactionAutoConfiguration {
             throw new IllegalStateException("seclume.logging.refresh-interval is how often the "
                     + "secrets are read again - a positive duration, not " + interval);
         }
-        boolean strict = Binder.get(environment)
-                .bind("seclume.logging.redact.strict", Boolean.class).orElse(false);
+        boolean strict = redactStrict(Binder.get(environment)
+                .bind("seclume.logging.redact.strict", Boolean.class).orElse(null),
+                space.seclume.internal.Strict.requested());
         return new LogRedaction(() -> {
             RedactionSecrets found = secrets.getIfAvailable();
             return found == null ? Map.of() : found.providers();
@@ -61,6 +62,19 @@ public class SeclumeLogRedactionAutoConfiguration {
 
     private static final System.Logger LOG =
             System.getLogger(SeclumeLogRedactionAutoConfiguration.class.getName());
+
+    /**
+     * Whether masking that does not work stops the start. Under
+     * {@code -Dseclume.strict=true} it does, and a
+     * {@code seclume.logging.redact.strict=false} that says otherwise is refused.
+     */
+    static boolean redactStrict(Boolean configured, boolean strict) {
+        if (strict && Boolean.FALSE.equals(configured)) {
+            throw new IllegalStateException("seclume.strict=true and "
+                    + "seclume.logging.redact.strict=false contradict each other. Remove one of them.");
+        }
+        return configured != null ? configured : strict;
+    }
 
     /**
      * The masker is installed; whether Logback uses it is another matter.

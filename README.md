@@ -94,8 +94,8 @@ As text:
 ```
 
 `seclume-verify --doctor [--pool-size N] "<jdbc url>"` checks native memory protection, the
-actual TLS connection, certificate settings and database capacity, with advice for each
-finding; add `--json` for automation.
+strict profile, the actual TLS connection, certificate settings and database capacity, with
+advice for each finding; add `--json` for automation.
 
 ### How
 
@@ -231,6 +231,14 @@ The quick start above already gives you:
 
 What is left to decide is `tls=`: whether to authenticate the server
 ([TLS.md](TLS.md)).
+
+**In production, add `-Dseclume.strict=true`.** The defaults warn where the protection cannot be
+had. Strict refuses instead: the JDK's TLS (`tlsStack=jsse`), a secret page that cannot be locked
+and kept out of crash dumps, a process that cannot be closed to other processes of its user, and
+any setting that would weaken these. On macOS that refuses every secret, and on Windows a strict
+process cannot start processes ([CONFIGURATION.md](CONFIGURATION.md)). On a Linux host with
+`memfd_secret`, `-Dseclume.secretmem=required` adds protection against reads by root and the user.
+`seclume-verify --doctor` shows whether strict is on, and whether a connection's settings pass it.
 
 ---
 

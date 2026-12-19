@@ -52,6 +52,29 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Changed
 
+- **Refusals and handovers as metrics, without a secret in them.** Two new Flight Recorder events:
+  `space.seclume.ProtectionRefused` - strict refusing a contradicting setting or `tlsStack=jsse`, or a secret page
+  refused under `seclume.mlock.required`, by rule and the setting's name, never a value - and
+  `space.seclume.PoolHandover` for every `detach` and `adopt` of a pool, by pool, direction and outcome. The
+  starter's Micrometer bridge and `seclume-opentelemetry`'s `SeclumeMetrics` count them as
+  `seclume.protection.refusals{rule, setting}` and `seclume.pool.handovers{pool, direction, outcome}`.
+
+- **`-Dseclume.strict=true` holds the heap promise instead of describing it.** Off by default; nothing changes
+  without it. With it, `tlsStack=jsse` is refused on all four drivers (SQLState `08001`): the JDK's TLS keeps the
+  session keys, and briefly what it decrypts, on the heap. A secret page that cannot be both locked into RAM and
+  kept out of crash dumps is refused, as with `seclume.mlock.required=true` - on macOS, which cannot keep a page
+  out of a core dump, every secret page. The process is closed to other processes of its user before the first
+  secret, or no secret is made, as with `seclume.dumpable=false`. A setting that would weaken one of these
+  (`seclume.mlock=false`, `seclume.mlock.required=false`, `seclume.dumpable=true`, `seclume.startsProcesses=true`,
+  `seclume.secretmem=false`) is not overridden in silence: the first secret is refused, naming both settings. On
+  Windows a strict process therefore cannot start processes, and JFR records no execution samples. With the
+  Spring Boot starter and `seclume.logging.redact=true`, masking that does not work stops the start, as with
+  `seclume.logging.redact.strict=true`; `redact.strict=false` contradicts it and is refused. Rows, bound
+  parameters and the application's own secrets stay outside it, as before (`Sensitive` for columns).
+  `seclume-verify --doctor` reports whether strict is on, a setting that contradicts it, whether the connection's
+  `tlsStack` passes it, whether the process is closed and whether `memfd_secret` pages are in use. The README
+  recommends strict for production.
+
 - On Windows a failed `VirtualLock` now reports the native error code. After
   error 1453, `-Dseclume.mlock.windowsMinKiB=1024` allows one attempt to raise
   the current process's minimum working set to 1 MiB. The default leaves

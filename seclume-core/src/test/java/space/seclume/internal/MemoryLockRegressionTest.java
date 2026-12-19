@@ -122,6 +122,31 @@ class MemoryLockRegressionTest {
         assertEquals(pages, MemoryLock.pagesInUse());
     }
 
+    /** The refusal is counted by rule and the setting that asked for it - never a value. */
+    @Test
+    void aRefusedPageIsRecordedAsAProtectionRefusal() throws Exception {
+        List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (jdk.jfr.consumer.RecordingStream stream = new jdk.jfr.consumer.RecordingStream()) {
+            stream.enable("space.seclume.ProtectionRefused");
+            stream.onEvent("space.seclume.ProtectionRefused", event -> seen.add(
+                    event.getString("rule") + " " + event.getString("setting")));
+            stream.startAsync();
+            MemoryLock.requireForTests(true);
+            MemoryLock.failLockForTests = true;
+            // strict is not set in this JVM, so the setting that asked is mlock.required
+            String expected = "memory-lock seclume.mlock.required";
+            long deadline = System.nanoTime() + java.time.Duration.ofSeconds(30).toNanos();
+            while (!seen.contains(expected) && System.nanoTime() < deadline) {
+                try (Arena arena = Arena.ofConfined()) {
+                    MemorySegment segment = arena.allocate(64);
+                    assertThrows(IllegalStateException.class, () -> MemoryLock.lock(segment));
+                }
+                Thread.sleep(100);
+            }
+            assertTrue(seen.contains(expected), seen.toString());
+        }
+    }
+
     @Test
     void theDefaultStaysAWarningWhenTheOperatingSystemRefuses() {
         MemoryLock.failLockForTests = true;

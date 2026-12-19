@@ -89,6 +89,8 @@ public final class SeclumeQueryMetrics implements MeterBinder, AutoCloseable {
         opened.enable("space.seclume.Signature");
         opened.enable("space.seclume.CredentialRotation");
         opened.enable("space.seclume.TlsHandshake");
+        opened.enable("space.seclume.ProtectionRefused");
+        opened.enable("space.seclume.PoolHandover");
 
         opened.onEvent("space.seclume.Query", event -> query(registry, event));
         opened.onEvent("space.seclume.StatementCache", event -> cache(registry, event));
@@ -100,6 +102,8 @@ public final class SeclumeQueryMetrics implements MeterBinder, AutoCloseable {
         opened.onEvent("space.seclume.Signature", event -> signature(registry, event));
         opened.onEvent("space.seclume.CredentialRotation", event -> read(registry, event));
         opened.onEvent("space.seclume.TlsHandshake", event -> handshake(registry, event));
+        opened.onEvent("space.seclume.ProtectionRefused", event -> refusal(registry, event));
+        opened.onEvent("space.seclume.PoolHandover", event -> handover(registry, event));
 
         // Not startAsync's own thread pool: the stream outlives this call and
         // has to be closable from close(), which is what the field is for.
@@ -175,6 +179,31 @@ public final class SeclumeQueryMetrics implements MeterBinder, AutoCloseable {
                 .publishPercentileHistogram()
                 .register(registry)
                 .record(event.getDuration().toNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * A protection that refused rather than let something weaker through - by
+     * rule and the name of the setting, a bounded set; the event has no value.
+     */
+    private void refusal(MeterRegistry registry, RecordedEvent event) {
+        Counter.builder("seclume.protection.refusals")
+                .description("protections that refused rather than let something weaker "
+                        + "through, by rule and setting name")
+                .tag("rule", string(event, "rule"))
+                .tag("setting", string(event, "setting"))
+                .register(registry)
+                .increment();
+    }
+
+    /** A live connection detached from or adopted into a pool - by pool and direction. */
+    private void handover(MeterRegistry registry, RecordedEvent event) {
+        Counter.builder("seclume.pool.handovers")
+                .description("live connections detached from or adopted into a pool")
+                .tag("pool", string(event, "pool"))
+                .tag("direction", string(event, "direction"))
+                .tag("outcome", event.getBoolean("succeeded") ? "ok" : "failed")
+                .register(registry)
+                .increment();
     }
 
     /**

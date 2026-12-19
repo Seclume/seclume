@@ -1369,10 +1369,12 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      */
     public Connection detach(Connection borrowed) throws SQLException {
         if (!(borrowed instanceof PooledConnection handle) || handle.pool() != this) {
+            space.seclume.jfr.Observed.poolHandover(settings.getName(), "detach", false);
             throw new SQLException("this connection was not borrowed from " + settings.getName(),
                     "08003");
         }
         if (handle.isGivenUp()) {
+            space.seclume.jfr.Observed.poolHandover(settings.getName(), "detach", false);
             throw new SQLException("this connection was already returned or given up",
                     "08003");
         }
@@ -1385,6 +1387,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
         detached.increment();
         signal();
+        space.seclume.jfr.Observed.poolHandover(settings.getName(), "detach", true);
         return connection;
     }
 
@@ -1406,9 +1409,11 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      */
     public Connection adopt(Connection connection) throws SQLException {
         if (closed) {
+            space.seclume.jfr.Observed.poolHandover(settings.getName(), "adopt", false);
             throw new SQLException("this pool is closed", "08003");
         }
         if (!permits.tryAcquire()) {
+            space.seclume.jfr.Observed.poolHandover(settings.getName(), "adopt", false);
             throw new SQLException(settings.getName() + " is full (" + totalCount() + " of "
                     + settings.getMaximumPoolSize() + ") and does not grow past its size for "
                     + "a connection it was handed", "08004");
@@ -1435,6 +1440,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             handle.adopted();
             adopted.increment();
             borrowed.increment();
+            space.seclume.jfr.Observed.poolHandover(settings.getName(), "adopt", true);
             return handle;
         } catch (SQLException | RuntimeException | Error e) {
             // A connection that cannot say its state - closed, broken - is
@@ -1448,6 +1454,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 entries.remove(entry);
             }
             permits.release();
+            space.seclume.jfr.Observed.poolHandover(settings.getName(), "adopt", false);
             throw e;
         }
     }
