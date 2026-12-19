@@ -61,7 +61,7 @@ public final class Strict {
      * it, and {@link #check()} refuses the value before any secret.
      */
     public static boolean requested() {
-        return requested(SETTING);
+        return requested(SETTING); // mutation-equivalent: a test JVM has no seclume.strict, so this is false there; ProcessHardeningTest's child JVMs set it, which mutation testing does not see
     }
 
     static boolean requested(String setting) {
@@ -108,7 +108,7 @@ public final class Strict {
      * {@link ProcessHardening#apply()}, which every secret passes.
      */
     public static void checkSettings() {
-        check();
+        check(); // mutation-equivalent: a test JVM has a valid (unset) seclume.strict; ProcessHardeningTest's child JVM with strict=yes shows the refusal
         for (String[] weakening : WEAKENING) {
             String refused = refusal(weakening[0], System.getProperty(weakening[0]), weakening[1],
                     ON);

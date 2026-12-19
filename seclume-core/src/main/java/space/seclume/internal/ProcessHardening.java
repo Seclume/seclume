@@ -143,7 +143,7 @@ public final class ProcessHardening {
      * the setting is none of its values.
      */
     public static void apply() {
-        Strict.checkSettings();
+        Strict.checkSettings(); // mutation-equivalent: strict is off in a test JVM, so there is nothing to refuse; ProcessHardeningTest's child JVMs show the refusal before any secret
         if (MODE == null) {
             throw new IllegalStateException("seclume.dumpable is true or false, or not set, not '"
                     + SETTING + "' - no secret is made");
