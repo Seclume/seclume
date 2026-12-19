@@ -99,11 +99,34 @@ class ConfigurationGuardEverywhereTest {
                 "DATASOURCES_DEFAULT_DATA_SOURCE_PROPERTIES_PASSWORD");
     }
 
+    /**
+     * Micronaut's Hikari binds every {@code HikariConfig} setter, so a seclume
+     * URL under {@code jdbc-url} is as much the data source's URL as one under
+     * {@code url} - and the guard read {@code url} alone.
+     */
+    @Test
+    void aSeclumeUrlUnderJdbcUrlIsGuardedAsWell() {
+        String url = "jdbc:seclume:postgresql://db/app?user=app";
+        for (String key : List.of("datasources.default.jdbc-url", "datasources.default.jdbcUrl")) {
+            assertRefused(Map.of(), Map.of(key, url, "datasources.default.password", CANARY),
+                    "datasources.default.password");
+            assertRefused(Map.of("DATASOURCES_DEFAULT_PASSWORD", CANARY), Map.of(key, url),
+                    "DATASOURCES_DEFAULT_PASSWORD");
+        }
+        assertRefused(Map.of("DATASOURCES_ORDERS_DB_JDBC_URL", url,
+                        "DATASOURCES_ORDERS_DB_PASSWORD", CANARY), Map.of(),
+                "DATASOURCES_ORDERS_DB_PASSWORD");
+    }
+
     @Test
     void anotherDriversPasswordIsStillNotSeclumesBusiness() {
         try (ApplicationContext context = start(Map.of("DATASOURCES_LEGACY_URL", "jdbc:h2:mem:x",
                 "DATASOURCES_LEGACY_PASSWORD", "sa"), Map.of())) {
             assertTrue(context.isRunning());
+        }
+        try (ApplicationContext context = start(Map.of(), Map.of("datasources.legacy.jdbc-url",
+                "jdbc:h2:mem:x", "datasources.legacy.password", "sa"))) {
+            assertTrue(context.isRunning(), "another driver's URL under jdbc-url");
         }
         try (ApplicationContext context = start(Map.of("APP_DATASOURCES_PASSWORD_HINT", "x",
                 "DATASOURCES_PASSWORD", "y"), Map.of("app.name", "x"))) {

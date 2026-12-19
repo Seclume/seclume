@@ -21,7 +21,8 @@ import io.micronaut.context.env.PropertySource;
  *   <li>{@code datasources.<name>.password} - or a password among the data
  *       source's further keys, such as
  *       {@code datasources.<name>.data-source-properties.password} - for a
- *       data source whose URL is a seclume URL: Micronaut's Hikari would keep
+ *       data source whose URL, under {@code url} or {@code jdbc-url}, is a
+ *       seclume URL: Micronaut's Hikari would keep
  *       it as a {@code String} for the life of the application, in every heap
  *       dump;</li>
  *   <li>{@code seclume.datasources.<name>.password} - there is no such
@@ -40,6 +41,8 @@ public class SeclumeConfigurationGuard {
     private static final Pattern HIKARI = Pattern.compile("datasources\\.([^.]+)\\.(?:.+\\.)?password");
     private static final Pattern OWN = Pattern.compile("seclume\\.datasources\\.([^.]+)\\.(?:.+\\.)?password");
     /** The same, as an environment variable; the data source's name may hold {@code _} itself. */
+    private static final List<String> URL_KEYS = List.of("url", "jdbc-url");
+
     private static final Pattern OWN_ENV = Pattern.compile("seclume_datasources_.+_password");
 
     public SeclumeConfigurationGuard(Environment environment) {
@@ -96,11 +99,19 @@ public class SeclumeConfigurationGuard {
         return seclumeUrl(environment, names);
     }
 
+    /**
+     * Micronaut's Hikari takes the URL as {@code url} and, since it binds every
+     * {@code HikariConfig} setter, as {@code jdbc-url} too: either one makes
+     * the data source a seclume one.
+     */
     private static boolean seclumeUrl(Environment environment, Set<String> names) {
         for (String name : names) {
-            String url = environment.getProperty("datasources." + name + ".url", String.class).orElse("");
-            if (url.regionMatches(true, 0, "jdbc:seclume:", 0, "jdbc:seclume:".length())) {
-                return true;
+            for (String key : URL_KEYS) {
+                String url = environment.getProperty("datasources." + name + "." + key, String.class)
+                        .orElse("");
+                if (url.regionMatches(true, 0, "jdbc:seclume:", 0, "jdbc:seclume:".length())) {
+                    return true;
+                }
             }
         }
         return false;
