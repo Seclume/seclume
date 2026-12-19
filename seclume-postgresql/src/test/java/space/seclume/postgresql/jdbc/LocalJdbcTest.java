@@ -73,6 +73,22 @@ class LocalJdbcTest {
     }
 
     @Test
+    void plainUpdatesReturnOnlyTheRequestedKey() throws Exception {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            statement.execute("create temporary table chosen_key (n int, id serial primary key)");
+            String insert = "insert into chosen_key(n) values (7)";
+            assertEquals(1, statement.executeLargeUpdate(insert, new String[] {"id"}));
+            try (ResultSet keys = statement.getGeneratedKeys()) {
+                assertTrue(keys.next());
+                assertEquals(1, keys.getMetaData().getColumnCount());
+                assertEquals(1, keys.getInt(1));
+            }
+            assertThrows(SQLException.class,
+                    () -> statement.executeLargeUpdate("select 1", Statement.NO_GENERATED_KEYS));
+        }
+    }
+
+    @Test
     void aSettingBetweenPipelinedWritesAppliesBeforeTheSecond() throws Exception {
         try (Connection connection = connect();
              Statement plain = connection.createStatement()) {

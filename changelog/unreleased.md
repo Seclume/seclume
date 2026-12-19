@@ -170,6 +170,11 @@ Everything merged since the last release, in full - each pull request adds its e
   the first prepared statement together under one Sync. SQL Server stops its batch on a setting error.
   PostgreSQL also closes the connection (`08006`) on an unexpected reset reply or unsolicited COPY input.
 
+- **PostgreSQL respects the requested key columns on plain updates.** Both update methods now
+  use the supplied names in `RETURNING`. Large counts stay at 64 bits, and `executeUpdate`
+  caps them at the largest positive int. Prepared statements reject replacement SQL on the
+  large-update path. With `NO_GENERATED_KEYS`, a query that returns rows raises an error.
+
 - **PostgreSQL: `copyIn` given a `COPY ... TO` leaves the connection usable.** It threw at the server's first
   answer, and the rows the server streamed after it were read by the next call. They are now read to the end
   and dropped before the error (`42601`). A `COPY BOTH` (replication), which neither `copyIn` nor `copyOut`
