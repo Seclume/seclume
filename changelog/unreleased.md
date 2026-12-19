@@ -114,6 +114,10 @@ Everything merged since the last release, in full - each pull request adds its e
   Unwrapping a statement to a JDBC interface keeps the pool handle. A successful vendor-specific
   unwrap retires the connection on return because the driver statement can expose it.
 
+- **SQL Server preserves large update counts.** The three `executeLargeUpdate` overloads
+  with generated-key options no longer cap the count at 2,147,483,647. A prepared statement
+  rejects replacement SQL on the large-update path as it does for `executeUpdate`.
+
 - **A rejected session setting stops the dependent statement.** Previously PostgreSQL and MySQL could
   commit writes despite a setting error and leave an unread answer for the next call or borrower.
   Both drivers now wait for confirmation before sending dependent work, including batches and pipelines.
