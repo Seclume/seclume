@@ -4,6 +4,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Upgrading
 
+- **MongoDB Reactive waits for positive demand before creating indexes.** Subscribing alone no longer
+  sends the command. An invalid initial request reports an error without creating indexes. Requesting
+  one result at a time still sends a single command.
+
 - **Inside a distributed transaction the connection no longer ends the branch itself.** `commit()`, `rollback()`,
   `setAutoCommit(true)` and `setSavepoint()` on a connection whose XA resource has a branch open (started, not
   yet prepared or ended by the transaction manager) throw `SQLException` with state `2D000` - on the driver's
