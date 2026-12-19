@@ -61,16 +61,21 @@ echo "building $tag in $image ($mode)"
 MSYS_NO_PATHCONV=1 docker run --rm "${mounts[@]}" -e TAG="$tag" -e MODE="$mode" -e REPO="$repo" \
   "$image" bash -euo pipefail -c '
     apt-get update -qq >/dev/null
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git gnupg >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git gnupg python3-minimal >/dev/null
     git clone --quiet --depth 1 --branch "$TAG" "$REPO" /build
     cd /build
-    version="$(./mvnw -q -B help:evaluate -Dexpression=project.version -DforceStdout)"
-    [ "v$version" = "$TAG" ] || { echo "the tag builds $version, not ${TAG#v}"; exit 1; }
+    # As in reproducible.yml: every artifact against .mvn/checksums, and one
+    # without an entry there refused (failIfMissing), not downloaded unchecked.
     export MAVEN_ARGS="--strict-checksums \
       -Daether.artifactResolver.postProcessor.trustedChecksums=true \
+      -Daether.artifactResolver.postProcessor.trustedChecksums.failIfMissing=true \
       -Daether.artifactResolver.postProcessor.trustedChecksums.checksumAlgorithms=SHA-256 \
       -Daether.trustedChecksumsSource.summaryFile=true \
       -Daether.trustedChecksumsSource.summaryFile.basedir=/build/.mvn/checksums"
+    # Read from the pom, not with help:evaluate: that would resolve a plugin
+    # before MAVEN_ARGS puts the trusted checksums in force.
+    version="$(python3 -I .github/scripts/central_bundle.py --version .)"
+    [ "v$version" = "$TAG" ] || { echo "the tag builds $version, not ${TAG#v}"; exit 1; }
     if [ "$MODE" = check ]; then
       ./mvnw -B -ntp -Prelease -DskipTests -Dgpg.skip=true package
     else
@@ -80,9 +85,13 @@ MSYS_NO_PATHCONV=1 docker run --rm "${mounts[@]}" -e TAG="$tag" -e MODE="$mode" 
       MAVEN_GPG_PASSPHRASE="$(cat /run/passphrase)" ./mvnw -B -ntp -s /run/settings.xml \
         -Prelease,central -DskipTests deploy
     fi
-    for jar in */target/*-"$version".jar */target/*-"$version"-sources.jar \
-               */target/*-"$version"-javadoc.jar; do
-      [ -f "$jar" ] && cp "$jar" /out/
-    done
-    ls /out | wc -l | sed "s/$/ jars in the output/"
+    # The same list the rebuild compares: every jar module, also two
+    # directories down, from the module tree of this checkout.
+    python3 -I .github/scripts/central_bundle.py --jars "$version" . > /tmp/expected.tsv
+    missing=0
+    while IFS="$(printf "\t")" read -r jar module name; do
+      if [ -f "$jar" ]; then cp "$jar" /out/; else echo "not built: $jar"; missing=$((missing + 1)); fi
+    done < /tmp/expected.tsv
+    echo "$(ls /out | wc -l) of $(wc -l < /tmp/expected.tsv) expected jars in the output"
+    [ "$missing" -eq 0 ] || { echo "$missing expected jar(s) were not built"; exit 1; }
   '

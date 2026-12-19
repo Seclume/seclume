@@ -71,13 +71,36 @@ Keep credentials and traffic secrets out of Java heap objects. Use the existing
 secret-handling APIs, keep bounds checks and cleanup intact, and do not add a
 runtime dependency to a driver without discussing the effect on its design.
 
-Every artifact and plugin the build downloads is checked in CI against its
-SHA-256 in `.mvn/checksums`. After changing a dependency or plugin, run
-`.github/scripts/record-checksums.sh` (add `-Prelease` or another profile if
-you changed something only that one uses) and commit the new lines. Review
-them as you would code: each one is a file the project now trusts. An existing
-entry that no longer matches fails the build; it is never replaced by the
-script.
+## Build inputs and inventories
+
+CI checks resolved files with entries in [the SHA-256 list](.mvn/checksums).
+An ordinary CI build can still accept an unknown file. Release and rebuild
+commands must also reject missing entries. Run the release check with an
+empty local repository before tagging. For a dry run of the release and
+Central profiles on Linux with JDK 25, without signing or publishing, use
+
+```sh
+repo=$(mktemp -d)
+./mvnw -B -ntp --strict-checksums -Dmaven.repo.local="$repo" \
+  -Daether.artifactResolver.postProcessor.trustedChecksums=true \
+  -Daether.artifactResolver.postProcessor.trustedChecksums.failIfMissing=true \
+  -Daether.artifactResolver.postProcessor.trustedChecksums.checksumAlgorithms=SHA-256 \
+  -Daether.trustedChecksumsSource.summaryFile=true \
+  -Daether.trustedChecksumsSource.summaryFile.basedir="$PWD/.mvn/checksums" \
+  -Prelease,central -DskipTests -Dgpg.skip=true verify
+```
+
+After a dependency or plugin update, use
+[`record-checksums.sh`](.github/scripts/record-checksums.sh) with the
+affected profiles, including `-Prelease,central` for release inputs.
+Review the diff, including transitive dependencies. Compare each new file
+with a separately fetched copy, for example from Google's Maven Central
+mirror at `https://maven-central.storage-download.googleapis.com/maven2/`
+using the relative path in the list. A mirror cross-check can detect
+different bytes but shares the same upstream. Investigate discrepancies
+before accepting a new hash. Recheck with a fresh repository and recording
+disabled. A negative control should remove one required entry in a temporary
+copy of the list and confirm the build stops on that artifact.
 
 `.mvn/maven.config` sets `aether.checksums.algorithms=SHA-1,MD5` so that a
 release bundle stays under Maven Central's file limit. The same setting picks
@@ -90,6 +113,37 @@ For cryptographic changes, identify the protocol or algorithm specification,
 the interoperability requirements, and the test vectors used. Preserve peer
 authentication and fail-closed behavior. Check [TLS.md](TLS.md) and
 [PROVENANCE.md](PROVENANCE.md) when changing protocol implementations.
+
+### Component inventories
+
+| Inventory | Generator and output | Scope |
+|---|---|---|
+| [CI scan](.github/workflows/security.yml) | CycloneDX 2.9.1 `makeAggregateBom`, root `target/bom.json` | Reactor dependencies including tests and benchmarks, scanned by Trivy |
+| [Release](pom.xml) | CycloneDX 2.9.3 `makeBom`, each module's `target/bom.json` | Module dependencies excluding test scope, attached for publication in deployed modules |
+
+Keep the JDK, native libraries, build plugins, container digests and the
+application's resolved runtime classpath in the deployment record. Neither
+SBOM alone describes all those inputs.
+
+### Review of build and test changes
+
+[The three image exceptions](.github/unpinned-inputs.json) in
+[CI](.github/workflows/ci.yml) exercise updated database images by tag.
+The MongoDB job uses the selected MongoDB release line, PostgreSQL uses
+the selected server line for both the service and its TLS control, and
+SQL Server uses the selected year's `-latest` image. A tag can move.
+For release evidence, record the resolved repository digest and platform
+for each matrix entry from the runner that pulled it. Reproduce the run
+with those digests. Remove an exception once all its variants are pinned
+and run `python3 .github/scripts/pinned_inputs.py --check`.
+
+[Gate files](.github/workflows/gates.yml) flags changes to the build,
+workflows, security policy and selected guard tests. [CODEOWNERS](.github/CODEOWNERS)
+requests review from one maintainer. The label alone cannot require approval.
+Before release, verify the effective branch rules require independent review,
+cover the latest push and restrict bypasses. For a change by the sole owner,
+arrange a second eligible owner with repository write access and check the
+approval on the actual pull request. Record the reviewer and reviewed commit.
 
 ## Releases and vulnerability fixes
 

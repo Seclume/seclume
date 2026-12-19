@@ -58,7 +58,10 @@ class SessionContextTest {
                         + TestHosts.postgresPort() + "/seclume_test?user=seclume_test&tls=off",
                         TestHosts.postgresPasswordFile(), "app.tenant_id",
                         "select nullif(current_setting('app.tenant_id', true), '')", true),
-                new Db("MySQL", "jdbc:seclume:mysql://" + host + ":3307/seclume_test"
+                // The port the job names, as SessionResetTest reads it: the MySQL job
+                // serves 3306, a local fixture 3307.
+                new Db("MySQL", "jdbc:seclume:mysql://" + host + ":"
+                        + Integer.getInteger("seclume.mysql.port", 3307) + "/seclume_test"
                         + "?user=seclume_test&tls=off&allowPublicKeyRetrieval=true",
                         ".local-mysql-password", "app.tenant_id", "select @app_tenant_id", true),
                 new Db("SQL Server", "jdbc:seclume:sqlserver://" + host

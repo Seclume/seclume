@@ -21,6 +21,18 @@ def require(database, reports):
         "hiddenProcedureStateDoesNotReachTheNextBorrower",
     )
     expected = {"SessionResetTest": [f"{method}(Db)[{index}]" for method in methods]}
+    # What a borrower handed out - the driver's connection, its metadata, the
+    # context view, a large object - must not work during the next borrow.
+    unwrap = [
+        "theDriverConnectionItselfIsNotLentAgain",
+        "metaDataKeptPastItsBorrowIsRefusedDuringTheNext",
+        "aContextViewKeptPastItsBorrowIsRefusedDuringTheNext",
+    ]
+    if database == "PostgreSQL":
+        unwrap.append("aLargeObjectBlobKeptPastItsBorrowIsRefusedDuringTheNext")
+    if database == "Oracle":
+        unwrap.append("anOracleLobKeptPastItsBorrowIsRefusedDuringTheNext")
+    expected["UnwrapAfterReturnTest"] = [f"{method}(Db)[{index}]" for method in unwrap]
     if database == "Oracle":
         expected["SessionResetTest"].append("anAlteredOracleSessionIsReplacedNotLent")
     if database == "PostgreSQL":

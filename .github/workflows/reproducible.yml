@@ -35,11 +35,15 @@ env:
   # --strict-checksums checks a download against the repository's own checksum;
   # the trusted checksums check it against .mvn/checksums, recorded once - a
   # repository or cache that serves other bytes for a pinned version fails the
-  # build. New artifacts are not refused yet (failIfMissing): record them with
-  # .github/scripts/record-checksums.sh.
+  # build. failIfMissing refuses an artifact the list has no entry for, so a
+  # release builds only from what was recorded: record a new one with
+  # .github/scripts/record-checksums.sh and confirm it from a second source.
+  # The list is the tag's own, so a tag from before the list was complete does
+  # not rebuild here.
   MAVEN_ARGS: >-
     --strict-checksums
     -Daether.artifactResolver.postProcessor.trustedChecksums=true
+    -Daether.artifactResolver.postProcessor.trustedChecksums.failIfMissing=true
     -Daether.artifactResolver.postProcessor.trustedChecksums.checksumAlgorithms=SHA-256
     -Daether.trustedChecksumsSource.summaryFile=true
     -Daether.trustedChecksumsSource.summaryFile.basedir=${{ github.workspace }}/.mvn/checksums
@@ -71,7 +75,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: _tools
-          sparse-checkout: .github/scripts/jar_entries_diff.py
+          sparse-checkout: |
+            .github/scripts/central_bundle.py
+            .github/scripts/jar_entries_diff.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       # No setup-java and no cache: the exact JDK, checked against the checksum
@@ -112,35 +118,51 @@ jobs:
           set -euo pipefail
           version="${TAG#v}"
           base="https://repo1.maven.org/maven2/space/seclume"
-          compared=0; differ=0
+          # The expected jars come from the tag's own module tree, so every
+          # module is listed with its artifactId, also two directories down.
+          python3 -I _tools/.github/scripts/central_bundle.py --jars "$version" . > expected.tsv
+          expected=$(wc -l < expected.tsv)
+          same=0; differ=0; missing=0; absent=0; failed=0
           : > matched.txt
           {
             echo "## $TAG rebuilt and compared with Maven Central"
             echo
+            echo "$expected jars expected from the module list of $TAG."
+            echo
             echo "| Artifact | Result |"
             echo "|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
-          for jar in */target/*-"$version".jar */target/*-"$version"-sources.jar */target/*-"$version"-javadoc.jar; do
-            [ -f "$jar" ] || continue
-            module="${jar%%/*}"
-            name="$(basename "$jar")"
+          while IFS=$'\t' read -r jar module name; do
+            if [ ! -f "$jar" ]; then
+              missing=$((missing + 1))
+              echo "| \`$name\` | **not built**: no \`$jar\` |" >> "$GITHUB_STEP_SUMMARY"
+              echo "$name: not built"
+              continue
+            fi
             url="$base/$module/$version/$name"
-            got=""
+            status=000
             for attempt in 1 2 3 4 5 6; do
               status=$(curl -sS -o central.jar -w '%{http_code}' "$url" || echo 000)
-              if [ "$status" = 200 ]; then got=yes; break; fi
+              if [ "$status" = 200 ]; then break; fi
               if [ "$status" = 404 ] && [ "$attempt" -ge 2 ]; then break; fi
               sleep 60
             done
-            if [ -z "$got" ]; then
-              echo "| \`$name\` | not on Central (not published, or not yet) |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$status" = 404 ]; then
+              absent=$((absent + 1))
+              echo "| \`$name\` | **not on Central** (not published, or not yet) |" >> "$GITHUB_STEP_SUMMARY"
               echo "$name: not on Central"
               continue
             fi
-            compared=$((compared + 1))
+            if [ "$status" != 200 ]; then
+              failed=$((failed + 1))
+              echo "| \`$name\` | **fetch failed**: HTTP $status |" >> "$GITHUB_STEP_SUMMARY"
+              echo "$name: fetch failed, HTTP $status"
+              continue
+            fi
             ours=$(sha256sum "$jar" | cut -d' ' -f1)
             theirs=$(sha256sum central.jar | cut -d' ' -f1)
             if [ "$ours" = "$theirs" ]; then
+              same=$((same + 1))
               echo "| \`$name\` | same: \`$ours\` |" >> "$GITHUB_STEP_SUMMARY"
               echo "$name: same"
               echo "$jar" >> matched.txt
@@ -150,15 +172,15 @@ jobs:
               echo "$name: differs"
               python3 -I _tools/.github/scripts/jar_entries_diff.py "$jar" central.jar || true
             fi
-          done
+          done < expected.tsv
           rm -f central.jar
+          summary="$expected expected: $same same, $differ differ, $missing not built, $absent not on Central, $failed fetch failed."
           echo >> "$GITHUB_STEP_SUMMARY"
-          echo "$compared compared, $differ differ." >> "$GITHUB_STEP_SUMMARY"
-          if [ "$compared" -eq 0 ]; then
-            echo "nothing of $TAG was found on Central"; exit 1
-          fi
-          if [ "$differ" -gt 0 ]; then
-            echo "$differ jar(s) of $TAG differ from what Central serves"; exit 1
+          echo "$summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "$summary"
+          # Only a list that matched in full is attested.
+          if [ "$expected" -eq 0 ] || [ "$same" -ne "$expected" ]; then
+            echo "$TAG is not reproduced in full: $summary"; exit 1
           fi
           # The subjects of the attestation: the jars that matched, and no other.
           {

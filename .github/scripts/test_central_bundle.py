@@ -83,6 +83,42 @@ class CentralBundleTest(unittest.TestCase):
             self.assertEqual(1, central_bundle.main([root, '--limit', str(total)]))
             self.assertEqual(0, central_bundle.main([root, '--limit', str(total + 1)]))
 
+    def test_the_jar_list_names_a_nested_module_by_its_own_artifact_id(self):
+        # group/inner is two directories down: */target/* misses it, and the
+        # first directory would name it "group".
+        with tempfile.TemporaryDirectory() as root:
+            project(root, 'all')
+            listed = central_bundle.jars(root, '1.0')
+        self.assertIn(('group/inner/target/inner-1.0.jar', 'inner', 'inner-1.0.jar'), listed)
+        self.assertIn(('group/inner/target/inner-1.0-sources.jar', 'inner',
+                       'inner-1.0-sources.jar'), listed)
+        self.assertIn(('core/target/core-1.0-javadoc.jar', 'core', 'core-1.0-javadoc.jar'), listed)
+
+    def test_the_jar_list_leaves_out_poms_skipped_and_excluded_modules(self):
+        with tempfile.TemporaryDirectory() as root:
+            project(root, 'all')
+            artifacts = {artifact for _, artifact, _ in central_bundle.jars(root, '1.0')}
+        self.assertEqual({'core', 'inner'}, artifacts)
+
+    def test_the_jar_list_has_three_jars_per_deployed_jar_module(self):
+        with tempfile.TemporaryDirectory() as root:
+            project(root, 'all')
+            listed = central_bundle.jars(root, '1.0')
+            deployed = [a for a, packaging, n in central_bundle.count(root)
+                        if n and packaging != 'pom']
+        self.assertEqual(3 * len(deployed), len(listed))
+        self.assertEqual(len(listed), len(set(listed)))
+
+    def test_this_repositorys_jar_list_has_both_quarkus_modules(self):
+        root = os.path.join(os.path.dirname(__file__), '..', '..')
+        listed = central_bundle.jars(root, '9.9.9')
+        for path, artifact in (('seclume-quarkus/runtime/target/seclume-quarkus-9.9.9.jar',
+                                'seclume-quarkus'),
+                               ('seclume-quarkus/deployment/target/'
+                                'seclume-quarkus-deployment-9.9.9.jar',
+                                'seclume-quarkus-deployment')):
+            self.assertIn((path, artifact, os.path.basename(path)), listed)
+
     def test_this_repository_fits(self):
         root = os.path.join(os.path.dirname(__file__), '..', '..')
         self.assertEqual(0, central_bundle.main([root]))

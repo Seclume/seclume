@@ -471,10 +471,8 @@
               </execution>
             </executions>
           </plugin>
-          <!-- A software bill of materials per module: what is in the jar and
-               what it depends on. For seclume that list is short on purpose -
-               the JDK and nothing else at runtime - and the SBOM is how a
-               procurement check verifies it instead of taking it on trust. -->
+          <!-- One dependency inventory per module, excluding tests.
+               security.yml separately scans an aggregate including tests. -->
           <plugin>
             <groupId>org.cyclonedx</groupId>
             <artifactId>cyclonedx-maven-plugin</artifactId>

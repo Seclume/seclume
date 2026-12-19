@@ -62,8 +62,10 @@ and HTTPS APIs. Each logs in from native memory, locked and wiped after use:
 With Spring Boot it is two dependencies and a URL that names where the secret is
 ([Quick start](#quick-start)); Quarkus, Micronaut and Helidon have modules of their own.
 Java 25, Spring Boot 4.x / Spring Framework 7.x, Quarkus 3, Micronaut 4, Helidon 4
-([framework versions](SUPPORTED-VERSIONS.md#application-frameworks)). No runtime dependency
-beyond the JDK.
+([framework versions](SUPPORTED-VERSIONS.md#application-frameworks)). Core, the pool and the four JDBC drivers
+declare no direct external Java runtime dependencies. Integrations such as R2DBC and
+the Spring Boot starter bring their own dependencies. Some features also use native
+libraries such as OpenSSL.
 
 **Don't take our word for it. Check it.** [`demo/heap-dump`](demo/heap-dump) runs the same
 small application twice against PostgreSQL and a Vault dev server, once with pgjdbc and
@@ -463,7 +465,8 @@ java -Dbench.db=mysql -Dbench.host=<host> -Dbench.port=3306 -Dbench.database=sec
 
 Everything that needs no database runs; everything that needs one skips itself and says why.
 `-Papicheck verify` compares the public API with the last release, and `-Prelease package`
-writes a CycloneDX SBOM per module (`seclume-core` lists no runtime dependency at all).
+writes a [CycloneDX SBOM per module](CONTRIBUTING.md#build-inputs-and-inventories)
+without test dependencies. The aggregate inventory used for the CI scan includes tests.
 [TESTING.md](TESTING.md) explains how to bring the four databases up and how to point the
 tests at servers elsewhere. On every push, CI runs the same suite against PostgreSQL 15, 18
 and 19's release candidate, MySQL 8.4, 9.7 and 26.10, MariaDB 11.4, 12.3, 13.0 and 13.1's

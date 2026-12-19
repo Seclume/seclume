@@ -16,6 +16,17 @@ A module is not deployed when it sets maven.deploy.skip or skipPublishing, or
 when the central profile names it in excludeArtifacts.
 
 usage: central_bundle.py [root] [--limit N]   exit 1 when the bundle reaches N (1000)
+       central_bundle.py [root] --version
+                                print the version the root pom declares (no Maven, so
+                                no plugin is resolved before the checksums are in force)
+       central_bundle.py [root] --jars VERSION
+                                print the jars a release of VERSION deploys, one per line:
+                                <path under root> TAB <artifactId> TAB <file name>
+
+The jar list is what the rebuild compares with Central and what the Linux
+release exports. It comes from the module tree, so a module two directories
+down (seclume-quarkus/runtime) is listed with its own artifactId, which a
+*/target/* glob would miss or name after its first directory.
 """
 import os
 import re
@@ -100,6 +111,34 @@ def count(root):
     return rows
 
 
+JAR_SUFFIXES = ('', '-sources', '-javadoc')
+
+
+def version(root):
+    """The version the root pom declares for itself."""
+    # nosemgrep - the repository's own pom, see the import
+    project = ET.parse(os.path.join(root, 'pom.xml')).getroot()
+    declared = _text(project, 'm:version')
+    if not declared:
+        raise SystemExit('the root pom declares no version of its own')
+    return declared
+
+
+def jars(root, version):
+    """(path, artifactId, file name) of every jar a release of version deploys."""
+    _, excluded, _ = settings(root)
+    listed = []
+    for directory, artifact, packaging, skipped in modules(root):
+        if skipped or artifact in excluded or packaging == 'pom':
+            continue
+        folder = os.path.relpath(directory, root).replace(os.sep, '/')
+        for suffix in JAR_SUFFIXES:
+            name = f'{artifact}-{version}{suffix}.jar'
+            path = f'{folder}/target/{name}' if folder != '.' else f'target/{name}'
+            listed.append((path, artifact, name))
+    return listed
+
+
 def main(argv):
     root, limit = '.', LIMIT
     rest = list(argv)
@@ -107,6 +146,15 @@ def main(argv):
         argument = rest.pop(0)
         if argument == '--limit':
             limit = int(rest.pop(0))
+        elif argument == '--version':
+            print(version(rest.pop(0) if rest else root))
+            return 0
+        elif argument == '--jars':
+            release = rest.pop(0)
+            root = rest.pop(0) if rest else root
+            for path, artifact, name in jars(root, release):
+                print(f'{path}\t{artifact}\t{name}')
+            return 0
         else:
             root = argument
     rows = count(root)
