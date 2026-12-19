@@ -72,6 +72,10 @@ final class Publishers {
     /** The elements of a list the call returns, as many as are asked for at a time. */
     static <T> Publisher<T> list(Callable<java.util.List<T>> call) {
         return subscriber -> subscribe(subscriber, emit -> {
+            // The call creates indexes. Wait for demand before issuing the command.
+            if (!emit.awaitDemand()) {
+                return;
+            }
             for (T next : call.call()) {
                 if (!emit.awaitDemand() || !emit.next(next)) {
                     return;
