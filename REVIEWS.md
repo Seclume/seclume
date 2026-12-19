@@ -1131,6 +1131,9 @@ on the preceding implementation and passed with the corresponding change.
 | PostgreSQL | After a plain batch failed, reusing the statement could repeat updates that had already committed. The driver now takes the batch off the statement before executing it. | medium | [#418](https://github.com/Seclume/seclume/pull/418) |
 | SQL Server | The key-option overloads of `executeLargeUpdate` capped a count of 2,147,483,648 at 2,147,483,647. They now preserve the long count and reject replacement SQL on prepared statements. | low | [#419](https://github.com/Seclume/seclume/pull/419) |
 | Spring Boot | A rejected secret watch interval left the pool housekeeper running after context startup failed. The supplier now closes the pool if setup fails before Spring takes ownership. | low | [#420](https://github.com/Seclume/seclume/pull/420) |
+| PostgreSQL | Asking for an empty set of generated keys reset the current query's buffer or advanced its portal. Earlier keys also survived statement reuse. An empty result now has no portal, and the next execution discards earlier keys. | medium | [#422](https://github.com/Seclume/seclume/pull/422) |
+| PostgreSQL | Plain updates ignored requested key names and narrowed large counts through an int. Both methods now use the named projection and preserve the long count until an int is requested. | medium | [#423](https://github.com/Seclume/seclume/pull/423) |
+| Spring Boot | A slow pool health check could expire before the next waiting probe read it. Its two seconds now start when the answer is available. | low | [#424](https://github.com/Seclume/seclume/pull/424) |
 
 Helidon SE already closed its key ring on pool setup failure. All 23 Helidon tests
 passed in the original Windows run with PostgreSQL. The reactive tests confirmed
@@ -1145,6 +1148,13 @@ test started a real application context and checked for the pool thread after a
 failed refresh. Across these three modules 501 tests passed and 392 were skipped
 on Windows. Live database coverage, the other starter integrations and the remaining
 driver paths still need review.
+
+The follow-up used a local PostgreSQL 15 instance for buffered and streaming results,
+statement reuse, column selection and rejection of a query through the update API.
+A synthetic command tag checked the count above the signed 32-bit limit. The Spring
+test advanced a clock during connection creation and checked expiry at two seconds.
+The combined run passed 97 PostgreSQL, ten Spring and two core tests. Six MySQL
+tests selected by the same class name were skipped.
 
 ### Earlier backlog
 
