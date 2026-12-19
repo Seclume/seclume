@@ -127,6 +127,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 - Reactive MongoDB cancellation interrupts cursor calls only and clears the interrupt before closing the cursor.
 
+- **PostgreSQL keeps generated keys separate from query results.** Asking for keys when none
+  were requested no longer empties the current result or advances a suspended portal.
+  Re-executing or closing the statement closes the previous keys.
+
 - PostgreSQL R2DBC preserves question-mark operators through JDBC rewriting, including scripts.
 - Read/write routing keeps replicas read-only after a flag reset. Suspended pools retire new
   borrows on return. Checkpoint preparation also waits for logins, replacements and physical

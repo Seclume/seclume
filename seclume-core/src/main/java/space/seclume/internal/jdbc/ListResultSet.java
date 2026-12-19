@@ -9,14 +9,13 @@ import java.util.List;
 /**
  * A {@code ResultSet} over rows that are already in memory.
  *
- * <p>There is one place JDBC insists on a result set that no server produced:
- * {@link java.sql.Array#getResultSet()}, which hands back the elements of an
+ * <p>{@link java.sql.Array#getResultSet()} hands back the elements of an
  * array as a two-column result. Building that out of a protocol result would
  * mean inventing a row description and a wire buffer for data that is already
  * decoded, so this takes the short way instead.
  *
- * <p>It is deliberately plain - no fetching, no release, no statement behind
- * it - and it is not a place to collect results that a server could have sent.
+ * <p>It is deliberately plain - no fetching or release. An empty generated
+ * keys result keeps its statement but has no cursor on the server.
  * Anything that comes off the wire belongs in the driver's own result set,
  * where it stays off the heap for as long as it can.
  */
@@ -27,6 +26,15 @@ public final class ListResultSet extends ReadOnlyResultSet {
     private final String[] typeNames;
     private final List<Object[]> rows;
     private Object[] current;
+
+    /** A statement that requested no keys still returns an empty result. */
+    public ListResultSet(java.sql.Statement statement) {
+        super(statement);
+        this.names = new String[0];
+        this.sqlTypes = new int[0];
+        this.typeNames = new String[0];
+        this.rows = List.of();
+    }
 
     public ListResultSet(String[] names, int[] sqlTypes, String[] typeNames, List<Object[]> rows) {
         super(null);

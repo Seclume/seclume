@@ -1459,6 +1459,60 @@ class LocalJdbcTest {
         }
     }
 
+    @Test
+    void emptyKeysLeaveTheCurrentRowsAlone() throws Exception {
+        try (Connection connection = connect(); Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery("select 42")) {
+            try (ResultSet keys = statement.getGeneratedKeys()) {
+                assertFalse(keys.next());
+                assertEquals(statement, keys.getStatement());
+            }
+            assertTrue(rows.next());
+            assertEquals(42, rows.getInt(1));
+        }
+    }
+
+    @Test
+    void emptyKeysCannotAdvanceASuspendedPortal() throws Exception {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            connection.setAutoCommit(false);
+            statement.setFetchSize(1);
+            try (ResultSet rows = statement.executeQuery("select generate_series(1, 3)");
+                 ResultSet keys = statement.getGeneratedKeys()) {
+                assertFalse(keys.next());
+                for (int i = 1; i <= 3; i++) {
+                    assertTrue(rows.next());
+                    assertEquals(i, rows.getInt(1));
+                }
+                assertFalse(rows.next());
+            } finally {
+                connection.rollback();
+            }
+        }
+    }
+
+    @Test
+    void reexecutionAndCloseInvalidateEarlierKeys() throws Exception {
+        ResultSet last;
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            statement.execute("create temporary table generated_again (id serial primary key)");
+            String insert = "insert into generated_again default values";
+            statement.executeUpdate(insert, Statement.RETURN_GENERATED_KEYS);
+            ResultSet previous = statement.getGeneratedKeys();
+            assertFalse(statement.getMoreResults());
+            assertTrue(previous.next());
+            assertEquals(1, previous.getInt(1));
+            statement.executeUpdate(insert, Statement.NO_GENERATED_KEYS);
+            assertTrue(previous.isClosed());
+            try (ResultSet none = statement.getGeneratedKeys()) {
+                assertFalse(none.next());
+            }
+            statement.executeUpdate(insert, Statement.RETURN_GENERATED_KEYS);
+            last = statement.getGeneratedKeys();
+        }
+        assertTrue(last.isClosed());
+    }
+
     private static Path locatePasswordFile() {
         for (Path candidate : List.of(Path.of(TestHosts.postgresPasswordFile()),
                 Path.of("..", TestHosts.postgresPasswordFile()))) {
