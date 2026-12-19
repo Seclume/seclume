@@ -374,23 +374,25 @@ public class SeclumeAutoConfiguration {
             beans.getBeanProvider(SeclumeSessionContext.class)
                     .ifAvailable(context -> settings.setSessionContext(context::current));
             SeclumePool pool = new SeclumePool(source, settings);
-            // A password rotated at its source - a mounted Kubernetes secret, a
-            // new Vault version - is taken up without a restart.
-            java.time.Duration watch = properties.getPool().getSecretWatchInterval();
-            if (watch != null && !watch.isZero()) {
-                pool.watchSecret(built.secret(), watch);
-            }
-            if (settings.isWarmup()) {
-                try {
-                    pool.warmup();
-                } catch (SQLException e) {
-                    pool.close();
-                    throw new IllegalStateException(
-                            "seclume.datasources." + name + " could not open its connections "
-                            + "during warmup", e);
+            // Until this supplier returns, Spring cannot call the bean's destroy method.
+            try {
+                java.time.Duration watch = properties.getPool().getSecretWatchInterval();
+                if (watch != null && !watch.isZero()) {
+                    pool.watchSecret(built.secret(), watch);
                 }
+                if (settings.isWarmup()) {
+                    pool.warmup();
+                }
+                return pool;
+            } catch (SQLException e) {
+                pool.close();
+                throw new IllegalStateException(
+                        "seclume.datasources." + name + " could not open its connections "
+                        + "during warmup", e);
+            } catch (RuntimeException | Error failure) {
+                pool.close();
+                throw failure;
             }
-            return pool;
         }
 
         private static PoolSettings poolSettings(String name, SeclumeProperties.Pool pool) {

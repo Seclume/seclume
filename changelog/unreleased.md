@@ -164,6 +164,9 @@ Everything merged since the last release, in full - each pull request adds its e
   and dropped before the error (`42601`). A `COPY BOTH` (replication), which neither `copyIn` nor `copyOut`
   speaks, closes the connection (`08006`); before, `copyOut` waited for ever.
 
+- **Spring closes the pool if startup fails while setting up a secret watch or warming the pool.**
+  An invalid watch interval could leave a background thread running after the context failed.
+
 - **Spring: a closed context's data source no longer blocks heap dump redaction.** Its secret stayed on
   the redaction's list until the next garbage collection; once its source was gone (a deleted file),
   redaction refused every dump, as it does for any secret it cannot read. A data source now leaves the
