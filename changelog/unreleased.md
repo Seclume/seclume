@@ -94,6 +94,10 @@ Everything merged since the last release, in full - each pull request adds its e
   The password guard read `url` alone. A password next to a seclume URL given as `jdbc-url` therefore
   did not stop the start, and stayed on the heap as a `String` for the life of the application.
 
+- **PostgreSQL clears a plain statement's batch even on failure.** Reusing the statement
+  after an error previously ran earlier commands again, including updates that had already
+  committed. A later batch now runs only newly added commands.
+
 - **PostgreSQL large object deletion** now consumes the single row returned by `lo_unlink`
   and closes the result set in its own resource block before closing the prepared statement.
 

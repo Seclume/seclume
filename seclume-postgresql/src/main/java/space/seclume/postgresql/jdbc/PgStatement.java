@@ -687,11 +687,14 @@ class PgStatement implements Statement, PgSession.RowHandler {
         if (batch == null || batch.isEmpty()) {
             return new long[0];
         }
-        long[] counts = new long[batch.size()];
-        for (int i = 0; i < counts.length; i++) {
-            counts[i] = executeLargeUpdate(batch.get(i));
-        }
+        // A failure can follow an already committed update. Never send that
+        // update again when the caller uses this statement for another batch.
+        List<String> pending = batch;
         batch = null;
+        long[] counts = new long[pending.size()];
+        for (int i = 0; i < counts.length; i++) {
+            counts[i] = executeLargeUpdate(pending.get(i));
+        }
         return counts;
     }
 
