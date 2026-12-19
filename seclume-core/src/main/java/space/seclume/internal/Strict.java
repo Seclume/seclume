@@ -74,9 +74,17 @@ public final class Strict {
      */
     public static void check() {
         if (ON == null) {
-            throw new IllegalStateException(PROPERTY + " is true or false, or not set, not '"
-                    + SETTING + "' - no secret is made");
+            throw new IllegalStateException(INVALID);
         }
+    }
+
+    /** The value itself is not repeated: it is a setting, but nobody needs it echoed. */
+    static final String INVALID = PROPERTY + " is true or false, or not set - this value is "
+            + "neither, and no secret is made";
+
+    /** Whether the setting is true, false or not set - anything else refuses every secret. */
+    public static boolean valid() {
+        return ON != null;
     }
 
     /** Whether strict is on; throws for a value that is neither true nor false. */
@@ -116,7 +124,10 @@ public final class Strict {
      * names of settings only, never a value of a secret. For diagnostics.
      */
     public static String refusalNow() {
-        return refusals(System::getProperty, requested());
+        if (ON == null) {
+            return INVALID;
+        }
+        return refusals(System::getProperty, ON);
     }
 
     /** The first refusal among the weakening settings, or null. */

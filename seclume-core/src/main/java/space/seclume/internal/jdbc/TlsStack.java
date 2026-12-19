@@ -43,7 +43,11 @@ public enum TlsStack {
         return of(value, space.seclume.internal.Strict.requested());
     }
 
-    static TlsStack of(String value, boolean strict) throws SQLException {
+    /**
+     * The stack a {@code tlsStack} value names, as it would be with strict on
+     * or off - for a check of the configuration before any connection.
+     */
+    public static TlsStack of(String value, boolean strict) throws SQLException {
         TlsStack stack = parse(value);
         if (stack == JSSE && strict) {
             space.seclume.jfr.Observed.protectionRefused("strict-tls", "tlsStack");

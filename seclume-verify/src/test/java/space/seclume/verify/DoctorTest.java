@@ -112,11 +112,42 @@ class DoctorTest {
         assertFalse(strict("", false, null, false, false).hasProblems());
     }
 
+    /**
+     * An unknown tlsStack is refused at the login; Doctor said PASS for it,
+     * before the login, because it only looked for jsse.
+     */
+    @Test
+    void anUnknownTlsStackFailsAsTheDriverWouldRefuseIt() {
+        Report report = strict("&tlsStack=openssl", true, null, true, false);
+        assertTrue(report.hasProblems(), report.toString());
+        assertTrue(report.toString().contains("FAIL - the driver refuses this tlsStack"),
+                report.toString());
+        assertFalse(report.toString().contains("PASS - configured for seclume"), report.toString());
+    }
+
+    /**
+     * strict=yes counts as asked for, and refuses every secret - Doctor said
+     * ON and found nothing wrong. Now it is invalid and a problem, and the
+     * value is not repeated.
+     */
+    @Test
+    void anInvalidStrictValueIsAProblemAndIsNotRepeated() {
+        String refusal = "seclume.strict is true or false, or not set - this value is neither, "
+                + "and no secret is made";
+        Report report = new Report();
+        report.title("doctor");
+        Doctor.strict(Doctor.settings(URL), true, false, refusal, true, false, report);
+        assertTrue(report.hasProblems(), report.toString());
+        assertTrue(report.toString().contains("INVALID"), report.toString());
+        assertFalse(report.toString().contains("ON - "), report.toString());
+    }
+
     private static Report strict(String options, boolean on, String refusal, boolean closed,
                                  boolean secretPages) {
         Report report = new Report();
         report.title("doctor");
-        Doctor.strict(Doctor.settings(URL + options), on, refusal, closed, secretPages, report);
+        Doctor.strict(Doctor.settings(URL + options), on, true, refusal, closed, secretPages,
+                report);
         return report;
     }
 

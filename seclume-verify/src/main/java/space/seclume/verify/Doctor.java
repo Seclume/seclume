@@ -69,7 +69,7 @@ final class Doctor {
         }
         memory(report);
         strict(settings, space.seclume.internal.Strict.requested(),
-                space.seclume.internal.Strict.refusalNow(),
+                space.seclume.internal.Strict.valid(), space.seclume.internal.Strict.refusalNow(),
                 space.seclume.internal.ProcessHardening.closed(),
                 space.seclume.internal.SecretMemory.inUse(), report);
         source(settings, report);
@@ -141,9 +141,11 @@ final class Doctor {
      * connection's settings pass it. Off is no problem, only a recommendation;
      * a contradiction, or a refused setting under strict, is one.
      */
-    static void strict(JdbcUrl.Parsed settings, boolean on, String refusal, boolean closed,
-                       boolean secretPages, Report report) {
-        report.line("strict profile", on ? "ON - -Dseclume.strict=true holds the heap promise"
+    static void strict(JdbcUrl.Parsed settings, boolean on, boolean valid, String refusal,
+                       boolean closed, boolean secretPages, Report report) {
+        report.line("strict profile", !valid
+                ? "INVALID - seclume.strict is neither true nor false; no secret is made"
+                : on ? "ON - -Dseclume.strict=true holds the heap promise"
                 : "OFF - recommended in production: -Dseclume.strict=true (CONFIGURATION.md)");
         if (refusal != null) {
             report.line("strict settings", "FAIL - a setting contradicts strict; no secret is made");
@@ -151,15 +153,25 @@ final class Doctor {
         } else if (on) {
             report.line("strict settings", "PASS - no setting weakens it");
         }
-        String stack = settings.option("tlsStack");
-        boolean jsse = stack != null && (stack.strip().equalsIgnoreCase("jsse")
-                || stack.strip().equalsIgnoreCase("jdk"));
-        if (jsse) {
+        // The driver's own parsing, so that Doctor and the login agree on every
+        // value. This is the configuration; the stack actually negotiated is the
+        // "TLS stack" line after the login. Without strict, so that this check
+        // records no refusal event of its own.
+        space.seclume.internal.jdbc.TlsStack configured;
+        try {
+            configured = space.seclume.internal.jdbc.TlsStack.of(settings.option("tlsStack"), false);
+        } catch (SQLException refused) {
+            configured = null;
+            report.line("strict TLS", "FAIL - the driver refuses this tlsStack");
+            report.problem(refused.getMessage());
+        }
+        if (configured == space.seclume.internal.jdbc.TlsStack.JSSE) {
             report.line("strict TLS", on ? "FAIL - tlsStack=jsse is refused under strict"
                     : "WOULD FAIL - tlsStack=jsse is refused under strict");
             if (on) report.problem("Remove tlsStack=jsse: strict refuses the JDK's TLS.");
-        } else {
-            report.line("strict TLS", "PASS - seclume's own TLS");
+        } else if (configured != null) {
+            report.line("strict TLS", "PASS - configured for seclume's own TLS; what was "
+                    + "negotiated is checked after the login");
         }
         report.line("process", closed ? "PASS - closed to other processes of its user"
                 : "OPEN - other processes of its user may read its memory");

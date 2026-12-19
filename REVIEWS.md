@@ -1134,6 +1134,12 @@ Surefire report names.
 | 4 | Security gate | Six security test methods (memory lock, crypto inventory, converters, channel binding) and ten regression classes were not in the manifests, so removing them failed no check. | process | #412 |
 | 5 | Memory and process | Locking secret pages, keeping the process closed and avoiding the JDK's TLS (which keeps session keys and decrypted data on the heap) were separate opt-ins. A contradicting setting had no defined winner. `seclume.strict=true` now turns them all on and refuses a contradiction, naming both settings, before any secret is made. On macOS it refuses every secret, because the process cannot be closed there. | advisory | #413 |
 | 6 | Operations | Nothing showed which protections were in force. `seclume-verify doctor` now reports for each connection the strict profile, contradicting settings, the TLS stack, the process state and the kind of secret pages. Refusals and pool handovers are counted as metrics by rule, setting name, pool and direction, and never carry a value. | advisory | #413 |
+| 7 | Doctor | Found in the second reviewer's reading of #413, before the merge. Doctor said PASS for an unknown `tlsStack` that the login refuses, and ON with no problem for `seclume.strict=yes`, which refuses every secret. It now parses `tlsStack` as the driver does, keeps the configured stack apart from the negotiated one, and reports an invalid strict value as a problem without repeating it. | low | #413 |
+| 8 | Micronaut | The password guard read the data source's URL from `url` alone. Micronaut's Hikari takes it from `jdbc-url` as well, so a password next to a seclume URL there did not stop the start and stayed on the heap. | medium | #414 |
+
+Also read in this round: `seclume-micronaut` as a whole, which no earlier round had covered.
+Closing the field key ring uninstalls it, a failed warmup closes the pool, and the bean that
+must stay the pool unwraps only data source wrappers and names the bean, never a value.
 
 Looked at and found sound: the pool-report check refused all 88 broken variants of the
 report set and accepted the four complete ones. The 41 JAR modules match the BOM. The
@@ -1163,4 +1169,5 @@ round adds a section here, findings and the sound alike.
 
 After round 16: the open items of rounds 7, 14 and 15 above, and the modules not read in any
 round yet - `seclume-micronaut`, `seclume-helidon`, `seclume-mongodb-reactive`, the Spring
-Boot starter as a whole, and most of the SQL Server and PostgreSQL drivers.
+Boot starter as a whole, and most of the SQL Server and PostgreSQL drivers. Round 21 read
+`seclume-micronaut`.

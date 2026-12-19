@@ -30,6 +30,7 @@ class StrictTest {
     void aValueThatIsNeitherCountsAsAskedFor() {
         // Whoever wrote strict=yes wanted strict: it is held until the value is refused.
         assertTrue(Strict.requested("yes"));
+        assertFalse(Strict.INVALID.contains("yes"), "the message does not repeat a value");
         assertTrue(Strict.requested("true"));
         assertFalse(Strict.requested("false"));
         assertFalse(Strict.requested(null));

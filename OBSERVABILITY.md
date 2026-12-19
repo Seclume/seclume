@@ -112,7 +112,7 @@ into Micrometer meters as they happen: `seclume.query.slow`, `seclume.statement.
 | `seclume.protection.refusals` (counter) | `rule` (strict-setting, strict-tls, memory-lock), `setting` (its name) |
 | `seclume.pool.handovers` (counter) | `pool`, `direction` (detach, adopt), `outcome` |
 
-No meter is tagged by a user, a target host or anything else that grows with traffic. The
+No meter is tagged by a user, a target host or anything else that grows with traffic. The `pool` tag is the pool's configured name, as it is on the pool's own meters: give pools stable names that say nothing sensitive, never a customer, a tenant or a host. The
 drivers and modules need no second instrumentation, and a meter carries nothing the events do
 not already carry.
 
