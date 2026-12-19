@@ -82,6 +82,10 @@ Everything merged since the last release, in full - each pull request adds its e
   current minimum and below the maximum. If locking still fails,
   `-Dseclume.mlock.required=true` continues to refuse the allocation.
 
+- **The migration tool reads standalone HikariCP and Spring Hikari settings.** It checks for
+  conflicting data source URLs and database users, flags custom pgjdbc TLS settings for review
+  and reports initialization SQL that needs manual migration.
+
 - **MongoDB: `commandOption(name, value)` on aggregations and change streams** (MongoDB Java driver 5.17,
   which seclume-mongodb-driver now builds against). A field set by name reaches the `aggregate` command,
   encoded through the codec registry as the official driver encodes it - on `AggregateIterable`,

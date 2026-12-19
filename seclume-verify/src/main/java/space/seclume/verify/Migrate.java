@@ -30,9 +30,8 @@ import java.util.Properties;
  * the file - are named on the way, which is worth knowing whether or not
  * seclume is ever used.
  *
- * <p><b>A password is never read.</b> A property that holds one is noted by
- * its name, and its value is dropped the moment the file is loaded; the
- * translation points at where the secret should come from instead.
+ * <p>The properties reader materializes strings. Password properties are
+ * discarded before translation and replaced by a secret provider reference.
  *
  * <p>Exit code: 0 translated and nothing unsafe found, 1 translated with
  * unsafe settings found, 2 called wrongly or nothing to translate.
@@ -146,16 +145,23 @@ public final class Migrate {
      * from its key.
      */
     public static Result translate(Map<String, String> config) {
+        config = normalize(config);
         List<String> lines = new ArrayList<>();
         List<Finding> findings = new ArrayList<>();
+        var sources = new java.util.HashSet<String>();
         for (Map.Entry<String, String> entry : config.entrySet()) {
             String key = entry.getKey();
             String value = entry.getValue();
-            if (DROPPED.equals(value) || value == null || !value.trim().startsWith("jdbc:")) {
+            if (key.startsWith("hikari.") || key.contains(".hikari.") || DROPPED.equals(value)
+                    || value == null || !value.trim().startsWith("jdbc:")) {
                 continue;
             }
             String prefix = prefixOf(key);
             String name = key.startsWith("spring.datasource.") ? "main" : nameOf(prefix);
+            if (!sources.add(name)) {
+                throw new IllegalArgumentException("multiple URLs for the same target data source"
+                        + " - translate each source separately");
+            }
             translateSource(name, value.trim(), prefix, config, lines, findings);
         }
         for (Map.Entry<String, String> entry : config.entrySet()) {
@@ -167,6 +173,45 @@ public final class Migrate {
             }
         }
         return new Result(lines, findings);
+    }
+
+    /**
+     * HikariConfig uses jdbcUrl and dataSource.* alongside the pool settings.
+     * Spring puts the same settings below hikari.* and can bind the URL there
+     * too. Keep each named Spring source within its own prefix.
+     */
+    private static Map<String, String> normalize(Map<String, String> input) {
+        boolean standalone = input.containsKey("jdbcUrl") || input.containsKey("jdbc-url");
+        Map<String, String> result = new LinkedHashMap<>();
+        for (var entry : input.entrySet()) {
+            String key = entry.getKey();
+            String value = isPasswordKey(key) ? DROPPED : entry.getValue();
+            if (standalone && (!key.contains(".") || key.startsWith("dataSource."))) {
+                if (key.startsWith("dataSource.")) {
+                    key = "data-source-properties." + key.substring("dataSource.".length());
+                }
+                key = "hikari." + key;
+            }
+            int at = key.lastIndexOf(".hikari.") + 1;
+            if (key.startsWith("hikari.", at)) {
+                String prefix = key.substring(0, at);
+                String setting = key.substring(at + "hikari.".length());
+                if (setting.equals("jdbcUrl") || setting.equals("jdbc-url") || setting.equals("url")) {
+                    key = prefix + "url";
+                } else if (setting.equals("username") || setting.equals("password")) {
+                    key = prefix + setting;
+                } else if (setting.startsWith("dataSourceProperties.")) {
+                    key = prefix + "hikari.data-source-properties."
+                            + setting.substring("dataSourceProperties.".length());
+                }
+            }
+            if (result.containsKey(key) && !java.util.Objects.equals(result.get(key), value)) {
+                throw new IllegalArgumentException("conflicting Hikari and data source settings"
+                        + " - keep one value for each property");
+            }
+            result.put(key, value);
+        }
+        return result;
     }
 
     // ---- one data source -------------------------------------------------
@@ -184,15 +229,20 @@ public final class Migrate {
         for (Map.Entry<String, String> entry : config.entrySet()) {
             String key = entry.getKey();
             if (key.startsWith(prefix + "hikari.data-source-properties.")) {
-                parsed.options.putIfAbsent(key.substring(
-                        (prefix + "hikari.data-source-properties.").length()), entry.getValue());
+                String option = key.substring((prefix + "hikari.data-source-properties.").length());
+                String previous = parsed.options.putIfAbsent(option, entry.getValue());
+                if (previous != null && !previous.equals(entry.getValue())) {
+                    findings.add(new Finding(Level.CHANGED, name
+                            + ": conflicting driver property, the URL value takes precedence"));
+                }
             }
         }
         String user = firstOf(config, prefix + "username", prefix + "user");
+        String driverUser = parsed.options.remove("user");
         if (user == null) {
-            user = parsed.options.remove("user");
-        } else {
-            parsed.options.remove("user");
+            user = driverUser;
+        } else if (driverUser != null && !driverUser.equals(user)) {
+            throw new IllegalArgumentException("conflicting database users - choose one before migration");
         }
         boolean passwordSeen = parsed.passwordInUrl
                 || DROPPED.equals(parsed.options.get("password"))
@@ -250,6 +300,14 @@ public final class Migrate {
         String sslmode = lower(in.remove("sslmode"));
         String ssl = lower(in.remove("ssl"));
         String factory = in.remove("sslfactory");
+        if (in.remove("sslhostnameverifier") != null) {
+            findings.add(new Finding(Level.UNSAFE, "custom sslhostnameverifier - cannot verify "
+                    + "its host checks, dropped. Check the server name with tls=verify-full"));
+        }
+        if (factory != null && !factory.contains("NonValidatingFactory")) {
+            findings.add(new Finding(Level.NOT_TRANSLATED, "sslfactory - review the original "
+                    + "trust policy and configure tlsRootCert or tlsPin explicitly"));
+        }
         if (factory != null && factory.contains("NonValidatingFactory")) {
             out.put("tls", "require");
             findings.add(new Finding(Level.UNSAFE, "sslfactory=NonValidatingFactory accepts any "
@@ -506,6 +564,9 @@ public final class Migrate {
                 }
                 lines.add(target + "pool." + setting + "="
                         + (value.matches("\\d+") ? value + "ms" : value));
+            } else if (setting.equals("connection-init-sql")) {
+                findings.add(new Finding(Level.NOT_TRANSLATED, name + ": connection-init-sql "
+                        + "omitted - review role, schema and tenant setup before switching pools"));
             } else if (setting.equals("connection-test-query")) {
                 findings.add(new Finding(Level.CHANGED, name + ": connection-test-query - "
                         + "seclume checks a connection with the protocol's own ping, dropped"));

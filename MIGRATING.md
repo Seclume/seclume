@@ -12,12 +12,38 @@ URL it writes is parsed again the way the driver parses it, and its options and 
 come back exactly as translated. A pool value that is not a number or a duration, and a host,
 user name or TNS alias holding a line break or a URL delimiter, are reported instead of copied.
 
-Then the part people search for: the errors that stop happening. Each row names the test that
-shows it, run against real servers. Where seclume does not make the error impossible but warns
-earlier or says more, the row says that instead. Everything else is in
-[FEATURES.md](FEATURES.md).
+## Standalone HikariCP with pgjdbc
+
+Run `java -jar seclume-verify.jar --migrate hikari.properties` locally. For example,
+start with this file (one Hikari pool per file).
+
+```properties
+jdbcUrl=jdbc:postgresql://db/shop
+username=orders
+maximumPoolSize=9
+connectionTimeout=1500
+dataSource.sslmode=verify-full
+dataSource.ApplicationName=cart
+```
+
+The output includes `pool.maximum-pool-size=9` and `pool.connection-timeout=1500ms`
+under `seclume.datasources.main`. Its URL includes `tls=verify-full` and
+`applicationName=cart`. Supply the password through the suggested secret provider.
+Use a sanitized file where possible. The Java properties reader loads values into
+heap strings before the translator drops passwords.
+
+Spring's `spring.datasource.hikari.jdbc-url` and `hikari.data-source-properties.*`
+are supported too. Resolve conflicting URLs or users before switching. For pgjdbc,
+a URL option takes precedence over a driver property. Review omitted initialization
+SQL and custom certificate or hostname checks manually. A configuration that uses
+only `dataSourceClassName` needs a JDBC URL first.
 
 ## Errors that go away
+
+Each row names the test that shows it, run against real servers.
+Where seclume does not make the error impossible but warns
+earlier or says more, the row says that instead. Everything else is in
+[FEATURES.md](FEATURES.md).
 
 | The error you know | What happens instead | Evidence |
 |---|---|---|
