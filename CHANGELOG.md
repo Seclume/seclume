@@ -12,6 +12,37 @@ named in both places.
 
 Full list: [changelog/unreleased.md](changelog/unreleased.md).
 
+## [0.18.0] - 2026-12-19
+
+Full list: [changelog/0.18.0.md](changelog/0.18.0.md).
+
+**Upgrading**:
+- A process with a secret is closed to other processes of its user, by default (Linux not
+  dumpable, a DACL on Windows, debuggers denied on macOS). On Windows it then cannot start
+  processes and JFR records no execution samples: `-Dseclume.startsProcesses=true` allows both,
+  `-Dseclume.dumpable=true` leaves the process open (named as weakened).
+- Inside an open XA branch, `commit()`, `rollback()`, `setAutoCommit(true)` and `setSavepoint()`
+  throw `2D000` on all four drivers.
+- What a pooled borrow hands out (`DatabaseMetaData`, large objects, LOBs, unwrapped seclume
+  interfaces) refuses after the borrow (`08003`); unwrapping the driver's own objects retires the
+  connection on return.
+- MongoDB Reactive creates indexes only on positive demand; NATS challenge logins need TLS
+  unless `allowPlaintext=true`; Oracle native encryption requires integrity with AES.
+
+**Security**: a kept pooled object ran in the next borrower's session; on Windows the AES-GCM key
+schedule of a live TLS connection sat on CNG's heap; a TLS 1.2 downgrade sentinel for TLS 1.1 and
+below was accepted (a conformance gap, the random is signed); a rejected session setting could
+let dependent writes commit.
+
+**Changed**: `-Dseclume.strict=true` holds the heap promise (refuses `tlsStack=jsse`, unlockable
+secret pages, an open process); Flight Recorder events and metrics for refusals and pool handovers;
+AES-GCM in the Linux kernel on request; XA branch state can be read and restored; SQL Server
+sessions detach with server cursors open; the migration tool reads HikariCP settings.
+
+**Fixed**: PostgreSQL batches, generated keys, requested key columns and `copyIn`; SQL Server
+64-bit update counts; Spring pool shutdown on a failed start and health caching; Helidon CDI
+cleanup on a failed start; Micronaut `jdbc-url` guarded; field encryption key rings are let go of.
+
 ## [0.17.0] - 2026-12-06
 
 Full list: [changelog/0.17.0.md](changelog/0.17.0.md).
