@@ -7,6 +7,11 @@ seclume-logging:SecretMaskerRefreshTest
 seclume-logging:RestoreOffTheLogThreadTest
 seclume-logging:LinearMaskingTest
 seclume-spring-boot-starter:RedactionSecretsTest
+seclume-logging:SecretMaskerTest
+seclume-logging:LogbackCoverageTest
+seclume-logging:LogbackRedactionTest
+seclume-spring-boot-starter:LogRedactionTest
+seclume-spring-boot-starter:LogbackMaskingCheckTest
 
 # pools: sessions, budgets, deadlines, errors
 seclume-pool:SessionContextFailureTest
@@ -18,6 +23,9 @@ seclume-core:LoginBudgetTest
 seclume-core:LoginBudgetRaceTest
 seclume-core:DeadlineKillTest
 seclume-core:DeadlinesTest
+seclume-pool:HandedStatementAfterReturnTest
+seclume-pool:SessionContextErrorTest
+seclume-postgresql:CarriedSettingFailureTest
 
 # credentials and placeholders
 seclume-core:VaultSecretProviderTest
@@ -27,6 +35,8 @@ seclume-http:CredentialPlaceholdersTest
 seclume-http:PlaceholderServerTest
 seclume-kafka:SaslPlaceholdersTest
 seclume-kafka:SaslAuthenticateRewriterTest
+seclume-core:ProviderAllowlistTest
+seclume-nats:NatsSettingsTest
 
 # TLS and the wire
 seclume-core:NoTrustIsRefusedTest

@@ -1916,7 +1916,7 @@ jobs:
         if: success() || failure()
         run: python3 .github/scripts/require_servers.py postgresql seclume-postgresql,seclume-spring-test
       - name: Verify pool isolation against PostgreSQL
-        run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest,PoolHandOnSeamTest -Dsurefire.failIfNoSpecifiedTests=false
+        run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest,UnwrapAfterReturnTest,PoolHandOnSeamTest -Dsurefire.failIfNoSpecifiedTests=false
       - name: Require executed database regression tests
         if: always()
         run: python3 .github/scripts/require_pool_tests.py "PostgreSQL"
@@ -2266,7 +2266,7 @@ jobs:
                       print(f"::error title={case.get('classname')}.{case.get('name')}::{text}")
           PY
       - name: Verify pool isolation against MySQL
-        run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.mysql.port=3306 -Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true
+        run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest,UnwrapAfterReturnTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.mysql.port=3306 -Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true
       - name: Require executed database regression tests
         if: always()
         run: python3 .github/scripts/require_pool_tests.py "MySQL"
@@ -2389,7 +2389,7 @@ jobs:
                       print(f"::error title={case.get('classname')}.{case.get('name')}::{text}")
           PY
       - name: Verify pool isolation against SQL Server
-        run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.sqlserver.allowCleartextOverUnverifiedTls=true
+        run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest,UnwrapAfterReturnTest -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.sqlserver.allowCleartextOverUnverifiedTls=true
       - name: Require executed database regression tests
         if: always()
         run: python3 .github/scripts/require_pool_tests.py "SQL Server"
@@ -2521,7 +2521,7 @@ jobs:
                       print(f"::error title={case.get('classname')}.{case.get('name')}::{text}")
           PY
       - name: Verify pool isolation against Oracle
-        run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest -Dsurefire.failIfNoSpecifiedTests=false
+        run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest,UnwrapAfterReturnTest -Dsurefire.failIfNoSpecifiedTests=false
       - name: Require executed database regression tests
         if: always()
         run: python3 .github/scripts/require_pool_tests.py "Oracle"
