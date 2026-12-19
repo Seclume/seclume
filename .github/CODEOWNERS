@@ -6,5 +6,10 @@
 /mvnw                    @thomas-haas
 /mvnw.cmd                @thomas-haas
 /.mvn/                   @thomas-haas
-/pom.xml                 @thomas-haas
+# Include nested modules such as seclume-quarkus/runtime.
+pom.xml                  @thomas-haas
+ForbiddenApiTest.java    @thomas-haas
+ErrorMessageTest.java    @thomas-haas
+OutwardMessageTest.java  @thomas-haas
+CheckpointCoverageGateTest.java @thomas-haas
 /SECURITY.md             @thomas-haas
