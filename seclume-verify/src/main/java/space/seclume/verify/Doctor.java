@@ -163,7 +163,8 @@ final class Doctor {
         } catch (SQLException refused) {
             configured = null;
             report.line("strict TLS", "FAIL - the driver refuses this tlsStack");
-            report.problem(refused.getMessage());
+            // Not the driver's message: it repeats the value, and the report goes to files and JSON.
+            report.problem("Set tlsStack to auto, seclume or jsse, or remove it.");
         }
         if (configured == space.seclume.internal.jdbc.TlsStack.JSSE) {
             report.line("strict TLS", on ? "FAIL - tlsStack=jsse is refused under strict"

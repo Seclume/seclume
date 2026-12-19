@@ -123,6 +123,8 @@ class DoctorTest {
         assertTrue(report.toString().contains("FAIL - the driver refuses this tlsStack"),
                 report.toString());
         assertFalse(report.toString().contains("PASS - configured for seclume"), report.toString());
+        assertFalse(report.toString().contains("openssl"), "the report repeats the value: " + report);
+        assertFalse(report.json(1).contains("openssl"), "the JSON repeats the value: " + report.json(1));
     }
 
     /**
