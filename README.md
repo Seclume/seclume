@@ -191,8 +191,10 @@ Spring Boot application, Quarkus, and Kubernetes with Vault; [CONFIGURATION.md](
 every option; [TROUBLESHOOTING.md](TROUBLESHOOTING.md) every refusal and its fix.
 
 **Coming from HikariCP, pgjdbc, Connector/J, mssql-jdbc or ojdbc?**
-`java -jar seclume-verify.jar --migrate application.properties` translates your configuration,
-and **[MIGRATING.md](MIGRATING.md)** lists the errors that stop happening, each with the test
+`java -jar seclume-verify.jar --migrate application.properties` translates your configuration.
+You can also [pass a standalone HikariCP file](MIGRATING.md#standalone-hikaricp-with-pgjdbc)
+to review pool settings, TLS and credentials before switching drivers.
+**[MIGRATING.md](MIGRATING.md)** lists the errors that stop happening, each with the test
 that shows it, and every way a result can differ from the vendor driver's.
 
 **Where the secret comes from** is a provider, never a value. A secret is never a setting,
