@@ -3,8 +3,8 @@ name: pins
 permissions:
   contents: read
 
-# Every image the workflows pull is pinned by digest (pinned_inputs.py --check
-# in ci.yml). A digest lasts only as long as the registry keeps it: SQL
+# CI checks image digests against the exceptions in .github/unpinned-inputs.json
+# (pinned_inputs.py --check in ci.yml). A digest lasts only as long as the registry keeps it: SQL
 # Server's 2022-latest@sha256:4525e3... was deleted a week after it was
 # pinned, and the nightly differential job failed on the pull. This asks
 # every registry each morning, before the nightly jobs, whether it still

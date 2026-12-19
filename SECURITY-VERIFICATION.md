@@ -7,13 +7,13 @@ Every security property seclume claims, with:
 
 A claim without a row here is not a claim.
 
-**How the result column is kept honest.** The `Security gate` step of each CI job reads the job's
-test reports against [`.github/security-gate.json`](.github/security-gate.json) and gives every
+**How the result column is kept honest.** The `Security gate` steps compare their jobs'
+test reports with [`.github/security-gate.json`](.github/security-gate.json) and give every
 listed test one status:
 
 | Status | Meaning | Lets the build through |
 |---|---|---|
-| PASS | ran, nothing skipped, nothing failed | yes |
+| PASS | ran with no failures and only explicitly permitted skips, if any | yes |
 | FAIL | a case failed, a method the manifest lists did not pass, or the test did not run at all | **no** |
 | SKIPPED | every case was skipped | **no** |
 | INCONCLUSIVE | some cases ran, some were skipped | **no** |
@@ -21,20 +21,60 @@ listed test one status:
 
 Each entry lists the test methods that carry the claim (`methods`, written from the test sources
 by [`gate_methods.py`](.github/scripts/gate_methods.py), which the `core` job also runs with
-`--check`). Every one of them has to pass: one passing case of the class is not enough. On a pull
+`--check`). Each listed method must pass unless the platform has a declared skip allowance. On a pull
 request the gate runs with the manifest and the gate script of the base branch
 ([`trusted_gate.sh`](.github/scripts/trusted_gate.sh)), so a change that weakens a test cannot
 relax the gate in the same commit. A test or a method leaves the gate by a change to the manifest
 alone, merged before the change that deletes it. The workflow file is part of a pull request as
 well; this holds where changes under `.github/` need a code owner's review.
 
-A skipped security test is never counted as a passed one. Where a test may skip cases on one
-platform for a stated reason, the manifest names the platform and the reason, and the job
-summary shows both. The result below is the gate's on the default branch, for linux-x64. The
-ARM64 and Windows runs of the `core` group are the `security-platforms` job; their first results
-are recorded in [TEST-STRATEGY-REPORT.md](TEST-STRATEGY-REPORT.md). On Linux ARM64 the
-PostgreSQL 18, MySQL 8.4 and Oracle jobs run the whole driver suite and their gate groups too. A pull request that turns a
-PASS into anything else fails before it can merge.
+A completely skipped class blocks the build. A declared skip allowance applies
+to a whole class on the named platform. Check the skipped methods in the XML and the reason
+in the job summary before claiming coverage for that platform. A method that
+is absent from the report still fails the gate.
+
+## Finding the evidence
+
+The results below are historical observations, primarily on Linux x64. For a
+specific revision, open its [CI run](https://github.com/Seclume/seclume/actions/workflows/ci.yml)
+and match the commit, job, platform and database version. Record the job URL
+and retain the corresponding reports for release review. A green workflow
+alone cannot confirm that an optional case ran.
+
+For each Java class in the Test column, look up its fully qualified name and
+module in [the manifest](.github/security-gate.json). The group is the
+[CI job](.github/workflows/ci.yml) on Linux x64. Its **Security gate** summary
+reports the verdict. The underlying file is
+`<module>/target/surefire-reports/TEST-<fully-qualified-class>.xml` on the
+runner. Distinguish identically named driver tests by module. Live tests in the four driver
+groups require their matching servers. The `core` group also runs in
+`security-platforms` within the platform limits below.
+
+**Logging.** On Linux x64, `core` checks `SecretMaskerTest`, `LogbackCoverageTest`
+and `LogbackRedactionTest` in `seclume-logging`. The `postgresql` job checks
+`LogRedactionTest` in `seclume-spring-boot-starter`. The manifest requires all
+22 methods, including the text, JSON and stack trace checks on written output.
+The [security regressions](.github/workflows/security.yml) job checks class
+execution separately. The method checks run in the regular jobs.
+
+### Evidence outside the method manifest
+
+Use the same Surefire path for Java tests below. Check the individual case
+and skip counts in the report or Maven log. Paths describe runner output,
+which may no longer be available after the job ends.
+
+| Test or check | Job and module on Linux x64 | Prerequisite or additional evidence |
+|---|---|---|
+| `NoCredentialOnTheHeapTest`, `NoKeyOnTheHeapTest` | `core`, respectively HTTP/mail/NATS and Elasticsearch/JWT | Heap dumps in the module test JVMs |
+| `ProcessMemoryTest`, `LocalTlsTest` | `postgresql`, `seclume-postgresql` | First has a dedicated TLS server and requires Linux procfs. Check skips for the second when no TLS endpoint is configured |
+| `MutualTlsTest`, `DigestTest`, `AesTest`, `GhashTest`, `Ed25519Test` | `core`, `seclume-core` | Module test reports |
+| `HostnameMatchFuzzTest`, `ServerHelloFuzzTest`, `EncryptedValueFuzzTest`, decoder fuzz targets | `core` for the core samples and [fuzz](.github/workflows/fuzz.yml) for the extended runs | Match the target to the corpus or coverage-guided job log |
+| `TlsInteropTest`, TLS-Anvil | [interop](.github/workflows/tls-interop.yml), `seclume-core`, and [client](.github/workflows/tls-anvil.yml), `seclume-tls-anvil` | External TLS stacks and the separate Anvil run |
+| `ConstantTimeLeakageTest` | [corpus](.github/workflows/fuzz.yml), `seclume-core` | Constant time step with `seclume.constantTime=true` |
+| `LocalVaultTransitFieldKeyTest` | `brokers`, `seclume-postgresql` | Check both Vault and OpenBao steps |
+| `JpaFieldEncryptionCase` | Driver jobs, `seclume-spring-test` | Concrete reports for `JpaFieldEncryptionOnPostgresTest`, `JpaFieldEncryptionOnMySqlTest`, `JpaFieldEncryptionOnSqlServerTest` and `JpaFieldEncryptionOnOracleTest` |
+| `BrokenDumpTest` | `core`, `seclume-heapdump` | Module test report |
+| `validate-cbom.mjs` | `core`, CBOM validation step | Schema validator output for both generated samples and release fixtures |
 
 ## Secrets in memory
 
@@ -54,7 +94,7 @@ PASS into anything else fails before it can merge.
 |---|---|---|---|---|---|---|
 | No exception message carries a secret | A2 logs | `ErrorMessageTest` | every thrown message in production code parsed; concatenations of secret-named variables refused | PASS | static; a message built elsewhere and passed in is not seen | all |
 | A failed login's exception and log hold no secret | A2 | `LoginFailureWipeTest`, and the driver and provider tests that search a refused login's messages for the canary | the canary in a refused login; message, cause chain and captured log records searched | PASS | loggers the application adds are its own | linux-x64 |
-| The application's secrets are masked in its log lines | A2 | `SecretMaskerTest`, `LogbackRedactionTest`, `LogbackCoverageTest`, `LogRedactionTest` | a real Logback configuration, every message and stack trace word and Spring Boot's patterns, `RedactingEncoder` around a pattern and a JSON encoder; the file written is searched; the masker's heap is dumped and searched for the secret | PASS | only output that goes through the converters; a secret split across log calls is not one match | all |
+| The application's secrets are masked in its log lines | A2 | `SecretMaskerTest`, `LogbackRedactionTest`, `LogbackCoverageTest`, `LogRedactionTest` | a real Logback configuration, every message and stack trace word and Spring Boot's patterns, `RedactingEncoder` around a pattern and a JSON encoder; the file written is searched; the masker's heap is dumped and searched for the secret | PASS | only output that goes through the converters; a secret split across log calls is not one match | linux-x64 gate |
 | Debugging | A5 | - | **not tested.** A debugger attached to the JVM (JDWP) or the process (`ptrace`) can read native memory too | - | out of scope ([THREAT-MODEL.md](THREAT-MODEL.md#out-of-scope)) | - |
 
 ## TLS
@@ -101,18 +141,22 @@ PASS into anything else fails before it can merge.
 
 What the protection is on each platform. "Supported" means the gate runs there in CI.
 
-| | Linux x86_64 | Linux ARM64 | Windows x64 | macOS |
+| | Linux x86_64 | Linux ARM64 | Windows x64 | macOS ARM64 |
 |---|---|---|---|---|
-| Secrets off the heap (`SecretScope`) | yes | yes | yes | yes, Java only |
+| Secrets off the heap (`SecretScope`) | yes | yes | yes | yes |
 | Locked pages | `mlock` | `mlock` | `VirtualLock` | `mlock` |
 | Excluded from crash dumps | `MADV_DONTDUMP` | `MADV_DONTDUMP` | `WerRegisterExcludedMemoryBlock` (WER reports) | **not done** |
-| Private keys outside the JVM | OpenSSL 3 | OpenSSL 3 | CNG | **no** - the key operations need OpenSSL 3 on Linux or CNG |
-| Gated in CI | `core` job and the database jobs | `security-platforms`; the PostgreSQL 18, MySQL 8.4 and Oracle jobs | `security-platforms` | **not gated** |
+| Private keys outside the JVM | OpenSSL | OpenSSL | CNG | OpenSSL when available |
+| Gated in CI | `core` job and the database jobs | `security-platforms`; the PostgreSQL 18, MySQL 8.4 and Oracle jobs | `security-platforms` | `security-platforms`, `postgresql-platforms`, `mysql-platforms` |
 
-On macOS the libraries load. The Java-only parts work there and pages are locked, but nothing
-keeps them out of a crash report. The private-key features need OpenSSL 3 on Linux or CNG, and
-are not available there (`PrivateSigningKey.available()` is false); they do not fall back to
-the heap. macOS is not gated, and this page claims nothing for it beyond this row.
+On macOS ARM64 the core gate runs with three class-level skip allowances.
+`MemoryLockRegressionTest` cannot inspect Linux `/proc/self/smaps`.
+`DumpExclusionTest` cannot assert per-page exclusion from a macOS core dump.
+`HeapCheckTest` cannot use Linux `/proc/<pid>/root` for in-target access.
+Page locking and wiping still apply. The private key backend depends on
+[`PrivateSigningKey.available()`](seclume-core/src/main/java/space/seclume/crypto/PrivateSigningKey.java).
+Check each platform job's summary for the cases that actually ran. Platform
+jobs do not extend every Linux-only check to macOS.
 
 ## What no test here can show
 

@@ -35,8 +35,8 @@ jobs:
           set -euo pipefail
           gh api --paginate "repos/$REPO/pulls/$NUMBER/files" --jq '.[].filename' > changed.txt
           # What the gate is made of. Kept in step with .github/CODEOWNERS.
-          pattern='^(\.github/|\.mvn/|mvnw$|mvnw\.cmd$|pom\.xml$|[^/]+/pom\.xml$|SECURITY\.md$'
-          pattern+='|.*/(ForbiddenApiTest|ErrorMessageTest|OutwardMessageTest|CheckpointCoverageGateTest)\.java$)'
+          pattern='^(\.github/|\.mvn/|mvnw$|mvnw\.cmd$|(.*/)?pom\.xml$|SECURITY\.md$'
+          pattern+='|(.*/)?(ForbiddenApiTest|ErrorMessageTest|OutwardMessageTest|CheckpointCoverageGateTest)\.java$)'
           grep -E "$pattern" changed.txt > gates.txt || true
           {
             echo "## Gate files"
