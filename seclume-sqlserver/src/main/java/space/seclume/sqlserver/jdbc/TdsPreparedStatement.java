@@ -447,6 +447,11 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         throw new SQLException("this is a prepared statement - use executeUpdate() without SQL");
     }
 
+    @Override
+    public long executeLargeUpdate(String otherSql) throws SQLException {
+        throw new SQLException("this is a prepared statement - use executeLargeUpdate() without SQL");
+    }
+
     // ---- metadata --------------------------------------------------------
 
     /**
