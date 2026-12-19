@@ -107,6 +107,14 @@ public final class Strict {
         }
     }
 
+    /**
+     * What {@link #checkSettings()} would refuse in this process now, or null:
+     * names of settings only, never a value of a secret. For diagnostics.
+     */
+    public static String refusalNow() {
+        return refusals(System::getProperty, requested());
+    }
+
     /** The first refusal among the weakening settings, or null. */
     static String refusals(java.util.function.UnaryOperator<String> properties, boolean strict) {
         for (String[] weakening : WEAKENING) {

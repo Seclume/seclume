@@ -69,6 +69,57 @@ class DoctorTest {
         assertTrue(report.toString().contains("UNKNOWN - driver did not expose"));
     }
 
+    @Test
+    void strictOffIsARecommendationNotAProblem() {
+        Report report = strict("", false, null, true, false);
+        assertFalse(report.hasProblems(), report.toString());
+        assertTrue(report.toString().contains("OFF - recommended in production"), report.toString());
+        assertTrue(report.toString().contains("secretmem=required"), report.toString());
+    }
+
+    @Test
+    void strictOnWithAClosedProcessPasses() {
+        Report report = strict("", true, null, true, true);
+        assertFalse(report.hasProblems(), report.toString());
+        assertTrue(report.toString().contains("PASS - no setting weakens it"), report.toString());
+        assertTrue(report.toString().contains("PASS - memfd_secret pages"), report.toString());
+    }
+
+    @Test
+    void aContradictingSettingIsAProblemNamingTheSettings() {
+        String refusal = "seclume.strict=true and seclume.dumpable=true contradict each other";
+        Report report = strict("", true, refusal, true, false);
+        assertTrue(report.hasProblems());
+        assertTrue(report.toString().contains(refusal), report.toString());
+        assertTrue(report.toString().contains("FAIL - a setting contradicts strict"), report.toString());
+    }
+
+    @Test
+    void jsseFailsUnderStrictAndWouldFailWithoutIt() {
+        for (String stack : new String[] {"jsse", "JDK"}) {
+            Report on = strict("&tlsStack=" + stack, true, null, true, false);
+            assertTrue(on.hasProblems(), on.toString());
+            assertTrue(on.toString().contains("FAIL - tlsStack=jsse is refused"), on.toString());
+            Report off = strict("&tlsStack=" + stack, false, null, true, false);
+            assertFalse(off.hasProblems(), off.toString());
+            assertTrue(off.toString().contains("WOULD FAIL"), off.toString());
+        }
+    }
+
+    @Test
+    void anOpenProcessUnderStrictIsAProblem() {
+        assertTrue(strict("", true, null, false, false).hasProblems());
+        assertFalse(strict("", false, null, false, false).hasProblems());
+    }
+
+    private static Report strict(String options, boolean on, String refusal, boolean closed,
+                                 boolean secretPages) {
+        Report report = new Report();
+        report.title("doctor");
+        Doctor.strict(Doctor.settings(URL + options), on, refusal, closed, secretPages, report);
+        return report;
+    }
+
     private static Report inspect(String tls, String options, Integer pool, int free) throws Exception {
         Connection connection = (Connection) Proxy.newProxyInstance(DoctorTest.class.getClassLoader(),
                 new Class<?>[] {Connection.class, Secured.class}, (proxy, method, args) -> switch (method.getName()) {

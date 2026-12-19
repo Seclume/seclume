@@ -64,6 +64,9 @@ Everything merged since the last release, in full - each pull request adds its e
   Spring Boot starter and `seclume.logging.redact=true`, masking that does not work stops the start, as with
   `seclume.logging.redact.strict=true`; `redact.strict=false` contradicts it and is refused. Rows, bound
   parameters and the application's own secrets stay outside it, as before (`Sensitive` for columns).
+  `seclume-verify --doctor` reports whether strict is on, a setting that contradicts it, whether the connection's
+  `tlsStack` passes it, whether the process is closed and whether `memfd_secret` pages are in use. The README
+  recommends strict for production.
 
 - On Windows a failed `VirtualLock` now reports the native error code. After
   error 1453, `-Dseclume.mlock.windowsMinKiB=1024` allows one attempt to raise

@@ -68,6 +68,10 @@ final class Doctor {
             return 2;
         }
         memory(report);
+        strict(settings, space.seclume.internal.Strict.requested(),
+                space.seclume.internal.Strict.refusalNow(),
+                space.seclume.internal.ProcessHardening.closed(),
+                space.seclume.internal.SecretMemory.inUse(), report);
         source(settings, report);
         try (Connection connection = DriverManager.getConnection(url)) {
             report.line("connection", "PASS - login succeeded using the configured source");
@@ -130,6 +134,40 @@ final class Doctor {
         } catch (RuntimeException failed) {
             report.problem("Native memory protection failed. Check --enable-native-access=ALL-UNNAMED and OS limits.");
         }
+    }
+
+    /**
+     * What {@code -Dseclume.strict=true} holds in this process, and whether this
+     * connection's settings pass it. Off is no problem, only a recommendation;
+     * a contradiction, or a refused setting under strict, is one.
+     */
+    static void strict(JdbcUrl.Parsed settings, boolean on, String refusal, boolean closed,
+                       boolean secretPages, Report report) {
+        report.line("strict profile", on ? "ON - -Dseclume.strict=true holds the heap promise"
+                : "OFF - recommended in production: -Dseclume.strict=true (CONFIGURATION.md)");
+        if (refusal != null) {
+            report.line("strict settings", "FAIL - a setting contradicts strict; no secret is made");
+            report.problem(refusal);
+        } else if (on) {
+            report.line("strict settings", "PASS - no setting weakens it");
+        }
+        String stack = settings.option("tlsStack");
+        boolean jsse = stack != null && (stack.strip().equalsIgnoreCase("jsse")
+                || stack.strip().equalsIgnoreCase("jdk"));
+        if (jsse) {
+            report.line("strict TLS", on ? "FAIL - tlsStack=jsse is refused under strict"
+                    : "WOULD FAIL - tlsStack=jsse is refused under strict");
+            if (on) report.problem("Remove tlsStack=jsse: strict refuses the JDK's TLS.");
+        } else {
+            report.line("strict TLS", "PASS - seclume's own TLS");
+        }
+        report.line("process", closed ? "PASS - closed to other processes of its user"
+                : "OPEN - other processes of its user may read its memory");
+        if (on && !closed) report.problem("Strict is on and the process is open: check seclume.dumpable "
+                + "and the platform's support for closing it.");
+        report.line("secret pages", secretPages ? "PASS - memfd_secret pages hold the secrets"
+                : "NOT IN USE - locked pages hold the secrets; on Linux 6.5 or later "
+                + "-Dseclume.secretmem=required adds the stronger profile");
     }
 
     static void inspect(Connection connection, JdbcUrl.Parsed settings, Integer poolSize,
