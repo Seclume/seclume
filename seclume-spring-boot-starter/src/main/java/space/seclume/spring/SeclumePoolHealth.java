@@ -60,12 +60,12 @@ public final class SeclumePoolHealth implements HealthIndicator {
 
     @Override
     public synchronized Health health() {
-        long now = nanoTime.getAsLong();
-        if (last != null && now - lastAt < CACHED.toNanos()) {
+        if (last != null && nanoTime.getAsLong() - lastAt < CACHED.toNanos()) {
             return last;
         }
         last = check();
-        lastAt = now;
+        // A slow borrow must not use up the lifetime of the answer.
+        lastAt = nanoTime.getAsLong();
         return last;
     }
 

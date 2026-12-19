@@ -132,6 +132,9 @@ Everything merged since the last release, in full - each pull request adds its e
   borrows on return. Checkpoint preparation also waits for logins, replacements and physical
   closes to finish. Stop application traffic before starting a checkpoint.
 
+- **Spring Boot caches pool health for two seconds after a check completes.** A slow connection
+  attempt used to consume the cache interval before the next waiting probe could read the answer.
+
 - The pool refuses retained statements after return and closes abandoned statements on foreign drivers.
   A connection is retired if those statements cannot all be tracked or closed.
   Unwrapping a statement to a JDBC interface keeps the pool handle. A successful vendor-specific
