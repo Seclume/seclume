@@ -112,6 +112,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixed
 
+- **Helidon CDI releases resources on startup failure.** If pool setup or bean registration fails,
+  the extension closes the pools and field key ring it created and lets another container start
+  even when the failed container never sends a shutdown event.
+
 - **Micronaut: a seclume URL under `jdbc-url` is guarded too.** Micronaut's Hikari binds every
   `HikariConfig` setter, so `datasources.<name>.jdbc-url` is the data source's URL as much as `url`.
   The password guard read `url` alone. A password next to a seclume URL given as `jdbc-url` therefore

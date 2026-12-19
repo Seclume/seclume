@@ -54,6 +54,7 @@ class SeclumeCdiExtensionOnceTest {
     static final class Discovery {
         final List<Object[]> beans = new ArrayList<>();
         final List<Throwable> errors = new ArrayList<>();
+        int failAfter = -1;
 
         AfterBeanDiscovery event() {
             return (AfterBeanDiscovery) Proxy.newProxyInstance(getClass().getClassLoader(),
@@ -65,6 +66,9 @@ class SeclumeCdiExtensionOnceTest {
         }
 
         private BeanConfigurator<?> configurator() {
+            if (beans.size() == failAfter) {
+                throw new IllegalStateException("registration rejected");
+            }
             Object[] bean = new Object[3];
             beans.add(bean);
             return (BeanConfigurator<?>) Proxy.newProxyInstance(getClass().getClassLoader(),
@@ -178,6 +182,50 @@ class SeclumeCdiExtensionOnceTest {
             assertEquals(3, next.beans.size(), "and the next start works");
         } finally {
             after.beforeShutdown(SHUTDOWN);
+        }
+    }
+
+    @Test
+    void poolConfigurationFailureReleasesTheKeyRing() {
+        String invalid = "seclume.datasources.orders.unknown";
+        System.setProperty(invalid, "invalid");
+        SeclumeCdiExtension extension = new SeclumeCdiExtension();
+        try {
+            fresh();
+            Discovery discovery = new Discovery();
+            extension.afterBeanDiscovery(discovery.event());
+            assertEquals(1, discovery.errors.size());
+            assertNull(SeclumeCdiExtension.active());
+            assertEquals("SeclumeCdiExtension[data sources []]", extension.toString());
+        } finally {
+            System.clearProperty(invalid);
+            fresh();
+            extension.beforeShutdown(SHUTDOWN);
+        }
+    }
+
+    @Test
+    void rejectedRingBeanRollsBackThePoolsAndAllowsRetry() {
+        SeclumeCdiExtension extension = new SeclumeCdiExtension();
+        Discovery rejected = new Discovery();
+        rejected.failAfter = 2;
+        try {
+            extension.afterBeanDiscovery(rejected.event());
+            assertEquals(1, rejected.errors.size());
+            assertEquals("registration rejected", rejected.errors.get(0).getMessage());
+            assertNull(SeclumeCdiExtension.active());
+            assertTrue(extension.dataSourceNames().isEmpty());
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, FieldKeys::installed);
+            for (int i = 0; i < 2; i++) {
+                var pool = (space.seclume.pool.SeclumePool) creator(rejected, i).apply(null);
+                assertTrue(pool.isClosed());
+            }
+            Discovery retry = new Discovery();
+            extension.afterBeanDiscovery(retry.event());
+            assertEquals(3, retry.beans.size());
+            assertSame(extension, SeclumeCdiExtension.active());
+        } finally {
+            extension.beforeShutdown(SHUTDOWN);
         }
     }
 

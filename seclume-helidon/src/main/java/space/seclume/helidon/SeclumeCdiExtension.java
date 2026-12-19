@@ -58,18 +58,20 @@ public class SeclumeCdiExtension implements Extension {
             return;
         }
         madeBeans = true;
-        SeclumeSettings settings = SeclumeSettings.of(flat(ConfigProvider.getConfig()));
         try {
+            SeclumeSettings settings = SeclumeSettings.of(flat(ConfigProvider.getConfig()));
             settings.refusePasswords();
             keys = settings.fieldKeys();
             pools.putAll(settings.pools());
+            registerBeans(discovery);
         } catch (java.sql.SQLException | RuntimeException e) {
             // The container does not start, and no BeforeShutdown follows.
-            ACTIVE.compareAndSet(this, null);
-            madeBeans = false;
+            releaseResources();
             discovery.addDefinitionError(e);
-            return;
         }
+    }
+
+    private void registerBeans(AfterBeanDiscovery discovery) {
         for (Map.Entry<String, SeclumePool> pool : pools.entrySet()) {
             SeclumePool instance = pool.getValue();
             // @SeclumeDataSource on every pool: a bean whose only qualifiers are
@@ -116,13 +118,23 @@ public class SeclumeCdiExtension implements Extension {
 
     void beforeShutdown(@Observes BeforeShutdown shutdown) {
         java.util.Objects.requireNonNull(shutdown, "the container's BeforeShutdown event");
-        ACTIVE.compareAndSet(this, null);
-        madeBeans = false;
-        pools.values().forEach(SeclumePool::close);
-        pools.clear();
-        if (keys != null) {
-            keys.close();
-            keys = null;
+        releaseResources();
+    }
+
+    private void releaseResources() {
+        try {
+            pools.values().forEach(SeclumePool::close);
+        } finally {
+            pools.clear();
+            try {
+                if (keys != null) {
+                    keys.close();
+                }
+            } finally {
+                keys = null;
+                madeBeans = false;
+                ACTIVE.compareAndSet(this, null);
+            }
         }
     }
 
