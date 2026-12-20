@@ -38,6 +38,8 @@ WORKFLOW = """jobs:
           docker run --rm local-tool:ci
           image=cockroachdb/cockroach:v26.2.11
           docker run -d "$image"
+          .github/scripts/docker-retry.sh run -d --name redis redis:8
+          "$GITHUB_WORKSPACE/.github/scripts/docker-retry.sh" pull rabbitmq:4.4
           bash kind_load.sh seclume docker.io/library/eclipse-temurin:25-jdk
           curl -fsSL -o "$zip" "https://example.org/dist/$zip"
           curl -fsSL "https://example.org/dist/$zip.sha256"
@@ -70,7 +72,7 @@ class PinnedInputsTest(unittest.TestCase):
             found = self.found(root)
             for expected in ("postgres:18", "${{matrix.image}}", "gvenzl/oracle-free:23-slim",
                              "cockroachdb/cockroach:v26.2.11", "docker.io/library/eclipse-temurin:25-jdk",
-                             "docker.io/library/mongo:8.0"):
+                             "docker.io/library/mongo:8.0", "redis:8", "rabbitmq:4.4"):
                 self.assertIn(expected, found)
             self.assertTrue(any("example.org/dist/$zip" in f and "same server" in f for f in found), found)
             self.assertTrue(any("apache-maven-3.10.0" in f for f in found), found)

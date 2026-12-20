@@ -360,8 +360,15 @@ public final class ProcessHardening {
             if (process != null) {
                 return process + partly;
             }
-            String threads = withDacl(arena, parse, daclOf, free, THREAD_DACL,
-                    acl -> closeThreads(linker, kernel, set, arena, acl));
+            // A second pass over the threads there are then, when the first left one
+            // open: a thread that ended between the listing and the DACL fails the
+            // set and counted as left (security-platforms, windows-x64, 19.12.2026).
+            // An ended thread is not listed again; one that is still there and
+            // still refused counts in the second pass as in the first.
+            String threads = withDacl(arena, parse, daclOf, free, THREAD_DACL, acl -> {
+                String first = closeThreads(linker, kernel, set, arena, acl);
+                return first == null ? null : closeThreads(linker, kernel, set, arena, acl);
+            });
             return threads == null ? null : threads + "; the process itself is closed"
                     + (STARTS ? "" : ", threads made from now on too, and it cannot start "
                     + "processes (-D" + STARTS_PROCESSES + "=true lets it)");

@@ -1548,7 +1548,7 @@ jobs:
           chmod 644 key.pem cert.pem 20-tls.conf
           # A hostname of its own: the node is rabbit@rabbit, and Erlang's
           # distribution does not start on a name it cannot resolve.
-          docker run -d --name rabbit --hostname rabbit -p 5671:5671 \
+          "$GITHUB_WORKSPACE/.github/scripts/docker-retry.sh" run -d --name rabbit --hostname rabbit -p 5671:5671 \
             -v "$PWD/cert.pem:/tls/cert.pem:ro" -v "$PWD/key.pem:/tls/key.pem:ro" \
             -v "$PWD/20-tls.conf:/etc/rabbitmq/conf.d/20-tls.conf:ro" \
             docker.io/library/rabbitmq:4.4@sha256:aa82e78ca0dfa59f4eeb9e8086ac7b5c8e0b31a7bb978d948c6d32756802fb27
@@ -1748,7 +1748,7 @@ jobs:
             -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
             -keyout "$RUNNER_TEMP/moto/key.pem" -out "$RUNNER_TEMP/moto/cert.pem" 2>/dev/null
           chmod 644 "$RUNNER_TEMP/moto/key.pem"
-          docker run -d --name slm-moto -p 4443:4443 -v "$RUNNER_TEMP/moto:/certs:ro" \
+          .github/scripts/docker-retry.sh run -d --name slm-moto -p 4443:4443 -v "$RUNNER_TEMP/moto:/certs:ro" \
             motoserver/moto:5.1.22@sha256:1e3802c95726373544967b428201c548f0247c15b00db2d96a5ba0a77d8643b8 -p 4443 -c /certs/cert.pem -k /certs/key.pem
           python3 .github/scripts/kms_fixture.py https://127.0.0.1:4443 "$RUNNER_TEMP/moto/cert.pem"
           .github/scripts/mvnw-retry.sh -B -pl seclume-core -am test -Dtest=LocalAwsKmsDecryptTest \
@@ -1861,7 +1861,7 @@ jobs:
         env:
           PG_PASSWORD: ${{ secrets.PG_TEST_PASSWORD || 'seclume-ci-password' }}
         run: |
-          docker run -d --name pgtls -p 5433:5432 -e POSTGRES_USER=seclume_test \
+          .github/scripts/docker-retry.sh run -d --name pgtls -p 5433:5432 -e POSTGRES_USER=seclume_test \
             -e POSTGRES_PASSWORD="$PG_PASSWORD" -e POSTGRES_DB=seclume_test \
             -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
             postgres:${{ matrix.version }} postgres -c ssl=on \
@@ -2015,7 +2015,7 @@ jobs:
           ignore_startup_parameters = extra_float_digits,options
           EOF
           chmod 777 bouncer && chmod 666 bouncer/*
-          docker run -d --name bouncer --network host -v "$PWD/bouncer:/etc/pgbouncer" edoburu/pgbouncer@sha256:9c78945868a6a142c7fc40ccd843bbe5a606df163c7ffce4de70e0d628d696a2   # PgBouncer 1.26.0
+          .github/scripts/docker-retry.sh run -d --name bouncer --network host -v "$PWD/bouncer:/etc/pgbouncer" edoburu/pgbouncer@sha256:9c78945868a6a142c7fc40ccd843bbe5a606df163c7ffce4de70e0d628d696a2   # PgBouncer 1.26.0
           for i in $(seq 1 20); do (echo > /dev/tcp/127.0.0.1/6432) 2>/dev/null && break; sleep 1; done
         env:
           S_PG_TEST_PASSWORD: ${{ secrets.PG_TEST_PASSWORD || 'seclume-ci-password' }}
@@ -2058,7 +2058,7 @@ jobs:
       - name: PostgreSQL primary and streaming standby
         run: |
           docker network create repl
-          docker run -d --name pgprimary --network repl -p 5432:5432 \
+          .github/scripts/docker-retry.sh run -d --name pgprimary --network repl -p 5432:5432 \
             -e POSTGRES_USER=seclume_test -e POSTGRES_PASSWORD="$PW" -e POSTGRES_DB=seclume_test \
             -e POSTGRES_HOST_AUTH_METHOD=scram-sha-256 -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
             postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
@@ -2066,7 +2066,7 @@ jobs:
           for i in $(seq 1 60); do docker exec pgprimary pg_isready -q -h 127.0.0.1 && break; sleep 1; done
           docker exec pgprimary bash -c 'echo "host replication all all scram-sha-256" >> "$PGDATA/pg_hba.conf"'
           docker exec -u postgres pgprimary pg_ctl reload
-          docker run -d --name pgstandby --network repl -p 5433:5432 --user postgres \
+          .github/scripts/docker-retry.sh run -d --name pgstandby --network repl -p 5433:5432 --user postgres \
             -e PGPASSWORD="$PW" -e PGDATA=/tmp/standby --entrypoint bash postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328 \
             -c 'pg_basebackup -h pgprimary -U seclume_test -D "$PGDATA" -R -X stream && chmod 700 "$PGDATA" && exec postgres'
           for i in $(seq 1 60); do docker exec pgstandby pg_isready -q -h 127.0.0.1 && break; sleep 1; done
@@ -2076,7 +2076,7 @@ jobs:
         run: |
           for server in 1 2; do
             name=$([ $server = 1 ] && echo myprimary || echo myreplica)
-            docker run -d --name $name --network repl -p $((3305 + server)):3306 \
+            .github/scripts/docker-retry.sh run -d --name $name --network repl -p $((3305 + server)):3306 \
               -e MYSQL_ROOT_PASSWORD="$PW" mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00 \
               --server-id=$server --gtid-mode=ON --enforce-gtid-consistency=ON
           done
@@ -2448,7 +2448,7 @@ jobs:
     steps:
       - name: Start Oracle Free on the host network
         run: |
-          docker run -d --name oracle --network host \
+          .github/scripts/docker-retry.sh run -d --name oracle --network host \
             -e ORACLE_PASSWORD="$ORA_PASSWORD" -e APP_USER=seclume_test \
             -e APP_USER_PASSWORD="$ORA_PASSWORD" \
             --health-cmd healthcheck.sh --health-interval 10s \
@@ -2595,10 +2595,10 @@ jobs:
           image=cockroachdb/cockroach:v26.2.11@sha256:811e5001de2f003ca4539b03853d98e1fd79f70bf929393b17a645673f8d5f47
           certs="--certs-dir=/certs --ca-key=/certs/ca.key"
           docker volume create crdb-certs
-          docker run --rm -v crdb-certs:/certs "$image" cert create-ca $certs
-          docker run --rm -v crdb-certs:/certs "$image" cert create-node localhost 127.0.0.1 0.0.0.0 $certs
-          docker run --rm -v crdb-certs:/certs "$image" cert create-client root $certs
-          docker run -d --name crdb -v crdb-certs:/certs -p 26257:26257 --entrypoint /cockroach/cockroach "$image" start-single-node --certs-dir=/certs --listen-addr=0.0.0.0:26257 --advertise-addr=127.0.0.1:26257 --store=/tmp/crdb
+          .github/scripts/docker-retry.sh run --rm -v crdb-certs:/certs "$image" cert create-ca $certs
+          .github/scripts/docker-retry.sh run --rm -v crdb-certs:/certs "$image" cert create-node localhost 127.0.0.1 0.0.0.0 $certs
+          .github/scripts/docker-retry.sh run --rm -v crdb-certs:/certs "$image" cert create-client root $certs
+          .github/scripts/docker-retry.sh run -d --name crdb -v crdb-certs:/certs -p 26257:26257 --entrypoint /cockroach/cockroach "$image" start-single-node --certs-dir=/certs --listen-addr=0.0.0.0:26257 --advertise-addr=127.0.0.1:26257 --store=/tmp/crdb
           pw="$S_CRDB_TEST_PASSWORD"
           for i in $(seq 1 30); do
             if docker exec crdb /cockroach/cockroach sql --certs-dir=/certs --host=localhost:26257 -e "select 1" >/dev/null 2>&1; then break; fi
@@ -2643,7 +2643,7 @@ jobs:
       - name: Start YugabyteDB with authentication
         run: |
           set -e
-          docker run -d --name yb -p 5433:5433 yugabytedb/yugabyte:2026.1.3.0-b100@sha256:c1ddbf9c189f6ef33f03c648efadb1b1e82b5e7c8be472c56b1357c024221528 bin/yugabyted start --daemon=false --ysql_enable_auth=true
+          .github/scripts/docker-retry.sh run -d --name yb -p 5433:5433 yugabytedb/yugabyte:2026.1.3.0-b100@sha256:c1ddbf9c189f6ef33f03c648efadb1b1e82b5e7c8be472c56b1357c024221528 bin/yugabyted start --daemon=false --ysql_enable_auth=true
           pw="$S_YB_TEST_PASSWORD"
           for i in $(seq 1 60); do
             ip=$(docker exec yb hostname -i | tr -d '\r' | awk '{print $1}')

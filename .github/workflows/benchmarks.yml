@@ -319,7 +319,7 @@ jobs:
     steps:
       - name: Start Oracle Free on the host network
         run: |
-          docker run -d --name oracle --network host \
+          .github/scripts/docker-retry.sh run -d --name oracle --network host \
             -e ORACLE_PASSWORD=seclume-ci-password -e APP_USER=seclume_test \
             -e APP_USER_PASSWORD=seclume-ci-password \
             --health-cmd healthcheck.sh --health-interval 10s \

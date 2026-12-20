@@ -227,7 +227,7 @@ jobs:
     steps:
       - name: Start Oracle Free on the host network
         run: |
-          docker run -d --name oracle --network host \
+          .github/scripts/docker-retry.sh run -d --name oracle --network host \
             -e ORACLE_PASSWORD="$ORA_PASSWORD" -e APP_USER=seclume_test \
             -e APP_USER_PASSWORD="$ORA_PASSWORD" \
             --health-cmd healthcheck.sh --health-interval 10s \
@@ -518,7 +518,7 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
         run: |
-          docker run -d --name oracle --network host \
+          .github/scripts/docker-retry.sh run -d --name oracle --network host \
             -e ORACLE_PASSWORD="$ORA_PASSWORD" \
             -e APP_USER=seclume_test -e APP_USER_PASSWORD="$ORA_PASSWORD" \
             --health-cmd healthcheck.sh --health-interval 10s \
