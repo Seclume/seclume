@@ -80,8 +80,7 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
                     + "were not built by SeclumeNats.build(builder, url) - builder.build() "
                     + "alone registers no TLS trust and no credentials; refused");
         }
-        if (this.settings != null
-                && this.settings.mode != NatsSettings.AuthMode.PASSWORD
+        if (this.settings.mode != NatsSettings.AuthMode.PASSWORD
                 && this.settings.mode != NatsSettings.AuthMode.TOKEN) {
             this.handshakeDone = true;
         }

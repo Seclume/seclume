@@ -50,14 +50,14 @@ class RecordKeyBindingTest {
     }
 
     /** A record as KafkaProducer writes it: key, then value, one Headers object. */
-    private record Record(byte[] key, byte[] value, Headers headers) {
+    private record Produced(byte[] key, byte[] value, Headers headers) {
     }
 
-    private static Record produce(Serializer<String> keys, Serializer<String> values,
+    private static Produced produce(Serializer<String> keys, Serializer<String> values,
             String topic, String key, String value) {
         Headers headers = new RecordHeaders();
         byte[] keyBytes = keys.serialize(topic, headers, key);
-        return new Record(keyBytes, values.serialize(topic, headers, value), headers);
+        return new Produced(keyBytes, values.serialize(topic, headers, value), headers);
     }
 
     /** And as KafkaConsumer reads it: key deserializer only for a key, then the value's. */
@@ -90,7 +90,7 @@ class RecordKeyBindingTest {
     @Test
     void aValueUnderItsOwnKeyIsReadAndUnderAnotherIsRefused() {
         try (FieldKeys keys = ring()) {
-            Record account17 = produce(KEYS, values(keys, Map.of()), "ledger", "account-17",
+            Produced account17 = produce(KEYS, values(keys, Map.of()), "ledger", "account-17",
                     "credit 5000");
             assertEquals("credit 5000", consume(KEYS_IN, reader(keys, Map.of()), "ledger",
                     account17.key(), account17.value(), new RecordHeaders()));
@@ -107,7 +107,7 @@ class RecordKeyBindingTest {
     @Test
     void aHeaderClaimingTheOtherKeysDigestIsNotRead() {
         try (FieldKeys keys = ring()) {
-            Record account17 = produce(KEYS, values(keys, Map.of()), "ledger", "account-17",
+            Produced account17 = produce(KEYS, values(keys, Map.of()), "ledger", "account-17",
                     "credit 5000");
             Headers forged = new RecordHeaders();
             forged.add("seclume.aad.key", KeyBinding.digest(
@@ -121,10 +121,10 @@ class RecordKeyBindingTest {
     @Test
     void aRecordWithoutAKeyIsBoundToNoKey() {
         try (FieldKeys keys = ring()) {
-            Record none = produce(KEYS, values(keys, Map.of()), "ledger", null, "no key");
+            Produced none = produce(KEYS, values(keys, Map.of()), "ledger", null, "no key");
             assertEquals("no key", consume(KEYS_IN, reader(keys, Map.of()), "ledger", null,
                     none.value(), new RecordHeaders()));
-            Record empty = produce(KEYS, values(keys, Map.of()), "ledger", "", "empty key");
+            Produced empty = produce(KEYS, values(keys, Map.of()), "ledger", "", "empty key");
             assertThrows(SerializationException.class, () -> consume(KEYS_IN,
                     reader(keys, Map.of()), "ledger", null, empty.value(), new RecordHeaders()),
                     "an empty key and no key are different records");
@@ -149,7 +149,7 @@ class RecordKeyBindingTest {
     void unboundOnlyWhereTheConfigurationSaysSo() {
         Map<String, String> unbound = Map.of(EncryptingSerializer.BIND_TO_KEY, "false");
         try (FieldKeys keys = ring()) {
-            Record old = produce(new StringSerializer(), values(keys, unbound), "ledger",
+            Produced old = produce(new StringSerializer(), values(keys, unbound), "ledger",
                     "account-17", "credit 5000");
             // A bound reader refuses it; one told so reads it.
             assertThrows(SerializationException.class, () -> consume(KEYS_IN,
@@ -160,7 +160,7 @@ class RecordKeyBindingTest {
             Map<String, String> migrating = Map.of(DecryptingDeserializer.READ_UNBOUND, "true");
             assertEquals("credit 5000", consume(KEYS_IN, reader(keys, migrating), "ledger",
                     old.key(), old.value(), new RecordHeaders()));
-            Record bound = produce(KEYS, values(keys, Map.of()), "ledger", "account-17", "new");
+            Produced bound = produce(KEYS, values(keys, Map.of()), "ledger", "account-17", "new");
             assertEquals("new", consume(KEYS_IN, reader(keys, migrating), "ledger",
                     bound.key(), bound.value(), new RecordHeaders()));
         }
