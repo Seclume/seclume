@@ -39,6 +39,7 @@ PATHS = (
     ".github/workflows/mutation.yml",
     ".github/scripts/pit_*.py",
     ".github/pit-shards.json",
+    ".github/ci-tools/pit-history/**",
 )
 
 

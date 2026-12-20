@@ -1,0 +1,36 @@
+name: caches
+
+permissions:
+  contents: read
+
+# Every night: the Maven repository fills of pull requests that are closed,
+# and of open ones all but the newest per platform, deleted
+# (.github/scripts/cache_cleanup.py says why). Past the repository's 10 GB of
+# caches GitHub evicts main's fill as well, and the next pull request's jobs
+# all fetch from Maven Central again.
+on:
+  schedule:
+    - cron: '20 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: caches
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Delete what no pull request will restore again
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/cache_cleanup.py --delete

@@ -121,7 +121,7 @@ jobs:
       - name: Run TLS-Anvil against it
         run: |
           mkdir -p anvil-out
-          docker run --rm --network host \
+          .github/scripts/docker-retry.sh run --rm --network host \
             -v "$PWD/anvil-out:/output" -v "$PWD/tls-anvil:/seclume:ro" \
             seclume-tls-anvil:pinned \
             -disableTcpDump -strength 1 -parallelHandshakes 1 \

@@ -148,7 +148,8 @@ def named_images(text):
         match = re.match(r"^\s*(?:-\s*)?image:\s*['\"]?([^'\"\s]+)", line)
         if match:
             found.append((number, match.group(1)))
-        for match in re.finditer(r"\b(?:docker|podman)\s+(run|create|pull)\b(.*)", line):
+        # docker-retry.sh run / pull is docker run / pull, retried.
+        for match in re.finditer(r"(?:\b(?:docker|podman)|docker-retry\.sh\"?)\s+(run|create|pull)\b(.*)", line):
             image = image_of(words(match.group(2)))
             if image and is_image(image):
                 found.append((number, image))

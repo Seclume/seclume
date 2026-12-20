@@ -28,7 +28,9 @@ class SlowStartTlsTest {
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             Thread.ofVirtual().start(() -> {
                 try (Socket client = listener.accept()) {
-                    client.getInputStream().read(new byte[64]);
+                    if (client.getInputStream().read(new byte[64]) < 0) {
+                        return;                      // the client gave up before asking
+                    }
                     OutputStream out = client.getOutputStream();
                     out.write(new byte[] {0x30, (byte) 0x83, 0x00, (byte) 0xea, 0x60});
                     for (int i = 0; i < 60_000; i++) {

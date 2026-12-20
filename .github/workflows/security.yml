@@ -179,7 +179,7 @@ jobs:
       - name: Known vulnerabilities
         run: |
           status=0
-          docker run --rm -v "$PWD/target:/w" aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 \
+          .github/scripts/docker-retry.sh run --rm -v "$PWD/target:/w" aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 \
             sbom --scanners vuln --severity HIGH,CRITICAL --exit-code 1 \
             --format json --output /w/trivy.json /w/bom.json || status=$?
           if [ -f target/trivy.json ]; then

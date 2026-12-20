@@ -377,6 +377,44 @@
       there as anywhere, so their code shows up as untested - read the
       survivors, not only the score.
     -->
+    <!--
+      PIT's history for the CI (.github/ci-tools/pit-history/README.md): with
+      -Pmutation,mutation-history, a mutant's result from the last full run is
+      taken over only when nothing it depends on has changed. The plugin is
+      not published; build it first:
+        mvn -f .github/ci-tools/pit-history/pom.xml install
+      Then -DhistoryInputFile=... -DhistoryOutputFile=..., and
+      -Dseclume.history=+SECLUME_HISTORY(mode[verify]) to check the history
+      instead.
+    -->
+    <profile>
+      <id>mutation-history</id>
+      <properties>
+        <seclume.history>+SECLUME_HISTORY</seclume.history>
+      </properties>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.pitest</groupId>
+            <artifactId>pitest-maven</artifactId>
+            <version>1.31.0</version>
+            <dependencies>
+              <dependency>
+                <groupId>space.seclume.build</groupId>
+                <artifactId>seclume-pit-history</artifactId>
+                <version>1</version>
+              </dependency>
+            </dependencies>
+            <configuration>
+              <features>
+                <!-- -Dseclume.history=+SECLUME_HISTORY(mode[verify]) checks instead. -->
+                <feature>${seclume.history}</feature>
+              </features>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
     <profile>
       <id>mutation</id>
       <build>
