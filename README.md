@@ -191,7 +191,8 @@ Spring Boot application, Quarkus, and Kubernetes with Vault; [CONFIGURATION.md](
 every option; [TROUBLESHOOTING.md](TROUBLESHOOTING.md) every refusal and its fix.
 
 **Coming from HikariCP, pgjdbc, Connector/J, mssql-jdbc or ojdbc?**
-`java -jar seclume-verify.jar --migrate application.properties` translates your configuration.
+`java -jar seclume-verify.jar --migrate application.properties` translates your configuration
+(the jar is attached to each [GitHub release](https://github.com/Seclume/seclume/releases)).
 You can also [pass a standalone HikariCP file](MIGRATING.md#standalone-hikaricp-with-pgjdbc)
 to review pool settings, TLS and credentials before switching drivers.
 **[MIGRATING.md](MIGRATING.md)** lists the errors that stop happening, each with the test
@@ -475,7 +476,7 @@ java -Dbench.db=mysql -Dbench.host=<host> -Dbench.port=3306 -Dbench.database=sec
 
 Everything that needs no database runs; everything that needs one skips itself and says why.
 `-Papicheck verify` compares the public API with the last release, and `-Prelease package`
-writes a [CycloneDX SBOM per module](CONTRIBUTING.md#build-inputs-and-inventories)
+writes [one CycloneDX SBOM for the release](CONTRIBUTING.md#build-inputs-and-inventories)
 without test dependencies. The aggregate inventory used for the CI scan includes tests.
 [TESTING.md](TESTING.md) explains how to bring the four databases up and how to point the
 tests at servers elsewhere. On every push, CI runs the same suite against PostgreSQL 15, 18

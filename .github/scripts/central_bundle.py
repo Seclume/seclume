@@ -6,7 +6,8 @@ upload, after the tag is signed; this check learns it on every pull request,
 from the module list and the release configuration in the poms:
 
 * every module that is deployed adds its pom, and its CycloneDX SBOM when the
-  release profile makes one and the module does not set cyclonedx.skip; a jar module its jar, sources and javadoc jars too;
+  release profile makes one per module (makeBom) and the module does not set
+  cyclonedx.skip - with makeAggregateBom only the root has one; a jar module its jar, sources and javadoc jars too;
 * every one of those artifacts gets a .asc signature;
 * every artifact - not the signatures - gets one checksum per algorithm of the
   central plugin's <checksums>: all = MD5, SHA-1, SHA-256, SHA-512; required =
@@ -22,6 +23,10 @@ usage: central_bundle.py [root] [--limit N]   exit 1 when the bundle reaches N (
        central_bundle.py [root] --jars VERSION
                                 print the jars a release of VERSION deploys, one per line:
                                 <path under root> TAB <artifactId> TAB <file name>
+       central_bundle.py [root] --tools VERSION
+                                the same for the runnable jars of the tools that set
+                                seclume.release.asset: not deployed, but attached to
+                                the GitHub release
 
 The jar list is what the rebuild compares with Central and what the Linux
 release exports. It comes from the module tree, so a module two directories
@@ -92,7 +97,12 @@ def settings(root):
         raise SystemExit('unknown <checksums> ' + checksums)
     excluded = {a.text.strip() for a in
                 central.findall('m:configuration/m:excludeArtifacts/m:artifact', NS)}
-    sbom = _plugin(_profile(project, 'release'), 'cyclonedx-maven-plugin') is not None
+    cyclonedx = _plugin(_profile(project, 'release'), 'cyclonedx-maven-plugin')
+    if cyclonedx is None:
+        sbom = None
+    else:
+        goals = {g.text.strip() for g in cyclonedx.findall('m:executions/m:execution/m:goals/m:goal', NS)}
+        sbom = 'aggregate' if 'makeAggregateBom' in goals else 'module'
     return CHECKSUMS[checksums], excluded, sbom
 
 
@@ -113,7 +123,10 @@ def count(root):
     rows = []
     for directory, artifact, packaging, skipped in modules(root):
         deployed = not skipped and artifact not in excluded
-        with_sbom = sbom and not _sbom_skipped(directory)
+        if sbom == 'aggregate':
+            with_sbom = os.path.samefile(directory, root)
+        else:
+            with_sbom = sbom == 'module' and not _sbom_skipped(directory)
         rows.append((artifact, packaging,
                      files(packaging, checksums, with_sbom) if deployed else 0))
     return rows
@@ -147,6 +160,20 @@ def jars(root, version):
     return listed
 
 
+def tools(root, version):
+    """(path, artifactId, file name) of every tool jar the GitHub release carries."""
+    listed = []
+    for directory, artifact, packaging, _ in modules(root):
+        raw = open(os.path.join(directory, 'pom.xml'), encoding='utf-8').read()
+        if packaging == 'pom' or not re.search(
+                r'<seclume\.release\.asset>\s*true\s*<', raw):
+            continue
+        folder = os.path.relpath(directory, root).replace(os.sep, '/')
+        name = f'{artifact}-{version}.jar'
+        listed.append((f'{folder}/target/{name}', artifact, name))
+    return listed
+
+
 def main(argv):
     root, limit = '.', LIMIT
     rest = list(argv)
@@ -157,10 +184,11 @@ def main(argv):
         elif argument == '--version':
             print(version(rest.pop(0) if rest else root))
             return 0
-        elif argument == '--jars':
+        elif argument in ('--jars', '--tools'):
+            listing = jars if argument == '--jars' else tools
             release = rest.pop(0)
             root = rest.pop(0) if rest else root
-            for path, artifact, name in jars(root, release):
+            for path, artifact, name in listing(root, release):
                 print(f'{path}\t{artifact}\t{name}')
             return 0
         else:

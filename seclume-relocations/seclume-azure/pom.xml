@@ -18,11 +18,6 @@
     Relocated: the classes of seclume-azure are in seclume-cloud, under the same
     package names. Depend on space.seclume:seclume-cloud instead.</description>
 
-  <properties>
-    <!-- A pom that only points elsewhere: nothing in it to list. -->
-    <cyclonedx.skip>true</cyclonedx.skip>
-  </properties>
-
   <distributionManagement>
     <relocation>
       <artifactId>seclume-cloud</artifactId>

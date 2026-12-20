@@ -90,6 +90,40 @@ class CentralBundleTest(unittest.TestCase):
         self.assertEqual(16, counted['core'])
         self.assertEqual(20, counted['inner'])
 
+    def test_an_aggregate_sbom_is_the_roots_alone(self):
+        with tempfile.TemporaryDirectory() as root:
+            project(root, 'required')
+            pom = os.path.join(root, 'pom.xml')
+            with open(pom, encoding='utf-8') as f:
+                text = f.read()
+            with open(pom, 'w', encoding='utf-8') as f:
+                f.write(text.replace(
+                    '<artifactId>cyclonedx-maven-plugin</artifactId>',
+                    '<artifactId>cyclonedx-maven-plugin</artifactId><executions><execution>'
+                    '<goals><goal>makeAggregateBom</goal></goals></execution></executions>'))
+            counted = {artifact: n for artifact, _, n in central_bundle.count(root)}
+        self.assertEqual(8, counted['parent'])    # pom and the one SBOM
+        self.assertEqual(16, counted['core'])     # pom, jar, sources, javadoc
+        self.assertEqual(4, counted['group'])     # its pom alone
+
+    def test_a_tool_is_a_release_asset_and_not_deployed(self):
+        with tempfile.TemporaryDirectory() as root:
+            project(root, 'required')
+            core = os.path.join(root, 'core', 'pom.xml')
+            with open(core, encoding='utf-8') as f:
+                text = f.read()
+            with open(core, 'w', encoding='utf-8') as f:
+                f.write(text.replace('</artifactId>', '</artifactId><properties>'
+                                     '<seclume.release.asset>true</seclume.release.asset>'
+                                     '<maven.deploy.skip>true</maven.deploy.skip>'
+                                     '</properties>', 1))
+            counted = {artifact: n for artifact, _, n in central_bundle.count(root)}
+            listed = central_bundle.tools(root, '1.0')
+            deployed = [artifact for _, artifact, _ in central_bundle.jars(root, '1.0')]
+        self.assertEqual(0, counted['core'])
+        self.assertEqual([('core/target/core-1.0.jar', 'core', 'core-1.0.jar')], listed)
+        self.assertNotIn('core', deployed)
+
     def test_the_check_fails_at_the_limit(self):
         with tempfile.TemporaryDirectory() as root:
             project(root, 'all')

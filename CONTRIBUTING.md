@@ -119,7 +119,7 @@ authentication and fail-closed behavior. Check [TLS.md](TLS.md) and
 | Inventory | Generator and output | Scope |
 |---|---|---|
 | [CI scan](.github/workflows/security.yml) | CycloneDX 2.9.1 `makeAggregateBom`, root `target/bom.json` | Reactor dependencies including tests and benchmarks, scanned by Trivy |
-| [Release](pom.xml) | CycloneDX 2.9.3 `makeBom`, each module's `target/bom.json` | Module dependencies excluding test scope, attached for publication in deployed modules |
+| [Release](pom.xml) | CycloneDX 2.9.3 `makeAggregateBom`, root `target/bom.json` | Every deployed module and its dependencies, excluding test scope; attached to the parent POM (`seclume-parent-<version>-cyclonedx.json`) and to the GitHub release |
 
 Keep the JDK, native libraries, build plugins, container digests and the
 application's resolved runtime classpath in the deployment record. Neither
@@ -160,5 +160,6 @@ A release is built where anybody can build it again: `.github/scripts/release-in
 <tag> deploy` clones the tag in a Linux container with the Temurin build named in
 `.github/release-jdk`, signs and deploys from there (`check` builds the same without
 signing). `reproducible.yml` then rebuilds the tag the same way and compares every jar
-with Maven Central; a difference fails it, and `jar_entries_diff.py` says where - an
+with Maven Central, and the jars of the tools `seclume-verify` and `seclume-admission`, which
+are not deployed, with the ones attached to the GitHub release; a difference fails it, and `jar_entries_diff.py` says where - an
 entry, a timestamp, the order, or an entry's file mode.

@@ -22,7 +22,10 @@ expose a vulnerability or sensitive data.
 
 From 0.11.0 on, every release tag and every published file (jar, sources,
 javadoc, POM and SBOM) is signed with this OpenPGP key - on Maven Central
-(from 0.13.1) and in GitHub Packages alike:
+(from 0.13.1) and in GitHub Packages alike. From 0.19.0 the runnable jars of
+`seclume-verify` and `seclume-admission` are only attached to the GitHub
+release, each with its `.asc`, and the release has one SBOM, attached to
+`seclume-parent`:
 
 ```
 seclume <dev@seclume.space>

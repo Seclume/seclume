@@ -460,7 +460,11 @@
               </execution>
             </executions>
           </plugin>
-          <!-- One dependency inventory per module, excluding tests.
+          <!-- One dependency inventory for the release, excluding tests: every
+               published module and what it depends on, attached to the parent
+               POM (seclume-parent-<version>-cyclonedx.json) and put into the
+               GitHub release. One per module cost four files each in the
+               Central bundle. Modules that are not deployed are left out.
                security.yml separately scans an aggregate including tests. -->
           <plugin>
             <groupId>org.cyclonedx</groupId>
@@ -469,11 +473,15 @@
             <configuration>
               <outputFormat>json</outputFormat>
               <includeTestScope>false</includeTestScope>
+              <skipNotDeployed>true</skipNotDeployed>
             </configuration>
             <executions>
+              <!-- Not inherited: run in a module, it would attach an
+                   inventory of that module there too. -->
               <execution>
                 <phase>package</phase>
-                <goals><goal>makeBom</goal></goals>
+                <goals><goal>makeAggregateBom</goal></goals>
+                <inherited>false</inherited>
               </execution>
             </executions>
           </plugin>

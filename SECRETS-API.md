@@ -2,8 +2,8 @@
 
 The drivers are one use of `seclume-core`. The same few classes serve any Java code that holds
 a secret: a mail client's password, an API key, a webhook's signing key, a Kafka SASL
-credential. Depend on `seclume-core` alone. It has no dependency beyond the JDK, as its SBOM
-states.
+credential. Depend on `seclume-core` alone. It has no dependency beyond the JDK, as the release
+SBOM states.
 
 ```xml
 <dependency>

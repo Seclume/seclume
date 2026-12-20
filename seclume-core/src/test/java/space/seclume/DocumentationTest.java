@@ -58,8 +58,11 @@ class DocumentationTest {
         Matcher artifacts = ARTIFACT.matcher(managed);
         while (artifacts.find()) {
             String module = artifacts.group(1);
+            // A relocation only points at the module that now has its code.
+            boolean relocated = Files.isRegularFile(
+                    root.resolve("seclume-relocations").resolve(module).resolve("pom.xml"));
             if (!notForTheReadme.contains(module) && !module.startsWith("seclume-quarkus-")
-                    && !readme.contains(module)) {
+                    && !relocated && !readme.contains(module)) {
                 missing.add(module);
             }
         }
