@@ -107,16 +107,17 @@ jobs:
         # longest shard there was 55 minutes of analysis, by these counts it
         # is about 20. Since 20.12.2026 they are weighed by run 50659706282.
         # SeclumePool and ClientHandshake - 89 and 84 minutes on their own -
-        # are split by mutator, four shards each, and those shards come first
-        # in their package. Their REMOVE_CONDITIONALS_EQUAL_ELSE part, 38
+        # are split by mutator, four shards each, OpenSslAesGcm (34) in
+        # three, and those shards come first in their package. Their REMOVE_CONDITIONALS_EQUAL_ELSE part, 38
         # minutes for ClientHandshake, is the longest shard: one mutator is
         # not split further.
         include:
-          - {package: crypto, module: seclume-core, shard: 1, shards: 5}
-          - {package: crypto, module: seclume-core, shard: 2, shards: 5}
-          - {package: crypto, module: seclume-core, shard: 3, shards: 5}
-          - {package: crypto, module: seclume-core, shard: 4, shards: 5}
-          - {package: crypto, module: seclume-core, shard: 5, shards: 5}
+          - {package: crypto, module: seclume-core, shard: 1, shards: 6}
+          - {package: crypto, module: seclume-core, shard: 2, shards: 6}
+          - {package: crypto, module: seclume-core, shard: 3, shards: 6}
+          - {package: crypto, module: seclume-core, shard: 4, shards: 6}
+          - {package: crypto, module: seclume-core, shard: 5, shards: 6}
+          - {package: crypto, module: seclume-core, shard: 6, shards: 6}
           - {package: secret, module: seclume-core, shard: 1, shards: 1}
           - {package: field, module: seclume-core, shard: 1, shards: 1}
           - {package: audit, module: seclume-core, shard: 1, shards: 1}
@@ -284,7 +285,7 @@ jobs:
         # less one point - a mutant that times out on one run and not on the
         # next moves a score by a few tenths. Below it the check fails.
         include:
-          - {package: crypto, module: seclume-core, shards: 5, floor: '91'}
+          - {package: crypto, module: seclume-core, shards: 6, floor: '91'}
           - {package: secret, module: seclume-core, shards: 1, floor: '86'}
           - {package: field, module: seclume-core, shards: 1, floor: '96'}
           - {package: audit, module: seclume-core, shards: 1, floor: '90'}

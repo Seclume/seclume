@@ -1,6 +1,18 @@
 {
   "about": "How mutation.yml spreads a package over its shards (pit_shard.py). weights: the minutes each top-level class cost in run 50659706282 (20.12.2026), from pit_weights.py - they only decide which shard a class goes to. split: a class too long for one shard, run as several shards by mutator; its parts make every mutator a shard without -Dmutators makes and the two REMOVE_CONDITIONALS_*_ELSE of PIT's DEFAULTS group, every mutant in exactly one part.",
   "split": {
+    "space.seclume.crypto.OpenSslAesGcm": {
+      "mutators": [
+        "NEGATE_CONDITIONALS",
+        "VOID_METHOD_CALLS",
+        "DEFAULTS,-VOID_METHOD_CALLS"
+      ],
+      "weights": [
+        6.67,
+        20.4,
+        7.2
+      ]
+    },
     "space.seclume.pool.SeclumePool": {
       "mutators": [
         "NEGATE_CONDITIONALS",
