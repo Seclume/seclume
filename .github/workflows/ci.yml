@@ -2457,7 +2457,13 @@ jobs:
     steps:
       - name: Start Oracle Free on the host network
         run: |
-          .github/scripts/docker-retry.sh run -d --name oracle --network host \
+          # Before the checkout, so no script: the pull retried when the registry does not answer.
+          for wait in 15 45 90 0; do
+            docker pull -q gvenzl/oracle-free:23-slim@sha256:48a3d9db7fa7c2a2fdbdf5fff7502c93e807349a2d625718fe61668cc3daa844 && break
+            [ "$wait" = 0 ] && exit 1
+            sleep "$wait"
+          done
+          docker run -d --name oracle --network host \
             -e ORACLE_PASSWORD="$ORA_PASSWORD" -e APP_USER=seclume_test \
             -e APP_USER_PASSWORD="$ORA_PASSWORD" \
             --health-cmd healthcheck.sh --health-interval 10s \
