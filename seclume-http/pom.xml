@@ -13,26 +13,55 @@
   <artifactId>seclume-http</artifactId>
   <name>seclume HTTP</name>
   <description>
-    An HTTPS client for REST APIs whose API key, bearer token or password stays
-    off the heap: the credential header is written from native memory into
-    seclume's own TLS 1.3, request by request, and only ever to the one origin
-    it belongs to. On its own, or as Spring's ClientHttpRequestFactory for
-    RestClient and RestTemplate.</description>
+    HTTPS with the API key, bearer token or password off the heap: the
+    credential is written from native memory into seclume's own TLS 1.3,
+    request by request, and only ever to the one origin it belongs to. A client
+    for REST APIs on its own or as Spring's ClientHttpRequestFactory (package
+    space.seclume.http); JWTs and webhook signatures with the key off the heap
+    (space.seclume.jwt); gRPC over the OkHttp transport (space.seclume.grpc);
+    the Elasticsearch and OpenSearch Java clients (space.seclume.elasticsearch);
+    JGit over HTTPS (space.seclume.jgit). Each client library is the
+    application's own: none of them comes with this module.</description>
 
   <properties>
     <spring.version>7.1.0</spring.version>
+    <grpc.version>1.86.0</grpc.version>
+    <elasticsearch.version>9.6.0</elasticsearch.version>
+    <opensearch.version>3.11.0</opensearch.version>
+    <aws.sdk.version>2.61.1</aws.sdk.version>
+    <jackson.version>2.18.13</jackson.version>
+    <jackson3.version>3.3.1</jackson3.version>
+    <jgit.version>8.0.0.202612020050-r</jgit.version>
   </properties>
+
+  <!-- The search clients bring Jackson 2.22.2 (CVE-2026-89407 and the others
+       fixed in 2.22.3) and Jackson 3.1.0 (CVE-2026-68494, CVE-2026-54512, fixed in
+       3.1.4; CVE-2026-89407, CVE-2026-68497, fixed in 3.1.7). -->
+  <dependencyManagement>
+    <dependencies>
+      <!-- Jackson 3 first: its jackson-annotations (2.2x) is the one both lines
+           run on - Spring's RestClient needs it, and Jackson 2.18 reads it too. -->
+      <dependency>
+        <groupId>tools.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
+        <version>${jackson3.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>com.fasterxml.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
+        <version>${jackson.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 
   <dependencies>
     <dependency>
       <groupId>space.seclume</groupId>
       <artifactId>seclume-core</artifactId>
-      <version>${project.version}</version>
-    </dependency>
-    <!-- private_key_jwt: the client assertion, signed with a key off the heap -->
-    <dependency>
-      <groupId>space.seclume</groupId>
-      <artifactId>seclume-jwt</artifactId>
       <version>${project.version}</version>
     </dependency>
     <!-- Spring's RestClient and RestTemplate: optional, only the request
@@ -42,6 +71,58 @@
       <artifactId>spring-web</artifactId>
       <version>${spring.version}</version>
       <optional>true</optional>
+    </dependency>
+
+    <!-- The application brings its client. -->
+    <dependency>
+      <groupId>io.grpc</groupId>
+      <artifactId>grpc-okhttp</artifactId>
+      <version>${grpc.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>co.elastic.clients</groupId>
+      <artifactId>elasticsearch-java</artifactId>
+      <version>${elasticsearch.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.elasticsearch.client</groupId>
+      <artifactId>elasticsearch-rest-client</artifactId>
+      <version>${elasticsearch.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.opensearch.client</groupId>
+      <artifactId>opensearch-java</artifactId>
+      <version>${opensearch.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <!-- Amazon OpenSearch Service: SigV4 through seclume-cloud's signer, when
+         the application has it. -->
+    <dependency>
+      <groupId>space.seclume</groupId>
+      <artifactId>seclume-cloud</artifactId>
+      <version>${project.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>aws-core</artifactId>
+      <version>${aws.sdk.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>apache5-client</artifactId>
+      <version>${aws.sdk.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.eclipse.jgit</groupId>
+      <artifactId>org.eclipse.jgit</artifactId>
+      <version>${jgit.version}</version>
+      <scope>provided</scope>
     </dependency>
 
     <dependency>
@@ -55,6 +136,36 @@
       <groupId>com.squareup.okhttp3</groupId>
       <artifactId>okhttp-jvm</artifactId>
       <version>5.5.1</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.grpc</groupId>
+      <artifactId>grpc-stub</artifactId>
+      <version>${grpc.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.grpc</groupId>
+      <artifactId>grpc-netty-shaded</artifactId>
+      <version>${grpc.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.eclipse.jgit</groupId>
+      <artifactId>org.eclipse.jgit.http.server</artifactId>
+      <version>${jgit.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.tomcat.embed</groupId>
+      <artifactId>tomcat-embed-core</artifactId>
+      <version>11.0.30</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-nop</artifactId>
+      <version>2.0.20</version>
       <scope>test</scope>
     </dependency>
     <dependency>

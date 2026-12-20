@@ -10,13 +10,9 @@
       "line": 81,
       "branch": 74
     },
-    "seclume-aws": {
-      "line": 78,
-      "branch": 76
-    },
-    "seclume-azure": {
-      "line": 93,
-      "branch": 65
+    "seclume-cloud": {
+      "line": 76,
+      "branch": 71
     },
     "seclume-core": {
       "line": 78,
@@ -25,17 +21,6 @@
     "seclume-crac": {
       "line": 69,
       "branch": 74
-    },
-    "seclume-elasticsearch": {
-      "line": 95,
-      "branch": 75
-    },
-    "seclume-gcp": {
-      "line": 90,
-      "branch": 58
-    },
-    "seclume-grpc": {
-      "line": 99
     },
     "seclume-heapcheck": {
       "line": 67,
@@ -46,20 +31,12 @@
       "branch": 87
     },
     "seclume-http": {
-      "line": 86,
-      "branch": 76
-    },
-    "seclume-jgit": {
-      "line": 59,
-      "branch": 13
+      "line": 83,
+      "branch": 71
     },
     "seclume-jpa": {
       "line": 97,
       "branch": 90
-    },
-    "seclume-jwt": {
-      "line": 88,
-      "branch": 80
     },
     "seclume-keys": {
       "line": 80,
@@ -69,37 +46,25 @@
       "line": 59,
       "branch": 49
     },
-    "seclume-ldap": {
-      "line": 83,
-      "branch": 64
-    },
     "seclume-logging": {
       "line": 93,
       "branch": 83
     },
-    "seclume-mail": {
-      "line": 85,
-      "branch": 73
+    "seclume-messaging": {
+      "line": 65,
+      "branch": 55
     },
     "seclume-mongodb": {
       "line": 74,
       "branch": 62
     },
     "seclume-mongodb-driver": {
-      "line": 20,
-      "branch": 19
-    },
-    "seclume-mongodb-reactive": {
-      "line": 11,
-      "branch": 60
+      "line": 16,
+      "branch": 18
     },
     "seclume-mysql": {
       "line": 67,
       "branch": 56
-    },
-    "seclume-nats": {
-      "line": 90,
-      "branch": 76
     },
     "seclume-opentelemetry": {
       "line": 89,
@@ -117,17 +82,13 @@
       "line": 69,
       "branch": 63
     },
+    "seclume-protocols": {
+      "line": 81,
+      "branch": 67
+    },
     "seclume-r2dbc": {
       "line": 48,
       "branch": 42
-    },
-    "seclume-rabbitmq": {
-      "line": 69,
-      "branch": 63
-    },
-    "seclume-redis": {
-      "line": 82,
-      "branch": 71
     },
     "seclume-spring-boot-starter": {
       "line": 84,
@@ -136,10 +97,6 @@
     "seclume-sqlserver": {
       "line": 68,
       "branch": 57
-    },
-    "seclume-ssh": {
-      "line": 87,
-      "branch": 83
     },
     "seclume-tck": {
       "line": 79,

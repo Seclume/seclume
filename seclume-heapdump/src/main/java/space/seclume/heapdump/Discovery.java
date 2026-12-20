@@ -147,7 +147,7 @@ public final class Discovery {
                     "(?<![A-Z0-9])((?:AKIA|ASIA)[A-Z2-7]{16})(?![A-Z0-9])"),
             new Detector("aws-secret-access-key", "AWS secret access key",
                     "The signing key of an AWS identity, next to its name. Use the instance "
-                            + "role, or seclume-aws, whose signer keeps the key in native memory.",
+                            + "role, or seclume-cloud, whose AWS signer keeps the key in native memory.",
                     "(?i:aws.{0,24}?secret.{0,24}?)[=:\"' ]{1,4}([A-Za-z0-9/+]{40})"
                             + "(?![A-Za-z0-9/+])"),
             new Detector("vault-token", "HashiCorp Vault / OpenBao token",
@@ -180,7 +180,7 @@ public final class Discovery {
                             + "{20,200})" + NOT_BASE64URL),
             new Detector("azure-storage-key", "Azure Storage account key",
                     "An account key in a storage connection string: full access to the "
-                            + "account. seclume-azure signs with it from native memory.",
+                            + "account. seclume-cloud signs with it from native memory.",
                     "(?i:AccountKey)=([A-Za-z0-9+/]{86}==)"),
             new Detector("azure-sas", "Azure shared access signature",
                     "The signature of a SAS URL or connection string.",

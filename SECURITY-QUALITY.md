@@ -106,8 +106,8 @@ touches one of these packages is held to a floor on the mutants of its changed l
 
 seclume has no C code of its own: the native code it calls is OpenSSL 3 and, on Windows, CNG,
 through the FFM API. OpenSSL's libcrypto is built with AddressSanitizer and
-UndefinedBehaviorSanitizer, and the tests of `seclume-core`, `seclume-keys`, `seclume-jwt`
-and `seclume-ssh` run against that build
+UndefinedBehaviorSanitizer, and the tests of `seclume-core` and `seclume-keys`, and the JWT and SSH tests of
+`seclume-http` and `seclume-protocols`, run against that build
 ([`sanitizers.yml`](.github/workflows/sanitizers.yml)) on every pull request and every night.
 A control - a call that reads 64 bytes of a buffer of 8 - has to be stopped by the sanitizer
 in every run, or the job fails. The last four nights on `main`:

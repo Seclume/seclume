@@ -76,6 +76,20 @@ class CentralBundleTest(unittest.TestCase):
     def test_without_an_sbom_a_module_has_one_artifact_less(self):
         self.assertEqual(16, self.counted('required', sbom=False)['core'])
 
+    def test_a_module_that_skips_its_sbom_has_one_artifact_less(self):
+        with tempfile.TemporaryDirectory() as root:
+            project(root, 'required')
+            pom = os.path.join(root, 'core', 'pom.xml')
+            with open(pom, encoding='utf-8') as f:
+                text = f.read()
+            with open(pom, 'w', encoding='utf-8') as f:
+                f.write(text.replace('<artifactId>core</artifactId>',
+                                     '<artifactId>core</artifactId><properties>'
+                                     '<cyclonedx.skip>true</cyclonedx.skip></properties>'))
+            counted = {artifact: n for artifact, _, n in central_bundle.count(root)}
+        self.assertEqual(16, counted['core'])
+        self.assertEqual(20, counted['inner'])
+
     def test_the_check_fails_at_the_limit(self):
         with tempfile.TemporaryDirectory() as root:
             project(root, 'all')

@@ -29,14 +29,14 @@ seclume-postgresql:CarriedSettingFailureTest
 
 # credentials and placeholders
 seclume-core:VaultSecretProviderTest
-seclume-aws:TemporaryCredentialsCheckpointTest
-seclume-aws:TemporaryCredentialsRefreshTest
+seclume-cloud:TemporaryCredentialsCheckpointTest
+seclume-cloud:TemporaryCredentialsRefreshTest
 seclume-http:CredentialPlaceholdersTest
 seclume-http:PlaceholderServerTest
-seclume-kafka:SaslPlaceholdersTest
-seclume-kafka:SaslAuthenticateRewriterTest
+seclume-messaging:SaslPlaceholdersTest
+seclume-messaging:SaslAuthenticateRewriterTest
 seclume-core:ProviderAllowlistTest
-seclume-nats:NatsSettingsTest
+seclume-messaging:NatsSettingsTest
 
 # TLS and the wire
 seclume-core:NoTrustIsRefusedTest

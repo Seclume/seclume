@@ -6,7 +6,7 @@ upload, after the tag is signed; this check learns it on every pull request,
 from the module list and the release configuration in the poms:
 
 * every module that is deployed adds its pom, and its CycloneDX SBOM when the
-  release profile makes one; a jar module its jar, sources and javadoc jars too;
+  release profile makes one and the module does not set cyclonedx.skip; a jar module its jar, sources and javadoc jars too;
 * every one of those artifacts gets a .asc signature;
 * every artifact - not the signatures - gets one checksum per algorithm of the
   central plugin's <checksums>: all = MD5, SHA-1, SHA-256, SHA-512; required =
@@ -102,12 +102,20 @@ def files(packaging, checksums, sbom):
     return artifacts * (2 + checksums)          # itself, its .asc, its checksums
 
 
+def _sbom_skipped(directory):
+    """Whether the module's own pom turns the SBOM off (cyclonedx.skip)."""
+    raw = open(os.path.join(directory, 'pom.xml'), encoding='utf-8').read()
+    return bool(re.search(r'<cyclonedx\.skip>\s*true\s*<', raw))
+
+
 def count(root):
     checksums, excluded, sbom = settings(root)
     rows = []
     for directory, artifact, packaging, skipped in modules(root):
         deployed = not skipped and artifact not in excluded
-        rows.append((artifact, packaging, files(packaging, checksums, sbom) if deployed else 0))
+        with_sbom = sbom and not _sbom_skipped(directory)
+        rows.append((artifact, packaging,
+                     files(packaging, checksums, with_sbom) if deployed else 0))
     return rows
 
 

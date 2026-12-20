@@ -28,7 +28,7 @@ import space.seclume.mail.SeclumeTransport;
  * {@code seclume.mail.read} make the Session and the JavaMailSender, Boot's
  * own mail sender steps aside, and {@code spring.mail.password} is refused.
  * No server is needed - that the session logs in and delivers is
- * seclume-mail's own tests (SpringJavaMailSenderTest among them).
+ * the mail tests of seclume-protocols (SpringJavaMailSenderTest among them).
  */
 class MailAutoConfigurationTest {
 
