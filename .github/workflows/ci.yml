@@ -312,7 +312,9 @@ jobs:
           kubectl create secret generic app --from-literal=credential="$(openssl rand -hex 32)"
           kubectl create configmap probe --from-file=seclume-heapcheck/ci/Probe.java
           kubectl apply -f seclume-heapcheck/kubectl/ci/pods.yaml
-          kubectl wait --for=condition=Ready pod/leak pod/clean pod/token --timeout=180s
+          # 300 s: three JVMs start on two cores while the node is still settling;
+          # 180 s ran out once (20.12.2026) with nothing wrong in the pods.
+          kubectl wait --for=condition=Ready pod/leak pod/clean pod/token --timeout=300s
           for pod in leak clean token; do
             for _ in $(seq 1 60); do
               kubectl logs "$pod" | grep -q ready && break
@@ -363,6 +365,16 @@ jobs:
           if grep -qF "$credential" leak.json clean.sarif token.md; then
             echo "a report holds the credential"; exit 1
           fi
+      # What the cluster was doing, as annotations: a pod that never became
+      # ready says why only here.
+      - if: failure()
+        run: |
+          say() { echo "::error title=$1::$(printf '%s' "$2" | sed 's/%/%25/g' | tr '\n' ' ' | cut -c1-3000)"; }
+          say pods "$(kubectl get pods -A -o wide 2>&1 | tail -20)"
+          say events "$(kubectl get events -A --sort-by=.lastTimestamp 2>&1 | tail -25)"
+          for pod in leak clean token; do
+            say "$pod" "$(kubectl describe pod "$pod" 2>&1 | sed -n '/^Conditions:/,$p' | tail -25; kubectl logs "$pod" --tail=15 2>&1)"
+          done
       - name: Remove the cluster
         if: always()
         run: kind delete cluster --name seclume || true
@@ -1213,67 +1225,42 @@ jobs:
       - if: always()
         run: rm -rf .local-mongo-password .local-mongo-ca.pem .local-mongo-rs-ca.pem .local-certauth
 
-  # Short coverage-guided JSON searches on every PR; the nightly fuzz
-  # workflow runs the same targets for fifteen minutes each.
-  json-fuzz:
-    needs: dependencies
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        method: [arbitraryDocumentsStayWithinBounds, generatedValuesRoundTrip]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          java-version: '25'
-          distribution: temurin
-      - uses: ./.github/actions/maven-repository
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.m2/wrapper
-          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
-      - name: Search JSON reader inputs
-        env:
-          JAZZER_FUZZ: '1'
-        run: >
-          .github/scripts/mvnw-retry.sh -B -pl seclume-core -am test
-          -Dtest='JsonOffFuzzTest#${{ matrix.method }}'
-          -Djazzer.max_duration=60s -Dsurefire.failIfNoSpecifiedTests=false
-      - if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: json-finding-${{ matrix.method }}
-          path: seclume-core/**/crash-*
-
   # A minute of coverage-guided search per decoder of hostile input on every
   # pull request: the TLS handshake and records, SCRAM, secret managers' HTTP,
-  # key files, the SPIFFE agent's answers and KMS answers. The nightly fuzz
-  # workflow runs the corpora in full; a finding is uploaded as an artifact.
+  # key files, the SPIFFE agent's answers, KMS answers, stored values and the
+  # JSON reader. The nightly fuzz workflow runs the corpora in full; a finding
+  # is uploaded as an artifact. Three jobs of four or five targets each, one
+  # Maven run per target (Jazzer fuzzes one test per run): a job of its own per
+  # target spent more on setting up the runner and the build than on the search.
   parser-fuzz:
     needs: dependencies
     if: ${{ !cancelled() }}
+    name: parser-fuzz (${{ matrix.group }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - ServerHelloFuzzTest#aHostileServerHelloFailsWithAnIoException
-          - TlsRecordFuzzTest#recordsAfterTheHandshake
-          - ScramFuzzTest#anyServerMessageIsReadOrRefused
-          - SecretFetchFuzzTest#anyAnswerIsParsedOrRefused
-          - KeyFilesFuzzTest#anyKeyFileIsReadOrRefused
-          - WorkloadApiAnswerFuzzTest#anX509SvidAnswerEndsInAnSvidOrAnIoException
-          - WorkloadApiAnswerFuzzTest#aJwtSvidAnswerEndsInATokenOrAnIoException
-          - KmsAnswerFuzzTest#aRawSignatureBecomesDerOrAnIoException
-          - EncryptedValueFuzzTest#anyStoredValueDecryptsOnlyIfItWasWritten
-          - EncryptedValueFuzzTest#aesGcmSivRoundTripsAndRefusesAnyChange
-          - ShamirShareFuzzTest#anyShareIsReadOrRefused
+        include:
+          - group: tls and logins
+            targets: >-
+              ServerHelloFuzzTest#aHostileServerHelloFailsWithAnIoException
+              TlsRecordFuzzTest#recordsAfterTheHandshake
+              ScramFuzzTest#anyServerMessageIsReadOrRefused
+              KeyFilesFuzzTest#anyKeyFileIsReadOrRefused
+          - group: secret sources
+            targets: >-
+              SecretFetchFuzzTest#anyAnswerIsParsedOrRefused
+              WorkloadApiAnswerFuzzTest#anX509SvidAnswerEndsInAnSvidOrAnIoException
+              WorkloadApiAnswerFuzzTest#aJwtSvidAnswerEndsInATokenOrAnIoException
+              KmsAnswerFuzzTest#aRawSignatureBecomesDerOrAnIoException
+              ShamirShareFuzzTest#anyShareIsReadOrRefused
+          - group: stored values and json
+            targets: >-
+              EncryptedValueFuzzTest#anyStoredValueDecryptsOnlyIfItWasWritten
+              EncryptedValueFuzzTest#aesGcmSivRoundTripsAndRefusesAnyChange
+              JsonOffFuzzTest#arbitraryDocumentsStayWithinBounds
+              JsonOffFuzzTest#generatedValuesRoundTrip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1287,13 +1274,30 @@ jobs:
         with:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
-      - name: Search for inputs that break the decoder
+      - name: Build once, for every target of the group
+        run: .github/scripts/mvnw-retry.sh -B -pl seclume-core -am test-compile
+      # Every target runs, also after one has found something; the step fails
+      # at the end if any did. Each run's reports are kept apart, since the next
+      # run of surefire writes over them.
+      - name: Search for inputs that break the decoders
         env:
           JAZZER_FUZZ: '1'
-          TARGET: ${{ matrix.target }}
-        run: >
-          .github/scripts/mvnw-retry.sh -B -pl seclume-core -am test -Dtest="$TARGET"
-          -Djazzer.max_duration=60s -Dsurefire.failIfNoSpecifiedTests=false
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          failed=0
+          mkdir -p fuzz-reports
+          for target in $TARGETS; do
+            echo "::group::$target"
+            if ! .github/scripts/mvnw-retry.sh -B -pl seclume-core test -Dtest="$target" \
+                -Djazzer.max_duration=60s -Dsurefire.failIfNoSpecifiedTests=false; then
+              failed=1
+              echo "::error title=fuzz $target::the search found an input it breaks on, see below"
+            fi
+            mkdir -p "fuzz-reports/${target//#/-}"
+            cp seclume-core/target/surefire-reports/TEST-*.xml "fuzz-reports/${target//#/-}/" 2>/dev/null || true
+            echo "::endgroup::"
+          done
+          exit "$failed"
       # The finding on the pull request itself: the failure and the input, as
       # Base64, so that it can be turned into a regression test without
       # downloading the artifact.
@@ -1301,7 +1305,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import base64, glob, xml.etree.ElementTree as ET
-          for path in glob.glob('**/target/surefire-reports/TEST-*.xml', recursive=True):
+          for path in glob.glob('fuzz-reports/**/TEST-*.xml', recursive=True):
               for case in ET.parse(path).getroot().iter('testcase'):
                   for bad in case.findall('failure') + case.findall('error'):
                       text = ((bad.get('type') or '') + ': ' + (bad.get('message') or '')
@@ -1316,7 +1320,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: parser-finding-${{ strategy.job-index }}
-          path: seclume-core/**/crash-*
+          path: |
+            seclume-core/**/crash-*
+            fuzz-reports/
 
   # examples/getting-started as a reader would run it: PostgreSQL and Vault in
   # Docker, the Spring Boot application built against this commit, and the
@@ -2120,7 +2126,7 @@ jobs:
     # The name the required checks know - the tag, not the digest
     name: mysql (${{ matrix.server }}, ${{ matrix.health }})${{ matrix.arch == 'arm64' && ' linux-arm64' || '' }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
-    services:
+    services: &mysql-services
       mysql:
         image: ${{ matrix.image }}
         env:
@@ -2145,31 +2151,13 @@ jobs:
           - server: 'mariadb:11.4'
             image: 'mariadb:11.4@sha256:a8992b5e5404d11e03c54a31d0c1bdea3fd116d283aa6d1a627551f29045309b'
             health: 'healthcheck.sh --connect --innodb_initialized'
-          # The current lines: MySQL 9.7 LTS and the 26.x innovation release,
-          # MariaDB 12.3 LTS and 13.0 - and 13.1's release candidate, as with
-          # PostgreSQL's, so that a protocol change shows up before the release.
-          - server: 'mysql:9.7'
-            image: 'mysql:9.7@sha256:1f2ca53a9e94ff9f1f313099fa7dc7fb2f72e180ca5b2ef83574031e451bbbf1'
-            health: 'mysqladmin ping -h 127.0.0.1'
-          - server: 'mysql:26.10'
-            image: 'mysql:26.10@sha256:9092489f49fb59c4ba6c1425c6a59f71f864f24bf4339a5a26b718adc7a8b343'
-            health: 'mysqladmin ping -h 127.0.0.1'
-          - server: 'mariadb:12.3'
-            image: 'mariadb:12.3@sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3'
-            health: 'healthcheck.sh --connect --innodb_initialized'
-          - server: 'mariadb:13.0'
-            image: 'mariadb:13.0@sha256:54f493ea0d60b621a5bff84e5b20100f8b86b6efa6b79158e04756c5194a5e4d'
-            health: 'healthcheck.sh --connect --innodb_initialized'
-          - server: 'mariadb:13.1-rc'
-            image: 'mariadb:13.1-rc@sha256:fa0f01b29a8a082133834957dacf0b3d2cddb0de63a9b71da26866783c208d9a'
-            health: 'healthcheck.sh --connect --innodb_initialized'
           # The whole suite on Linux ARM64 too, against the LTS line (as the
           # PostgreSQL job does with 18).
           - server: 'mysql:8.4'
             image: 'mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00'
             health: 'mysqladmin ping -h 127.0.0.1'
             arch: 'arm64'
-    steps:
+    steps: &mysql-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -2274,6 +2262,42 @@ jobs:
         run: python3 .github/scripts/require_pool_tests.py "MySQL"
       - if: always()
         run: rm -f .local-mysql-password
+
+  mysql-current:
+    needs: dependencies
+    # Not on a pull request: the current and coming lines are an early warning
+    # for a protocol change, and run on main and in the weekly flake hunt
+    # (flake-hunt.yml). A pull request tests the LTS lines of both, the
+    # required checks.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    timeout-minutes: 45
+    # The name the required checks know - the tag, not the digest
+    name: mysql (${{ matrix.server }}, ${{ matrix.health }})${{ matrix.arch == 'arm64' && ' linux-arm64' || '' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    services: *mysql-services
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The current lines: MySQL 9.7 LTS and the 26.x innovation release,
+          # MariaDB 12.3 LTS and 13.0 - and 13.1's release candidate, as with
+          # PostgreSQL's, so that a protocol change shows up before the release.
+          - server: 'mysql:9.7'
+            image: 'mysql:9.7@sha256:1f2ca53a9e94ff9f1f313099fa7dc7fb2f72e180ca5b2ef83574031e451bbbf1'
+            health: 'mysqladmin ping -h 127.0.0.1'
+          - server: 'mysql:26.10'
+            image: 'mysql:26.10@sha256:9092489f49fb59c4ba6c1425c6a59f71f864f24bf4339a5a26b718adc7a8b343'
+            health: 'mysqladmin ping -h 127.0.0.1'
+          - server: 'mariadb:12.3'
+            image: 'mariadb:12.3@sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3'
+            health: 'healthcheck.sh --connect --innodb_initialized'
+          - server: 'mariadb:13.0'
+            image: 'mariadb:13.0@sha256:54f493ea0d60b621a5bff84e5b20100f8b86b6efa6b79158e04756c5194a5e4d'
+            health: 'healthcheck.sh --connect --innodb_initialized'
+          - server: 'mariadb:13.1-rc'
+            image: 'mariadb:13.1-rc@sha256:fa0f01b29a8a082133834957dacf0b3d2cddb0de63a9b71da26866783c208d9a'
+            health: 'healthcheck.sh --connect --innodb_initialized'
+    steps: *mysql-steps
 
   sqlserver:
     needs: dependencies

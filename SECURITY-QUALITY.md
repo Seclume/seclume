@@ -29,7 +29,7 @@ The security properties themselves, each with its attacker and its test, are in
 | Security gate | every test that carries a security claim ran and passed - a skip fails the job | every job with a group in [`.github/security-gate.json`](.github/security-gate.json) |
 | Property tests | invariants over thousands of seeded random cases: field encryption, the secret lifecycle (`SecretScopeModelTest`), URL redaction and parsing (`JdbcUrlPropertyTest`), the vendor drivers as oracles (`seclume-diff`, see below) | every pull request; `seclume-diff` on those that touch a driver or the core, and nightly (`differential.yml`, since 11.11.2026 - before, only `PgBouncerTest` of it ran in CI) |
 | Hostile servers | every TLS mode against servers that refuse, break or fake TLS (`TlsNeverFallsBackTest`); logins and decoders against corrupted answers | every pull request |
-| Fuzzing | Jazzer, corpus replay and coverage-guided search | `json-fuzz`, `parser-fuzz` on every pull request; nightly `fuzz` |
+| Fuzzing | Jazzer, corpus replay and coverage-guided search | `parser-fuzz` (three jobs, a minute per target) on every pull request; nightly `fuzz` |
 | Mutation testing | whether the tests notice a fault put into the code | `mutation` on pull requests that touch the packages; weekly |
 | Static analysis | CodeQL, Semgrep, OpenSSF Scorecard | every pull request; Scorecard on `main` |
 | Dependencies | CycloneDX SBOM of everything the build uses, checked by Trivy for HIGH and CRITICAL | every pull request (`dependencies`) |
@@ -122,7 +122,7 @@ in every run, or the job fails. The last four nights on `main`:
 ### Fuzzing
 
 Twenty coverage-guided targets, fifteen minutes each a night
-([`fuzz.yml`](.github/workflows/fuzz.yml)); `json-fuzz` and `parser-fuzz` replay the corpus on
+([`fuzz.yml`](.github/workflows/fuzz.yml)); `parser-fuzz` replays the corpus and searches a minute per target on
 every pull request. The last eight nights on `main` were green, none with a finding:
 [21](https://github.com/Seclume/seclume/actions/runs/44892927601),
 [22](https://github.com/Seclume/seclume/actions/runs/45011299254),

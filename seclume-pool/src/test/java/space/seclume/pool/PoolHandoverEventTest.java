@@ -104,7 +104,7 @@ class PoolHandoverEventTest {
                     }
                     case "getAutoCommit", "isValid" -> true;
                     case "isReadOnly", "isClosed" -> false;
-                    case "equals" -> proxy == args[0];
+                    case "equals" -> args != null && proxy == args[0];
                     case "hashCode" -> System.identityHashCode(proxy);
                     case "toString" -> "stand-in";
                     default -> {
