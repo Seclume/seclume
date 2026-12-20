@@ -118,6 +118,20 @@ where it is behind ([Speed](#speed)). See [Features at a glance](#features-at-a-
 [Features at a glance](#features-at-a-glance) · [Not yet](#what-it-does-not-do-yet) ·
 [Speed](#speed) · [Building](#building-and-testing) · [Support](#support-and-what-you-may-rely-on)
 
+### Where to start
+
+| You want to | Read |
+|---|---|
+| Find out whether an application you run has a password in its heap | [A minute to find out](#is-your-password-in-your-heap-a-minute-to-find-out), then [GUIDES.md](GUIDES.md#check-an-application-you-already-run) |
+| Choose the artifacts | [GUIDES.md](GUIDES.md#which-artifact) |
+| Move a Spring Boot, Quarkus or Kubernetes application over | [GUIDES.md](GUIDES.md): a list of steps for each |
+| Set an option, or see them all | [CONFIGURATION.md](CONFIGURATION.md) |
+| Fix a refusal | [TROUBLESHOOTING.md](TROUBLESHOOTING.md): from the message to the fix |
+| Understand how it works | [ARCHITECTURE.md](ARCHITECTURE.md): layers, the path of a password, the modules |
+| Judge what it protects | [THREAT-MODEL.md](THREAT-MODEL.md), [SECURITY-VERIFICATION.md](SECURITY-VERIFICATION.md), [AUDIT.md](AUDIT.md) |
+| Look up one feature | [FEATURES.md](FEATURES.md), the full reference |
+| Build it, test it or contribute | [CONTRIBUTING.md](CONTRIBUTING.md), [TESTING.md](TESTING.md) |
+
 ---
 
 ## Quick start
