@@ -118,6 +118,20 @@ where it is behind ([Speed](#speed)). See [Features at a glance](#features-at-a-
 [Features at a glance](#features-at-a-glance) · [Not yet](#what-it-does-not-do-yet) ·
 [Speed](#speed) · [Building](#building-and-testing) · [Support](#support-and-what-you-may-rely-on)
 
+### Where to start
+
+| You want to | Read |
+|---|---|
+| Find out whether an application you run has a password in its heap | [A minute to find out](#is-your-password-in-your-heap-a-minute-to-find-out), then [GUIDES.md](GUIDES.md#check-an-application-you-already-run) |
+| Choose the artifacts | [GUIDES.md](GUIDES.md#which-artifact) |
+| Move a Spring Boot, Quarkus or Kubernetes application over | [GUIDES.md](GUIDES.md): a list of steps for each |
+| Set an option, or see them all | [CONFIGURATION.md](CONFIGURATION.md) |
+| Fix a refusal | [TROUBLESHOOTING.md](TROUBLESHOOTING.md): from the message to the fix |
+| Understand how it works | [ARCHITECTURE.md](ARCHITECTURE.md): layers, the path of a password, the modules |
+| Judge what it protects | [THREAT-MODEL.md](THREAT-MODEL.md), [SECURITY-VERIFICATION.md](SECURITY-VERIFICATION.md), [AUDIT.md](AUDIT.md) |
+| Look up one feature | [FEATURES.md](FEATURES.md), the full reference |
+| Build it, test it or contribute | [CONTRIBUTING.md](CONTRIBUTING.md), [TESTING.md](TESTING.md) |
+
 ---
 
 ## Quick start
@@ -191,7 +205,8 @@ Spring Boot application, Quarkus, and Kubernetes with Vault; [CONFIGURATION.md](
 every option; [TROUBLESHOOTING.md](TROUBLESHOOTING.md) every refusal and its fix.
 
 **Coming from HikariCP, pgjdbc, Connector/J, mssql-jdbc or ojdbc?**
-`java -jar seclume-verify.jar --migrate application.properties` translates your configuration.
+`java -jar seclume-verify.jar --migrate application.properties` translates your configuration
+(the jar is attached to each [GitHub release](https://github.com/Seclume/seclume/releases)).
 You can also [pass a standalone HikariCP file](MIGRATING.md#standalone-hikaricp-with-pgjdbc)
 to review pool settings, TLS and credentials before switching drivers.
 **[MIGRATING.md](MIGRATING.md)** lists the errors that stop happening, each with the test
@@ -271,7 +286,7 @@ Everything below works on all four databases unless the row says otherwise.
 | **Clusters** | Host lists, `targetServerType=primary`, `hostSelection=quality` | [FEATURES.md](FEATURES.md#several-servers-and-which-one-to-take) |
 | | Read replicas with `ReadWriteSplit`, read-your-writes on PostgreSQL | [FEATURES.md](FEATURES.md#several-servers-and-which-one-to-take) |
 | **Frameworks** | Spring Data JPA, Hibernate, Flyway, Liquibase, jOOQ, MyBatis, Spring Data JDBC, all tested on all four | [FRAMEWORKS.md](FRAMEWORKS.md) |
-| **MongoDB** | seclume's own driver behind the official `com.mongodb.client` API (sessions, transactions, change streams, replica sets, sharding and load balancers, `mongodb+srv`, compression, GridFS, Search indexes), a reactive API, and Spring Data MongoDB on both; SCRAM, X.509, AWS and OIDC logins off the heap: `seclume-mongodb-driver`, `seclume-mongodb-reactive` | [FEATURES.md](FEATURES.md#mongodb) |
+| **MongoDB** | seclume's own driver behind the official `com.mongodb.client` API (sessions, transactions, change streams, replica sets, sharding and load balancers, `mongodb+srv`, compression, GridFS, Search indexes), a reactive API, and Spring Data MongoDB on both; SCRAM, X.509, AWS and OIDC logins off the heap: `seclume-mongodb-driver` | [FEATURES.md](FEATURES.md#mongodb) |
 | | The official MongoDB driver on a pre-authenticated socket, for code that has to keep it: `seclume-mongodb` | [FEATURES.md](FEATURES.md#mongodb) |
 | **Spring Boot** | MongoDB, Elasticsearch, OpenSearch, RabbitMQ, NATS and Redis from one property each; Spring Boot's own password settings refused at start: `seclume-spring-boot-starter` | [FEATURES.md](FEATURES.md#spring-boot-data-services-from-applicationproperties) |
 | **R2DBC** | A reactive driver over the four, with each database's own placeholders; R2DBC's conformance suite passes; over the pool and its reset, Spring Boot's `ConnectionFactory` when it is on the class path: `seclume-r2dbc` | [FEATURES.md](FEATURES.md#r2dbc) |
@@ -290,24 +305,24 @@ Everything below works on all four databases unless the row says otherwise.
 | | Log lines with the application's own secrets masked before they are written - Logback converters for message and stack trace and an encoder for a whole line, the masker holding keyed fingerprints, never a secret: `seclume-logging` | [DIAGNOSTICS.md](DIAGNOSTICS.md#log-lines-the-applications-secrets-masked-before-they-are-written) |
 | | `seclume-admission`: a Kubernetes webhook that gives annotated pods a dump folder with a redacting sidecar and the SPIFFE socket | [DIAGNOSTICS.md](DIAGNOSTICS.md#injected-by-annotation-the-admission-webhook) |
 | **Your own library** | `seclume-core`'s secret classes for any client that holds a secret: mail, API keys, signing keys | [SECRETS-API.md](SECRETS-API.md) | [FEATURES.md](FEATURES.md#proving-there-is-no-secret-on-the-heap-for-any-application) |
-| **Kafka** | SASL/SCRAM, PLAIN and OAUTHBEARER with the password or token off the heap, PLAIN and OAUTHBEARER over seclume's own TLS 1.3: `seclume-kafka` | [FEATURES.md](FEATURES.md#kafka) |
-| **Redis** | Jedis and Lettuce logged in from native memory, over TLS 1.3 with keys off the heap, Cluster and Sentinel included: `seclume-redis` | [FEATURES.md](FEATURES.md#redis) |
-| **NATS** | The official client with the NKey seed, `.creds` file, password or token off the heap, over TLS 1.3: `seclume-nats` | [FEATURES.md](FEATURES.md#nats) |
-| **Elasticsearch / OpenSearch** | The official clients (Elasticsearch 9/8, OpenSearch 3, Amazon OpenSearch with SigV4) with the API key, token or password written into each request from native memory: `seclume-elasticsearch` | [FEATURES.md](FEATURES.md#elasticsearch-and-opensearch) |
-| **Mail** | Sending (SMTP) and reading (IMAP, POP3), logged in with PLAIN, LOGIN or XOAUTH2 from native memory over STARTTLS or implicit TLS 1.3; a Jakarta Mail session for Spring's `JavaMailSender`, Spring Integration and Camel: `seclume-mail` | [FEATURES.md](FEATURES.md#mail) |
+| **Kafka** | SASL/SCRAM, PLAIN and OAUTHBEARER with the password or token off the heap, PLAIN and OAUTHBEARER over seclume's own TLS 1.3: `seclume-messaging` | [FEATURES.md](FEATURES.md#kafka) |
+| **Redis** | Jedis and Lettuce logged in from native memory, over TLS 1.3 with keys off the heap, Cluster and Sentinel included: `seclume-messaging` | [FEATURES.md](FEATURES.md#redis) |
+| **NATS** | The official client with the NKey seed, `.creds` file, password or token off the heap, over TLS 1.3: `seclume-messaging` | [FEATURES.md](FEATURES.md#nats) |
+| **Elasticsearch / OpenSearch** | The official clients (Elasticsearch 9/8, OpenSearch 3, Amazon OpenSearch with SigV4) with the API key, token or password written into each request from native memory: `seclume-http` | [FEATURES.md](FEATURES.md#elasticsearch-and-opensearch) |
+| **Mail** | Sending (SMTP) and reading (IMAP, POP3), logged in with PLAIN, LOGIN or XOAUTH2 from native memory over STARTTLS or implicit TLS 1.3; a Jakarta Mail session for Spring's `JavaMailSender`, Spring Integration and Camel: `seclume-protocols` | [FEATURES.md](FEATURES.md#mail) |
 | **HTTPS APIs** | API keys, bearer tokens and Basic passwords written from native memory, per request and only to their own origin; standalone or as the request factory for Spring's `RestClient` and `RestTemplate`: `seclume-http` | [FEATURES.md](FEATURES.md#https-apis) |
-| **Signing keys** | JWTs signed and checked with HMAC keys, signed with RSA or EC keys held by OpenSSL (Linux, macOS) or CNG (Windows); GitHub and Stripe webhook signatures checked: `seclume-jwt` | [FEATURES.md](FEATURES.md#signing-keys-jwt-and-webhooks) |
-| **RabbitMQ** | A `ConnectionFactory` for the official client and Spring AMQP; the PLAIN login written from native memory into the handshake over TLS 1.3, also on recovery: `seclume-rabbitmq` | [FEATURES.md](FEATURES.md#rabbitmq) |
+| **Signing keys** | JWTs signed and checked with HMAC keys, signed with RSA or EC keys held by OpenSSL (Linux, macOS) or CNG (Windows); GitHub and Stripe webhook signatures checked: `seclume-http` | [FEATURES.md](FEATURES.md#signing-keys-jwt-and-webhooks) |
+| **RabbitMQ** | A `ConnectionFactory` for the official client and Spring AMQP; the PLAIN login written from native memory into the handshake over TLS 1.3, also on recovery: `seclume-messaging` | [FEATURES.md](FEATURES.md#rabbitmq) |
 | **Private keys** | TLS server keys (Tomcat, Netty, any `SSLContext`), client certificates and Spring SSL bundles with the key held by OpenSSL (Linux, macOS) or CNG (Windows), client certificates from Vault's PKI for a key made in OpenSSL, SPIFFE X.509-SVIDs from the Workload API, keys that never leave Vault transit, AWS KMS, Cloud KMS or Key Vault (`kms=`): `seclume-keys` | [FEATURES.md](FEATURES.md#private-keys-tls-servers-client-certificates-ssh) |
-| **SSH / SFTP** | Public-key logins for Apache MINA SSHD, Spring Integration SFTP and JSch with that key - Ed25519, ECDSA, RSA, also from OpenSSH key files: `seclume-ssh` | [FEATURES.md](FEATURES.md#private-keys-tls-servers-client-certificates-ssh) |
-| **AWS** | A SigV4 signer for the AWS SDK (S3, SQS, DynamoDB, MinIO ...) with the secret access key in native memory; temporary credentials (EC2, ECS/EKS, IRSA) with the session token off the heap too; presigned S3 URLs; SigV4a for multi-region access points: `seclume-aws` | [FEATURES.md](FEATURES.md#aws) |
-| **Azure Storage** | Shared Key signing for Blob, Queue, File and Data Lake with the account key in native memory: `seclume-azure` | [FEATURES.md](FEATURES.md#azure-storage) |
-| **Google Cloud** | Service account credentials whose private key stays in OpenSSL, for every Google Cloud library: `seclume-gcp` | [FEATURES.md](FEATURES.md#google-cloud) |
+| **SSH / SFTP** | Public-key logins for Apache MINA SSHD, Spring Integration SFTP and JSch with that key - Ed25519, ECDSA, RSA, also from OpenSSH key files: `seclume-protocols` | [FEATURES.md](FEATURES.md#private-keys-tls-servers-client-certificates-ssh) |
+| **AWS** | A SigV4 signer for the AWS SDK (S3, SQS, DynamoDB, MinIO ...) with the secret access key in native memory; temporary credentials (EC2, ECS/EKS, IRSA) with the session token off the heap too; presigned S3 URLs; SigV4a for multi-region access points: `seclume-cloud` | [FEATURES.md](FEATURES.md#aws) |
+| **Azure Storage** | Shared Key signing for Blob, Queue, File and Data Lake with the account key in native memory: `seclume-cloud` | [FEATURES.md](FEATURES.md#azure-storage) |
+| **Google Cloud** | Service account credentials whose private key stays in OpenSSL, for every Google Cloud library: `seclume-cloud` | [FEATURES.md](FEATURES.md#google-cloud) |
 | **Kubernetes** | The official Java client with the service account token off the heap, rotation included: `seclume-kubernetes` | [FEATURES.md](FEATURES.md#kubernetes-git-and-grpc) |
-| **Git** | JGit over HTTPS with the password or token off the heap: `seclume-jgit` | [FEATURES.md](FEATURES.md#kubernetes-git-and-grpc) |
-| **gRPC** | Bearer tokens and API keys written into HTTP/2 header blocks from native memory: `seclume-grpc` | [FEATURES.md](FEATURES.md#kubernetes-git-and-grpc) |
+| **Git** | JGit over HTTPS with the password or token off the heap: `seclume-http` | [FEATURES.md](FEATURES.md#kubernetes-git-and-grpc) |
+| **gRPC** | Bearer tokens and API keys written into HTTP/2 header blocks from native memory: `seclume-http` | [FEATURES.md](FEATURES.md#kubernetes-git-and-grpc) |
 | | Any HTTP client that takes an `SSLSocketFactory` (OkHttp, `HttpsURLConnection`): `SeclumeSslSocketFactory` in `seclume-http` | [FEATURES.md](FEATURES.md#kubernetes-git-and-grpc) |
-| **LDAP / Active Directory** | JNDI, Spring LDAP and Spring Security binds with the password written from native memory over TLS 1.3: `seclume-ldap` | [FEATURES.md](FEATURES.md#ldap-and-active-directory) |
+| **LDAP / Active Directory** | JNDI, Spring LDAP and Spring Security binds with the password written from native memory over TLS 1.3: `seclume-protocols` | [FEATURES.md](FEATURES.md#ldap-and-active-directory) |
 | **Rotation** | Passwords, TLS server keys and certificates rotated at their source, taken up without a restart; a JFR event and a metric for each rotation | [FEATURES.md](FEATURES.md#rotation-without-a-restart) |
 | **Runtime** | GraalVM native image, no flags needed | [FEATURES.md](FEATURES.md#graalvm-native-image) |
 | | Quarkus, JVM and native: the four drivers as datasource kinds; a password in the configuration fails the build: `seclume-quarkus` | [FEATURES.md](FEATURES.md#quarkus) |
@@ -475,7 +490,7 @@ java -Dbench.db=mysql -Dbench.host=<host> -Dbench.port=3306 -Dbench.database=sec
 
 Everything that needs no database runs; everything that needs one skips itself and says why.
 `-Papicheck verify` compares the public API with the last release, and `-Prelease package`
-writes a [CycloneDX SBOM per module](CONTRIBUTING.md#build-inputs-and-inventories)
+writes [one CycloneDX SBOM for the release](CONTRIBUTING.md#build-inputs-and-inventories)
 without test dependencies. The aggregate inventory used for the CI scan includes tests.
 [TESTING.md](TESTING.md) explains how to bring the four databases up and how to point the
 tests at servers elsewhere. On every push, CI runs the same suite against PostgreSQL 15, 18

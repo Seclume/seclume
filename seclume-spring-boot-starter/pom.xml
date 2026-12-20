@@ -172,7 +172,7 @@
          AWS applies to every client it makes. -->
     <dependency>
       <groupId>space.seclume</groupId>
-      <artifactId>seclume-aws</artifactId>
+      <artifactId>seclume-cloud</artifactId>
       <version>${project.version}</version>
       <optional>true</optional>
     </dependency>
@@ -199,7 +199,7 @@
          source (and so LdapTemplate and Spring Security's LDAP support). -->
     <dependency>
       <groupId>space.seclume</groupId>
-      <artifactId>seclume-ldap</artifactId>
+      <artifactId>seclume-protocols</artifactId>
       <version>${project.version}</version>
       <optional>true</optional>
     </dependency>
@@ -212,12 +212,6 @@
 
     <!-- SSH, optional: seclume.ssh.key turns into an SshClient, and
          seclume.sftp.* into Spring Integration's SFTP session factory. -->
-    <dependency>
-      <groupId>space.seclume</groupId>
-      <artifactId>seclume-ssh</artifactId>
-      <version>${project.version}</version>
-      <optional>true</optional>
-    </dependency>
     <dependency>
       <groupId>org.apache.sshd</groupId>
       <artifactId>sshd-core</artifactId>
@@ -234,12 +228,6 @@
     <!-- Mail, optional: seclume.mail.send / seclume.mail.read turn into a
          Jakarta Mail Session and a JavaMailSender - only when seclume-mail
          and Spring's mail support are there. -->
-    <dependency>
-      <groupId>space.seclume</groupId>
-      <artifactId>seclume-mail</artifactId>
-      <version>${project.version}</version>
-      <optional>true</optional>
-    </dependency>
     <dependency>
       <groupId>jakarta.mail</groupId>
       <artifactId>jakarta.mail-api</artifactId>
@@ -261,7 +249,8 @@
 
     <!-- MongoDB, optional: seclume.mongodb.url turns into the MongoClient -
          seclume's own driver when it is there, else the official driver on
-         seclume's socket - and the reactive one with seclume-mongodb-reactive. -->
+         seclume's socket - and the reactive one with seclume-mongodb-driver and
+         mongodb-driver-reactivestreams. -->
     <dependency>
       <groupId>space.seclume</groupId>
       <artifactId>seclume-mongodb</artifactId>
@@ -275,20 +264,14 @@
       <optional>true</optional>
     </dependency>
     <dependency>
-      <groupId>space.seclume</groupId>
-      <artifactId>seclume-mongodb-reactive</artifactId>
-      <version>${project.version}</version>
+      <groupId>org.mongodb</groupId>
+      <artifactId>mongodb-driver-reactivestreams</artifactId>
+      <version>5.17.0</version>
       <optional>true</optional>
     </dependency>
 
     <!-- Elasticsearch and OpenSearch, optional: seclume.elasticsearch.url and
          seclume.opensearch.url turn into the clients. -->
-    <dependency>
-      <groupId>space.seclume</groupId>
-      <artifactId>seclume-elasticsearch</artifactId>
-      <version>${project.version}</version>
-      <optional>true</optional>
-    </dependency>
     <dependency>
       <groupId>co.elastic.clients</groupId>
       <artifactId>elasticsearch-java</artifactId>
@@ -306,7 +289,7 @@
          connection factory. -->
     <dependency>
       <groupId>space.seclume</groupId>
-      <artifactId>seclume-rabbitmq</artifactId>
+      <artifactId>seclume-messaging</artifactId>
       <version>${project.version}</version>
       <optional>true</optional>
     </dependency>
@@ -319,12 +302,6 @@
 
     <!-- NATS, optional: seclume.nats.url turns into a Connection. -->
     <dependency>
-      <groupId>space.seclume</groupId>
-      <artifactId>seclume-nats</artifactId>
-      <version>${project.version}</version>
-      <optional>true</optional>
-    </dependency>
-    <dependency>
       <groupId>io.nats</groupId>
       <artifactId>jnats</artifactId>
       <version>${jnats.version}</version>
@@ -333,12 +310,6 @@
 
     <!-- Redis, optional: seclume.redis.url turns into Spring Data Redis's
          Lettuce connection factory. -->
-    <dependency>
-      <groupId>space.seclume</groupId>
-      <artifactId>seclume-redis</artifactId>
-      <version>${project.version}</version>
-      <optional>true</optional>
-    </dependency>
     <dependency>
       <groupId>org.springframework.data</groupId>
       <artifactId>spring-data-redis</artifactId>

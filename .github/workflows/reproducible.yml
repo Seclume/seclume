@@ -5,7 +5,9 @@ name: Release rebuild
 # signed on the maintainer's machine; this run is what lets anybody check that
 # what Central serves is what the tagged source makes. Only a jar that
 # matches gets a SLSA build provenance attestation - which then speaks for
-# the file on Central too, since it is the same digest.
+# the file on Central too, since it is the same digest. The tools
+# (seclume-verify, seclume-admission) are not on Central; their jars are
+# compared with the ones attached to the GitHub release.
 #
 # Started when the GitHub release is published - after the deploy, so the jars
 # are on Central by then, or soon: the download is retried for a while - and
@@ -112,8 +114,10 @@ jobs:
         # -Prelease adds sources and javadoc; the signature is the
         # maintainer's and is not made here.
         run: ./mvnw -B -Prelease -DskipTests -Dgpg.skip=true package
-      - name: Compare every jar with Maven Central
+      - name: Compare every jar with Maven Central, and the tools with the GitHub release
         id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
@@ -174,7 +178,40 @@ jobs:
             fi
           done < expected.tsv
           rm -f central.jar
-          summary="$expected expected: $same same, $differ differ, $missing not built, $absent not on Central, $failed fetch failed."
+          # The tools are not on Central: their runnable jars are attached to the
+          # GitHub release, and compared with that copy.
+          python3 -I _tools/.github/scripts/central_bundle.py --tools "$version" . > tools.tsv
+          expected=$((expected + $(wc -l < tools.tsv)))
+          while IFS=$'\t' read -r jar module name; do
+            if [ ! -f "$jar" ]; then
+              missing=$((missing + 1))
+              echo "| \`$name\` | **not built**: no \`$jar\` |" >> "$GITHUB_STEP_SUMMARY"
+              echo "$name: not built"
+              continue
+            fi
+            rm -rf released && mkdir released
+            if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir released; then
+              absent=$((absent + 1))
+              echo "| \`$name\` | **not in the GitHub release** |" >> "$GITHUB_STEP_SUMMARY"
+              echo "$name: not in the GitHub release"
+              continue
+            fi
+            ours=$(sha256sum "$jar" | cut -d' ' -f1)
+            theirs=$(sha256sum "released/$name" | cut -d' ' -f1)
+            if [ "$ours" = "$theirs" ]; then
+              same=$((same + 1))
+              echo "| \`$name\` | same as the GitHub release: \`$ours\` |" >> "$GITHUB_STEP_SUMMARY"
+              echo "$name: same"
+              echo "$jar" >> matched.txt
+            else
+              differ=$((differ + 1))
+              echo "| \`$name\` | **differs**: built \`$ours\`, GitHub release \`$theirs\` |" >> "$GITHUB_STEP_SUMMARY"
+              echo "$name: differs"
+              python3 -I _tools/.github/scripts/jar_entries_diff.py "$jar" "released/$name" || true
+            fi
+          done < tools.tsv
+          rm -rf released
+          summary="$expected expected: $same same, $differ differ, $missing not built, $absent not on Central or in the release, $failed fetch failed."
           echo >> "$GITHUB_STEP_SUMMARY"
           echo "$summary" >> "$GITHUB_STEP_SUMMARY"
           echo "$summary"

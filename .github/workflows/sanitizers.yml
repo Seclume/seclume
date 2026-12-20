@@ -108,7 +108,11 @@ jobs:
           # forks, which are the ones that load the library. A process that does
           # not only has its malloc taken over, which changes nothing it does.
           export LD_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)"
-          .github/scripts/mvnw-retry.sh -B -pl seclume-core,seclume-keys,seclume-jwt,seclume-ssh -am test \
+          .github/scripts/mvnw-retry.sh -B -pl seclume-core,seclume-keys -am test \
+            -Dseclume.test.argLine="-Dseclume.crypto.libcrypto=$lib -Dseclume.sanitizer.libcrypto=$lib"
+          # JWT and SSH signing: their packages only, not the rest of the modules they are in.
+          .github/scripts/mvnw-retry.sh -B -pl seclume-http,seclume-protocols -am test \
+            -Dtest='space.seclume.jwt.**,space.seclume.ssh.**' -Dsurefire.failIfNoSpecifiedTests=false \
             -Dseclume.test.argLine="-Dseclume.crypto.libcrypto=$lib -Dseclume.sanitizer.libcrypto=$lib"
       - name: The control - the sanitizer stops a read past the buffer
         run: |

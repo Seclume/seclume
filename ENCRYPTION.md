@@ -443,7 +443,7 @@ bytes.
 The ring, the format and the rotation are the same; only what carries the ciphertext changes.
 
 ```java
-// Kafka - seclume-kafka: the broker, its log segments and a mirror see ciphertext.
+// Kafka - seclume-messaging: the broker, its log segments and a mirror see ciphertext.
 // KeyBinding hands the key's digest to the value's (de)serializer: a value is bound to its key.
 new KafkaProducer<>(properties,
         KeyBinding.serializer(new EncryptingSerializer<>(new StringSerializer(), keys, Mode.DETERMINISTIC)),
@@ -452,11 +452,11 @@ new KafkaConsumer<>(properties,
         KeyBinding.deserializer(new DecryptingDeserializer<>(new StringDeserializer(), keys)),
         new DecryptingDeserializer<>(new OrderDeserializer(), keys));
 
-// Redis through Lettuce - seclume-redis: the server, RDB, AOF and MONITOR see ciphertext.
+// Redis through Lettuce - seclume-messaging: the server, RDB, AOF and MONITOR see ciphertext.
 StatefulRedisConnection<String, String> redis =
         client.connect(EncryptedCodec.of(StringCodec.UTF8, keys, "sessions"));
 
-// Elasticsearch and OpenSearch - seclume-elasticsearch: chosen fields of a document.
+// Elasticsearch and OpenSearch - seclume-http: chosen fields of a document.
 EncryptedDocument patients = EncryptedDocument.of(keys, "patients")
         .field("ssn", Mode.DETERMINISTIC).field("diagnosis", Mode.RANDOMIZED);
 es.index(i -> i.index("patients").document(patients.encrypt(document)));

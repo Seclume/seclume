@@ -45,11 +45,6 @@
       <version>${boot.mongodb.version}</version>
     </dependency>
     <dependency>
-      <groupId>space.seclume</groupId>
-      <artifactId>seclume-mongodb-reactive</artifactId>
-      <version>${project.version}</version>
-    </dependency>
-    <dependency>
       <groupId>org.mongodb</groupId>
       <artifactId>mongodb-driver-reactivestreams</artifactId>
       <version>${boot.mongodb.version}</version>

@@ -17,6 +17,15 @@
     encryption, the secret's source, the capabilities and the round trips -
     something to paste into a ticket.</description>
 
+  <properties>
+    <!-- A tool, not a library: nobody depends on it. Its runnable jar goes
+         into the GitHub release (see central_bundle.py tools), not to Maven
+         Central, where its jar, sources, javadoc and pom cost twenty files. -->
+    <seclume.release.asset>true</seclume.release.asset>
+    <maven.deploy.skip>true</maven.deploy.skip>
+    <maven.install.skip>true</maven.install.skip>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>space.seclume</groupId>

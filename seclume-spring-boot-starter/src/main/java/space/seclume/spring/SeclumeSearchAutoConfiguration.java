@@ -22,7 +22,7 @@ import org.springframework.core.env.Environment;
  * configuration steps aside, and builds its transport, its
  * {@code ElasticsearchClient} and Spring Data Elasticsearch on this one. For
  * OpenSearch an {@code OpenSearchClient}, for which Spring Boot has nothing
- * of its own. Both from {@code seclume-elasticsearch}: the secret is written
+ * of its own. Both from {@code seclume-http}: the secret is written
  * into each request by seclume's TLS engine, never held by the client.
  *
  * <p>{@code spring.elasticsearch.password} and {@code spring.elasticsearch.api-key}

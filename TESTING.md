@@ -947,14 +947,14 @@ Nothing is read out of those files by the tests. The path goes into the driver's
 and the driver fetches the secret straight into native memory — the same path an application
 uses, which is the point of the library.
 
-**Redis** (`seclume-redis`, `LocalRedisTest` for Jedis, `LocalLettuceTest` for Lettuce) runs
+**Redis** (`seclume-messaging`, `LocalRedisTest` for Jedis, `LocalLettuceTest` for Lettuce) runs
 only when `seclume.redis.host` is set.
-`seclume-redis/proof/redis.sh up <address>` starts Redis 8 with an ACL user `orders`, a plain
+`seclume-messaging/proof/redis/redis.sh up <address>` starts Redis 8 with an ACL user `orders`, a plain
 port (16379) and a TLS 1.3 port (16380) with a certificate from a CA of its own. Copy its
 `password` and `ca.pem` unread to `.local-redis-password` and `.local-redis-ca.pem`.
 
-**Kafka** (`seclume-kafka`, `LocalKafkaScramTest`, `LocalKafkaSaslSslTest`) runs only when
-`seclume.kafka.host` is set. `seclume-kafka/proof/broker.sh up <address>` starts a single KRaft
+**Kafka** (`seclume-messaging`, `LocalKafkaScramTest`, `LocalKafkaSaslSslTest`) runs only when
+`seclume.kafka.host` is set. `seclume-messaging/proof/kafka/broker.sh up <address>` starts a single KRaft
 broker: SASL_PLAINTEXT on 19092 with SCRAM-SHA-256 and SCRAM-SHA-512, and SASL_SSL on 19093
 (TLS 1.3, a certificate from a CA of its own) with SCRAM, PLAIN and OAUTHBEARER. It writes a
 random password for the user `orders`, an unsigned token for OAUTHBEARER, and the CA to files on
@@ -1123,7 +1123,7 @@ wherever it comes from.
 
 `sanitizers.yml` builds libcrypto from OpenSSL's sources (3.5.9, the commit checked) with
 AddressSanitizer and UndefinedBehaviorSanitizer, preloads the sanitizer runtimes and runs the
-tests of `seclume-core`, `seclume-keys`, `seclume-jwt` and `seclume-ssh` against it with
+tests of `seclume-core` and `seclume-keys`, and the JWT and SSH tests of `seclume-http` and `seclume-protocols`, against it with
 `-Dseclume.crypto.libcrypto=`. With the runtime preloaded every `malloc` is ASan's, the JVM's
 own for `Arena.allocate` included, so a read or write past what seclume handed OpenSSL, a use
 after free or a double free is a report, and the report stops the JVM. Nightly, by hand, and

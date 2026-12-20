@@ -16,7 +16,10 @@
     seclume's own MongoDB driver: the wire protocol from the socket up, on
     seclume's TLS 1.3 and SCRAM-SHA-256 in native memory, behind the
     interfaces of the official sync API (com.mongodb.client) and with
-    org.mongodb:bson for documents and codecs.
+    org.mongodb:bson for documents and codecs. With
+    mongodb-driver-reactivestreams on the class path, also behind the official
+    reactive API (com.mongodb.reactivestreams.client): Reactive Streams
+    publishers over the sync driver, each subscription on a virtual thread.
   </description>
 
   <properties>
@@ -45,13 +48,21 @@
       <artifactId>mongodb-driver-sync</artifactId>
       <version>${mongodb.version}</version>
     </dependency>
-    <!-- snappy and zstd, both in Java; optional, as in the official driver. -->
+    <!-- The reactive API: optional, only space.seclume.mongodb.reactive needs
+         it, and an application using it has it anyway. -->
+    <dependency>
+      <groupId>org.mongodb</groupId>
+      <artifactId>mongodb-driver-reactivestreams</artifactId>
+      <version>${mongodb.version}</version>
+      <optional>true</optional>
+    </dependency>
     <dependency>
       <groupId>io.airlift</groupId>
       <artifactId>aircompressor-v3</artifactId>
       <version>${aircompressor.version}</version>
       <optional>true</optional>
     </dependency>
+
     <dependency>
       <groupId>space.seclume</groupId>
       <artifactId>seclume-tck</artifactId>
@@ -74,6 +85,25 @@
     <dependency>
       <groupId>org.junit.platform</groupId>
       <artifactId>junit-platform-launcher</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- The reactive publishers against the Reactive Streams TCK. -->
+    <dependency>
+      <groupId>org.reactivestreams</groupId>
+      <artifactId>reactive-streams-tck</artifactId>
+      <version>1.0.4</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testng</groupId>
+      <artifactId>testng</artifactId>
+      <version>7.12.0</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.support</groupId>
+      <artifactId>testng-engine</artifactId>
+      <version>1.1.0</version>
       <scope>test</scope>
     </dependency>
   </dependencies>

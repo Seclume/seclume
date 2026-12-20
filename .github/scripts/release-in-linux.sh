@@ -89,10 +89,16 @@ MSYS_NO_PATHCONV=1 docker run --rm "${mounts[@]}" -e TAG="$tag" -e MODE="$mode" 
     # The same list the rebuild compares: every jar module, also two
     # directories down, from the module tree of this checkout.
     python3 -I .github/scripts/central_bundle.py --jars "$version" . > /tmp/expected.tsv
+    # The tools are not deployed; their runnable jars are only in the GitHub
+    # release, and so only in this output.
+    python3 -I .github/scripts/central_bundle.py --tools "$version" . >> /tmp/expected.tsv
+    # The one SBOM of the release, which is also attached to the parent POM.
+    cp target/bom.json "/out/seclume-$version-cyclonedx.json"
     missing=0
     while IFS="$(printf "\t")" read -r jar module name; do
-      if [ -f "$jar" ]; then cp "$jar" /out/; else echo "not built: $jar"; missing=$((missing + 1)); fi
+      # With its signature, when the deploy made one: a tool jar has no other.
+      if [ -f "$jar" ]; then cp "$jar" /out/; if [ -f "$jar.asc" ]; then cp "$jar.asc" /out/; fi; else echo "not built: $jar"; missing=$((missing + 1)); fi
     done < /tmp/expected.tsv
-    echo "$(ls /out | wc -l) of $(wc -l < /tmp/expected.tsv) expected jars in the output"
+    echo "$(ls /out/*.jar | wc -l) of $(wc -l < /tmp/expected.tsv) expected jars in the output"
     [ "$missing" -eq 0 ] || { echo "$missing expected jar(s) were not built"; exit 1; }
   '

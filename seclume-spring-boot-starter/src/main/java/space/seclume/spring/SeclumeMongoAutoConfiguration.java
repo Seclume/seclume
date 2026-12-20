@@ -20,7 +20,8 @@ import org.springframework.core.env.Environment;
  * <p>The {@code MongoClient} is seclume's own driver when
  * {@code seclume-mongodb-driver} is on the class path, else the official
  * driver logged in on seclume's socket ({@code seclume-mongodb}); with
- * {@code seclume-mongodb-reactive} there is the reactive client as well.
+ * {@code mongodb-driver-reactivestreams} beside {@code seclume-mongodb-driver}
+ * there is the reactive client as well.
  * Spring Boot's own Mongo configuration steps aside for them, and Spring
  * Data MongoDB - repositories, templates, transactions - runs on them.
  *
@@ -66,7 +67,8 @@ public class SeclumeMongoAutoConfiguration {
     }
 
     @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass(name = "space.seclume.mongodb.reactive.SeclumeMongoReactiveClients")
+    @ConditionalOnClass(name = {"space.seclume.mongodb.reactive.SeclumeMongoReactiveClients",
+        "com.mongodb.reactivestreams.client.MongoClient"})
     static class Reactive {
 
         @Bean(destroyMethod = "close")

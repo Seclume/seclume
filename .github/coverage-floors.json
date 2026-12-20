@@ -10,13 +10,9 @@
       "line": 81,
       "branch": 74
     },
-    "seclume-aws": {
-      "line": 78,
-      "branch": 76
-    },
-    "seclume-azure": {
-      "line": 93,
-      "branch": 65
+    "seclume-cloud": {
+      "line": 80,
+      "branch": 74
     },
     "seclume-core": {
       "line": 78,
@@ -25,17 +21,6 @@
     "seclume-crac": {
       "line": 69,
       "branch": 74
-    },
-    "seclume-elasticsearch": {
-      "line": 95,
-      "branch": 75
-    },
-    "seclume-gcp": {
-      "line": 90,
-      "branch": 58
-    },
-    "seclume-grpc": {
-      "line": 99
     },
     "seclume-heapcheck": {
       "line": 67,
@@ -46,20 +31,12 @@
       "branch": 87
     },
     "seclume-http": {
-      "line": 86,
-      "branch": 76
-    },
-    "seclume-jgit": {
-      "line": 59,
-      "branch": 13
+      "line": 88,
+      "branch": 77
     },
     "seclume-jpa": {
       "line": 97,
       "branch": 90
-    },
-    "seclume-jwt": {
-      "line": 88,
-      "branch": 80
     },
     "seclume-keys": {
       "line": 80,
@@ -69,37 +46,25 @@
       "line": 59,
       "branch": 49
     },
-    "seclume-ldap": {
-      "line": 83,
-      "branch": 64
-    },
     "seclume-logging": {
       "line": 93,
       "branch": 83
     },
-    "seclume-mail": {
-      "line": 85,
-      "branch": 73
+    "seclume-messaging": {
+      "line": 80,
+      "branch": 71
     },
     "seclume-mongodb": {
       "line": 74,
       "branch": 62
     },
     "seclume-mongodb-driver": {
-      "line": 20,
-      "branch": 19
-    },
-    "seclume-mongodb-reactive": {
-      "line": 11,
-      "branch": 60
+      "line": 67,
+      "branch": 67
     },
     "seclume-mysql": {
       "line": 67,
       "branch": 56
-    },
-    "seclume-nats": {
-      "line": 90,
-      "branch": 76
     },
     "seclume-opentelemetry": {
       "line": 89,
@@ -117,17 +82,13 @@
       "line": 69,
       "branch": 63
     },
+    "seclume-protocols": {
+      "line": 85,
+      "branch": 72
+    },
     "seclume-r2dbc": {
       "line": 48,
       "branch": 42
-    },
-    "seclume-rabbitmq": {
-      "line": 69,
-      "branch": 63
-    },
-    "seclume-redis": {
-      "line": 82,
-      "branch": 71
     },
     "seclume-spring-boot-starter": {
       "line": 84,
@@ -136,10 +97,6 @@
     "seclume-sqlserver": {
       "line": 68,
       "branch": 57
-    },
-    "seclume-ssh": {
-      "line": 87,
-      "branch": 83
     },
     "seclume-tck": {
       "line": 79,
@@ -185,6 +142,117 @@
     }
   },
   "raised": {
-    "seclume-pool and space.seclume.pool": "https://github.com/Seclume/seclume/actions/runs/43460151393 (job coverage, PR #340): line 89.5 %, branch 85.8 %"
-  }
+    "seclume-pool and space.seclume.pool": "https://github.com/Seclume/seclume/actions/runs/43460151393 (job coverage, PR #340): line 89.5 %, branch 85.8 %",
+    "seclume-cloud, -messaging, -protocols, -http, -mongodb-driver": "https://github.com/Seclume/seclume/actions/runs/50632325514 (job coverage, PR #427): cloud 81.9/75.5, messaging 81.6/72.2, protocols 86.5/73.5, http 89.0/78.6, mongodb-driver 68.4/68.4 % line/branch; floors one point below"
+  },
+  "relaxed": [
+    {
+      "what": "floor: modules seclume-aws line removed",
+      "why": "seclume-aws is now part of seclume-cloud (package space.seclume.aws, unchanged); its code is now held by seclume-cloud's floor."
+    },
+    {
+      "what": "floor: modules seclume-aws branch removed",
+      "why": "seclume-aws is now part of seclume-cloud (package space.seclume.aws, unchanged); its code is now held by seclume-cloud's floor."
+    },
+    {
+      "what": "floor: modules seclume-azure line removed",
+      "why": "seclume-azure is now part of seclume-cloud (package space.seclume.azure, unchanged); its code is now held by seclume-cloud's floor."
+    },
+    {
+      "what": "floor: modules seclume-azure branch removed",
+      "why": "seclume-azure is now part of seclume-cloud (package space.seclume.azure, unchanged); its code is now held by seclume-cloud's floor."
+    },
+    {
+      "what": "floor: modules seclume-elasticsearch line removed",
+      "why": "seclume-elasticsearch is now part of seclume-http (package space.seclume.elasticsearch, unchanged); its code is now held by seclume-http's floor."
+    },
+    {
+      "what": "floor: modules seclume-elasticsearch branch removed",
+      "why": "seclume-elasticsearch is now part of seclume-http (package space.seclume.elasticsearch, unchanged); its code is now held by seclume-http's floor."
+    },
+    {
+      "what": "floor: modules seclume-gcp line removed",
+      "why": "seclume-gcp is now part of seclume-cloud (package space.seclume.gcp, unchanged); its code is now held by seclume-cloud's floor."
+    },
+    {
+      "what": "floor: modules seclume-gcp branch removed",
+      "why": "seclume-gcp is now part of seclume-cloud (package space.seclume.gcp, unchanged); its code is now held by seclume-cloud's floor."
+    },
+    {
+      "what": "floor: modules seclume-grpc line removed",
+      "why": "seclume-grpc is now part of seclume-http (package space.seclume.grpc, unchanged); its code is now held by seclume-http's floor."
+    },
+    {
+      "what": "floor: modules seclume-jgit line removed",
+      "why": "seclume-jgit is now part of seclume-http (package space.seclume.jgit, unchanged); its code is now held by seclume-http's floor."
+    },
+    {
+      "what": "floor: modules seclume-jgit branch removed",
+      "why": "seclume-jgit is now part of seclume-http (package space.seclume.jgit, unchanged); its code is now held by seclume-http's floor."
+    },
+    {
+      "what": "floor: modules seclume-jwt line removed",
+      "why": "seclume-jwt is now part of seclume-http (package space.seclume.jwt, unchanged); its code is now held by seclume-http's floor."
+    },
+    {
+      "what": "floor: modules seclume-jwt branch removed",
+      "why": "seclume-jwt is now part of seclume-http (package space.seclume.jwt, unchanged); its code is now held by seclume-http's floor."
+    },
+    {
+      "what": "floor: modules seclume-ldap line removed",
+      "why": "seclume-ldap is now part of seclume-protocols (package space.seclume.ldap, unchanged); its code is now held by seclume-protocols's floor."
+    },
+    {
+      "what": "floor: modules seclume-ldap branch removed",
+      "why": "seclume-ldap is now part of seclume-protocols (package space.seclume.ldap, unchanged); its code is now held by seclume-protocols's floor."
+    },
+    {
+      "what": "floor: modules seclume-mail line removed",
+      "why": "seclume-mail is now part of seclume-protocols (package space.seclume.mail, unchanged); its code is now held by seclume-protocols's floor."
+    },
+    {
+      "what": "floor: modules seclume-mail branch removed",
+      "why": "seclume-mail is now part of seclume-protocols (package space.seclume.mail, unchanged); its code is now held by seclume-protocols's floor."
+    },
+    {
+      "what": "floor: modules seclume-mongodb-reactive line removed",
+      "why": "seclume-mongodb-reactive is now part of seclume-mongodb-driver (package space.seclume.mongodb.reactive, unchanged); its code is now held by seclume-mongodb-driver's floor."
+    },
+    {
+      "what": "floor: modules seclume-mongodb-reactive branch removed",
+      "why": "seclume-mongodb-reactive is now part of seclume-mongodb-driver (package space.seclume.mongodb.reactive, unchanged); its code is now held by seclume-mongodb-driver's floor."
+    },
+    {
+      "what": "floor: modules seclume-nats line removed",
+      "why": "seclume-nats is now part of seclume-messaging (package space.seclume.nats, unchanged); its code is now held by seclume-messaging's floor."
+    },
+    {
+      "what": "floor: modules seclume-nats branch removed",
+      "why": "seclume-nats is now part of seclume-messaging (package space.seclume.nats, unchanged); its code is now held by seclume-messaging's floor."
+    },
+    {
+      "what": "floor: modules seclume-rabbitmq line removed",
+      "why": "seclume-rabbitmq is now part of seclume-messaging (package space.seclume.rabbitmq, unchanged); its code is now held by seclume-messaging's floor."
+    },
+    {
+      "what": "floor: modules seclume-rabbitmq branch removed",
+      "why": "seclume-rabbitmq is now part of seclume-messaging (package space.seclume.rabbitmq, unchanged); its code is now held by seclume-messaging's floor."
+    },
+    {
+      "what": "floor: modules seclume-redis line removed",
+      "why": "seclume-redis is now part of seclume-messaging (package space.seclume.redis, unchanged); its code is now held by seclume-messaging's floor."
+    },
+    {
+      "what": "floor: modules seclume-redis branch removed",
+      "why": "seclume-redis is now part of seclume-messaging (package space.seclume.redis, unchanged); its code is now held by seclume-messaging's floor."
+    },
+    {
+      "what": "floor: modules seclume-ssh line removed",
+      "why": "seclume-ssh is now part of seclume-protocols (package space.seclume.ssh, unchanged); its code is now held by seclume-protocols's floor."
+    },
+    {
+      "what": "floor: modules seclume-ssh branch removed",
+      "why": "seclume-ssh is now part of seclume-protocols (package space.seclume.ssh, unchanged); its code is now held by seclume-protocols's floor."
+    }
+  ]
 }

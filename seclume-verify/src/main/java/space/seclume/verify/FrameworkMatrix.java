@@ -141,7 +141,7 @@ public final class FrameworkMatrix {
                     "SpringDataMongoTransactionsOn",
                     "@Transactional through MongoTransactionManager on a replica set: both "
                     + "writes, or neither"),
-            new Framework("Spring Data MongoDB reactive (seclume-mongodb-reactive)",
+            new Framework("Spring Data MongoDB reactive (seclume-mongodb-driver)",
                     "SpringDataMongoReactiveOn",
                     "ReactiveMongoRepository and ReactiveMongoTemplate, backpressure, a "
                     + "transaction through ReactiveMongoTransactionManager, a change stream "

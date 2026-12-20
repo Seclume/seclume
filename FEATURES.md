@@ -808,7 +808,7 @@ The URL is the same as above.
   reply's documents before the bson library reads them, whose reader allocated whatever a
   length announced.
 
-### The reactive API (`seclume-mongodb-reactive`)
+### The reactive API (`seclume-mongodb-driver`)
 
 `SeclumeMongoReactiveClients.create(url)` returns a
 `com.mongodb.reactivestreams.client.MongoClient` (the official Reactive Streams API,
@@ -950,7 +950,7 @@ and against CI's PostgreSQL with a heap dump afterwards (`LocalHelidonPostgresTe
 
 ## Kafka
 
-`seclume-kafka` is SASL/SCRAM for the Kafka client with the password off the heap. The JAAS
+`seclume-messaging` (package `space.seclume.kafka`) is SASL/SCRAM for the Kafka client with the password off the heap. The JAAS
 configuration names where the password comes from instead of the password:
 
 ```properties
@@ -974,7 +974,7 @@ nothing extra, `spring.kafka.properties.sasl.jaas.config` carries the line above
 
 Shown against Kafka's own SCRAM server in process (both mechanisms, a wrong password, a server
 that does not know the password) and against a real broker (`LocalKafkaScramTest`, broker from
-`seclume-kafka/proof/broker.sh`): a producer and a consumer with both mechanisms, a wrong
+`seclume-messaging/proof/kafka/broker.sh`): a producer and a consumer with both mechanisms, a wrong
 password refused, and afterwards a heap dump of the test JVM holds no copy of the password.
 The same check against Kafka's own login module finds it. Delegation tokens (`tokenauth`) are
 not covered: they are secrets Kafka hands out itself.
@@ -983,7 +983,7 @@ not covered: they are secrets Kafka hands out itself.
 
 PLAIN sends the password itself, and OAUTHBEARER the token itself, so for these two the secret
 has to reach the wire. With Kafka's own modules it passes through Kafka's request buffer and
-then the JDK's TLS engine on the way, heap buffers that are never wiped. `seclume-kafka` puts
+then the JDK's TLS engine on the way, heap buffers that are never wiped. `seclume-messaging` puts
 Kafka's TLS on seclume's own TLS 1.3 stack and gives Kafka a placeholder instead of the secret.
 As the SaslAuthenticate request is encrypted, the engine writes the secret in the placeholder's
 place from native memory, along with the two lengths that follow from it. It does so only for a
@@ -1041,7 +1041,7 @@ Shown in three ways:
 
 ## Redis
 
-`seclume-redis` is a socket factory for Jedis that hands over a connection which is already
+`seclume-messaging` (package `space.seclume.redis`) is a socket factory for Jedis that hands over a connection which is already
 logged in:
 
 ```java
@@ -1060,7 +1060,7 @@ name checked (`tlsRootCert=`, `tlsPin=`). It does not use the JDK's TLS, because
 then pass through JSSE's heap buffers. A server without TLS 1.3 cannot be reached this way, and
 a password in the URL is refused.
 
-Shown against Redis 8 (`LocalRedisTest`, server from `seclume-redis/proof/redis.sh`): an ACL
+Shown against Redis 8 (`LocalRedisTest`, server from `seclume-messaging/proof/redis/redis.sh`): an ACL
 user over plain TCP and over TLS 1.3 with a CA of its own, one connection and a pool, a wrong
 password refused, a certificate the JVM does not trust refused. Afterwards the heap dump of
 the test JVM holds no copy of the password. Jedis configured the ordinary way leaves it there,
@@ -1130,7 +1130,7 @@ finds it.
 
 ## Mail
 
-`seclume-mail` sends over SMTP and reads over IMAP and POP3 with the password or the OAuth
+`seclume-protocols` (package `space.seclume.mail`) sends over SMTP and reads over IMAP and POP3 with the password or the OAuth
 token off the heap. For Jakarta Mail, and so for Spring's `JavaMailSenderImpl`, Spring
 Integration's mail adapters and Camel, it is one session:
 
@@ -1336,7 +1336,7 @@ credential's place, and out of headers that carry what a user typed.
 
 ## Signing keys: JWT and webhooks
 
-`seclume-jwt` signs with a key that stays off the heap. A heap dump holding the key that
+`seclume-http` (package `space.seclume.jwt`) signs with a key that stays off the heap. A heap dump holding the key that
 signs the application's tokens lets anyone make a token for any user. A webhook secret lets
 them fake "payment succeeded".
 
@@ -1378,7 +1378,7 @@ the EC key's DER as a `byte[]` put on the heap on purpose, are found. `SeclumeJw
 
 ## RabbitMQ
 
-`seclume-rabbitmq` gives the official Java client, and with it Spring AMQP, a
+`seclume-messaging` (package `space.seclume.rabbitmq`) gives the official Java client, and with it Spring AMQP, a
 `ConnectionFactory` whose login stays off the heap:
 
 ```java
@@ -1584,7 +1584,7 @@ All four take `verify` and `timeout-millis`.
   and in CI against real Vault and OpenBao: a transit key certified by the PKI engine logs into
   PostgreSQL.
 
-**SSH and SFTP.** `seclume-ssh` gives Apache MINA SSHD, and Spring Integration's SFTP on top
+**SSH and SFTP.** `seclume-protocols` (package `space.seclume.ssh`) gives Apache MINA SSHD, and Spring Integration's SFTP on top
 of it, such a key for public-key logins:
 
 ```java
@@ -1610,7 +1610,7 @@ SshClient client = SeclumeSsh.withIdentity(SshClient.setUpDefaultClient(),
 
 ## NATS
 
-`seclume-nats` connects the official client (`io.nats:jnats`) with every kind of NATS
+`seclume-messaging` (package `space.seclume.nats`) connects the official client (`io.nats:jnats`) with every kind of NATS
 credential off the heap:
 
 ```java
@@ -1632,7 +1632,7 @@ try (Connection nc = SeclumeNats.connect(
 
 ## Elasticsearch and OpenSearch
 
-`seclume-elasticsearch` gives the official clients an API key, token or password they never
+`seclume-http` (package `space.seclume.elasticsearch`) gives the official clients an API key, token or password they never
 hold:
 
 ```java
@@ -1681,7 +1681,7 @@ OpenSearchClient os = SeclumeOpenSearch.client(
 
 ## AWS
 
-`seclume-aws` signs AWS SDK requests without the secret access key on the heap. The SDK's
+`seclume-cloud` (package `space.seclume.aws`) signs AWS SDK requests without the secret access key on the heap. The SDK's
 signer derives the signing key from a `String` with `javax.crypto.Mac`. seclume's signer
 reads the key from a secret provider into native memory for each request, runs the SigV4
 derivation there and wipes the key. The SDK only holds a placeholder.
@@ -1763,7 +1763,7 @@ URL download = presigner.presignGet("reports", "2026/q3.pdf", Duration.ofMinutes
 
 ## Azure Storage
 
-`seclume-azure` signs Azure Storage requests (Blob, Queue, File, Data Lake) with Shared Key.
+`seclume-cloud` (package `space.seclume.azure`) signs Azure Storage requests (Blob, Queue, File, Data Lake) with Shared Key.
 The account key, base64 as the portal shows it, is decoded in native memory, and the HMAC is
 computed there. The SDK's `StorageSharedKeyCredential` keeps it as a `String` instead.
 
@@ -1780,7 +1780,7 @@ BlobServiceClient blobs = new BlobServiceClientBuilder()
 
 ## Google Cloud
 
-`seclume-gcp` reads a service account's JSON key file into native memory. The `private_key` in
+`seclume-cloud` (package `space.seclume.gcp`) reads a service account's JSON key file into native memory. The `private_key` in
 it is unescaped there and decoded by OpenSSL.
 
 ```java
@@ -1850,7 +1850,7 @@ and a sidecar that redacts every heap dump and recording where it lies, as the a
 TLS 1.3 with a key held off the heap (see
 [DIAGNOSTICS.md](DIAGNOSTICS.md#injected-by-annotation-the-admission-webhook)).
 
-### Git: `seclume-jgit`
+### Git: `seclume-http`
 
 ```java
 HttpTransport.setConnectionFactory(SeclumeGit.connections("tlsRootCert=/etc/git-ca.pem"));
@@ -1865,7 +1865,7 @@ native memory when the request leaves - for the remote's host and port only: JGi
 login to a submodule's host and after a redirect, and there the placeholder goes, not the token.
 Without the remote URL, the secret is bound to the first server that asks for it.
 
-### gRPC: `seclume-grpc`
+### gRPC: `seclume-http`
 
 ```java
 ManagedChannel channel = SeclumeGrpc.channel("api.example.com", 443, "").build();
@@ -1887,7 +1887,7 @@ stub.withCallCredentials(token).call(request);
 
 ## LDAP and Active Directory
 
-`seclume-ldap` gives JNDI, and with it Spring LDAP and Spring Security's LDAP support, a
+`seclume-protocols` (package `space.seclume.ldap`) gives JNDI, and with it Spring LDAP and Spring Security's LDAP support, a
 socket factory. JNDI holds a placeholder instead of the service account's password. For
 `ldaps://` (default port 636) the socket connects directly with seclume's TLS 1.3; for
 `ldap://` (default port 389) it first sends the RFC 4511 StartTLS `ExtendedRequest`

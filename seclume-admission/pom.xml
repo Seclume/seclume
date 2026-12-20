@@ -19,6 +19,15 @@
     socket. Serves its own TLS with a key that stays in native memory and is
     taken up again when cert-manager renews it.</description>
 
+  <properties>
+    <!-- A tool, not a library: nobody depends on it. Its runnable jar goes
+         into the GitHub release (see central_bundle.py tools), not to Maven
+         Central, where its jar, sources, javadoc and pom cost twenty files. -->
+    <seclume.release.asset>true</seclume.release.asset>
+    <maven.deploy.skip>true</maven.deploy.skip>
+    <maven.install.skip>true</maven.install.skip>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>space.seclume</groupId>

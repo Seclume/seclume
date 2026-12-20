@@ -24,11 +24,11 @@ All are `space.seclume:<artifact>`; `seclume-bom` keeps their versions in step.
 | Spring Boot | `seclume-spring-boot-starter` + a driver | stable |
 | Quarkus, Micronaut, Helidon | `seclume-quarkus`, `seclume-micronaut`, `seclume-helidon` + a driver | stable |
 | To check a running JVM or a dump | `seclume-heapcheck` (a runnable jar); `seclume-heapdump` in tests | stable |
-| To check a configuration | `seclume-verify` (a runnable jar) | stable |
+| To check a configuration | `seclume-verify` (a runnable jar, attached to each [GitHub release](https://github.com/Seclume/seclume/releases)) | stable |
 | R2DBC | `seclume-r2dbc` + a driver | preview |
-| MongoDB | `seclume-mongodb-driver` (its own driver), `seclume-mongodb-reactive`, or `seclume-mongodb` (the official driver on a seclume login) | preview |
-| Brokers and stores | `seclume-kafka`, `seclume-rabbitmq`, `seclume-nats`, `seclume-redis`, `seclume-elasticsearch` | preview |
-| Other credentials | `seclume-http`, `seclume-jwt`, `seclume-mail`, `seclume-ldap`, `seclume-ssh`, `seclume-jgit`, `seclume-grpc`, `seclume-keys`, `seclume-aws`, `seclume-azure`, `seclume-gcp`, `seclume-kubernetes` | preview |
+| MongoDB | `seclume-mongodb-driver` (its own driver, sync and reactive), or `seclume-mongodb` (the official driver on a seclume login) | preview |
+| Brokers and stores | `seclume-messaging` (Kafka, RabbitMQ, NATS, Redis), `seclume-http` (Elasticsearch, OpenSearch) | preview |
+| Other credentials | `seclume-http` (HTTPS, JWT, gRPC, JGit), `seclume-protocols` (SSH, mail, LDAP), `seclume-cloud` (AWS, Azure, Google Cloud), `seclume-keys`, `seclume-kubernetes` | preview |
 | Field encryption with JPA, log masking, metrics | `seclume-jpa`, `seclume-logging`, `seclume-opentelemetry` | preview |
 | Operations | `seclume-crac`, `seclume-admission` (the Kubernetes webhook) | preview |
 

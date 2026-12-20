@@ -665,7 +665,7 @@ jobs:
         with:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
-      # Azure's storage emulator, for seclume-azure's end-to-end test.
+      # Azure's storage emulator, for seclume-cloud's Azure end-to-end test.
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: .github/ci-tools
       - run: python3 ../scripts/npm_audit.py
@@ -680,11 +680,11 @@ jobs:
           printf 'directories.tokendir = %s\nobjectstore.backend = file\n' \
             "$RUNNER_TEMP/softhsm/tokens" > "$RUNNER_TEMP/softhsm/softhsm2.conf"
           echo "SOFTHSM2_CONF=$RUNNER_TEMP/softhsm/softhsm2.conf" >> "$GITHUB_ENV"
-      # seclume-mail brings its own SMTP server (a JDK one, in a JVM of its
+      # seclume-protocols' mail tests bring their own SMTP server (a JDK one, in a JVM of its
       # own for the heap proof), so it needs nothing started beside it.
       # With JaCoCo (-Pcoverage): which code these tests ran, module by module -
       # the numbers SECURITY-QUALITY.md publishes come from here.
-      - run: .github/scripts/mvnw-own-tests.sh -B -Pcoverage -pl seclume-core,seclume-tck,seclume-pool,seclume-nats,seclume-opentelemetry,seclume-verify,seclume-heapdump,seclume-logging,seclume-jpa,seclume-heapcheck,seclume-admission,seclume-mail,seclume-jwt,seclume-http,seclume-rabbitmq,seclume-keys,seclume-ssh,seclume-aws,seclume-ldap,seclume-azure,seclume-gcp,seclume-kubernetes,seclume-jgit,seclume-grpc,seclume-crac,seclume-mongodb,seclume-mongodb-driver,seclume-mongodb-reactive,seclume-redis,seclume-elasticsearch -am test
+      - run: .github/scripts/mvnw-own-tests.sh -B -Pcoverage -pl seclume-core,seclume-tck,seclume-pool,seclume-opentelemetry,seclume-verify,seclume-heapdump,seclume-logging,seclume-jpa,seclume-heapcheck,seclume-admission,seclume-http,seclume-keys,seclume-protocols,seclume-cloud,seclume-kubernetes,seclume-crac,seclume-mongodb,seclume-mongodb-driver,seclume-messaging -am test
         env:
           SECLUME_AZURITE: ${{ github.workspace }}/.github/ci-tools/node_modules/.bin/azurite
       # Every test that carries a security claim ran and passed - none
@@ -1557,7 +1557,9 @@ jobs:
             < "$RUNNER_TEMP/rabbit-password"
           docker exec -u rabbitmq rabbit rabbitmqctl set_permissions -p / seclume '.*' '.*' '.*'
           cp cert.pem "$RUNNER_TEMP/rabbit-cert.pem"
-      - run: .github/scripts/mvnw-own-tests.sh -B -pl seclume-rabbitmq -am test
+      - run: >-
+          .github/scripts/mvnw-own-tests.sh -B -pl seclume-messaging -am test
+          -Dtest='space.seclume.rabbitmq.**' -Dsurefire.failIfNoSpecifiedTests=false
         env:
           SECLUME_RABBITMQ_PORT: '5671'
           SECLUME_RABBITMQ_CERT: ${{ runner.temp }}/rabbit-cert.pem
@@ -1613,7 +1615,7 @@ jobs:
       - name: MongoDB behind a load balancer
         run: bash .github/scripts/mongo_lb_fixtures.sh "$RUNNER_TEMP/mongo-lb"
       - run: >-
-          .github/scripts/mvnw-own-tests.sh -B -pl seclume-mongodb,seclume-mongodb-driver,seclume-mongodb-reactive,seclume-mongodb-spring-test -am
+          .github/scripts/mvnw-own-tests.sh -B -pl seclume-mongodb,seclume-mongodb-driver,seclume-mongodb-spring-test -am
           test -Dseclume.mongo.host=127.0.0.1
       # Skipped is not passed: a test that found no server proves nothing.
       - name: Require executed MongoDB tests
@@ -1651,12 +1653,12 @@ jobs:
       - name: Elasticsearch and OpenSearch with TLS
         run: bash .github/scripts/search_fixtures.sh "$RUNNER_TEMP/search"
       - run: >-
-          .github/scripts/mvnw-own-tests.sh -B -pl seclume-elasticsearch -am test -Dseclume.search.host=127.0.0.1
+          .github/scripts/mvnw-own-tests.sh -B -pl seclume-http -am test -Dseclume.search.host=127.0.0.1
           -Dtest='space.seclume.elasticsearch.**' -Dsurefire.failIfNoSpecifiedTests=false
       # Skipped is not passed here either.
       - name: Require executed search tests
         if: always()
-        run: python3 .github/scripts/require_mongo_tests.py 'seclume-elasticsearch' 'search'
+        run: python3 .github/scripts/require_mongo_tests.py 'seclume-http' 'search'
       - if: always()
         run: |
           rm -f .local-es-apikey .local-os-password .local-es-ca.pem
@@ -1688,15 +1690,15 @@ jobs:
           key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Redis and Kafka with TLS 1.3
         run: |
-          bash seclume-redis/proof/redis.sh up 127.0.0.1
-          bash seclume-kafka/proof/broker.sh up 127.0.0.1
+          bash seclume-messaging/proof/redis/redis.sh up 127.0.0.1
+          bash seclume-messaging/proof/kafka/broker.sh up 127.0.0.1
           cp /tmp/seclume-redis/password .local-redis-password
           cp /tmp/seclume-redis/ca.pem .local-redis-ca.pem
           cp /tmp/seclume-kafka/password .local-kafka-password
           cp /tmp/seclume-kafka/token .local-kafka-token
           cp /tmp/seclume-kafka/ca.pem .local-kafka-ca.pem
       - run: >-
-          .github/scripts/mvnw-retry.sh -B -pl seclume-redis,seclume-kafka -am test
+          .github/scripts/mvnw-retry.sh -B -pl seclume-messaging -am test
           -Dseclume.redis.host=127.0.0.1 -Dseclume.kafka.host=127.0.0.1
           -Dtest='space.seclume.redis.**,space.seclume.kafka.**' -Dsurefire.failIfNoSpecifiedTests=false
       # Vault's database engine: the driver logs in as Vault's user, renews the
@@ -1748,10 +1750,10 @@ jobs:
           python3 .github/scripts/require_mongo_tests.py 'seclume-core' 'AWS KMS emulator'
       - name: Require executed Redis and Kafka tests
         if: always()
-        run: python3 .github/scripts/require_mongo_tests.py 'seclume-redis,seclume-kafka' 'Redis and Kafka'
+        run: python3 .github/scripts/require_mongo_tests.py 'seclume-messaging' 'Redis and Kafka'
       - name: Controls - the vendors' clients leave the secret on the heap
         run: >-
-          .github/scripts/mvnw-retry.sh -B -pl seclume-redis,seclume-kafka -am test
+          .github/scripts/mvnw-retry.sh -B -pl seclume-messaging -am test
           -Dseclume.redis.host=127.0.0.1 -Dseclume.kafka.host=127.0.0.1
           -Dseclume.redis.control=true -Dseclume.kafka.control=true
           -Dtest='LocalLettuceTest#control*,LocalKafkaSaslSslTest#control*'
@@ -1760,8 +1762,8 @@ jobs:
         run: |
           rm -f .local-redis-* .local-kafka-* .local-vault-* .local-kms-*
           docker rm -f slm-vault slm-vault-pg slm-moto || true
-          bash seclume-redis/proof/redis.sh down || true
-          bash seclume-kafka/proof/broker.sh down || true
+          bash seclume-messaging/proof/redis/redis.sh down || true
+          bash seclume-messaging/proof/kafka/broker.sh down || true
 
   postgresql:
     needs: dependencies

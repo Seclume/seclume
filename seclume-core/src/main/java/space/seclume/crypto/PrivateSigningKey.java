@@ -5,7 +5,7 @@ import java.lang.foreign.MemorySegment;
 /**
  * A private key that signs where it lives - in OpenSSL 3 on Linux and macOS
  * ({@link OpenSslSigningKey}), in CNG on Windows ({@link CngSigningKey}) - and
- * never becomes a Java object. What seclume-keys, seclume-jwt and SigV4a sign
+ * never becomes a Java object. What seclume-keys, the JWT signer of seclume-http and SigV4a sign
  * with.
  *
  * <p>Both backends take the same input - PEM or DER, PKCS#8, SEC 1 or PKCS#1,

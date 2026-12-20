@@ -72,28 +72,16 @@
     <module>seclume-pool</module>
     <module>seclume-r2dbc</module>
     <module>seclume-crac</module>
-    <module>seclume-kafka</module>
     <module>seclume-mongodb</module>
     <module>seclume-mongodb-driver</module>
-    <module>seclume-mongodb-reactive</module>
-    <module>seclume-elasticsearch</module>
+    <module>seclume-messaging</module>
+    <module>seclume-protocols</module>
+    <module>seclume-cloud</module>
     <module>seclume-mongodb-spring-test</module>
-    <module>seclume-redis</module>
-    <module>seclume-mail</module>
     <module>seclume-http</module>
-    <module>seclume-jwt</module>
-    <module>seclume-rabbitmq</module>
-    <module>seclume-nats</module>
     <module>seclume-opentelemetry</module>
     <module>seclume-keys</module>
-    <module>seclume-ssh</module>
-    <module>seclume-aws</module>
-    <module>seclume-ldap</module>
-    <module>seclume-azure</module>
-    <module>seclume-gcp</module>
     <module>seclume-kubernetes</module>
-    <module>seclume-jgit</module>
-    <module>seclume-grpc</module>
     <module>seclume-quarkus</module>
     <module>seclume-micronaut</module>
     <module>seclume-helidon</module>
@@ -109,6 +97,7 @@
     <module>seclume-diff</module>
     <module>seclume-jasperreports-proof</module>
     <module>seclume-tls-anvil</module>
+    <module>seclume-relocations</module>
   </modules>
 
   <properties>
@@ -471,7 +460,11 @@
               </execution>
             </executions>
           </plugin>
-          <!-- One dependency inventory per module, excluding tests.
+          <!-- One dependency inventory for the release, excluding tests: every
+               published module and what it depends on, attached to the parent
+               POM (seclume-parent-<version>-cyclonedx.json) and put into the
+               GitHub release. One per module cost four files each in the
+               Central bundle. Modules that are not deployed are left out.
                security.yml separately scans an aggregate including tests. -->
           <plugin>
             <groupId>org.cyclonedx</groupId>
@@ -480,11 +473,15 @@
             <configuration>
               <outputFormat>json</outputFormat>
               <includeTestScope>false</includeTestScope>
+              <skipNotDeployed>true</skipNotDeployed>
             </configuration>
             <executions>
+              <!-- Not inherited: run in a module, it would attach an
+                   inventory of that module there too. -->
               <execution>
                 <phase>package</phase>
-                <goals><goal>makeBom</goal></goals>
+                <goals><goal>makeAggregateBom</goal></goals>
+                <inherited>false</inherited>
               </execution>
             </executions>
           </plugin>
@@ -542,6 +539,7 @@
                 <artifact>seclume-jasperreports-proof</artifact>
                 <artifact>seclume-mongodb-spring-test</artifact>
                 <artifact>seclume-quarkus-native-it</artifact>
+                <artifact>seclume-relocations</artifact>
                 <artifact>seclume-spring-test</artifact>
                 <artifact>seclume-tls-anvil</artifact>
               </excludeArtifacts>

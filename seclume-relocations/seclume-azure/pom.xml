@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>space.seclume</groupId>
+    <artifactId>seclume-parent</artifactId>
+    <version>0.19.0-SNAPSHOT</version>
+    <relativePath>../../pom.xml</relativePath>
+  </parent>
+
+  <artifactId>seclume-azure</artifactId>
+  <packaging>pom</packaging>
+  <name>seclume-azure (relocated to seclume-cloud)</name>
+  <description>
+    Relocated: the classes of seclume-azure are in seclume-cloud, under the same
+    package names. Depend on space.seclume:seclume-cloud instead.</description>
+
+  <distributionManagement>
+    <relocation>
+      <artifactId>seclume-cloud</artifactId>
+      <message>seclume-azure is now part of seclume-cloud: same classes, same packages. Depend on space.seclume:seclume-cloud.</message>
+    </relocation>
+  </distributionManagement>
+</project>
