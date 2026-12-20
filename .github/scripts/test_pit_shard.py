@@ -6,14 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pit_shard import check_parts, classes, load, main, shards, target_classes
+from pit_shard import GROUP, IMPLICIT, check_parts, classes, load, made_by, main, shards, target_classes
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 
-# PIT 1.30's DEFAULTS group (StandardMutatorGroups), by the names -Dmutators takes.
-PIT_DEFAULTS = {"CONDITIONALS_BOUNDARY", "INCREMENTS", "INVERT_NEGS", "MATH", "NEGATE_CONDITIONALS",
-                "VOID_METHOD_CALLS", "EMPTY_RETURNS", "FALSE_RETURNS", "TRUE_RETURNS", "NULL_RETURNS",
-                "PRIMITIVE_RETURNS"}
+# What a split class's parts make together: every mutator a shard without
+# -Dmutators gets, and the DEFAULTS group's (pit_shard.py).
+EVERY = IMPLICIT | GROUP
 
 
 def tree(files):
@@ -23,19 +22,6 @@ def tree(files):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x" * size)
     return root
-
-
-def made_by(part):
-    """The mutators one -Dmutators value makes, as PIT reads it."""
-    made = set()
-    for item in part.split(","):
-        if item == "DEFAULTS":
-            made |= PIT_DEFAULTS
-        elif item.startswith("-"):
-            made -= {item[1:]}
-        else:
-            made |= {item}
-    return made
 
 
 class PitShardTest(unittest.TestCase):
@@ -51,7 +37,7 @@ class PitShardTest(unittest.TestCase):
     ALL = ["space.seclume.tls.Big", "space.seclume.tls.Mid", "space.seclume.tls.Small",
            "space.seclume.tls.Tiny", "space.seclume.tls.sub.Deep"]
     SPLIT = {"split": {"space.seclume.tls.Big": {"mutators": [
-        "NEGATE_CONDITIONALS", "VOID_METHOD_CALLS", "DEFAULTS,-NEGATE_CONDITIONALS,-VOID_METHOD_CALLS"]}},
+        "NEGATE_CONDITIONALS", "VOID_METHOD_CALLS", "DEFAULTS,-VOID_METHOD_CALLS"]}},
         "weights": {}}
 
     def names(self, result):
@@ -91,7 +77,7 @@ class PitShardTest(unittest.TestCase):
         result = shards(root, "space.seclume.tls", 5, self.SPLIT)
         self.assertEqual([(["space.seclume.tls.Big"], "NEGATE_CONDITIONALS"),
                           (["space.seclume.tls.Big"], "VOID_METHOD_CALLS"),
-                          (["space.seclume.tls.Big"], "DEFAULTS,-NEGATE_CONDITIONALS,-VOID_METHOD_CALLS")],
+                          (["space.seclume.tls.Big"], "DEFAULTS,-VOID_METHOD_CALLS")],
                          result[:3])
         self.assertTrue(all(m is None for _, m in result[3:]))
         others = sorted(n for names, _ in result[3:] for n in names)
@@ -100,16 +86,26 @@ class PitShardTest(unittest.TestCase):
     def test_every_mutant_of_a_split_class_is_made_once(self):
         parts = self.SPLIT["split"]["space.seclume.tls.Big"]["mutators"]
         made = [made_by(p) for p in parts]
-        self.assertEqual(PIT_DEFAULTS, set().union(*made))
-        self.assertEqual(sum(len(m) for m in made), len(PIT_DEFAULTS), "no mutator in two parts")
+        self.assertEqual(EVERY, set().union(*made))
+        self.assertEqual(sum(len(m) for m in made), len(EVERY), "no mutator in two parts")
+        self.assertTrue(IMPLICIT <= set().union(*made), "no mutator another class gets is lost")
+
+    def test_the_two_default_sets_are_pits(self):
+        # Mutator.newDefaults and StandardMutatorGroups of PIT 1.31: the group
+        # has the REMOVE_CONDITIONALS pair where the other has NEGATE.
+        self.assertEqual({"NEGATE_CONDITIONALS"}, IMPLICIT - GROUP)
+        self.assertEqual({"REMOVE_CONDITIONALS_ORDER_ELSE", "REMOVE_CONDITIONALS_EQUAL_ELSE"}, GROUP - IMPLICIT)
 
     def test_parts_that_would_lose_or_repeat_a_mutator_are_refused(self):
-        for parts in (["NEGATE_CONDITIONALS", "DEFAULTS"],                       # NEGATE twice
+        for parts in (["NEGATE_CONDITIONALS", "DEFAULTS,-VOID_METHOD_CALLS,-MATH"],  # two lost
                       ["NEGATE_CONDITIONALS", "DEFAULTS,-VOID_METHOD_CALLS"],    # VOID lost
                       ["NEGATE_CONDITIONALS", "VOID_METHOD_CALLS"],              # no rest
                       ["DEFAULTS"],                                              # not split
-                      ["NEGATE_CONDITIONALS,MATH", "DEFAULTS,-NEGATE_CONDITIONALS,-MATH"],
-                      ["NEGATE_CONDITIONALS", "NEGATE_CONDITIONALS", "DEFAULTS,-NEGATE_CONDITIONALS"]):
+                      ["NEGATE_CONDITIONALS,MATH", "DEFAULTS,-MATH"],
+                      ["NEGATE_CONDITIONALS", "NEGATE_CONDITIONALS", "DEFAULTS"],
+                      ["VOID_METHOD_CALLS", "DEFAULTS,-VOID_METHOD_CALLS"],        # NEGATE lost
+                      ["NEGATE_CONDITIONALS", "DEFAULTS,-NEGATE_CONDITIONALS"],    # not the group's
+                      ["NEGATE_CONDITIONALS", "MATHS", "DEFAULTS,-MATHS"]):        # no such mutator
             with self.assertRaises(ValueError, msg=parts):
                 check_parts("X", parts)
 
@@ -175,8 +171,8 @@ class PitShardTest(unittest.TestCase):
             self.assertEqual(everything, sorted(whole + list(split)), package)
             self.assertEqual(len(whole), len(set(whole)), package)
             for name, made in split.items():
-                self.assertEqual(PIT_DEFAULTS, set().union(*made), name)
-                self.assertEqual(len(PIT_DEFAULTS), sum(len(m) for m in made), name)
+                self.assertEqual(EVERY, set().union(*made), name)
+                self.assertEqual(len(EVERY), sum(len(m) for m in made), name)
             self.assertTrue(all(names for names, _ in result), f"{package}: an empty shard")
             # The report scores as many shards as the matrix runs.
             self.assertRegex(workflow, r"- \{package: " + re.escape(package) + r", module: \S+, shards: "

@@ -3,9 +3,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pit_weights import TIMEOUT_TESTS, main, part_of, weights
+import xml.etree.ElementTree as ET  # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml
 
-PARTS = ["NEGATE_CONDITIONALS", "VOID_METHOD_CALLS", "DEFAULTS,-NEGATE_CONDITIONALS,-VOID_METHOD_CALLS"]
+from pit_weights import TIMEOUT_TESTS, main, mutator, part_of, weights
+
+PARTS = ["NEGATE_CONDITIONALS", "VOID_METHOD_CALLS", "DEFAULTS,-VOID_METHOD_CALLS"]
 
 
 def mutation(cls, mutator, tests, status="KILLED"):
@@ -47,8 +49,17 @@ class PitWeightsTest(unittest.TestCase):
     def test_every_default_mutator_has_its_part(self):
         self.assertEqual(0, part_of("NEGATE_CONDITIONALS", PARTS))
         self.assertEqual(1, part_of("VOID_METHOD_CALLS", PARTS))
-        for name in ("MATH", "INCREMENTS", "CONDITIONALS_BOUNDARY", "NULL_RETURNS", "TRUE_RETURNS"):
+        for name in ("MATH", "INCREMENTS", "CONDITIONALS_BOUNDARY", "NULL_RETURNS", "TRUE_RETURNS",
+                     "REMOVE_CONDITIONALS_EQUAL_ELSE", "REMOVE_CONDITIONALS_ORDER_ELSE"):
             self.assertEqual(2, part_of(name, PARTS), name)
+        four = ["NEGATE_CONDITIONALS", "VOID_METHOD_CALLS", "REMOVE_CONDITIONALS_EQUAL_ELSE",
+                "DEFAULTS,-VOID_METHOD_CALLS,-REMOVE_CONDITIONALS_EQUAL_ELSE"]
+        self.assertEqual(2, part_of("REMOVE_CONDITIONALS_EQUAL_ELSE", four))
+        self.assertEqual(3, part_of("REMOVE_CONDITIONALS_ORDER_ELSE", four))
+        self.assertEqual(0, part_of("NEGATE_CONDITIONALS", four))
+        self.assertEqual("REMOVE_CONDITIONALS_EQUAL_ELSE",
+                         mutator(ET.fromstring("<mutation><mutator>org.pitest.mutationtest.engine.gregor."
+                                               "mutators.RemoveConditionalMutator_EQUAL_ELSE</mutator></mutation>")))
         with self.assertRaises(ValueError):
             part_of("MATH", ["NEGATE_CONDITIONALS"])
 

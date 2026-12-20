@@ -23,6 +23,8 @@ import os
 import sys
 import xml.etree.ElementTree as ET  # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml
 
+from pit_shard import made_by
+
 TIMEOUT_TESTS = 375
 SLOW = ("TIMED_OUT", "RUN_ERROR", "MEMORY_ERROR")
 
@@ -39,6 +41,8 @@ MUTATOR_NAMES = {
     "BooleanTrueReturnValsMutator": "TRUE_RETURNS",
     "NullReturnValsMutator": "NULL_RETURNS",
     "PrimitiveReturnsMutator": "PRIMITIVE_RETURNS",
+    "RemoveConditionalMutator_EQUAL_ELSE": "REMOVE_CONDITIONALS_EQUAL_ELSE",
+    "RemoveConditionalMutator_ORDER_ELSE": "REMOVE_CONDITIONALS_ORDER_ELSE",
 }
 
 
@@ -55,10 +59,7 @@ def mutator(mutation):
 def part_of(name, parts):
     """The index of the -Dmutators part that makes this mutator's mutants."""
     for index, part in enumerate(parts):
-        listed = part.split(",")
-        if name in listed:
-            return index
-        if "DEFAULTS" in listed and "-" + name not in listed:
+        if name in made_by(part):
             return index
     raise ValueError(f"no part of {parts} makes {name}")
 
