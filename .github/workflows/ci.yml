@@ -633,6 +633,15 @@ jobs:
         run: .github/scripts/trusted_gate.sh
       - name: Test required database coverage gate
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+      # The plugin that decides which mutation results a pull request may take
+      # over from the last full run (.github/ci-tools/pit-history).
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: temurin
+      - uses: ./.github/actions/maven-repository
+      - name: The mutation history's own tests
+        run: .github/scripts/mvnw-retry.sh -B -f .github/ci-tools/pit-history/pom.xml verify
       - name: The security gate names every method of its tests that exists
         run: python3 .github/scripts/gate_methods.py --check
       # .gitattributes stores text with LF. A file committed with CRLF in the

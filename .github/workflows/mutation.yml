@@ -27,6 +27,17 @@ permissions:
 # differs from main (pit_inputs.py: its module and the modules that module
 # depends on, sources and tests, and the build); otherwise the pull request
 # cannot change its result. The weekly run and a manual one run everything.
+#
+# When a package does run on a pull request, a mutant whose result the last
+# full run already has is not run again - but only when nothing that result
+# can depend on has changed: the mutant's class, every class its tests reach,
+# its tests, the classpath, the JDK, PIT and its settings, and, for tests that
+# can get at the repository's files, every tracked file
+# (.github/ci-tools/pit-history/README.md). The score is over every mutant as
+# before, against the same floor. The weekly and the manual run take nothing
+# over: they run every mutant, compare each result the history holds with
+# what the mutant does now, fail on any difference, and write the history the
+# next pull requests read.
 # On a pull request CI calls this (ci.yml, job mutation) once its core job is
 # done: CI's own jobs are queued first and answer in minutes, and the mutants
 # run after them on every pull request that pit_trigger.py says touches them -
@@ -158,6 +169,19 @@ jobs:
       - name: What the module needs
         if: steps.inputs.outputs.state == 'changed' && matrix.module != 'seclume-core'
         run: .github/scripts/mvnw-retry.sh -B -pl ${{ matrix.module }} -am install -DskipTests
+      - name: PIT's history plugin
+        if: steps.inputs.outputs.state == 'changed'
+        run: .github/scripts/mvnw-retry.sh -B -q -f .github/ci-tools/pit-history/pom.xml install -DskipTests
+      # The newest history of this shard: on a pull request the one main's last
+      # full run wrote, on main the one before.
+      - name: The history of the last full run
+        if: steps.inputs.outputs.state == 'changed'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: pit-history
+          key: pit-history-${{ matrix.package }}-${{ matrix.shard }}-${{ matrix.shards }}-
+          restore-keys: |
+            pit-history-${{ matrix.package }}-${{ matrix.shard }}-${{ matrix.shards }}-
       - name: The shard's classes
         id: classes
         if: steps.inputs.outputs.state == 'changed'
@@ -175,12 +199,42 @@ jobs:
         env:
           TARGETS: ${{ steps.classes.outputs.targets }}
           MUTATORS: ${{ steps.classes.outputs.mutators }}
-        run: >-
-          .github/scripts/mvnw-retry.sh -B -Pmutation -pl ${{ matrix.module }} test-compile
-          org.pitest:pitest-maven:mutationCoverage
-          "-DtargetClasses=$TARGETS"
-          ${MUTATORS:+"-Dmutators=$MUTATORS" -DfailWhenNoMutations=false}
-          -DtargetTests='space.seclume.*'
+          # A pull request takes results over; a full run checks every one.
+          HISTORY: ${{ github.event_name == 'pull_request' && '+SECLUME_HISTORY' || '+SECLUME_HISTORY(mode[verify])' }}
+        run: |
+          mkdir -p pit-history
+          in=()
+          if [ -f pit-history/history.txt ]; then
+            in=(-DhistoryInputFile="$PWD/pit-history/history.txt")
+          fi
+          .github/scripts/mvnw-retry.sh -B -Pmutation,mutation-history -pl ${{ matrix.module }} test-compile \
+            org.pitest:pitest-maven:mutationCoverage \
+            "-DtargetClasses=$TARGETS" \
+            ${MUTATORS:+"-Dmutators=$MUTATORS" -DfailWhenNoMutations=false} \
+            -DtargetTests='space.seclume.*' \
+            "-Dseclume.history=$HISTORY" "${in[@]}" -DhistoryOutputFile="$PWD/pit-history/next.txt"
+      # What the history did: taken over, or checked - and on a full run any
+      # result that differs from the mutant's now fails the shard.
+      - name: The history's account
+        if: always() && steps.pit.outcome != 'skipped' && steps.inputs.outputs.state == 'changed'
+        run: |
+          summary=${{ matrix.module }}/target/pit-reports/seclume-pit-history.txt
+          [ -f "$summary" ] || { echo "::warning title=mutation history::no account written"; exit 0; }
+          { echo '```'; cat "$summary"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if grep -q '^MISMATCH ' "$summary"; then
+            grep '^MISMATCH ' "$summary" | head -20 | while IFS= read -r line; do
+              echo "::error title=mutation history (${{ matrix.package }}, ${{ matrix.shard }})::$line"
+            done
+            exit 1
+          fi
+      - name: The history for the pull requests after it
+        if: github.event_name != 'pull_request' && steps.pit.outcome == 'success' && steps.inputs.outputs.state == 'changed'
+        run: mv pit-history/next.txt pit-history/history.txt
+      - if: github.event_name != 'pull_request' && steps.pit.outcome == 'success' && steps.inputs.outputs.state == 'changed'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: pit-history
+          key: pit-history-${{ matrix.package }}-${{ matrix.shard }}-${{ matrix.shards }}-${{ github.run_id }}
       # In a directory named for the shard: download-artifact puts a single
       # artifact's files straight into its path and several into one directory
       # each, so the report would look in two places for one shard and four.

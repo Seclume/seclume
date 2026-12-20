@@ -102,6 +102,45 @@ touches one of these packages is held to a floor on the mutants of its changed l
 | `pool` | 966 / 1178 | 82.0 % | 966 / 1354 | 71.3 % |
 | `internal` | 2880 / 3538 | 81.4 % | 2880 / 4968 | 58.0 % |
 
+#### Every mutant, every time: what a pull request takes over
+
+A pull request that touches a package under mutation does not run all of the package's mutants
+again. For each mutant it first asks whether the last full run already knows its result, and
+takes that result over only if **nothing the result can depend on has changed**. Every mutant is
+still counted, and the score is still compared with the same floor. Only the work of running a
+mutant whose result cannot have changed is skipped.
+
+A result is kept under a key, a SHA-256 over all of these
+([`.github/ci-tools/pit-history`](.github/ci-tools/pit-history/README.md)):
+
+- the mutant itself (class, method, instruction, mutator) and its class file;
+- the tests PIT runs against it, by name, as this pull request's coverage assigns them;
+- every class those tests can reach, by content. This is read from the class files, not the
+  sources: a class a test calls, extends, annotates with or names in a string, its nested
+  classes, and every class a `META-INF/services` file or another resource names;
+- the whole classpath by content (every dependency jar and resource), the JDK, PIT and its
+  plugins, and every setting that changes how a mutant runs: mutators, timeouts, JVM arguments.
+
+Where the class files cannot settle what a test reaches, the key covers more, never less:
+
+- **Open closures.** A test that loads a class by a name made at run time, or uses a framework
+  that scans packages for classes, depends on every class of the project.
+- **Tests that can read the repository.** A test that can get at the repository's files (a path
+  of the repository named in a literal, the working directory handed to `Path.of`, its own
+  class's location) depends on every file git tracks.
+- **Results not taken over at all.** Only KILLED and SURVIVED are taken over. A timeout, a
+  memory error or a broken run always runs again.
+
+**Checked every week.** The weekly and the manual runs take nothing over. They run every
+mutant, compare it with the result the history holds for the same key, and fail if a single
+one differs. Then they write the history the next pull requests read. A difference would mean
+either a flaky test or a gap in the rules above. Either is a finding to fix, not noise to
+retry. The rules and what they cannot see are written down in the plugin's README. The first local check, on `audit` (20.12.2026), compared 305 taken-over results with a fresh
+run, and none differed. After a change to a TLS class that the `audit` tests do not reach, 303 of
+its 312 results were taken over, with the same score. After a change to `AccessLog`, which every
+`audit` test reaches, none were taken over. A mutant that timed out (9 of them) always runs again,
+and those take most of the package's time.
+
 ### Native sanitizers
 
 seclume has no C code of its own: the native code it calls is OpenSSL 3 and, on Windows, CNG,
