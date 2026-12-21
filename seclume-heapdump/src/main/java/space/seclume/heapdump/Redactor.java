@@ -423,11 +423,17 @@ public final class Redactor {
             // What is overwritten in a heap dump is values; its structure, read
             // before and after, has to come out the same.
             boolean heapDump = !recording && starts.length > 0;
-            long structure = heapDump ? structure(partial, "the dump") : 0;
+            long structure = 0;
+            List<Region> writes = regions;
+            if (heapDump) {
+                InsideValues inside = new InsideValues(regions);
+                structure = structure(partial, "the dump", inside);
+                writes = inside.pieces();
+            }
 
             try (FileChannel channel = FileChannel.open(partial, StandardOpenOption.WRITE,
                     java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                for (Region region : regions) {
+                for (Region region : writes) {
                     write(channel, region.position(), region.replacement());
                 }
                 for (long hash : hashes) {
@@ -471,11 +477,87 @@ public final class Redactor {
 
     /** {@link Attribution#structure}, or why {@code what} cannot be read to its end. */
     private static long structure(Path dump, String what) throws Incomplete {
+        return structure(dump, what, null);
+    }
+
+    private static long structure(Path dump, String what, Attribution.Values values)
+            throws Incomplete {
         try {
-            return Attribution.structure(dump);
+            return Attribution.structure(dump, values);
         } catch (IOException e) {
             throw new Incomplete(what + " does not read as a heap dump to its end ("
                     + e.getMessage() + ") - the copy was deleted, not handed out");
+        }
+    }
+
+    /**
+     * The regions cut to the values they lie in. A search of the file meets a
+     * secret wherever its bytes are, so a match can run on past the end of the
+     * value holding it into the tag, id or length of the record after it.
+     * Those bytes are no secret, and written over they break the dump - which
+     * the read-back then refuses, keeping every secret it held. What is
+     * overwritten is the part of each region inside a value, where every
+     * secret byte is; {@link #check} searches the copy again afterwards, and
+     * a secret that is still there fails the redaction.
+     */
+    private static final class InsideValues implements Attribution.Values {
+
+        private final Region[] sorted;
+        private final long[] starts;
+        private final int longest;
+        private final List<Region> pieces = new ArrayList<>();
+
+        InsideValues(List<Region> regions) {
+            sorted = regions.toArray(Region[]::new);
+            Arrays.sort(sorted, java.util.Comparator.comparingLong(Region::position));
+            starts = new long[sorted.length];
+            int max = 0;
+            for (int i = 0; i < sorted.length; i++) {
+                starts[i] = sorted[i].position();
+                max = Math.max(max, sorted[i].length());
+            }
+            longest = max;
+        }
+
+        @Override
+        public void value(long position, long length) {
+            long end = position + length;
+            for (int i = firstFrom(position - longest); i < sorted.length && starts[i] < end; i++) {
+                Region region = sorted[i];
+                long regionEnd = region.position() + region.length();
+                long from = Math.max(region.position(), position);
+                long to = Math.min(regionEnd, end);
+                if (from >= to) {
+                    continue;
+                }
+                if (from == region.position() && to == regionEnd) {
+                    pieces.add(region);
+                } else {
+                    byte[] whole = region.replacement();
+                    pieces.add(new Region(from, (int) (to - from), region.fill(),
+                            Arrays.copyOfRange(whole, (int) (from - region.position()),
+                                    (int) (to - region.position()))));
+                }
+            }
+        }
+
+        /** The index of the first region that begins at {@code position} or later. */
+        private int firstFrom(long position) {
+            int low = 0;
+            int high = starts.length;
+            while (low < high) {
+                int middle = (low + high) >>> 1;
+                if (starts[middle] < position) {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            return low;
+        }
+
+        List<Region> pieces() {
+            return pieces;
         }
     }
 

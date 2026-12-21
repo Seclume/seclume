@@ -356,9 +356,9 @@ class RedactorTest {
 
     /**
      * A secret whose bytes are also the dump's own structure - here the last
-     * record, {@code HEAP DUMP END} - is overwritten there too, and the copy
-     * no longer reads as a dump. It is not handed out: the copy is read back,
-     * record by record, before it is.
+     * record, {@code HEAP DUMP END} - is overwritten in the value only; the
+     * structure is no secret's to change. Its bytes are still in the copy, so
+     * the copy is not handed out: it is searched again before it is.
      */
     @Test
     void aCopyWhoseStructureWasOverwrittenIsRefusedAndDeleted(@TempDir Path directory)
@@ -374,7 +374,8 @@ class RedactorTest {
         Redactor.Incomplete refused = assertThrows(Redactor.Incomplete.class,
                 () -> Redactor.redact(dump, out, List.of(Redactor.Needle.bytes("key", key)),
                         false, Set.of()));
-        assertTrue(refused.getMessage().contains("heap dump"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("still holds what was looked for"),
+                refused.getMessage());
         assertFalse(Files.exists(out), "a copy that does not read as a dump was handed out");
         try (Stream<Path> files = Files.list(directory)) {
             assertEquals(List.of("structure.hprof"),

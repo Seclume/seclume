@@ -191,10 +191,35 @@ public final class Attribution {
      * @throws IOException where the file is not an HPROF dump whole to its end
      */
     static long structure(Path dump) throws IOException {
-        return new Attribution(dump).walkStructure();
+        return structure(dump, null);
+    }
+
+    /** Where a heap dump holds a value: the bytes a redaction may overwrite. */
+    interface Values {
+        /** The value at {@code position}, {@code length} bytes; called in file order. */
+        void value(long position, long length);
+    }
+
+    /**
+     * {@link #structure(Path)}, telling {@code values} - where not {@code null} -
+     * every value it passes over: the text of a name, the field data of an
+     * instance, the elements of a primitive array, a primitive constant or static.
+     */
+    static long structure(Path dump, Values values) throws IOException {
+        Attribution walk = new Attribution(dump);
+        walk.values = values;
+        return walk.walkStructure();
     }
 
     private long fingerprint;
+    private Values values;
+
+    private void value(Input in, long length) throws IOException {
+        if (values != null && length > 0) {
+            values.value(in.position(), length);
+        }
+        in.skip(length);
+    }
 
     private void mix(long value) {
         fingerprint = Long.rotateLeft((fingerprint ^ value) * 0x9e3779b97f4a7c15L, 29);
@@ -236,7 +261,7 @@ public final class Attribution {
                             throw new IOException("a name record at " + at + " is shorter than its id");
                         }
                         mix(in.id(idSize));
-                        in.skip(length - idSize);           // the text: a value
+                        value(in, length - idSize);         // the text: a value
                     }
                     case TAG_HEAP_DUMP, TAG_HEAP_DUMP_SEGMENT -> heapStructure(in, end);
                     default -> mixBytes(in, length);
@@ -265,7 +290,7 @@ public final class Attribution {
                     mixBytes(in, 2L * idSize + 4);
                     long bytes = in.u4();
                     mix(bytes);
-                    in.skip(bytes);                         // the field data: values
+                    value(in, bytes);                       // the field data: values
                 }
                 case 0x22 -> {
                     mixBytes(in, idSize + 4L);
@@ -282,7 +307,7 @@ public final class Attribution {
                     int type = in.u1();
                     mix(elements);
                     mix(type);
-                    in.skip(elements * size(type));         // the elements: values
+                    value(in, elements * size(type));       // the elements: values
                 }
                 default -> throw new IOException("unknown heap dump sub record 0x"
                         + Integer.toHexString(sub) + " at " + (in.position() - 1));
@@ -301,7 +326,7 @@ public final class Attribution {
             mix(in.u2());
             int type = in.u1();
             mix(type);
-            in.skip(size(type));                            // the constant: a value
+            value(in, size(type));                          // the constant: a value
         }
         int statics = in.u2();
         mix(statics);
@@ -312,7 +337,7 @@ public final class Attribution {
             if (type == OBJECT) {
                 mix(in.id(idSize));
             } else {
-                in.skip(size(type));                        // a primitive static: a value
+                value(in, size(type));                      // a primitive static: a value
             }
         }
         int fields = in.u2();
