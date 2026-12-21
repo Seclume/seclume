@@ -38,6 +38,27 @@ Everything merged since the last release, in full - each pull request adds its e
   the check connected to and the objects it read. A JRE without `jcmd` is refused; use a JDK. In
   `--secret-dir`, an entry that is not a readable file now stops the check (exit 2) instead of being skipped.
 
+- **Starter: TLS of connection details beans.** Only connection details from Testcontainers or Docker Compose keep
+  the relaxed TLS (now named among the weakened settings). An application that publishes its own
+  `JdbcConnectionDetails` and relied on it (plain-TCP Oracle, a self-signed certificate, `sslmode=require`) now
+  fails at start-up or at the first connection; configure `seclume.datasources.main` with an explicit `tls=`,
+  `tlsRootCert=` or `tlsPin=` instead.
+- **Starter: client certificates are checked against the bundle's own trust.** `seclume.server.ssl.client-auth`
+  (or Boot's `server.ssl.client-auth`) `want` or `need` on a file or `vault-pki` bundle needs
+  `seclume.ssl.bundles.<name>.trust-certificates=<the clients' CA, PEM>`, or the application no longer starts; the
+  JVM's `cacerts`, which let any certificate of a public CA through, is never used for it.
+- **Starter: `seclume.heapdump.redact` and `seclume.heapdump.oom.redact` take `true` or `false` only.** Anything
+  else (`on`, `1`, `yes`) fails at start-up; it turned redaction off before. `false` is named as weakened.
+- **Starter: `/actuator/heapdump` dumps into `<java.io.tmpdir>/seclume-heapdump-<user>/`** (owner-only; refused with
+  500 while that directory is a link, another user's or open to others). Raw dumps an earlier version left directly
+  in `java.io.tmpdir` (`heap*.hprof`, `.seclume-redact-*.part`) are not removed automatically - check for them once.
+  On a JVM that is not HotSpot the endpoint reports the dumper as unavailable.
+- **Query fingerprints of statements that manage credentials** keep only their kind (`alter user ?`), as does
+  `SET ROLE x`; dashboards or alerts keyed on the old text need updating. A meter that already holds such a
+  password in a time-series database is not removed by the upgrade.
+- **Starter: excluding `SeclumeRedactionSecretsAutoConfiguration`** while keeping the heap-dump endpoint, the OOM
+  watch or log masking now fails at start-up instead of running without the application's secrets.
+
 ## Fixes
 
 - **SQL Server: `varchar` parameters inside a transaction too.** The question which text parameters meet a
@@ -170,6 +191,18 @@ Everything merged since the last release, in full - each pull request adds its e
 - **SQL Server: `CREATE VIEW`, `PROCEDURE`, `FUNCTION`, `TRIGGER`, `SCHEMA` right after a changed setting.**
   Settings still to be sent (auto-commit, isolation, those put back after a pool return) went in the same batch,
   and these statements must open theirs (error 111). For them alone the settings now go in a batch of their own.
+- **Starter: switching the OOM dump redaction off no longer switches off the rest.** With
+  `seclume.heapdump.oom.redact=false`, `/actuator/heapdump` and the log masker lost the application's own secrets
+  as well.
+- **Starter: `/actuator/heapdump` leaves no raw dump behind.** A JVM stopped while the endpoint redacted (SIGTERM, a
+  failed liveness probe, SIGKILL) left the raw dump and a second raw copy in `java.io.tmpdir`. They are now in a
+  directory of the endpoint's own, removed when the context closes and, at the latest, at the next start.
+- **No password in a query fingerprint.** `IDENTIFIED BY <password>` (Oracle and generic SQL) stayed in it, and the
+  fingerprint goes out as a Micrometer tag, an OpenTelemetry attribute, the span attribute `db.query.text`, JFR
+  events and driver error messages. The token after `IDENTIFIED BY` or `REPLACE` and a quoted token after
+  `PASSWORD` or `SECRET` are masked now, in every dialect.
+- **Starter: a `-XX:HeapDumpPath` that names a file** (not ending in `.hprof`, with `%p` or a `.1` suffix) is watched
+  as that file; the OOM watch said such dumps were redacted and never touched them.
 
 ## Compatibility
 
