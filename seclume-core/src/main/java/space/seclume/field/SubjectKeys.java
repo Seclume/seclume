@@ -56,8 +56,15 @@ public final class SubjectKeys implements AutoCloseable {
 
     private final FieldKeys ring;
     private final SubjectKeyStore store;
-    /** How often each subject was shredded, to tell a ring opened across a shred; guarded by this. */
+    /**
+     * How often each subject was shredded, to tell a ring opened across a
+     * shred; guarded by this. Only needed while a read of the subject's key is
+     * under way ({@link #reading}): an entry goes once none is, so the map
+     * holds no more subjects than are being read or shredded at the moment.
+     */
     private final java.util.Map<String, Long> shreds = new java.util.HashMap<>();
+    /** Reads of each subject's key under way, between taking its shred count and comparing it; guarded by this. */
+    private final java.util.Map<String, Integer> reading = new java.util.HashMap<>();
     private final int cached;
     private final LinkedHashMap<String, FieldKeys> rings;
     /** When each cached ring was read from the store (System.nanoTime()); guarded by this. */
@@ -164,7 +171,21 @@ public final class SubjectKeys implements AutoCloseable {
         // every read after the shred opened again. Raised again here, its ring
         // is refused if it is not cached yet, and dropped if it is.
         forget(subject);
+        settle(subject);
         return had;
+    }
+
+    /**
+     * Drops the subject's shred count when no read of its key is under way.
+     * Every shred left one behind for good - a service erasing on request held
+     * one per subject ever shredded. A read that is under way keeps it, and
+     * drops it when it is done: the count it took must still be there to
+     * compare, or a key deleted meanwhile would be cached as if nothing happened.
+     */
+    private synchronized void settle(String subject) {
+        if (!reading.containsKey(subject)) {
+            shreds.remove(subject);
+        }
     }
 
     /** Wipes the subject's cached ring, and makes a ring being opened meanwhile not cached. */
@@ -197,7 +218,22 @@ public final class SubjectKeys implements AutoCloseable {
         long seen;
         synchronized (this) {
             seen = shreds.getOrDefault(subject, 0L);
+            reading.merge(subject, 1, Integer::sum);
         }
+        try {
+            return read(subject, create, seen);
+        } finally {
+            synchronized (this) {
+                if (reading.merge(subject, -1, Integer::sum) == 0) {
+                    reading.remove(subject);
+                    shreds.remove(subject);
+                }
+            }
+        }
+    }
+
+    /** Loads (or makes) and unwraps the subject's key and caches its ring, unless it was shredded since {@code seen}. */
+    private FieldKeys read(String subject, boolean create, long seen) {
         byte[] context = subject.getBytes(StandardCharsets.UTF_8); // seclume-allow: a subject's name, not a secret
         EncryptedColumn wrapping = ring.column(WRAPPING, Mode.RANDOMIZED);
         byte[] wrapped = store.load(subject);

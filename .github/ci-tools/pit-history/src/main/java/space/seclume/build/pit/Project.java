@@ -115,6 +115,8 @@ final class Project {
     /**
      * The classes a set of starting classes reaches, and the two cases above:
      * {@code openedBy} and {@code readBy} name each class that causes one, and why.
+     * An open closure holds every class, so every class that can read the
+     * repository is in its {@code readBy}, reached by name or not.
      */
     record Closure(Set<String> classes, Set<String> openedBy, Set<String> readBy) {
         boolean open() {
@@ -204,7 +206,19 @@ final class Project {
                 add(next, seen, todo);
             }
         }
-        return new Closure(openedBy.isEmpty() ? seen : classNames(), openedBy, readBy);
+        if (openedBy.isEmpty()) {
+            return new Closure(seen, openedBy, readBy);
+        }
+        // Open: any class may run, so any class that can read the repository counts as well.
+        for (String name : classNames()) {
+            if (!seen.contains(name)) {
+                String reads = facts(name).readsRepository();
+                if (reads != null) {
+                    readBy.add(name + " (" + reads + ")");
+                }
+            }
+        }
+        return new Closure(classNames(), openedBy, readBy);
     }
 
     private void add(String name, Set<String> seen, Deque<String> todo) {

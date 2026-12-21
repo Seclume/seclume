@@ -124,6 +124,54 @@ class ProjectTest {
     }
 
     @Test
+    void anOpenClosureReadsTheRepositoryWhenAnyClassCan() {
+        Project.Closure c = project().closure(List.of(F + "LoadsByName"));
+        assertTrue(c.open());
+        assertTrue(c.readsRepository(), "a class loaded by a computed name may be one that reads files");
+        assertTrue(c.readBy().stream().anyMatch(x -> x.startsWith(F + "ReadsPom ")), c.readBy().toString());
+    }
+
+    @Test
+    void anOpenClosureOfClassesThatReadNoFilesDoesNotReadTheRepository(@TempDir Path dir) throws IOException {
+        Path fixtures = testClasses().resolve("space/seclume/build/pit/fixture");
+        Path into = Files.createDirectories(dir.resolve("space/seclume/build/pit/fixture"));
+        for (String name : List.of("LoadsByName", "Alone", "Used")) {
+            Files.copy(fixtures.resolve(name + ".class"), into.resolve(name + ".class"));
+        }
+        Project.Closure c = new Project(List.of(dir), List.of(), dir, dir).closure(List.of(F + "LoadsByName"));
+        assertTrue(c.open());
+        assertFalse(c.readsRepository(), c.readBy().toString());
+    }
+
+    @Test
+    void aMutantsKeyInAnOpenClosureChangesWithATrackedFile(@TempDir Path dir) throws Exception {
+        Path fixtures = testClasses().resolve("space/seclume/build/pit/fixture");
+        Path classes = dir.resolve("classes");
+        Path into = Files.createDirectories(classes.resolve("space/seclume/build/pit/fixture"));
+        for (String name : List.of("LoadsByName", "Used", "ReadsPom")) {
+            Files.copy(fixtures.resolve(name + ".class"), into.resolve(name + ".class"));
+        }
+        Files.writeString(dir.resolve("pom.xml"), "<project/>");
+        git(dir, "init", "-q");
+        git(dir, "add", "pom.xml");
+        MutantKeys.Mutant m = new MutantKeys.Mutant(F + "Used", "id", "d", List.of("t()"),
+                List.of(F + "LoadsByName"));
+        String before = new MutantKeys("run", new Project(List.of(classes), List.of(), dir, dir),
+                new Repository(dir)).of(m);
+        Files.writeString(dir.resolve("pom.xml"), "<project><!-- changed --></project>");
+        assertNotEquals(before, new MutantKeys("run", new Project(List.of(classes), List.of(), dir, dir),
+                new Repository(dir)).of(m), "a class reached only at run time reads pom.xml");
+    }
+
+    private static void git(Path dir, String... args) throws Exception {
+        String[] command = new String[args.length + 1];
+        command[0] = "git";
+        System.arraycopy(args, 0, command, 1, args.length);
+        Process p = new ProcessBuilder(command).directory(dir.toFile()).inheritIO().start();
+        assertEquals(0, p.waitFor());
+    }
+
+    @Test
     void loadingAConstantNameReachesThatClassAndOpensNothing() {
         Project.Closure c = project().closure(List.of(F + "LoadsConstant"));
         assertFalse(c.open());
