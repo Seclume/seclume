@@ -105,7 +105,7 @@ class LogRedactionTest {
                 "seclume.heapdump.secrets.api.path", key.toString(),
                 "seclume.heapdump.oom.folder", directory.toString(),
                 "seclume.logging.redact", "true")));
-        context.register(SeclumeOomDumpAutoConfiguration.class,
+        context.register(SeclumeRedactionSecretsAutoConfiguration.class, SeclumeOomDumpAutoConfiguration.class,
                 SeclumeLogRedactionAutoConfiguration.class, FailsWithTheSecret.class);
         Exception failed = assertThrows(Exception.class, context::refresh);
         java.io.StringWriter trace = new java.io.StringWriter();

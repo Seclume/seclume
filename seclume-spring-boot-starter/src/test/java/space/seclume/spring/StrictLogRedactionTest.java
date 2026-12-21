@@ -44,7 +44,8 @@ class StrictLogRedactionTest {
                 "seclume.heapdump.oom.folder", directory.toString(),
                 "seclume.logging.redact", "true",
                 "seclume.logging.redact.strict", "true")));
-        context.register(SeclumeOomDumpAutoConfiguration.class, SeclumeLogRedactionAutoConfiguration.class);
+        context.register(SeclumeRedactionSecretsAutoConfiguration.class, SeclumeOomDumpAutoConfiguration.class,
+                SeclumeLogRedactionAutoConfiguration.class);
         context.refresh();
         return context;
     }
