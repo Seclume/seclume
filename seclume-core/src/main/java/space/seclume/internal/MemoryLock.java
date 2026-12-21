@@ -40,17 +40,27 @@ public final class MemoryLock {
 
     private static final Logger LOG = System.getLogger(MemoryLock.class.getName());
 
-    /** Can be switched off, for instance in containers with a tight memlock limit. */
-    private static final boolean ENABLED =
-            Boolean.parseBoolean(System.getProperty("seclume.mlock", "true"));
+    /** The property that switches locking and the dump exclusion off. */
+    static final String PROPERTY = "seclume.mlock";
+    /** The property that makes a page that cannot be pinned and excluded an error. */
+    static final String REQUIRED = "seclume.mlock.required";
+
+    static final String SETTING = System.getProperty(PROPERTY);
+    static final String REQUIRED_SETTING = System.getProperty(REQUIRED);
+
+    /**
+     * Can be switched off, for instance in containers with a tight memlock limit. A value that
+     * is neither true nor false leaves it on, and is refused at the first secret.
+     */
+    private static final boolean ENABLED = enabled(SETTING);
 
     /**
      * Fail closed: a page that cannot be pinned and excluded from dumps is an
      * error. Off by default, so that the default behaviour stays what it was;
-     * on under {@code -Dseclume.strict=true}.
+     * on under {@code -Dseclume.strict=true}, and for a value that is neither
+     * true nor false, until that is refused at the first secret.
      */
-    private static volatile boolean required =
-            required(System.getProperty("seclume.mlock.required"), Strict.requested());
+    private static volatile boolean required = required(REQUIRED_SETTING, Strict.requested());
 
     private static final MethodHandle LOCK;
     private static final MethodHandle UNLOCK;
@@ -304,10 +314,58 @@ public final class MemoryLock {
     /**
      * Whether a page must be pinned and excluded. Under strict it must; a
      * contradicting {@code seclume.mlock.required=false} is refused by
-     * {@link Strict#checkSettings()} before the first secret.
+     * {@link Strict#checkSettings()} before the first secret. A value that is
+     * neither true nor false requires it too: it is refused by {@link #check()}
+     * before the first secret, and nothing weaker is let through before that.
      */
     static boolean required(String setting, boolean strict) {
-        return strict || Boolean.parseBoolean(setting);
+        return strict || !Boolean.FALSE.equals(parse(setting, false));
+    }
+
+    /** Whether locking and the dump exclusion are on: unless the setting is false. */
+    static boolean enabled(String setting) {
+        return !Boolean.FALSE.equals(parse(setting, true));
+    }
+
+    /**
+     * A setting read without case or surrounding spaces: {@code unset} when it
+     * is not set, null for a value that is neither true nor false.
+     */
+    static Boolean parse(String setting, boolean unset) {
+        if (setting == null) {
+            return unset;
+        }
+        return switch (setting.strip().toLowerCase(java.util.Locale.ROOT)) {
+            case "true" -> Boolean.TRUE;
+            case "false" -> Boolean.FALSE;
+            default -> null;
+        };
+    }
+
+    /**
+     * Throws if {@code seclume.mlock} or {@code seclume.mlock.required} is set
+     * to something other than true or false. Called before the first secret,
+     * by {@link ProcessHardening#apply()}: also where the secret then goes into
+     * secret pages, which do not come here.
+     */
+    public static void check() {
+        String invalid = invalid(SETTING, REQUIRED_SETTING);
+        if (invalid != null) {
+            throw new IllegalStateException(invalid);
+        }
+    }
+
+    /** Why the two settings are refused, or null where both are true, false or not set. */
+    static String invalid(String setting, String requiredSetting) {
+        if (parse(setting, true) == null) {
+            return PROPERTY + " is true or false, or not set, not '" + setting
+                    + "' - no secret is made";
+        }
+        if (parse(requiredSetting, false) == null) {
+            return REQUIRED + " is true or false, or not set, not '" + requiredSetting
+                    + "' - no secret is made";
+        }
+        return null;
     }
 
     /** Tests only: switch the fail-closed mode without restarting the JVM. */

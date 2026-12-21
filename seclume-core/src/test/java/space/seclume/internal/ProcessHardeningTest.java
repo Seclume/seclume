@@ -119,11 +119,175 @@ class ProcessHardeningTest {
         }
     }
 
+    /**
+     * Windows: the closed process's token carries a protected DACL of its own, read back from
+     * the child as another process of the user sees it. Its usual DACL grants the user every
+     * right, TOKEN_ADJUST_DEFAULT among them, and the query access that opens the token is what
+     * ending the process needs - so the default DACL, and with it every thread made later, could
+     * be put back from outside.
+     */
+    @Test
+    void aClosedProcessTokenCannotBeAdjustedByTheUser() throws Throwable {
+        assumeTrue(Platform.isWindows(), "a token's DACL is Windows'");
+        try (Child child = Child.start()) {
+            assertTrue(child.said.contains("closed: true"), child.said);
+            assertEquals(canonical(EXPECTED_TOKEN_DACL), tokenDacl(child.pid),
+                    "the closed process's token DACL");
+        }
+    }
+
+    /** SYSTEM everything; the owner READ_CONTROL, TOKEN_QUERY_SOURCE, _QUERY, _DUPLICATE. */
+    private static final String EXPECTED_TOKEN_DACL = "D:P(A;;0xF01FF;;;SY)(A;;0x2001A;;;OW)";
+
+    @Test
+    void theOwnerMayNotChangeTheTokenOrItsDacl() {
+        assertEquals(EXPECTED_TOKEN_DACL, ProcessHardening.TOKEN_DACL);
+        Matcher owner = Pattern.compile("\\(A;;0x([0-9A-F]+);;;OW\\)")
+                .matcher(ProcessHardening.TOKEN_DACL);
+        assertTrue(owner.find());
+        int mask = Integer.parseInt(owner.group(1), 16);
+        int adjust = 0x0020 | 0x0040 | 0x0080 | 0x0100;   // _PRIVILEGES, _GROUPS, _DEFAULT, _SESSIONID
+        int writeDacOrOwner = 0x40000 | 0x80000;
+        assertEquals(0, mask & (adjust | writeDacOrOwner), Integer.toHexString(mask));
+        assertEquals(0x0008 | 0x0002, mask & (0x0008 | 0x0002),
+                "the JDK opens its own token for TOKEN_QUERY and TOKEN_DUPLICATE");
+    }
+
+    /**
+     * The DACL of the child's token as SDDL: OpenProcess for query (what the closed process
+     * keeps), OpenProcessToken for READ_CONTROL, GetSecurityInfo. Reads only.
+     */
+    private static String tokenDacl(long pid) throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        java.lang.foreign.Arena global = java.lang.foreign.Arena.global();
+        SymbolLookup kernel = SymbolLookup.libraryLookup("kernel32.dll", global);
+        SymbolLookup advapi = SymbolLookup.libraryLookup("advapi32.dll", global);
+        MethodHandle openProcess = linker.downcallHandle(kernel.find("OpenProcess").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        MethodHandle close = linker.downcallHandle(kernel.find("CloseHandle").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        MethodHandle openToken = linker.downcallHandle(advapi.find("OpenProcessToken")
+                .orElseThrow(), FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        // DWORD GetSecurityInfo(HANDLE, SE_OBJECT_TYPE, SECURITY_INFORMATION, PSID*, PSID*,
+        //     PACL*, PACL*, PSECURITY_DESCRIPTOR*);
+        MethodHandle getSecurity = linker.downcallHandle(advapi.find("GetSecurityInfo")
+                .orElseThrow(), FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS));
+        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+            MemorySegment process = (MemorySegment) openProcess.invokeExact(0x1000, 0, (int) pid);
+            assertFalse(process.equals(MemorySegment.NULL), "the process could not be queried");
+            try {
+                MemorySegment handleOut = arena.allocate(ValueLayout.ADDRESS);
+                assertEquals(1, (int) openToken.invokeExact(process, 0x20000, handleOut),
+                        "the token could not be opened to read its DACL");
+                MemorySegment handle = handleOut.get(ValueLayout.ADDRESS, 0);
+                try {
+                    MemorySegment descriptorOut = arena.allocate(ValueLayout.ADDRESS);
+                    int error = (int) getSecurity.invokeExact(handle, 6, 0x4, MemorySegment.NULL,
+                            MemorySegment.NULL, MemorySegment.NULL, MemorySegment.NULL,
+                            descriptorOut);
+                    assertEquals(0, error, "GetSecurityInfo");
+                    return sddl(descriptorOut.get(ValueLayout.ADDRESS, 0), true);
+                } finally {
+                    int _ = (int) close.invokeExact(handle);
+                }
+            } finally {
+                int _ = (int) close.invokeExact(process);
+            }
+        }
+    }
+
+    /** A DACL as Windows writes it back, so that both sides of a comparison read the same. */
+    private static String canonical(String text) throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        SymbolLookup advapi = SymbolLookup.libraryLookup("advapi32.dll",
+                java.lang.foreign.Arena.global());
+        MethodHandle parse = linker.downcallHandle(advapi
+                        .find("ConvertStringSecurityDescriptorToSecurityDescriptorW").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+            MemorySegment wide = arena.allocateFrom(text + "\0", StandardCharsets.UTF_16LE);
+            MemorySegment descriptorOut = arena.allocate(ValueLayout.ADDRESS);
+            assertEquals(1, (int) parse.invokeExact(wide, 1, descriptorOut, MemorySegment.NULL),
+                    text);
+            return sddl(descriptorOut.get(ValueLayout.ADDRESS, 0), true);
+        }
+    }
+
+    /** SDDL of a descriptor's DACL; frees the descriptor (LocalFree) when asked. */
+    private static String sddl(MemorySegment descriptor, boolean free) throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        java.lang.foreign.Arena global = java.lang.foreign.Arena.global();
+        SymbolLookup advapi = SymbolLookup.libraryLookup("advapi32.dll", global);
+        SymbolLookup kernel = SymbolLookup.libraryLookup("kernel32.dll", global);
+        MethodHandle toText = linker.downcallHandle(advapi
+                        .find("ConvertSecurityDescriptorToStringSecurityDescriptorW").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS));
+        MethodHandle localFree = linker.downcallHandle(kernel.find("LocalFree").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+            MemorySegment textOut = arena.allocate(ValueLayout.ADDRESS);
+            assertEquals(1, (int) toText.invokeExact(descriptor, 1, 0x4, textOut,
+                    MemorySegment.NULL), "ConvertSecurityDescriptorToStringSecurityDescriptorW");
+            MemorySegment text = textOut.get(ValueLayout.ADDRESS, 0);
+            try {
+                return text.reinterpret(Long.MAX_VALUE).getString(0, StandardCharsets.UTF_16LE);
+            } finally {
+                MemorySegment _ = (MemorySegment) localFree.invokeExact(text);
+            }
+        } finally {
+            if (free) {
+                MemorySegment _ = (MemorySegment) localFree.invokeExact(descriptor);
+            }
+        }
+    }
+
     @Test
     void aStartsProcessesThatIsNoneOfTheValuesIsRefused() throws Exception {
         try (Child child = Child.start("-Dseclume.startsProcesses=yes")) {
             assertTrue(child.said.contains("refused: seclume.startsProcesses is true or false"),
                     child.said);
+        }
+    }
+
+    /**
+     * A memory-lock setting that is neither true nor false - {@code yes}, {@code 1}, a
+     * templated {@code on} - is refused at the first secret, as the other settings are. Read
+     * as false, it switched locking and the crash-dump exclusion off without a word.
+     */
+    @Test
+    void aMemoryLockSettingThatIsNoneOfTheValuesIsRefused() throws Exception {
+        try (Child child = Child.start("-Dseclume.mlock=yes")) {
+            assertTrue(child.said.contains("refused: seclume.mlock is true or false"),
+                    child.said);
+            assertFalse(child.said.contains("closed: "), "a secret was made: " + child.said);
+        }
+        try (Child child = Child.start("-Dseclume.mlock.required=on")) {
+            assertTrue(child.said.contains("refused: seclume.mlock.required is true or false"),
+                    child.said);
+            assertFalse(child.said.contains("closed: "), "a secret was made: " + child.said);
+        }
+        // Under strict too: refused for what it is, not as a lock that failed.
+        try (Child child = Child.start("-Dseclume.strict=true", "-Dseclume.mlock=1")) {
+            assertTrue(child.said.contains("refused: seclume.mlock is true or false"),
+                    child.said);
+        }
+    }
+
+    /** The valid values are read without case or the spaces a template leaves. */
+    @Test
+    void aMemoryLockSettingIsReadWithoutCaseOrSpaces() throws Exception {
+        try (Child child = Child.start("-Dseclume.mlock= TRUE ",
+                "-Dseclume.mlock.required=False")) {
+            assertTrue(child.said.contains("closed: "), child.said);
+            assertFalse(child.said.contains("refused: "), child.said);
         }
     }
 
