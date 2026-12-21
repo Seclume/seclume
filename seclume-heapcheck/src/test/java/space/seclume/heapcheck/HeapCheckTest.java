@@ -326,6 +326,64 @@ class HeapCheckTest {
                 List.of(secretFile), true, java.util.Set.of(), false));
     }
 
+    /**
+     * A check stopped while the process writes its dump - Ctrl-C, SIGTERM, a
+     * job's timeout - runs its shutdown hooks and halts; the {@code finally}
+     * that deletes the dump never runs. The check here is a child JVM that
+     * stops itself the moment the dump appears, through {@code System.exit},
+     * which does what a signal does: hooks, then halt. The dump must be gone.
+     */
+    @Test
+    void aCheckStoppedDuringTheDumpLeavesNoDump(@TempDir Path directory) throws Exception {
+        Path secretFile = directory.resolve("db-password");
+        Files.writeString(secretFile, SECRET, StandardCharsets.UTF_8);
+        Path dumps = Files.createDirectory(directory.resolve("dumps"));
+        withProbe(secretFile, Holder.class, pid -> {
+            space.seclume.tck.ChildJvm.Result stopped = space.seclume.tck.ChildJvm.run(
+                    StoppedDuringTheDump.class, List.of(pid, secretFile.toString(),
+                            dumps.toString()), 180);
+            assertEquals(143, stopped.exitCode(), "the check was not stopped during the dump - "
+                    + "nothing was shown: " + stopped.output());
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            List<Path> left;
+            do {
+                try (java.util.stream.Stream<Path> files = Files.list(dumps)) {
+                    left = files.toList();
+                }
+                if (!left.isEmpty()) {
+                    Thread.sleep(200);
+                }
+            } while (!left.isEmpty() && System.nanoTime() < deadline);
+            assertEquals(List.of(), left, "a stopped check left its dump: " + stopped.output());
+        });
+    }
+
+    /** The check of process {@code arguments[0]}, stopped as soon as its dump appears. */
+    public static final class StoppedDuringTheDump {
+
+        public static void main(String[] arguments) throws Exception {
+            Path dumps = Path.of(arguments[2]);
+            Thread watcher = new Thread(() -> {
+                while (true) {
+                    try (java.util.stream.Stream<Path> files = Files.list(dumps)) {
+                        if (files.findAny().isPresent()) {
+                            System.out.println("stopping the check");
+                            System.exit(143);
+                        }
+                    } catch (java.io.IOException e) {
+                        // looked again
+                    }
+                    Thread.onSpinWait();
+                }
+            });
+            watcher.setDaemon(true);
+            watcher.start();
+            System.exit(HeapCheck.run(new HeapCheck.Options(arguments[0], null,
+                    List.of(Path.of(arguments[1])), List.of(), null, false, java.util.Set.of(),
+                    false, null, dumps, false)));
+        }
+    }
+
     private static String read(Path file) {
         try {
             return Files.readString(file);
