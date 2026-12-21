@@ -120,6 +120,17 @@ else echo "note [$NAME] root found the password in $found of 40 reads (no memfd_
 
 for round in 1 2 3; do
   crash "$pid"
+  if [ ! -f "$OUT/hs_err_$pid.log" ]; then
+    # A signal that met the JVM where it writes no error file leaves nothing
+    # to search - no leak, and no answer either. One more process, then a failure.
+    echo "note [$NAME] round $round: no hs_err file from $pid, once more with a new process"
+    for core in "$OUT"/core."$pid"*; do
+      if [ -e "$core" ]; then scan_file 0 "$core"; sudo rm -f "$core"; fi
+    done
+    if [ "$strict" = 1 ]; then pid=$(start "$OUT/real.log" -Dseclume.secretmem=required logins "$URL")
+    else pid=$(start "$OUT/real.log" "" logins "$URL"); fi
+    crash "$pid"
+  fi
   if [ -f "$OUT/hs_err_$pid.log" ]; then scan_file 0 "$OUT/hs_err_$pid.log"
   else fail "round $round: no hs_err file"; fi
   for core in "$OUT"/core."$pid"*; do
