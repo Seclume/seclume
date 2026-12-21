@@ -53,7 +53,8 @@ class Log4j2RedactionStarterTest {
     private AnnotationConfigApplicationContext spring(Map<String, Object> properties) {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", properties));
-        context.register(SeclumeOomDumpAutoConfiguration.class, SeclumeLogRedactionAutoConfiguration.class);
+        context.register(SeclumeRedactionSecretsAutoConfiguration.class,
+                SeclumeOomDumpAutoConfiguration.class, SeclumeLogRedactionAutoConfiguration.class);
         context.refresh();
         return context;
     }

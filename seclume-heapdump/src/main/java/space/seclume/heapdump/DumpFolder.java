@@ -162,13 +162,25 @@ public final class DumpFolder {
 
     /** The dumps and recordings in {@code folder} that wait for redaction - finished or not. */
     public static List<Path> candidates(Path folder) throws IOException {
+        return candidates(folder, name -> false);
+    }
+
+    /**
+     * The same, with the files whose name {@code named} accepts as well,
+     * whatever their extension: {@code -XX:HeapDumpPath=/dumps/heap.bin} has
+     * HotSpot write a dump under exactly that name.
+     */
+    public static List<Path> candidates(Path folder, java.util.function.Predicate<String> named)
+            throws IOException {
+        java.util.Objects.requireNonNull(named);
         try (Stream<Path> files = Files.list(folder)) {
             // A link is no dump: followed, it read - and deleted - a file
             // anywhere the process could reach.
             return files.filter(file -> Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
                     .filter(file -> {
                         String name = file.getFileName().toString();
-                        return (name.endsWith(".hprof") || name.endsWith(".jfr"))
+                        return (name.endsWith(".hprof") || name.endsWith(".jfr")
+                                        || named.test(name))
                                 && !name.endsWith(REDACTED) && !name.endsWith(REDACTED_RECORDING)
                                 && !name.startsWith(".");
                     })
@@ -179,12 +191,15 @@ public final class DumpFolder {
 
     /**
      * Where the redacted copy of {@code dump} goes: its name, the dump's time,
-     * {@code .redacted.hprof} - or {@code .redacted.jfr} for a recording.
+     * {@code .redacted.hprof} - or {@code .redacted.jfr} for a recording. A
+     * dump named without {@code .hprof} keeps its whole name.
      */
     static Path target(Path dump) throws IOException {
         String name = dump.getFileName().toString();
         boolean recording = recording(dump);
-        String base = name.substring(0, name.length() - (recording ? ".jfr" : ".hprof").length());
+        String extension = recording ? ".jfr" : ".hprof";
+        String base = name.endsWith(extension)
+                ? name.substring(0, name.length() - extension.length()) : name;
         String suffix = recording ? REDACTED_RECORDING : REDACTED;
         String stamp = STAMP.format(Files.getLastModifiedTime(dump, LinkOption.NOFOLLOW_LINKS).toInstant());
         Path target = dump.resolveSibling(base + "-" + stamp + suffix);
@@ -273,13 +288,25 @@ public final class DumpFolder {
      */
     public static Watch watch(Path folder, Settings settings, Duration interval,
             Consumer<Outcome> listener) {
-        return new Watch(folder, settings, interval, listener);
+        return watch(folder, name -> false, settings, interval, listener);
+    }
+
+    /**
+     * The same, taking the files whose name {@code named} accepts as dumps
+     * too, whatever their extension - see {@link #candidates(Path, java.util.function.Predicate)}.
+     * A folder that does not exist yet is looked for at every look.
+     */
+    public static Watch watch(Path folder, java.util.function.Predicate<String> named,
+            Settings settings, Duration interval, Consumer<Outcome> listener) {
+        return new Watch(folder, java.util.Objects.requireNonNull(named), settings, interval,
+                listener);
     }
 
     /** A folder being watched, on a daemon thread of its own. */
     public static final class Watch implements AutoCloseable {
 
         private final Path folder;
+        private final java.util.function.Predicate<String> named;
         private final Settings settings;
         private final Consumer<Outcome> listener;
         private final Map<Path, Long> sizes = new HashMap<>();
@@ -288,9 +315,10 @@ public final class DumpFolder {
         private final Thread thread;
         private volatile boolean closed;
 
-        private Watch(Path folder, Settings settings, Duration interval,
-                Consumer<Outcome> listener) {
+        private Watch(Path folder, java.util.function.Predicate<String> named, Settings settings,
+                Duration interval, Consumer<Outcome> listener) {
             this.folder = folder;
+            this.named = named;
             this.settings = settings;
             this.listener = listener;
             long millis = Math.max(100, interval.toMillis());
@@ -322,7 +350,7 @@ public final class DumpFolder {
                 }
                 removeStaleParts(folder);
                 Map<Path, Long> seen = new HashMap<>();
-                List<Path> candidates = candidates(folder);
+                List<Path> candidates = candidates(folder, named);
                 failed.keySet().retainAll(candidates);
                 for (Path dump : candidates) {
                     java.nio.file.attribute.BasicFileAttributes attributes;

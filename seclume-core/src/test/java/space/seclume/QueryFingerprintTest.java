@@ -87,6 +87,80 @@ class QueryFingerprintTest {
     }
 
     /**
+     * Statements that set a password, in every spelling the dialects have. A
+     * password that is an identifier - Oracle's {@code IDENTIFIED BY}, a
+     * quoted run that SQL Server takes for a string under
+     * {@code QUOTED_IDENTIFIER OFF} - is no literal, and it went through.
+     */
+    private static List<String> passwordStatements() {
+        String s = SECRET;
+        return List.of(
+                "ALTER USER app IDENTIFIED BY " + s,
+                "alter user app identified by \"" + s + "\"",
+                "CREATE USER app IDENTIFIED BY " + s + " DEFAULT TABLESPACE users",
+                "ALTER USER app IDENTIFIED BY newpass1 REPLACE " + s,
+                "ALTER USER app IDENTIFIED BY VALUES '" + s + "'",
+                "CREATE ROLE admin IDENTIFIED BY " + s,
+                "SET ROLE admin IDENTIFIED BY " + s,
+                "GRANT CONNECT TO app IDENTIFIED BY " + s,
+                "CREATE DATABASE LINK remote CONNECT TO app IDENTIFIED BY " + s
+                        + " USING 'remote'",
+                "CREATE PLUGGABLE DATABASE pdb ADMIN USER adm IDENTIFIED BY " + s,
+                "ADMINISTER KEY MANAGEMENT SET KEYSTORE OPEN IDENTIFIED BY " + s,
+                "ALTER SYSTEM SET ENCRYPTION KEY IDENTIFIED BY \"" + s + "\"",
+                "select 1 from dual; alter user app identified by " + s,
+                "ALTER USER /* rotate */ app IDENTIFIED\n BY " + s,
+                "CREATE USER 'app'@'%' IDENTIFIED BY '" + s + "'",
+                "ALTER USER app IDENTIFIED WITH caching_sha2_password BY '" + s + "'",
+                "SET PASSWORD FOR app = '" + s + "'",
+                "ALTER ROLE app WITH PASSWORD '" + s + "'",
+                "CREATE ROLE app LOGIN PASSWORD \"" + s + "\"",
+                "CREATE LOGIN app WITH PASSWORD = \"" + s + "\"",
+                "CREATE LOGIN app WITH PASSWORD = [" + s + "]",
+                "ALTER LOGIN app WITH PASSWORD = 'x' OLD_PASSWORD = \"" + s + "\"",
+                "CREATE USER app WITH PASSWORD = \"" + s + "\"",
+                "CREATE APPLICATION ROLE r WITH PASSWORD = \"" + s + "\"",
+                "OPEN MASTER KEY DECRYPTION BY PASSWORD = \"" + s + "\"",
+                "CREATE MASTER KEY ENCRYPTION BY PASSWORD = \"" + s + "\"",
+                "CREATE CERTIFICATE c ENCRYPTION BY PASSWORD = \"" + s + "\" WITH SUBJECT = 'c'",
+                "CREATE CREDENTIAL c WITH IDENTITY = 'u', SECRET = \"" + s + "\"",
+                "CREATE DATABASE SCOPED CREDENTIAL c WITH IDENTITY = 'u', SECRET = \"" + s + "\"",
+                "CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD = `" + s + "`",
+                "CREATE USER MAPPING FOR app SERVER remote OPTIONS (user 'u', password \"" + s
+                        + "\")");
+    }
+
+    @Test
+    void noPasswordEverSurvives() {
+        List<String> leaked = new ArrayList<>();
+        for (String sql : passwordStatements()) {
+            for (Dialect dialect : Dialect.values()) {
+                String fingerprint = QueryFingerprint.of(sql, dialect);
+                if (fingerprint.toLowerCase(Locale.ROOT).contains(SECRET.toLowerCase(Locale.ROOT))) {
+                    leaked.add(dialect + ": " + sql + "\n      -> " + fingerprint);
+                }
+            }
+        }
+        assertTrue(leaked.isEmpty(), () -> "a password came through the fingerprint:\n    "
+                + String.join("\n    ", leaked));
+    }
+
+    /** What sets a password is still named; what only reads a column called so is untouched. */
+    @Test
+    void aPasswordStatementKeepsItsKindAndAQueryItsShape() {
+        assertEquals("alter user ?", QueryFingerprint.of("ALTER USER app IDENTIFIED BY pw1x",
+                Dialect.ORACLE));
+        assertEquals("create login ?", QueryFingerprint.of(
+                "CREATE LOGIN app WITH PASSWORD = 'pw'", Dialect.SQLSERVER));
+        assertEquals("select password, name from users where id = ?", QueryFingerprint.of(
+                "select password, name from users where id = 7", Dialect.POSTGRESQL));
+        assertEquals("update users set password = ? where id = ?", QueryFingerprint.of(
+                "update users set password = ? where id = ?", Dialect.ORACLE));
+        assertEquals("select \"Password\" from users", QueryFingerprint.of(
+                "select \"Password\" from users", Dialect.POSTGRESQL));
+    }
+
+    /**
      * And numbers too, which are easy to think of as harmless.
      *
      * <p>They are not: an account number, a national identifier and a

@@ -95,6 +95,25 @@ class DumpFolderTest {
                 DumpFolder.Settings.discovery(Set.of())));
     }
 
+    /**
+     * A dump under a name with no {@code .hprof} - the one {@code HeapDumpPath}
+     * gave - is taken when it is named, and its copy keeps the whole name.
+     */
+    @Test
+    void aDumpUnderAnyNameIsTakenWhenNamed(@TempDir Path folder) throws IOException {
+        Path dump = Files.write(folder.resolve("heap.bin"), dump("ghp_" + alnum(36), true));
+        Files.setLastModifiedTime(dump, FileTime.from(Instant.parse("2026-10-30T00:15:00Z")));
+        assertEquals(List.of(), DumpFolder.candidates(folder), "only .hprof unless named");
+        assertEquals(List.of(dump), DumpFolder.candidates(folder, "heap.bin"::equals));
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder, "heap.bin"::equals,
+                DumpFolder.Settings.discovery(Set.of()), java.time.Duration.ofHours(1),
+                outcome -> { })) {
+            assertEquals(0, watch.checkNow());
+            assertEquals(1, watch.checkNow());
+        }
+        assertEquals(List.of("heap.bin-20261030T001500Z.redacted.hprof"), names(folder));
+    }
+
     @Test
     void theNextDumpOfTheSamePidFindsItsNameFreeAndItsCopyANewOne(@TempDir Path folder)
             throws IOException {

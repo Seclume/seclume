@@ -6,7 +6,6 @@ import org.springframework.boot.actuate.management.HeapDumpWebEndpoint;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.annotation.Bean;
@@ -37,17 +36,16 @@ import org.springframework.core.env.Environment;
 @ConditionalOnClass(name = {
     "org.springframework.boot.actuate.management.HeapDumpWebEndpoint",
     "space.seclume.heapdump.Redactor"})
-@ConditionalOnProperty(prefix = "seclume.heapdump", name = "redact", havingValue = "true",
-        matchIfMissing = true)
+@org.springframework.context.annotation.Conditional(RedactSwitch.Endpoint.class)
 public class SeclumeHeapDumpAutoConfiguration {
 
-    @Bean
+    @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean(HeapDumpWebEndpoint.class)
     SeclumeHeapDumpWebEndpoint seclumeHeapDumpWebEndpoint(Environment environment,
-            org.springframework.beans.factory.ObjectProvider<RedactionSecrets> secrets) {
+            RedactionSecrets secrets) {
         Set<String> ignore = Binder.get(environment)
                 .bind("seclume.heapdump.ignore", Bindable.setOf(String.class))
                 .orElse(Set.of());
-        return new SeclumeHeapDumpWebEndpoint(ignore, secrets.getIfAvailable());
+        return new SeclumeHeapDumpWebEndpoint(ignore, secrets);
     }
 }

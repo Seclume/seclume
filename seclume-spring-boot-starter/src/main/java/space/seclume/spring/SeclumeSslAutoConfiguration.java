@@ -37,13 +37,17 @@ import space.seclume.keys.SeclumeTomcat;
  *                                        (a key made in OpenSSL, its certificate
  *                                         from Vault's PKI, renewed by itself)
  *
+ * seclume.ssl.bundles.web.trust-certificates=/etc/tls/clients-ca.pem
+ *                                        (the CAs of the clients' certificates,
+ *                                         for client-auth=want or need)
  * seclume.server.ssl.bundle=web          (Tomcat: HTTPS with it)
  * server.ssl.bundle=web                  (Reactor Netty: the same, the Boot way)
  * </pre>
  *
  * <p>Each {@code seclume.ssl.bundles.<name>} becomes a Spring SSL bundle of
  * that name, whose key manager holds the key in OpenSSL (see
- * {@link SeclumeKeys}) and whose trust is the JVM's. Whatever takes a bundle
+ * {@link SeclumeKeys}) and whose trust is the JVM's - or, with
+ * {@code trust-certificates}, the CAs that PEM file holds. Whatever takes a bundle
  * by its managers takes this one: Reactor Netty's server, a {@code RestClient}
  * or {@code WebClient} presenting a client certificate.
  *
@@ -86,6 +90,22 @@ public class SeclumeSslAutoConfiguration {
          * &peer-ids=spiffe://...} (both optional).
          */
         private String spiffe;
+
+        /**
+         * A PEM file of the certificate authorities this bundle trusts - the
+         * ones that issue its clients' certificates, which a server that asks
+         * for one ({@code client-auth=want} or {@code need}) must name: the
+         * JVM's trust store would let in a certificate from any public CA.
+         */
+        private String trustCertificates;
+
+        public String getTrustCertificates() {
+            return trustCertificates;
+        }
+
+        public void setTrustCertificates(String trustCertificates) {
+            this.trustCertificates = trustCertificates;
+        }
 
         public String getSpiffe() {
             return spiffe;
@@ -154,6 +174,11 @@ public class SeclumeSslAutoConfiguration {
                         + "certificate=, key=, vault-pki= or reload-interval=: an SVID comes "
                         + "from the Workload API alone and renews itself");
             }
+            if (bundle.getTrustCertificates() != null) {
+                throw new IllegalStateException(PREFIX + "." + name + " has spiffe= and "
+                        + "trust-certificates=: a SPIFFE bundle trusts its trust domain's "
+                        + "bundle from the Workload API");
+            }
             return bundle;
         }
         if (bundle != null && bundle.getVaultPki() != null) {
@@ -198,10 +223,61 @@ public class SeclumeSslAutoConfiguration {
                                 spiffe.trust())));
                 return;
             }
+            if (name.equals(environment.getProperty("server.ssl.bundle"))
+                    && asksForClientCertificates(environment.getProperty("server.ssl.client-auth"))
+                    && properties.getTrustCertificates() == null) {
+                throw noClientTrust(name, "server.ssl.client-auth");
+            }
             registry.registerBundle(name, SslBundle.of(SslStoreBundle.NONE, null, null,
                     SslBundle.DEFAULT_PROTOCOL, SslManagerBundle.of(keys(name, properties),
-                            jvmTrust())));
+                            trust(name, properties))));
         });
+    }
+
+    /** Whether Boot's {@code server.ssl.client-auth} asks clients for a certificate. */
+    private static boolean asksForClientCertificates(String clientAuth) {
+        return clientAuth != null && !clientAuth.isBlank()
+                && !clientAuth.strip().equalsIgnoreCase("none");
+    }
+
+    private static IllegalStateException noClientTrust(String bundle, String setting) {
+        return new IllegalStateException(setting + " asks clients for a certificate, and "
+                + PREFIX + "." + bundle + " names no trust for them. Set " + PREFIX + "." + bundle
+                + ".trust-certificates to a PEM file of the CAs that issue the clients' "
+                + "certificates: the JVM's trust store would let in a certificate from any "
+                + "public CA, so it is not taken for client authentication.");
+    }
+
+    /**
+     * The bundle's trust: the CAs of {@code trust-certificates}, or the JVM's
+     * when it names none.
+     */
+    static TrustManagerFactory trust(String name, BundleProperties properties) {
+        if (properties.getTrustCertificates() == null) {
+            return jvmTrust();
+        }
+        Path file = Path.of(properties.getTrustCertificates());
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(file)) {
+            java.util.Collection<? extends java.security.cert.Certificate> certificates =
+                    java.security.cert.CertificateFactory.getInstance("X.509")
+                            .generateCertificates(in);
+            if (certificates.isEmpty()) {
+                throw new IllegalStateException(PREFIX + "." + name + ".trust-certificates: "
+                        + file + " holds no certificate");
+            }
+            KeyStore store = KeyStore.getInstance("PKCS12");
+            store.load(null, null);
+            int i = 0;
+            for (java.security.cert.Certificate certificate : certificates) {
+                store.setCertificateEntry("ca-" + i++, certificate);
+            }
+            TrustManagerFactory factory = TrustManagerFactory.getInstance("PKIX");
+            factory.init(store);
+            return factory;
+        } catch (java.io.IOException | GeneralSecurityException e) {
+            throw new IllegalStateException(PREFIX + "." + name + ".trust-certificates: "
+                    + file + " could not be read as PEM certificates - " + e.getMessage(), e);
+        }
     }
 
     private static final java.util.regex.Pattern NAME =
@@ -291,8 +367,10 @@ public class SeclumeSslAutoConfiguration {
      * ({@code vault-pki=}, {@code spiffe=}), whose key manager the connector
      * then shares with the bundle: one key, one certificate, renewed for both.
      * {@code seclume.server.ssl.client-auth} ({@code none}, {@code want},
-     * {@code need}) asks clients for a certificate - checked by the bundle's
-     * trust for a SPIFFE bundle, by the JVM's otherwise.
+     * {@code need}) asks clients for a certificate - checked by the trust
+     * domain's bundle for a SPIFFE bundle, by the CAs of the bundle's
+     * {@code trust-certificates} otherwise; without them the start stops, as
+     * the JVM's trust store would let in any public CA's certificate.
      */
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass(name = {"org.apache.catalina.connector.Connector",
@@ -307,21 +385,32 @@ public class SeclumeSslAutoConfiguration {
             String name = environment.getRequiredProperty("seclume.server.ssl.bundle");
             BundleProperties bundle = bundle(environment, name);
             SeclumeTomcat.ClientAuth clientAuth = clientAuth(environment);
+            // Clients' certificates are checked by the bundle's own trust, never the JVM's.
+            javax.net.ssl.X509TrustManager clientTrust = null;
+            if (clientAuth != SeclumeTomcat.ClientAuth.NONE && bundle.getSpiffe() == null) {
+                if (bundle.getTrustCertificates() == null) {
+                    throw noClientTrust(name, "seclume.server.ssl.client-auth");
+                }
+                clientTrust = (javax.net.ssl.X509TrustManager) trust(name, bundle)
+                        .getTrustManagers()[0];
+            }
             if (bundle.getVaultPki() != null || bundle.getSpiffe() != null) {
                 SslManagerBundle managers = bundles.getObject().getBundle(name).getManagers();
                 javax.net.ssl.X509ExtendedKeyManager keys =
                         (javax.net.ssl.X509ExtendedKeyManager) managers.getKeyManagers()[0];
-                javax.net.ssl.X509TrustManager trust = bundle.getSpiffe() == null ? null
-                        : (javax.net.ssl.X509TrustManager) managers.getTrustManagers()[0];
+                javax.net.ssl.X509TrustManager trust = bundle.getSpiffe() != null
+                        ? (javax.net.ssl.X509TrustManager) managers.getTrustManagers()[0]
+                        : clientTrust;
                 return connector -> SeclumeTomcat.enableHttps(connector, keys, trust,
                         clientAuth);
             }
             if (clientAuth != SeclumeTomcat.ClientAuth.NONE) {
+                javax.net.ssl.X509TrustManager trust = clientTrust;
                 return connector -> SeclumeTomcat.enableHttps(connector, bundle.reloads()
                         ? SeclumeKeys.keyManager(Path.of(bundle.getCertificate()),
                                 bundle.getKey(), bundle.getReloadInterval())
                         : SeclumeKeys.keyManager(Path.of(bundle.getCertificate()),
-                                bundle.getKey()), null, clientAuth);
+                                bundle.getKey()), trust, clientAuth);
             }
             return connector -> {
                 if (bundle.reloads()) {

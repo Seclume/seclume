@@ -6,7 +6,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -34,14 +33,14 @@ import space.seclume.logging.SecretMasker;
  * every {@code seclume.logging.refresh-interval} (five minutes), so that a
  * rotated secret is looked for.
  */
-@AutoConfiguration(after = SeclumeOomDumpAutoConfiguration.class)
+@AutoConfiguration(after = SeclumeRedactionSecretsAutoConfiguration.class)
 @ConditionalOnClass(name = "space.seclume.logging.SecretMasker")
 @ConditionalOnProperty(prefix = "seclume.logging", name = "redact", havingValue = "true")
 public class SeclumeLogRedactionAutoConfiguration {
 
     @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean
-    LogRedaction seclumeLogRedaction(ObjectProvider<RedactionSecrets> secrets,
+    LogRedaction seclumeLogRedaction(RedactionSecrets secrets,
             Environment environment) {
         // Bound, not read: the Environment converts no "5m" to a Duration.
         Duration interval = Binder.get(environment)
@@ -54,10 +53,7 @@ public class SeclumeLogRedactionAutoConfiguration {
         boolean strict = redactStrict(Binder.get(environment)
                 .bind("seclume.logging.redact.strict", Boolean.class).orElse(null),
                 space.seclume.internal.Strict.requested());
-        return new LogRedaction(() -> {
-            RedactionSecrets found = secrets.getIfAvailable();
-            return found == null ? Map.of() : found.providers();
-        }, interval, strict);
+        return new LogRedaction(secrets::providers, interval, strict);
     }
 
     private static final System.Logger LOG =

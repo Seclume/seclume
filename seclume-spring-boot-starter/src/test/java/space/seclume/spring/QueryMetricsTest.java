@@ -73,6 +73,28 @@ class QueryMetricsTest {
         }
     }
 
+    /**
+     * A statement that sets a password becomes a meter without it - Oracle's
+     * password is an identifier, not a literal, and it was a tag value.
+     */
+    @Test
+    void aPasswordIsNoTagValue() throws Exception {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        try (SeclumeQueryMetrics metrics = new SeclumeQueryMetrics(Duration.ZERO, 100)) {
+            metrics.bindTo(registry);
+            Observed.endQuery(Observed.beginQuery("oracle"), "oracle",
+                    "alter user app identified by Zx9TagProbe", QueryFingerprint.Dialect.ORACLE,
+                    0, false);
+            until(() -> registry.find("seclume.query.slow").tag("kind", "oracle").timer() != null,
+                    "the statement to reach the registry");
+            String tags = registry.getMeters().stream()
+                    .flatMap(meter -> meter.getId().getTags().stream())
+                    .map(tag -> tag.getKey() + "=" + tag.getValue())
+                    .collect(Collectors.joining(", "));
+            assertTrue(!tags.toLowerCase(java.util.Locale.ROOT).contains("zx9tagprobe"), tags);
+        }
+    }
+
     /** A rotation becomes a counter under its watch, with how it went. */
     @Test
     void aSecretRotationBecomesACounter() throws Exception {

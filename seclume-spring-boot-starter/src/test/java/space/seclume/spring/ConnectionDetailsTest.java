@@ -1,6 +1,7 @@
 package space.seclume.spring;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -53,6 +54,157 @@ class ConnectionDetailsTest {
         assertEquals("jdbc:seclume:oracle://localhost:32772/freepdb1?tls=off",
                 SeclumeConnectionDetailsAutoConfiguration.translate(
                         "jdbc:oracle:thin:@localhost:32772/freepdb1"));
+    }
+
+    /** The application's own connection details: no container's. */
+    private static JdbcConnectionDetails details(String url) {
+        return new JdbcConnectionDetails() {
+            @Override
+            public String getUsername() {
+                return "app";
+            }
+
+            @Override
+            public String getPassword() {
+                return "not-a-real-password";
+            }
+
+            @Override
+            public String getJdbcUrl() {
+                return url;
+            }
+        };
+    }
+
+    /** What a Testcontainers service connection hands over. */
+    static final class FromContainer
+            extends org.springframework.boot.testcontainers.service.connection
+                    .ContainerConnectionDetailsFactory.ContainerConnectionDetails
+            implements JdbcConnectionDetails {
+
+        private final String url;
+
+        FromContainer(String url) {
+            this.url = url;
+        }
+
+        @Override
+        public String getUsername() {
+            return "test";
+        }
+
+        @Override
+        public String getPassword() {
+            return "test";
+        }
+
+        @Override
+        public String getJdbcUrl() {
+            return url;
+        }
+    }
+
+    /**
+     * Starts a context with {@code details} and returns the URL its pool was
+     * made for; the context's failure if it refused to start.
+     */
+    private static String poolUrl(JdbcConnectionDetails details) {
+        java.util.logging.Logger log = java.util.logging.Logger.getLogger(
+                SeclumeConnectionDetailsAutoConfiguration.class.getName());
+        List<String> lines = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                lines.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        log.addHandler(handler);
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(JdbcConnectionDetails.class, () -> details);
+            context.register(SeclumeConnectionDetailsAutoConfiguration.class);
+            context.refresh();
+            assertTrue(context.getBean(DataSource.class) instanceof SeclumePool);
+            assertTrue(lines.stream().anyMatch(l -> l.contains("a pool for ")), lines.toString());
+            return context.getBean(ConnectionDetailsUrl.class)
+                    .url();
+        } catch (org.springframework.beans.BeansException refused) {
+            return "refused: " + refused.getMostSpecificCause().getMessage();
+        } finally {
+            log.removeHandler(handler);
+        }
+    }
+
+    private static final List<String> WEAKER = List.of("tls=prefer", "tls=off", "tls=require",
+            "trustservercertificate=true", "allowcleartextoverunverifiedtls=true",
+            "allowlegacyhashoverunverifiedtls=true", "allowpublickeyretrieval=true");
+
+    /**
+     * Connection details the application publishes itself - its production
+     * database, given the way Spring Boot documents it - keep the server's
+     * certificate checked. The relaxed TLS of a throwaway container is for a
+     * container's alone.
+     */
+    @Test
+    void anApplicationsOwnConnectionDetailsKeepTheServerCheck() {
+        for (String vendor : List.of(
+                "jdbc:postgresql://db.prod.example:5432/app?sslmode=verify-full",
+                "jdbc:mysql://db.prod.example:3306/app?sslMode=VERIFY_IDENTITY",
+                "jdbc:sqlserver://db.prod.example;databaseName=app;encrypt=strict",
+                "jdbc:oracle:thin:@//db.prod.example:2484/svc")) {
+            String url = poolUrl(details(vendor));
+            assertTrue(url.startsWith("jdbc:seclume:"), vendor + " -> " + url);
+            String lower = url.toLowerCase(java.util.Locale.ROOT);
+            for (String weaker : WEAKER) {
+                assertFalse(lower.contains(weaker), vendor + " -> " + url);
+            }
+        }
+        assertTrue(poolUrl(details("jdbc:sqlserver://db.prod.example;databaseName=app;"
+                + "encrypt=strict")).contains("tds=8.0"), "encrypt=strict is TDS 8.0");
+        assertTrue(poolUrl(details("jdbc:postgresql://db.prod.example/app?sslmode=verify-full"
+                + "&sslrootcert=/etc/db-ca.pem")).contains("tlsRootCert=/etc/db-ca.pem"),
+                "the URL's own CA is kept");
+    }
+
+    /** What the URL asks for and cannot be had verified is refused, not quietly weakened. */
+    @Test
+    void aWeakerTlsTheApplicationsUrlAsksForIsRefused() {
+        for (String vendor : List.of(
+                "jdbc:postgresql://db.prod.example:5432/app?sslmode=require",
+                "jdbc:mysql://db.prod.example:3306/app?sslMode=PREFERRED",
+                "jdbc:sqlserver://db.prod.example;databaseName=app;trustServerCertificate=true",
+                "jdbc:postgresql://db.prod.example/app?sslcert=/etc/client.pem",
+                "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=db)(PORT=2484))"
+                        + "(CONNECT_DATA=(SERVICE_NAME=svc)))")) {
+            String url = poolUrl(details(vendor));
+            assertTrue(url.startsWith("refused: ") && url.contains("seclume.datasources"),
+                    vendor + " -> " + url);
+        }
+    }
+
+    /** A container's connection details keep the TLS a container can have. */
+    @Test
+    void aContainersConnectionDetailsKeepTheirTranslation() {
+        assertEquals("jdbc:seclume:postgresql://localhost:32768/test?tls=prefer",
+                poolUrl(new FromContainer("jdbc:postgresql://localhost:32768/test"))
+                        .replaceAll("&maxResultBytes=[0-9]+", ""));
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(JdbcConnectionDetails.class,
+                    () -> new FromContainer("jdbc:postgresql://localhost:32768/test"));
+            context.register(SeclumeConnectionDetailsAutoConfiguration.class,
+                    SeclumeWeakenedSettingsAutoConfiguration.class);
+            context.refresh();
+            assertTrue(SeclumeWeakenedSettingsAutoConfiguration.found().contains("datasource main "
+                    + "(from a container's connection details): tls not verify-full (prefer)"),
+                    String.valueOf(SeclumeWeakenedSettingsAutoConfiguration.found()));
+        }
     }
 
     @Test

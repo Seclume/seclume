@@ -38,6 +38,15 @@ package space.seclume;
  * whitespace, comments, and lists of placeholders - {@code in (?, ?, ?)}
  * becomes {@code in (?)}, so that the same query with three values and with
  * three hundred is one entry rather than two.
+ *
+ * <p>A password is not always a literal. Oracle takes it as an identifier
+ * ({@code IDENTIFIED BY pw}), and SQL Server reads {@code "pw"} as a string
+ * under {@code QUOTED_IDENTIFIER OFF}. So the word after {@code IDENTIFIED BY}
+ * (and after {@code REPLACE} in such a statement), and a quoted run after
+ * {@code PASSWORD}, {@code SECRET} or {@code ..._PASSWORD}, are values too; and a
+ * statement that manages credentials - {@code CREATE/ALTER USER}, {@code ROLE},
+ * {@code LOGIN}, {@code CREDENTIAL}, {@code MASTER KEY}, {@code SET PASSWORD}
+ * and the like - is named by its kind alone: {@code alter user ?}.
  */
 public final class QueryFingerprint {
 
@@ -74,6 +83,16 @@ public final class QueryFingerprint {
 
     private static final int MAX_LENGTH = 4096;
 
+    /** What the next token is, after a word that announces a password. */
+    private enum Pending {
+        /** Itself. */
+        NOTHING,
+        /** A value, whatever it looks like: the word after {@code IDENTIFIED BY}. */
+        ANY,
+        /** A value if it is quoted: after {@code PASSWORD}, past an {@code =}. */
+        QUOTED
+    }
+
     private QueryFingerprint() {
     }
 
@@ -97,8 +116,19 @@ public final class QueryFingerprint {
         StringBuilder out = new StringBuilder(Math.min(sql.length(), MAX_LENGTH) + 8);
         int i = 0;
         int length = sql.length();
+        Pending pending = Pending.NOTHING;
+        String lastWord = "";
+        boolean identified = false;
         while (i < length) {
             char c = sql.charAt(i);
+            Pending before = pending;
+            if (!Character.isWhitespace(c) && !startsComment(sql, i, dialect)
+                    && !(c == '=' && pending == Pending.QUOTED)) {
+                pending = Pending.NOTHING;           // one token only
+            }
+            if (c == ';') {
+                identified = false;
+            }
             if (Character.isWhitespace(c)) {
                 appendSpace(out);
                 i++;
@@ -106,7 +136,10 @@ public final class QueryFingerprint {
                 i = skipQuoted(sql, i, '\'');
                 appendValue(out);
             } else if (c == '"') {
-                if (dialect == Dialect.POSTGRESQL || dialect == Dialect.ORACLE
+                if (before != Pending.NOTHING) {
+                    i = skipQuoted(sql, i, '"', Backslash.LITERAL);
+                    appendValue(out);
+                } else if (dialect == Dialect.POSTGRESQL || dialect == Dialect.ORACLE
                         || dialect == Dialect.SQLSERVER) {
                     i = copyQuoted(sql, i, '"', out);
                 } else {
@@ -116,7 +149,7 @@ public final class QueryFingerprint {
                     appendValue(out);
                 }
             } else if (c == '`') {
-                if (dialect == Dialect.MYSQL) {
+                if (dialect == Dialect.MYSQL && before == Pending.NOTHING) {
                     i = copyQuoted(sql, i, '`', out);
                 } else {
                     i = skipQuoted(sql, i, '`');
@@ -127,7 +160,7 @@ public final class QueryFingerprint {
                 if (end < 0) {
                     appendValue(out);
                     i = length;
-                } else if (dialect == Dialect.SQLSERVER) {
+                } else if (dialect == Dialect.SQLSERVER && before == Pending.NOTHING) {
                     out.append(sql, i, end + 1);
                     i = end + 1;
                 } else {
@@ -168,7 +201,25 @@ public final class QueryFingerprint {
                 appendValue(out);
             } else if (isNameStart(c)) {
                 int end = skipWhile(sql, i, QueryFingerprint::isNamePart);
-                i = word(sql, i, end, dialect, out);
+                String lower = sql.substring(i, end).toLowerCase(java.util.Locale.ROOT);
+                if (before == Pending.ANY) {
+                    // A password written as an identifier: Oracle's IDENTIFIED BY pw.
+                    i = end;
+                    appendValue(out);
+                } else {
+                    i = word(sql, i, end, dialect, out);
+                }
+                if (lower.equals("by") && lastWord.equals("identified")
+                        || lower.equals("replace") && identified) {
+                    pending = Pending.ANY;
+                } else if (lower.equals("password") || lower.endsWith("_password")
+                        || lower.equals("secret")) {
+                    pending = Pending.QUOTED;
+                }
+                if (lower.equals("identified")) {
+                    identified = true;
+                }
+                lastWord = lower;
             } else {
                 out.append(c);
                 i++;
@@ -176,10 +227,102 @@ public final class QueryFingerprint {
             if (out.length() > MAX_LENGTH) {
                 out.setLength(MAX_LENGTH);
                 out.append(" ...");
-                return out.toString().strip();
+                return byKind(out.toString().strip());
             }
         }
-        return out.toString().strip();
+        return byKind(out.toString().strip());
+    }
+
+    /**
+     * What starts a statement that manages credentials: a verb, words it may
+     * take before the object, and the objects.
+     */
+    private static final java.util.Map<String, java.util.List<String>> CREDENTIAL_STATEMENTS =
+            java.util.Map.of(
+                    "create", java.util.List.of("user", "role", "login", "application role",
+                            "credential", "database scoped credential", "master key",
+                            "certificate", "symmetric key", "asymmetric key", "database link",
+                            "pluggable database", "server"),
+                    "alter", java.util.List.of("user", "role", "login", "application role",
+                            "credential", "database scoped credential", "master key",
+                            "certificate", "symmetric key", "asymmetric key", "database link",
+                            "pluggable database", "server"),
+                    "set", java.util.List.of("password", "role"),
+                    "open", java.util.List.of("master key", "symmetric key"),
+                    "administer", java.util.List.of("key management"),
+                    "change", java.util.List.of("master", "replication source"));
+
+    /** Words that may stand between the verb and the object: {@code CREATE PUBLIC DATABASE LINK}. */
+    private static final java.util.Set<String> QUALIFIERS =
+            java.util.Set.of("or", "replace", "public", "shared");
+
+    /**
+     * Each statement of {@code fingerprint} that manages credentials, named by
+     * its kind alone - {@code alter user ?} - since its syntax has more ways to
+     * spell a password than any list of them here.
+     */
+    private static String byKind(String fingerprint) {
+        if (fingerprint.indexOf(';') < 0) {
+            String kind = credentialKind(fingerprint);
+            return kind == null ? fingerprint : kind + " ?";
+        }
+        StringBuilder out = new StringBuilder(fingerprint.length());
+        int start = 0;
+        while (start <= fingerprint.length()) {
+            int end = fingerprint.indexOf(';', start);
+            String statement = fingerprint.substring(start, end < 0 ? fingerprint.length() : end);
+            String kind = credentialKind(statement.strip());
+            if (kind == null) {
+                out.append(statement);
+            } else {
+                out.append(statement.startsWith(" ") ? " " : "").append(kind).append(" ?");
+            }
+            if (end < 0) {
+                break;
+            }
+            out.append(';');
+            start = end + 1;
+        }
+        return out.toString();
+    }
+
+    /** {@code alter user}, say, when {@code statement} starts that way; else null. */
+    private static String credentialKind(String statement) {
+        String[] words = statement.split(" ");
+        if (words.length < 2) {
+            return null;
+        }
+        java.util.List<String> objects = CREDENTIAL_STATEMENTS.get(words[0]);
+        if (objects == null) {
+            return null;
+        }
+        int at = 1;
+        while (at < words.length && QUALIFIERS.contains(words[at])) {
+            at++;
+        }
+        for (String object : objects) {
+            String[] parts = object.split(" ");
+            if (at + parts.length > words.length) {
+                continue;
+            }
+            boolean match = true;
+            for (int k = 0; k < parts.length && match; k++) {
+                match = words[at + k].equals(parts[k]);
+            }
+            if (match) {
+                return String.join(" ", java.util.Arrays.asList(words).subList(0, at + parts.length));
+            }
+        }
+        return null;
+    }
+
+    /** Whether a comment starts at {@code i}: it stands between two tokens, and is none. */
+    private static boolean startsComment(String sql, int i, Dialect dialect) {
+        char c = sql.charAt(i);
+        boolean next = i + 1 < sql.length();
+        return c == '-' && next && sql.charAt(i + 1) == '-'
+                || c == '/' && next && sql.charAt(i + 1) == '*'
+                || c == '#' && dialect == Dialect.MYSQL;
     }
 
     /**

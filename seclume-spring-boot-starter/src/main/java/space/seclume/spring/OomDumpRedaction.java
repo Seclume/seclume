@@ -4,7 +4,11 @@ import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 import space.seclume.heapdump.DumpFolder;
 
@@ -20,6 +24,12 @@ import space.seclume.heapdump.DumpFolder;
  * overwritten - and the original is deleted. A dump from before a restart,
  * which is where most of them are found, goes the same way once the
  * application is up. Nothing is watched when the JVM writes no dumps.
+ *
+ * <p>{@code HeapDumpPath} naming a file - {@code /dumps/heap.bin} - has HotSpot
+ * write the dump under exactly that name ({@code %p} the pid, a second dump
+ * {@code .1} appended), whatever its extension: that name is watched in its
+ * folder. One that does not exist at the start may become a directory before
+ * the error; it is watched as one as well.
  *
  * <p>It runs in the application's own JVM, on a daemon thread, after the
  * error - if the JVM survives it - or at the next start. A JVM that exits on
@@ -48,73 +58,132 @@ public final class OomDumpRedaction implements AutoCloseable {
         }
     }
 
-    private final Path folder;
-    private final DumpFolder.Watch watch;
+    /**
+     * Where dumps are written: a folder, and the file name in it that
+     * {@code HeapDumpPath} gives - or {@code null} for the dumps
+     * ({@code .hprof}) under whatever name.
+     */
+    record Place(Path folder, String name) {
 
-    private OomDumpRedaction(Path folder, DumpFolder.Watch watch) {
-        this.folder = folder;
-        this.watch = watch;
+        /** The names this place takes besides {@code .hprof}: the given one, its pid and sequence. */
+        Predicate<String> names() {
+            if (name == null) {
+                return any -> false;
+            }
+            StringBuilder regex = new StringBuilder();
+            for (int i = 0; i < name.length(); i++) {
+                char c = name.charAt(i);
+                if (c == '%' && i + 1 < name.length() && name.charAt(i + 1) == 'p') {
+                    regex.append("[0-9]+");
+                    i++;
+                } else if (c == '%' && i + 1 < name.length() && name.charAt(i + 1) == '%') {
+                    regex.append(Pattern.quote("%"));
+                    i++;
+                } else {
+                    regex.append(Pattern.quote(String.valueOf(c)));
+                }
+            }
+            Pattern pattern = Pattern.compile(regex + "(\\.[0-9]+)?");
+            return candidate -> pattern.matcher(candidate).matches();
+        }
+
+        @Override
+        public String toString() {
+            return name == null ? folder.toString() : folder.resolve(name).toString();
+        }
+    }
+
+    private final List<Place> places;
+    private final List<DumpFolder.Watch> watches;
+
+    private OomDumpRedaction(List<Place> places, List<DumpFolder.Watch> watches) {
+        this.places = List.copyOf(places);
+        this.watches = List.copyOf(watches);
     }
 
     /**
-     * The folder to watch: the one configured, else where this JVM writes its
-     * dumps - {@code HeapDumpPath} if it is a directory, the directory of the
-     * file it names otherwise, the working directory if it is empty - or
-     * {@code null} when the JVM writes none.
+     * Where to look: the folder configured, else where this JVM writes its
+     * dumps - {@code HeapDumpPath} if it is a directory; the file it names,
+     * under that name, otherwise, and the path as a directory too while it
+     * does not exist; the working directory if it is empty - or nothing when
+     * the JVM writes none.
      */
-    static Path folder(String configured, VmOptions vm) {
+    static List<Place> places(String configured, VmOptions vm) {
         if (configured != null && !configured.isBlank()) {
-            return Path.of(configured.trim());
+            return List.of(new Place(Path.of(configured.trim()), null));
         }
         String path = vm.heapDumpPath() == null ? "" : vm.heapDumpPath().trim();
         if (!vm.dumpOnOutOfMemory()) {
-            return null;
+            return List.of();
         }
         if (path.isEmpty()) {
-            return Path.of(System.getProperty("user.dir"));
+            return List.of(new Place(Path.of(System.getProperty("user.dir")), null));
         }
-        Path named = Path.of(path);
-        return Files.isDirectory(named) ? named : named.toAbsolutePath().getParent();
+        Path named = Path.of(path).toAbsolutePath();
+        if (Files.isDirectory(named)) {
+            return List.of(new Place(named, null));
+        }
+        List<Place> places = new ArrayList<>();
+        if (named.getParent() != null) {
+            places.add(new Place(named.getParent(), named.getFileName().toString()));
+        }
+        if (!Files.exists(named)) {
+            places.add(new Place(named, null));   // a directory made before the error
+        }
+        return places;
     }
 
     /** Starts watching {@code folder} - or nothing, if it is {@code null}. */
     static OomDumpRedaction start(Path folder, Set<String> ignore, Duration interval) {
-        return start(folder, ignore, interval, null);
+        return start(folder == null ? List.of() : List.of(new Place(folder, null)), ignore,
+                interval, null);
     }
 
-    /** The same, with the application's own secrets looked for too, off the heap. */
-    static OomDumpRedaction start(Path folder, Set<String> ignore, Duration interval,
+    /** Starts watching every place, with the application's own secrets looked for too, off the heap. */
+    static OomDumpRedaction start(List<Place> places, Set<String> ignore, Duration interval,
             space.seclume.heapdump.OffHeapSecrets secrets) {
-        if (folder == null) {
-            return new OomDumpRedaction(null, null);
+        if (places.isEmpty()) {
+            return new OomDumpRedaction(List.of(), List.of());
         }
         DumpFolder.Settings settings = DumpFolder.Settings.discovery(ignore).with(secrets);
-        DumpFolder.Watch watch = DumpFolder.watch(folder, settings, interval, outcome -> {
-            if (outcome.ok()) {
-                LOG.log(System.Logger.Level.INFO, "seclume: " + outcome.describe());
-            } else {
-                LOG.log(System.Logger.Level.WARNING, "seclume: " + outcome.describe());
-            }
-        });
-        LOG.log(System.Logger.Level.INFO, "seclume: heap dumps in " + folder
+        List<DumpFolder.Watch> watches = new ArrayList<>();
+        for (Place place : places) {
+            watches.add(DumpFolder.watch(place.folder(), place.names(), settings, interval,
+                    outcome -> {
+                        if (outcome.ok()) {
+                            LOG.log(System.Logger.Level.INFO, "seclume: " + outcome.describe());
+                        } else {
+                            LOG.log(System.Logger.Level.WARNING, "seclume: " + outcome.describe());
+                        }
+                    }));
+        }
+        LOG.log(System.Logger.Level.INFO, "seclume: heap dumps written to " + String.join(" and ",
+                places.stream().map(Place::toString).toList())
                 + " are redacted once they are written");
-        return new OomDumpRedaction(folder, watch);
+        return new OomDumpRedaction(places, watches);
     }
 
-    /** The folder watched, or {@code null}. */
+    /** The first folder watched, or {@code null}. */
     public Path folder() {
-        return folder;
+        return places.isEmpty() ? null : places.get(0).folder();
+    }
+
+    /** Every place watched. */
+    List<Place> places() {
+        return places;
     }
 
     /** For tests: look now. */
     int checkNow() {
-        return watch == null ? 0 : watch.checkNow();
+        int taken = 0;
+        for (DumpFolder.Watch watch : watches) {
+            taken += watch.checkNow();
+        }
+        return taken;
     }
 
     @Override
     public void close() {
-        if (watch != null) {
-            watch.close();
-        }
+        watches.forEach(DumpFolder.Watch::close);
     }
 }

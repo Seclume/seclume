@@ -2,7 +2,6 @@ package space.seclume.spring;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -47,17 +46,27 @@ class OomDumpRedactionTest {
 
     @Test
     void theFolderIsWhereTheJvmWritesItsDumps(@TempDir Path directory) {
-        assertNull(OomDumpRedaction.folder(null,
+        assertEquals(List.of(), OomDumpRedaction.places(null,
                 new OomDumpRedaction.VmOptions(false, directory.toString())),
                 "a JVM that writes no dumps has nothing to watch");
-        assertEquals(directory, OomDumpRedaction.folder(null,
-                new OomDumpRedaction.VmOptions(true, directory.toString())));
-        assertEquals(directory, OomDumpRedaction.folder(null,
-                new OomDumpRedaction.VmOptions(true, directory.resolve("app.hprof").toString())));
-        assertEquals(Path.of(System.getProperty("user.dir")), OomDumpRedaction.folder(null,
-                new OomDumpRedaction.VmOptions(true, "")));
-        assertEquals(Path.of("/elsewhere"), OomDumpRedaction.folder("/elsewhere",
-                new OomDumpRedaction.VmOptions(false, "")));
+        assertEquals(List.of(new OomDumpRedaction.Place(directory, null)),
+                OomDumpRedaction.places(null,
+                        new OomDumpRedaction.VmOptions(true, directory.toString())));
+        Path named = directory.resolve("app.hprof");
+        assertEquals(List.of(new OomDumpRedaction.Place(directory, "app.hprof"),
+                new OomDumpRedaction.Place(named, null)), OomDumpRedaction.places(null,
+                        new OomDumpRedaction.VmOptions(true, named.toString())),
+                "the file it names, and - while it does not exist - a directory of that name");
+        assertEquals(List.of(new OomDumpRedaction.Place(Path.of(System.getProperty("user.dir")),
+                null)), OomDumpRedaction.places(null, new OomDumpRedaction.VmOptions(true, "")));
+        assertEquals(List.of(new OomDumpRedaction.Place(Path.of("/elsewhere"), null)),
+                OomDumpRedaction.places("/elsewhere", new OomDumpRedaction.VmOptions(false, "")));
+        // The name HotSpot gives: %p the pid, a second dump with .1 appended.
+        var names = new OomDumpRedaction.Place(directory, "oom-%p.bin").names();
+        assertTrue(names.test("oom-4711.bin"));
+        assertTrue(names.test("oom-4711.bin.1"));
+        assertFalse(names.test("oom-.bin"));
+        assertFalse(names.test("oom-4711.bin.redacted"));
     }
 
     @Test
@@ -81,6 +90,66 @@ class OomDumpRedactionTest {
         assertFalse(contains(left.get(0), body.getBytes(StandardCharsets.US_ASCII)),
                 "the token is in the redacted dump");
         assertTrue(token.endsWith(body));
+    }
+
+    /**
+     * {@code -XX:HeapDumpPath=<dir>/heap.bin}: HotSpot writes the dump under
+     * exactly that name, which ends in no {@code .hprof} - and it is redacted
+     * all the same.
+     */
+    @Test
+    void aDumpUnderTheFileNameHeapDumpPathGivesIsRedacted(@TempDir Path folder) throws Exception {
+        String body = alnum(36);
+        token = "ghp_" + body;
+        Path dump = folder.resolve("heap.bin");
+        Path taken = folder.resolve("taken.hprof");
+        ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class)
+                .dumpHeap(taken.toString(), true);
+        Files.move(taken, dump);
+        try (OomDumpRedaction redaction = OomDumpRedaction.start(OomDumpRedaction.places(null,
+                new OomDumpRedaction.VmOptions(true, dump.toString())), Set.of(),
+                Duration.ofHours(1), null)) {
+            redaction.checkNow();
+            redaction.checkNow();
+        }
+        assertRedactedAlone(folder, body);
+        assertTrue(token.endsWith(body));
+    }
+
+    /**
+     * {@code -XX:HeapDumpPath} names a directory that is made only after the
+     * start: HotSpot writes {@code java_pid<n>.hprof} into it, and that dump is
+     * redacted - not its parent watched in its place.
+     */
+    @Test
+    void aHeapDumpPathMadeAfterTheStartIsWatched(@TempDir Path parent) throws Exception {
+        String body = alnum(36);
+        token = "ghp_" + body;
+        Path later = parent.resolve("not-yet");
+        try (OomDumpRedaction redaction = OomDumpRedaction.start(OomDumpRedaction.places(null,
+                new OomDumpRedaction.VmOptions(true, later + java.io.File.separator)), Set.of(),
+                Duration.ofHours(1), null)) {
+            Files.createDirectory(later);
+            ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class)
+                    .dumpHeap(later.resolve("java_pid1.hprof").toString(), true);
+            redaction.checkNow();
+            redaction.checkNow();
+        }
+        assertRedactedAlone(later, body);
+        assertTrue(token.endsWith(body));
+    }
+
+    /** {@code folder} holds one file, a redacted copy without {@code body}. */
+    private static void assertRedactedAlone(Path folder, String body) throws IOException {
+        List<Path> left;
+        try (Stream<Path> files = Files.list(folder)) {
+            left = files.toList();
+        }
+        assertEquals(1, left.size(), "the dump is still there, or more: " + left);
+        assertTrue(left.get(0).getFileName().toString().endsWith(".redacted.hprof"),
+                left.toString());
+        assertFalse(contains(left.get(0), body.getBytes(StandardCharsets.US_ASCII)),
+                "the token is in the redacted dump");
     }
 
     @Test
@@ -108,7 +177,8 @@ class OomDumpRedactionTest {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.getEnvironment().getPropertySources()
                 .addFirst(new MapPropertySource("test", properties));
-        context.register(SeclumeOomDumpAutoConfiguration.class);
+        context.register(SeclumeRedactionSecretsAutoConfiguration.class,
+                SeclumeOomDumpAutoConfiguration.class);
         context.refresh();
         return context;
     }

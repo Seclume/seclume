@@ -42,13 +42,23 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
     }
 
     @Bean
-    SmartInitializingSingleton seclumeWeakenedSettings(Environment environment) {
+    SmartInitializingSingleton seclumeWeakenedSettings(Environment environment,
+            org.springframework.beans.factory.ObjectProvider<ConnectionDetailsUrl> details) {
         return () -> {
-            Map<String, String> urls = Binder.get(environment)
+            Map<String, String> urls = new java.util.TreeMap<>(Binder.get(environment)
                     .bind("seclume.datasources", Bindable.mapOf(String.class, Object.class))
                     .map(SeclumeWeakenedSettingsAutoConfiguration::urls)
-                    .orElse(Map.of());
-            List<String> weakened = weakened(environment::getProperty, System::getProperty, urls);
+                    .orElse(Map.of()));
+            // The pool made from connection details - a container's relaxes its TLS.
+            details.ifAvailable(made -> urls.put("main (from "
+                    + (made.container() ? "a container's" : "the application's")
+                    + " connection details)", made.url()));
+            // The detectors left out, however they are written - a list in YAML too.
+            String ignored = String.join(",", Binder.get(environment)
+                    .bind("seclume.heapdump.ignore", Bindable.listOf(String.class))
+                    .orElse(List.of()));
+            List<String> weakened = weakened(name -> name.equals("seclume.heapdump.ignore")
+                    ? ignored : environment.getProperty(name), System::getProperty, urls);
             found = List.copyOf(weakened);
             if (!weakened.isEmpty()) {
                 LOG.log(System.Logger.Level.WARNING,
@@ -110,6 +120,12 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
                     found.add("datasource " + source.getKey() + ": " + allow + "=true");
                 }
             }
+        }
+        flag(found, setting, "seclume.heapdump.redact", "false");
+        flag(found, setting, "seclume.heapdump.oom.redact", "false");
+        String ignore = setting.apply("seclume.heapdump.ignore");
+        if (ignore != null && !ignore.isBlank()) {
+            found.add("seclume.heapdump.ignore=" + ignore.strip());
         }
         flag(found, setting, "seclume.secret-guard", "off");
         flag(found, setting, "seclume.crypto-policy.enabled", "false");

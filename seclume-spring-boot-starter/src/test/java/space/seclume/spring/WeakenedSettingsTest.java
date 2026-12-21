@@ -86,6 +86,16 @@ class WeakenedSettingsTest {
                 "seclume.oracle.minVerifierRounds=1000"), weakened);
     }
 
+    /** The heap-dump redaction switched off, or detectors left out of it. */
+    @Test
+    void theHeapDumpRedactionOffIsNamed() {
+        Map<String, String> settings = Map.of("seclume.heapdump.redact", "false",
+                "seclume.heapdump.oom.redact", "FALSE", "seclume.heapdump.ignore", "jwt");
+        assertEquals(List.of("seclume.heapdump.redact=false", "seclume.heapdump.oom.redact=FALSE",
+                "seclume.heapdump.ignore=jwt"), SeclumeWeakenedSettingsAutoConfiguration.weakened(
+                        settings::get, key -> null, Map.of()));
+    }
+
     @Test
     void theDefaultsAreNothingToSay() {
         assertTrue(SeclumeWeakenedSettingsAutoConfiguration.weakened(key -> null, key -> null,

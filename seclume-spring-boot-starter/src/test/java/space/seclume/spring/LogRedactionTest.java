@@ -30,7 +30,7 @@ class LogRedactionTest {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.getEnvironment().getPropertySources()
                 .addFirst(new MapPropertySource("test", properties));
-        context.register(SeclumeOomDumpAutoConfiguration.class,
+        context.register(SeclumeRedactionSecretsAutoConfiguration.class, SeclumeOomDumpAutoConfiguration.class,
                 SeclumeLogRedactionAutoConfiguration.class);
         context.refresh();
         return context;
