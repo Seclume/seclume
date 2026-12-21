@@ -38,6 +38,13 @@ public final class TtcResult {
     private long rowCount;
     private boolean exhausted;
     private int stoppedAt;
+    /** The next transaction's logical id, when the answer carried one - see TtcLtxid. */
+    private String ltxid;
+
+    /** The logical id the answer handed out for the next transaction, or {@code null}. */
+    public String ltxid() {
+        return ltxid;
+    }
     private int errorNumber;
     private String errorText;
     /** How many output binds the answer carries, and what came back in them. */
@@ -228,6 +235,25 @@ public final class TtcResult {
                             refused = e;
                         }
                     }
+                }
+                case TtcMessage.TYPE_SERVER_PIGGYBACK -> {
+                    // A Transaction Guard service puts the next transaction's
+                    // id in front of what a committing call answers. The walk
+                    // stopped here before, and so never read the message
+                    // behind it - a DDL's or an auto-committed DML's outcome.
+                    TtcLtxid.Read id = TtcLtxid.at(in, p, end);
+                    if (id == null) {
+                        stoppedAt = type;              // another kind: as before
+                        ended = true;
+                        if (refused != null) {
+                            throw refused;
+                        }
+                        return;
+                    }
+                    if (id.hex() != null) {
+                        ltxid = id.hex();
+                    }
+                    p = id.end();
                 }
                 case TtcMessage.TYPE_IMPLICIT_RESULT -> p = readImplicitResults(in, p, end);
                 case TtcMessage.TYPE_IO_VECTOR -> p = skipIoVector(in, p);

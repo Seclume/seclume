@@ -71,7 +71,7 @@ public final class DriverOptions {
         add(PG, "stringtype", "unspecified, as seclume always sends a string parameter");
         add(PG, "statementCacheSize", "prepared statements kept per connection; 0 for none");
         add(PG, "proxyMode", "transaction behind a transaction pooler", "none", "transaction");
-        add(Set.of(Db.POSTGRESQL, Db.MYSQL), "rewriteBatchedInserts",
+        add(Set.of(Db.POSTGRESQL, Db.MYSQL, Db.SQLSERVER), "rewriteBatchedInserts",
                 "send a batch of inserts as multi-row inserts", "true", "false");
         add(Set.of(Db.POSTGRESQL, Db.MYSQL), "allowLegacyHashOverUnverifiedTls",
                 "answer md5, mysql_native_password, caching_sha2_password or client_ed25519 "
@@ -104,6 +104,8 @@ public final class DriverOptions {
         add(ORA, "nativeEncryption", "Oracle Native Network Encryption",
                 "off", "accepted", "requested", "required");
         add(ORA, "legacyVerifier", "11g for Oracle 11g's password verifier");
+        add(ORA, "commitOutcome", "ask a Transaction Guard service about a lost COMMIT",
+                "ask", "off");
     }
 
     private static final Map<String, String> BY_NORMALIZED = new java.util.HashMap<>();

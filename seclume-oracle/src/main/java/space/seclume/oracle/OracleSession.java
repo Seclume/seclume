@@ -807,6 +807,7 @@ public final class OracleSession implements AutoCloseable {
             space.seclume.jfr.SeclumeEvents.Authentication event =
                     space.seclume.jfr.Observed.beginLogin();
             boolean loggedIn = false;
+            String firstLtxid = null;
             try {
                 if (osLogin != null) {
                     // The negotiation authenticated already: protocol and data
@@ -834,11 +835,13 @@ public final class OracleSession implements AutoCloseable {
                     channel.nextPacketCarriesTheCredential();
                     TtcLogin.phaseTwo(channel, user, settings.secret(), challenge,
                             settings.connectString(), settings.legacyVerifier11g());
+                    firstLtxid = challenge.ltxid();
                 }
                 // The login's answers are read: nothing is in flight now, which a
                 // server before 319 does not flag - see NsChannel.answerRead.
                 channel.answerRead();
                 OracleSession session = new OracleSession(channel);
+                session.ltxid = firstLtxid;
                 session.setResultLimit(settings.resultLimit());
                 if (osLogin == null) {
                     session.loginSettings = settings;
@@ -1368,6 +1371,7 @@ public final class OracleSession implements AutoCloseable {
             WireBuffer in = channel.packet();
             result.read(in, in.position(), in.limit(), handler);
             keep(result);
+            noteLtxid(result);
         } else {
             final int expected = returning;
             try (WireBuffer whole = collectAnswer(() -> new TtcResult(columns, null)
@@ -1375,6 +1379,7 @@ public final class OracleSession implements AutoCloseable {
                     .expectingReturned(expected, returningFromCall, returningCursors))) {
                 result.read(whole, 0, whole.position(), handler);
                 keep(result);
+                noteLtxid(result);
             }
         }
         channel.answerRead();
@@ -1566,6 +1571,23 @@ public final class OracleSession implements AutoCloseable {
         endTransaction(TtcMessage.FUNCTION_COMMIT, "commit");
     }
 
+    /**
+     * The logical id of the transaction now open or next to open - what a
+     * Transaction Guard service handed out last; {@code null} from any other
+     * service. See TtcLtxid.
+     */
+    private String ltxid;
+
+    public String logicalTransactionId() {
+        return ltxid;
+    }
+
+    private void noteLtxid(TtcResult result) {
+        if (result.ltxid() != null) {
+            ltxid = result.ltxid();
+        }
+    }
+
     /** Whether anything has run that a commit would have to cover. */
     public boolean inTransaction() {
         return inTransaction;
@@ -1653,6 +1675,7 @@ public final class OracleSession implements AutoCloseable {
                 TtcLogin.phaseTwo(channel, user, settings.secret(), challenge,
                         settings.connectString(), settings.legacyVerifier11g());
                 channel.answerRead();
+                ltxid = challenge.ltxid();
                 loggedIn = true;
             } finally {
                 space.seclume.jfr.Observed.endLogin(event, "oracle",
@@ -1670,6 +1693,7 @@ public final class OracleSession implements AutoCloseable {
 
     /** What belonged to the session that just ended. */
     private void forgetTheSession() {
+        ltxid = null;                     // the next session's comes with its login
         cursors.clear();
         shapes.clear();
         closingCount = 0;

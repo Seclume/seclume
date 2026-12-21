@@ -73,6 +73,74 @@ final class OraCallableStatement extends OraStatement
     OraCallableStatement(OraConnection connection, CallSyntax call) {
         super(connection);
         this.call = call;
+        this.anonymous = null;
+        this.anonymousParameters = 0;
+    }
+
+    /**
+     * An anonymous PL/SQL block - {@code begin ... end;} or
+     * {@code declare ... begin ... end;} - with {@code ?} for its parameters,
+     * as ojdbc takes it: each becomes {@code :1}, {@code :2}, ... in order,
+     * and an output is registered and read as for a procedure call.
+     */
+    private OraCallableStatement(OraConnection connection, String block, int parameters) {
+        super(connection);
+        this.call = null;
+        this.anonymous = block;
+        this.anonymousParameters = parameters;
+    }
+
+    /** The block itself, when this is one - see the constructor above. */
+    private final String anonymous;
+    private final int anonymousParameters;
+
+    /** Whether {@code sql} is an anonymous PL/SQL block rather than a call or a query. */
+    static boolean isAnonymousBlock(String sql) {
+        if (sql == null) {
+            return false;
+        }
+        String text = sql.strip();
+        return startsWithWord(text, "begin") || startsWithWord(text, "declare");
+    }
+
+    private static boolean startsWithWord(String text, String word) {
+        return text.length() > word.length() && text.regionMatches(true, 0, word, 0, word.length())
+                && !Character.isLetterOrDigit(text.charAt(word.length()))
+                && text.charAt(word.length()) != '_';
+    }
+
+    /**
+     * The block with its {@code ?} numbered. A q-quoted literal is refused:
+     * the parameter search does not know its delimiters, and a {@code ?}
+     * inside one would be numbered - the literal changed without a word.
+     */
+    static OraCallableStatement anonymousBlock(OraConnection connection, String sql)
+            throws SQLException {
+        boolean[] code = CallSyntax.codeMask(sql);
+        for (int i = 0; i + 1 < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (code[i] && (c == 'q' || c == 'Q') && sql.charAt(i + 1) == '\''
+                    && (i == 0 || !Character.isLetterOrDigit(sql.charAt(i - 1))
+                        || sql.charAt(i - 1) == 'n' || sql.charAt(i - 1) == 'N')) {
+                throw new java.sql.SQLFeatureNotSupportedException("an anonymous block with "
+                        + "parameters cannot hold a q-quoted literal (q'[...]') - write it as an "
+                        + "ordinary '...' literal or pass it as a parameter");
+            }
+        }
+        int[] at = CallSyntax.placeholderOffsets(sql);
+        StringBuilder numbered = new StringBuilder(sql.length() + at.length * 2);
+        int from = 0;
+        for (int i = 0; i < at.length; i++) {
+            numbered.append(sql, from, at[i]).append(':').append(i + 1);
+            from = at[i] + 1;
+        }
+        numbered.append(sql, from, sql.length());
+        return new OraCallableStatement(connection, numbered.toString(), at.length);
+    }
+
+    /** How many parameters there are, counting a function's return value. */
+    private int total() {
+        return call != null ? call.totalParameters() : anonymousParameters;
     }
 
     // ---- input and output -------------------------------------------------
@@ -158,6 +226,10 @@ final class OraCallableStatement extends OraStatement
     }
 
     private ParameterNames loadNames() throws SQLException {
+        if (call == null) {
+            throw new java.sql.SQLFeatureNotSupportedException("parameters by name need a "
+                    + "procedure call - the ? of an anonymous block have no names");
+        }
         String container = null;
         String routine = call.name();
         int dot = routine.lastIndexOf('.');
@@ -215,7 +287,7 @@ final class OraCallableStatement extends OraStatement
     @Override
     public java.sql.ParameterMetaData getParameterMetaData() throws SQLException {
         checkOpen();
-        return space.seclume.internal.jdbc.PlaceholderMetaData.ofCall(call.totalParameters());
+        return space.seclume.internal.jdbc.PlaceholderMetaData.ofCall(total());
     }
 
     @Override
@@ -230,7 +302,7 @@ final class OraCallableStatement extends OraStatement
     public boolean execute() throws SQLException {
         checkOpen();
         TtcBinds binds = new TtcBinds();
-        int total = call.totalParameters();
+        int total = total();
         for (int index = 1; index <= total; index++) {
             Object given = inputs.get(index);
             if (outputs.contains(index) && given == null) {
@@ -307,6 +379,9 @@ final class OraCallableStatement extends OraStatement
 
     /** {@code begin p(:1); end;}, or with the assignment a function needs. */
     private String block() {
+        if (anonymous != null) {
+            return anonymous;
+        }
         String arguments = call.argumentsWith(placeholder ->
                 ":" + (call.returnsValue() ? placeholder + 1 : placeholder));
         String invocation = call.name() + (arguments.isEmpty() && call.parameters() == 0

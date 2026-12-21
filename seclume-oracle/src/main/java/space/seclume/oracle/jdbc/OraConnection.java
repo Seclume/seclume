@@ -542,6 +542,11 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         sql = space.seclume.internal.jdbc.JdbcEscapes.translate(sql,
                 space.seclume.internal.jdbc.JdbcEscapes.Dialect.ORACLE);
         checkOpen();
+        if (OraCallableStatement.isAnonymousBlock(sql)) {
+            OraCallableStatement block = OraCallableStatement.anonymousBlock(this, sql);
+            open.add(block);
+            return block;
+        }
         if (!CallSyntax.isCall(sql)) {
             // A plain query through prepareCall - Liquibase asks for its
             // schema this way. See QueryAsCallable.
@@ -620,11 +625,7 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         // that is the only reading that does not lose work.
         if (value) {
             // Commits only if something actually ran - see OracleSession.
-            try {
-                session.commit();
-            } catch (SQLException failure) {
-                throw space.seclume.TransactionResolutionUnknownException.duringCommit(failure);
-            }
+            commitAndSettle();
         }
         autoCommit = value;
         session.setAutoCommit(value);
@@ -644,14 +645,47 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "commit()");
         checkOpen();
         requireManualCommit("commit");
+        commitAndSettle();
+    }
+
+    /**
+     * Commits; when the answer is lost, asks - on a Transaction Guard service
+     * - what became of it. A failure from here on is after COMMIT began to go
+     * out, and a lost connection then means nobody knows whether it applied
+     * (see TransactionResolutionUnknownException) - unless the server can be
+     * asked, which is what CommitOutcome does.
+     */
+    private void commitAndSettle() throws SQLException {
+        // The id of the transaction being committed: the one handed out
+        // before it, so it is here even when the answer never arrives.
+        String ltxid = outcomeAsker != null && session.inTransaction()
+                ? session.logicalTransactionId() : null;
         try {
-            // A failure from here on is after COMMIT began to go out, and a
-            // lost connection then means nobody knows whether it applied -
-            // see TransactionResolutionUnknownException.
             session.commit();
         } catch (SQLException failure) {
-            throw space.seclume.TransactionResolutionUnknownException.duringCommit(failure);
+            SQLException unknown = space.seclume.TransactionResolutionUnknownException
+                    .duringCommit(failure);
+            if (ltxid != null
+                    && unknown instanceof space.seclume.TransactionResolutionUnknownException) {
+                CommitOutcome.settle(unknown, failure, ltxid, outcomeAsker);
+                return;
+            }
+            throw unknown;
         }
+    }
+
+    /** Opens a session exactly like this connection's - for the question of CommitOutcome. */
+    @FunctionalInterface
+    interface SessionOpener {
+        OracleSession open() throws SQLException;
+    }
+
+    private SessionOpener outcomeAsker;
+
+    /** Asks a Transaction Guard service about a lost COMMIT over sessions from here. */
+    OraConnection outcomeAsker(SessionOpener opener) {
+        this.outcomeAsker = opener;
+        return this;
     }
 
     @Override

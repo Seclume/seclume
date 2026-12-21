@@ -44,7 +44,14 @@ public final class TtcAuth {
 
     /** What the server answers with - none of it is a secret in itself. */
     public record Challenge(String sessionKey, String salt, String saltForComboKey,
-                            int verifierType, int generationCount, int derivationCount) {
+                            int verifierType, int generationCount, int derivationCount,
+                            String ltxid) {
+
+        /** The same, with the first transaction's logical id. */
+        Challenge withLtxid(String id) {
+            return new Challenge(sessionKey, salt, saltForComboKey, verifierType,
+                    generationCount, derivationCount, id);
+        }
 
         /** Whether the server expects the 12c scheme. */
         public boolean is12c() {
@@ -160,7 +167,23 @@ public final class TtcAuth {
                 continue;
             }
             in.position(at + 1);
-            return readParameters(in, (int) TtcParameters.number(in));
+            Challenge challenge = readParameters(in, (int) TtcParameters.number(in));
+            // A Transaction Guard service sends the first transaction's id
+            // right behind the parameters - see TtcLtxid.
+            // A replay context may come first; each is read, none searched for.
+            int behind = in.position();
+            while (behind + 1 < end
+                    && (in.getByte(behind) & 0xff) == TtcMessage.TYPE_SERVER_PIGGYBACK) {
+                TtcLtxid.Read next = TtcLtxid.at(in, behind + 1, end);
+                if (next == null) {
+                    break;
+                }
+                if (next.hex() != null) {
+                    return challenge.withLtxid(next.hex());
+                }
+                behind = next.end();
+            }
+            return challenge;
         }
         throw new IOException("the server sent no login parameters - "
                 + "the answer was " + (end - start) + " bytes long");
@@ -263,7 +286,7 @@ public final class TtcAuth {
             throw new IOException("the server sent no AUTH_SESSKEY");
         }
         return new Challenge(sessionKey, salt, comboSalt, verifierType,
-                generationCount, derivationCount);
+                generationCount, derivationCount, null);
     }
 
     private static int number(String text) {

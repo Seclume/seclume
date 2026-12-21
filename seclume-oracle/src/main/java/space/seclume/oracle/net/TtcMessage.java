@@ -80,6 +80,11 @@ public final class TtcMessage {
     public static final int TYPE_IMPLICIT_RESULT = 27;
     /** End of the answer. */
     public static final int TYPE_END_OF_RESPONSE = 29;
+    /**
+     * Something the server tells the client in passing - of interest here the
+     * logical transaction id; see {@link TtcLtxid}.
+     */
+    public static final int TYPE_SERVER_PIGGYBACK = 23;
     /** Login in one go - newer servers can do this. */
     public static final int TYPE_FAST_AUTH = 34;
 
@@ -122,6 +127,7 @@ public final class TtcMessage {
             case TYPE_DESCRIBE_INFO -> "DESCRIBE_INFO";
             case TYPE_IMPLICIT_RESULT -> "IMPLICIT_RESULT";
             case TYPE_END_OF_RESPONSE -> "END_OF_RESPONSE";
+            case TYPE_SERVER_PIGGYBACK -> "SERVER_PIGGYBACK";
             case TYPE_FAST_AUTH -> "FAST_AUTH";
             default -> "unknown(" + type + ")";
         };

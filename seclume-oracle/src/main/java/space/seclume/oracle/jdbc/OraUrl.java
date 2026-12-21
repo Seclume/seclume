@@ -109,6 +109,32 @@ final class OraUrl {
     /** ojdbc's name for it, as a connection property and as a system property. */
     static final String J2EE13_COMPLIANT = "oracle.jdbc.J2EE13Compliant";
 
+    /**
+     * {@code commitOutcome}: {@code ask} (the default) asks a Transaction
+     * Guard service what became of a COMMIT whose answer was lost;
+     * {@code off} only reports it. See CommitOutcome.
+     */
+    static boolean commitOutcome(String url, Properties properties) throws SQLException {
+        String value;
+        try {
+            value = JdbcUrl.parse(TnsNames.resolve(url, properties), properties, PREFIX,
+                    DEFAULT_PORT).option("commitOutcome", "ask");
+        } catch (RuntimeException | SQLException e) {
+            return true;                      // reported by settings() already
+        }
+        return commitOutcome(value);
+    }
+
+    /** {@code ask} or {@code off}; anything else is refused. */
+    static boolean commitOutcome(String value) throws SQLException {
+        return switch (value.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "ask" -> true;
+            case "off" -> false;
+            default -> throw new SQLException("commitOutcome=" + value + " - it is ask or off",
+                    "08001");
+        };
+    }
+
     /** The URL's or the properties' {@link #J2EE13_COMPLIANT}, as given; null when absent. */
     static String j2ee13Compliant(String url, Properties properties) {
         try {
