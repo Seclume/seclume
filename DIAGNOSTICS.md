@@ -190,21 +190,28 @@ What a pod gets with `redact-dumps`:
 
 - **A folder for dumps.** An `emptyDir` named `seclume-dumps` at `/seclume/dumps` in each
   container, and `-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/seclume/dumps` as
-  `JAVA_TOOL_OPTIONS`. A container that sets `JAVA_TOOL_OPTIONS` already gets the options as
-  `JDK_JAVA_OPTIONS` instead, read by the `java` launcher. A container that sets both gets a
-  warning and no options - and so does one with `envFrom`, since a ConfigMap or Secret may set
-  either there, out of the webhook's sight, and an `env` entry would win over it (likewise for
-  `SPIFFE_ENDPOINT_SOCKET`). Nothing the pod sets is replaced, and the patch never repeats a value
-  of the pod's. A `-XX:HeapDumpPath` on the command line still wins over the injected one.
+  `JDK_JAVA_OPTIONS`, read by the `java` launcher. `JAVA_TOOL_OPTIONS` is left to the image. A
+  container that sets `JDK_JAVA_OPTIONS` already gets a warning and no options - and so does one
+  with `envFrom`, since a ConfigMap or Secret may set it there, out of the webhook's sight, and an
+  `env` entry would win over it (likewise for `SPIFFE_ENDPOINT_SOCKET`). Nothing the pod sets is
+  replaced, and the patch never repeats a value of the pod's. A `-XX:HeapDumpPath` on the command
+  line still wins over the injected one.
+- **Only where the sidecar can read the dump.** Every container that gets the dump folder must
+  have a known `runAsUser` - its own or the pod's - and they must all share it. Otherwise the pod
+  gets nothing for `redact-dumps` (no folder, no options, no sidecar) and a warning: a dump the
+  sidecar cannot read would stay unredacted on the node, and it would not exist without the
+  webhook.
 - **A sidecar, `seclume-redact-dumps`.** It runs `seclume-heapcheck --watch /seclume/dumps
   --discover` with `--secret-dir` for each volume in `secret-volumes`, mounted read-only. Every
   finished heap dump and Flight Recorder recording is redacted next to itself and the original
   deleted. To have recordings redacted too, write them there:
   `-XX:StartFlightRecording:dumponexit=true,filename=/seclume/dumps/`.
-- **The sidecar's own settings.** It runs as the application's user (`runAsUser` and
-  `runAsGroup` are copied from the first container), because HotSpot writes a dump readable by
-  its owner only. Its root file system is read-only, it holds no capabilities, and its memory is
-  limited (`--sidecar-memory`, 256Mi). `--native-sidecar` makes it an init container with
+- **The sidecar's own settings.** It runs as the application's user (the shared `runAsUser`,
+  with `runAsNonRoot` unless that is 0), because HotSpot writes a dump readable by its owner only,
+  and with `--delete-unredactable`, so a dump it cannot clean does not outlive the attempt. Its
+  root file system is read-only, it holds no capabilities, it has the `RuntimeDefault` seccomp
+  profile (or the pod's own, unless that is `Unconfined`), and its memory is limited
+  (`--sidecar-memory`, 256Mi). `--native-sidecar` makes it an init container with
   `restartPolicy: Always` (Kubernetes 1.29+), so it does not keep a Job's pod from completing.
 - **Set `--dump-size-limit`.** The dump folder is an `emptyDir` on the node's disk, and without
   a `sizeLimit` - the default - a dump as large as the heap, or several in a row, fills the

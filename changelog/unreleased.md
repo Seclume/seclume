@@ -27,6 +27,12 @@ Everything merged since the last release, in full - each pull request adds its e
   library: the runnable jars are attached to each GitHub release, each with its `.asc` signature, and
   `reproducible.yml` compares the rebuilt jars with those. The admission image is still built with
   `seclume-admission/deploy/build-image.sh`. The BOM no longer manages the two.
+- **Admission: `redact-dumps` needs a known user, and the options go to `JDK_JAVA_OPTIONS`.** Heap dumps are
+  turned on only when every container that gets the dump folder has a `runAsUser` (its own or the pod's) and
+  they share it; otherwise the pod gets a warning and nothing for `redact-dumps`. Before, the sidecar could run
+  as another user than the application, fail to read the dump, and leave it unredacted on the node. The
+  sidecar now runs with `--delete-unredactable` and a `RuntimeDefault` seccomp profile. The options are set only
+  as `JDK_JAVA_OPTIONS`; a container that sets it already gets a warning instead.
 
 ## Fixes
 
@@ -113,6 +119,22 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Windows: threads made later could be opened by a process of the same user.** The process token now carries
   a protected DACL of its own before its default DACL is set, so that default can no longer be reset through
   the token.
+- **Pool: a result set led back to the driver's own statement.** `ResultSet.getStatement()` returned the
+  driver's statement, past the guard that refuses a returned handle (`08003`). Every result set the pool hands
+  out now names the handed statement; `unwrap` to a driver type marks the connection raw, so it is closed at
+  the return.
+- **Pool, smaller fixes.**
+  - `abort()` and `setClientInfo()` on a returned handle no longer reach the next borrower's connection.
+  - The grace timer of a secret rotation no longer closes the statement cache a borrower is using.
+  - With `readYourWrites`, a commit that succeeded never throws; when the position cannot be read, reads go to
+    the primary until the next write, and `ReadWriteSplit.writesNotNoted()` counts it.
+  - Holdability, type map and client info are put back at the return, and the network timeout at a renew.
+  - A borrow that closed each of its statements no longer retires the connection at 64 statements.
+  - A login that overlapped `rotateSecret(true)` is closed instead of lent.
+- **Admission: requests are bounded.** A request over 2 MiB is answered `413` without being read, the JSON
+  values of one review are limited, and the bytes and reviews in flight share a budget (`503` beyond it), so
+  one large request can no longer take the webhook down. The image exits on `OutOfMemoryError`. The chart
+  ships an opt-in NetworkPolicy (`networkPolicy.enabled`, `networkPolicy.from`).
 
 ## Compatibility
 

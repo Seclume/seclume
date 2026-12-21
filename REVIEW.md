@@ -29,7 +29,7 @@ What the crash job checks, as run locally:
   - The client reconnects 2 to 10 s after the restart.
   - Its output holds no password.
 
-### Fixes from a code review of R2DBC, MongoDB, heap-dump redaction and process hardening
+### Fixes from a code review of R2DBC, MongoDB, the pool, admission, heap-dump redaction and process hardening
 
 Each fix came after a test that failed on the old code; the tests named are those red tests.
 
@@ -43,6 +43,10 @@ Each fix came after a test that failed on the old code; the tests named are thos
 | **Redaction of non-ASCII secrets in Flight Recorder files**, length-preserving per character. | `RecordedCharsRedactionTest` (child JVM, `Pässwört€…ß` and Latin-1 secrets; a visible non-ASCII text as control); the JDK reader reads the masked events back. |
 | Redacted dumps read back for structure; stale partial copies removed; a shrinking dump ends the scan; linear placement of many matches; no UTF-16 shadow match. | `RedactorTest` (a real HotSpot dump as control), `DumpFolderTest`, `ShrunkDumpTest` (looped before), `DiscoveryTest`; 400 000 matches 0.06 s, timed out at 10 s before. Module 70 tests, 0 failures. |
 | **An invalid `seclume.mlock[.required]` value fails closed.** | `ProcessHardeningTest.aMemoryLockSettingThatIsNoneOfTheValuesIsRefused` (a child made the secret with `mlock=yes` before), `MemoryLockRegressionTest`. |
+| **Pool: result sets name the handed statement**, so `getStatement()` cannot reach the driver's past the `08003` guard. One small allocation per query, nothing on borrow or return. | `ResultSetsNameTheViewTest`, `HandedDelegationTest`. |
+| Pool: `abort`/`setClientInfo` after the return, the rotation grace and the statement cache, commit with `readYourWrites`, settings put back at the return, 64 closed statements, a login overlapping a rotation. | `SessionSettingsOnReturnTest`, `RotationGraceTest`, `ReadWriteSplitRoutingTest`, `HandedStatementAfterReturnTest`, `RotationDuringLoginTest`; module 574 tests, 0 failures. |
+| **Admission: no dumps where the sidecar cannot read them**; sidecar with `--delete-unredactable` and seccomp; options as `JDK_JAVA_OPTIONS` only. | `InjectionTest` (4 new, red before). The kind e2e job checks `JDK_JAVA_OPTIONS` now. |
+| **Admission: bounded requests** (2 MiB, `413` unread; a JSON value limit; a shared byte and review budget, `503`). Opt-in NetworkPolicy: the API server is no pod, and a wrong default would make the webhook unreachable, which `failurePolicy: Ignore` turns into no injection. | `AdmissionServerTest`, `JsonTest`. The old parser held 139 MiB for 4 MiB of input and ran out of memory at `-Xmx64m`; the new one stays near 6 MiB. `helm lint` and renders with and without the policy. |
 | **Windows: the token's own DACL is protected** before the default DACL is set. | `ProcessHardeningTest.aClosedProcessTokenCannotBeAdjustedByTheUser` reads the token DACL of a closed child: full access for the user before, read and query only now. |
 
 ## Transactions
