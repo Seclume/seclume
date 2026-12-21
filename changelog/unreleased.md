@@ -71,6 +71,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **Oracle: the password was in the process's ordinary memory during a login.** The 12c and 11g login copied it -
+  for the 4096 PBKDF2 rounds, the encrypted `AUTH_PASSWORD` and the 11g verifier - and the keys made from it into
+  plain native memory, where root read it through `/proc/<pid>/mem` (once in 40 reads in the new crash job). They
+  are in secret memory now, like the other drivers' handshakes.
 - **SQL Server: `varchar` parameters inside a transaction too.** The question which text parameters meet a
   `varchar` column was only asked outside a transaction. So a statement first run inside one went as `nvarchar`:
   with `autoCommit=false`, which is the usual case under a pool or a framework.
