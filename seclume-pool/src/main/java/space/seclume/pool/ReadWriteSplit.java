@@ -49,7 +49,17 @@ import javax.sql.DataSource;
  * primary instead. PostgreSQL through {@code pg_current_wal_lsn} and
  * {@code pg_last_wal_replay_lsn}; MySQL through the executed GTID set and
  * {@code WAIT_FOR_EXECUTED_GTID_SET} (GTID mode on); elsewhere the setting is
- * refused rather than ignored.
+ * refused rather than ignored - when a connection first goes to the primary,
+ * before anything has run on it.
+ *
+ * <p><b>A commit that succeeded is never reported as failed.</b> The position
+ * is read after the commit; when that fails - the connection dropped right
+ * after the commit, or read-your-writes was switched on for a database it
+ * does not know - the commit still returns normally, because the transaction
+ * is committed and a caller that retried it would write twice. The write is
+ * then counted in {@link #writesNotNoted()} and logged as a warning, and every
+ * read goes to the primary until a later write's position has been noted:
+ * nothing is read from a replica that may not have it yet.
  */
 public final class ReadWriteSplit implements DataSource {
 
@@ -64,6 +74,11 @@ public final class ReadWriteSplit implements DataSource {
     private final LongAdder toReplica = new LongAdder();
     private final LongAdder fellBack = new LongAdder();
 
+    /** Writes whose position could not be noted, counted up; see {@link #writesNotNoted()}. */
+    private final AtomicLong unnoted = new AtomicLong();
+    /** The count of unnoted writes a later, noted position is known to cover. */
+    private final AtomicLong covered = new AtomicLong();
+
     public ReadWriteSplit(DataSource primary, DataSource replica) {
         this.primary = primary;
         this.replica = replica;
@@ -77,6 +92,15 @@ public final class ReadWriteSplit implements DataSource {
     public ReadWriteSplit readYourWrites(Duration maxWait) {
         this.readYourWrites = maxWait == null || maxWait.isZero() ? null : maxWait;
         return this;
+    }
+
+    /**
+     * Committed writes whose primary position could not be noted afterwards - the commit
+     * itself succeeded and was reported so. While a write is unnoted, reads go to the
+     * primary; see the class comment.
+     */
+    public long writesNotNoted() {
+        return unnoted.get();
     }
 
     /** Connections that went to the primary, to the replica, and reads that fell back. */
@@ -201,7 +225,7 @@ public final class ReadWriteSplit implements DataSource {
             }
             target.commit();
             if (toThePrimary && readYourWrites != null) {
-                noteWrite(target);
+                noteCommitted(target);
             }
         }
 
@@ -471,7 +495,11 @@ public final class ReadWriteSplit implements DataSource {
                 return target;
             }
             Duration wait = readYourWrites;
-            if (readOnly) {
+            if (readOnly && wait != null && unnoted.get() > covered.get()) {
+                // A committed write's position is unknown: no replica can be
+                // shown to have it. The primary has.
+                fellBack.increment();
+            } else if (readOnly) {
                 Connection candidate = replica.getConnection();
                 boolean current;
                 try {
@@ -492,7 +520,18 @@ public final class ReadWriteSplit implements DataSource {
                 }
             }
             if (target == null) {
-                target = primary.getConnection();
+                Connection chosen = primary.getConnection();
+                if (wait != null) {
+                    // Refused here, before any work: refused at the commit, the
+                    // refusal was a failed commit of a committed transaction.
+                    try {
+                        dialect(chosen);
+                    } catch (SQLException | RuntimeException e) {
+                        chosen.close();
+                        throw e;
+                    }
+                }
+                target = chosen;
                 toThePrimary = true;
                 toPrimary.increment();
             }
@@ -556,9 +595,16 @@ public final class ReadWriteSplit implements DataSource {
             try {
                 // In auto-commit every statement committed itself; a
                 // transaction noted its position at commit.
-                if (toThePrimary && !readOnly && readYourWrites != null
-                        && target.getAutoCommit()) {
-                    noteWrite(target);
+                if (toThePrimary && !readOnly && readYourWrites != null) {
+                    boolean autoCommitted;
+                    try {
+                        autoCommitted = target.getAutoCommit();
+                    } catch (SQLException | RuntimeException cannotSay) {
+                        autoCommitted = true;            // assume the worst: a write may be unnoted
+                    }
+                    if (autoCommitted) {
+                        noteCommitted(target);
+                    }
                 }
             } finally {
                 target.close();
@@ -570,8 +616,28 @@ public final class ReadWriteSplit implements DataSource {
     private final java.util.concurrent.atomic.AtomicReference<String> writtenGtids =
             new java.util.concurrent.atomic.AtomicReference<>();
 
+    /**
+     * Notes how far the primary is after a committed write - and never throws: the
+     * transaction is committed, and a failure here reported as a failed commit made a
+     * retrying caller write twice. See the class comment for what happens instead.
+     */
+    private void noteCommitted(Connection primary) {
+        try {
+            noteWrite(primary);
+        } catch (SQLException | RuntimeException failed) {
+            unnoted.incrementAndGet();
+            Logger.getLogger(ReadWriteSplit.class.getName()).warning("read-your-writes: the "
+                    + "primary's position after a committed write could not be read ("
+                    + failed.getClass().getSimpleName()
+                    + (failed instanceof SQLException sql ? ", SQLState " + sql.getSQLState() : "")
+                    + ") - the commit stands; reads go to the primary until a later write is noted");
+        }
+    }
+
     /** Notes how far the primary is, after a write. */
     private void noteWrite(Connection primary) throws SQLException {
+        // Read first: a position read after this covers every write counted unnoted before.
+        long unnotedBefore = unnoted.get();
         switch (dialect(primary)) {
             case POSTGRESQL -> written.accumulateAndGet(
                     parseLsn(one(primary, "select pg_current_wal_lsn()")), Math::max);
@@ -587,6 +653,7 @@ public final class ReadWriteSplit implements DataSource {
                 }
             }
         }
+        covered.accumulateAndGet(unnotedBefore, Math::max);
     }
 
     /** Whether {@code replica} has applied the last noted write, waited for up to {@code wait}. */

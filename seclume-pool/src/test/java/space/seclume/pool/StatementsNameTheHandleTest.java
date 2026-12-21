@@ -42,10 +42,10 @@ class StatementsNameTheHandleTest {
                     assertSame(handle, plain.getConnection(), "createStatement");
                     assertSame(handle, prepared.getConnection(), "prepareStatement, cached "
                             + cached);
-                    if (!cached) {
-                        assertSame(handle, rows.getStatement().getConnection(),
-                                "the result's statement");
-                    }
+                    assertSame(prepared, rows.getStatement(), "the result's statement, cached "
+                            + cached);
+                    assertSame(handle, rows.getStatement().getConnection(),
+                            "the result's statement");
                     assertSame(handle, handle.getMetaData().getConnection(), "metadata");
                 }
                 // The way Spring gives a streamed query's connection back.

@@ -324,6 +324,25 @@ final class PoolEntry {
     }
 
     /**
+     * Marks this connection as not to be lent again at all: wherever it is found idle -
+     * by a borrow or by housekeeping - it is closed.
+     *
+     * <p>Used by a rotation that closes the idle connections at once: a login that was
+     * under way while it ran may have used the old password and is parked only after the
+     * rotation's sweep of the idle ones.
+     */
+    void retireUnlent() {
+        this.retiring = true;
+        this.unlent = true;
+    }
+
+    boolean isRetiringUnlent() {
+        return unlent;
+    }
+
+    private volatile boolean unlent;
+
+    /**
      * A session reset sent at the return whose answer has not been read -
      * read by whoever takes this connection next, before it is lent. See
      * SeclumePool.settle.

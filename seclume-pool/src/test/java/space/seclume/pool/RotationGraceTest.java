@@ -2,6 +2,7 @@ package space.seclume.pool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
@@ -60,6 +61,40 @@ class RotationGraceTest {
             Thread.sleep(300);
             assertFalse(held.isClosed(), "closed before its grace was over");
             held.close();
+        }
+    }
+
+    /**
+     * The statement cache belongs to the borrower's thread: closed from the grace thread
+     * while the borrower took or gave back a statement, it broke in the one thread and the
+     * other - a ConcurrentModificationException ended the grace's loop, and the other
+     * old-login connections were never closed. The grace closes the connection only; the
+     * cache goes when the borrower gives the connection back.
+     */
+    @Test
+    void theGraceLeavesTheBorrowersStatementCacheToTheBorrower() throws Exception {
+        StubDataSource source = new StubDataSource();
+        source.beforeReturn(connection -> connection.cacheable = true);
+        PoolSettings settings = new PoolSettings();
+        settings.setMaximumPoolSize(1);
+        settings.setMinimumIdle(0);
+        settings.setConnectionTimeout(Duration.ofSeconds(2));
+        try (SeclumePool pool = new SeclumePool(source, settings)) {
+            Connection held = pool.getConnection();
+            held.prepareStatement("select 1").close();     // kept in the connection's cache
+            FakePreparedStatement cached = source.handedOut().getFirst().prepared.getFirst();
+            assertEquals(0, cached.closes.get(), "the cache did not keep it - the test proves nothing");
+            pool.rotateSecret(false, Duration.ZERO);
+            long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (!held.isClosed() && System.nanoTime() < until) {
+                Thread.sleep(10);
+            }
+            assertTrue(held.isClosed(), "the grace did not close the old login");
+            assertTrue(cached.closedBy == null,
+                    "the borrower's statement cache was closed from " + cached.closedBy);
+            held.close();
+            assertSame(Thread.currentThread(), cached.closedBy,
+                    "the cache was not closed when the borrower gave the connection back");
         }
     }
 }

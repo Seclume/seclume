@@ -92,6 +92,11 @@ class CachedPreparedStatementTest {
                     assertSame(arguments[i], call.arguments()[i], method + ", argument " + (i + 1));
                 }
             }
+            if (result instanceof HandedResultSet rows) {
+                // A result is lent as a view naming the handle - over the driver's.
+                assertSame(handle, rows.getStatement(), method + " named another statement");
+                result = rows.delegate();
+            }
             if (method.getReturnType().isPrimitive()) {
                 if (method.getReturnType() != void.class) {
                     assertEquals(answer[0], result, method + " changed the statement's answer");

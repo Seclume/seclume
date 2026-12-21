@@ -428,6 +428,53 @@ class ReadWriteSplitRoutingTest {
         assertTrue(assertDoesNotThrowRead().endsWith("replica"), "switched off again");
     }
 
+    /**
+     * Refused before any work, not at the commit: a commit that throws after the server
+     * committed made a retrying caller write twice.
+     */
+    @Test
+    void readYourWritesIsRefusedBeforeAnythingRunsNotAtTheCommit() throws Exception {
+        primary.product = replica.product = "MySQL";
+        primary.version = replica.version = "11.4.2-MariaDB";
+        split.readYourWrites(Duration.ofMillis(20));
+        try (Connection connection = split.getConnection()) {
+            connection.setAutoCommit(false);
+            assertThrows(SQLFeatureNotSupportedException.class, connection::createStatement);
+            connection.commit();                         // nothing ran: nothing to end
+        }
+        assertFalse(primary.calls.contains("commit[]"), primary.calls.toString());
+        assertFalse(primary.calls.contains("createStatement[]"), primary.calls.toString());
+        assertEquals(primary.opened, primary.closed, "the refused connection went back");
+    }
+
+    /**
+     * The primary's position cannot be read after a commit that succeeded: the commit stands
+     * and says so; the write is counted, and reads go to the primary until a later write's
+     * position is noted.
+     */
+    @Test
+    void aCommitThatSucceededIsNotReportedAsFailedWhenItsPositionCannotBeRead() throws Exception {
+        replica.inRecovery = true;
+        replica.replayed = "0/1000";
+        split.readYourWrites(Duration.ofMillis(40));
+        write();
+        assertTrue(read().endsWith("replica"), "caught up with the noted write");
+        primary.inRecovery = true;                       // pg_current_wal_lsn() fails now
+        write();                                         // must not throw
+        assertTrue(primary.calls.contains("commit[]"));
+        assertEquals(1, split.writesNotNoted());
+        assertTrue(read().endsWith("primary"), "a write of unknown position, read on a replica");
+        try (Connection autoCommit = split.getConnection()) {
+            try (Statement statement = autoCommit.createStatement()) {
+                assertNotNull(statement);
+            }
+        }                                                // closing must not throw either
+        assertEquals(2, split.writesNotNoted());
+        primary.inRecovery = false;
+        write();                                         // noted again: covers the two before
+        assertTrue(read().endsWith("replica"));
+    }
+
     private String assertDoesNotThrowRead() {
         try {
             return read();

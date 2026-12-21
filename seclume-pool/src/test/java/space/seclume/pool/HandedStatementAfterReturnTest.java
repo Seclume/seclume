@@ -168,29 +168,53 @@ class HandedStatementAfterReturnTest {
     }
 
     /**
-     * More statements than the pool keeps a list of: not all of them can be closed, so the
-     * connection is not lent again.
+     * More statements still open than the pool keeps a list of: not all of them can be
+     * closed, so the connection is not lent again.
      */
     @Test
     void aBorrowThatHandedOutTooManyToTrackIsNotLentAgain() throws Exception {
         StubDataSource source = new StubDataSource();
         try (SeclumePool pool = new SeclumePool(source, settings())) {
             Connection first;
-            Statement overflow;
+            java.util.List<Statement> open = new java.util.ArrayList<>();
             try (Connection handle = pool.getConnection()) {
                 first = ((PooledConnection) handle).delegate();
-                // Every statement issued counts towards the limit, even one closed immediately.
-                for (int i = 0; i < 64; i++) {
+                for (int i = 0; i < 65; i++) {
+                    open.add(handle.createStatement());
+                }
+            }
+            try (Connection next = pool.getConnection()) {
+                assertNotSame(first, ((PooledConnection) next).delegate());
+                assertThrows(SQLException.class, () -> open.getLast().execute("select 1"));
+            }
+        }
+    }
+
+    /**
+     * A request that runs a hundred statements and closes each - a JPA transaction - is no
+     * reason to close its connection: only statements still open count towards the limit.
+     */
+    @Test
+    void manyStatementsEachClosedDoNotRetireTheConnection() throws Exception {
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool pool = new SeclumePool(source, settings())) {
+            Connection first;
+            Statement left;
+            try (Connection handle = pool.getConnection()) {
+                first = ((PooledConnection) handle).delegate();
+                for (int i = 0; i < 100; i++) {
                     try (Statement tracked = handle.createStatement()) {
                         assertFalse(tracked.isClosed());
                     }
                 }
-                overflow = handle.createStatement();
+                left = handle.createStatement();         // one forgotten: closed at the return
             }
-            try (overflow; Connection next = pool.getConnection()) {
-                assertNotSame(first, ((PooledConnection) next).delegate());
-                assertThrows(SQLException.class, () -> overflow.execute("select 1"));
+            assertTrue(left.isClosed(), "the pool did not close the statement left open");
+            try (Connection next = pool.getConnection()) {
+                assertSame(first, ((PooledConnection) next).delegate(),
+                        "a borrow of many closed statements cost a new login");
             }
+            assertEquals(1, source.openedCount());
         }
     }
 }

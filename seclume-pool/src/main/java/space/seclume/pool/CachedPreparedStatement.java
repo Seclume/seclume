@@ -75,6 +75,19 @@ final class CachedPreparedStatement implements PreparedStatement {
     }
 
     /**
+     * What the borrower gets of a result: it names this handle, not the driver's - see
+     * {@link HandedResultSet}. The last one is kept so that the same driver result comes
+     * back as the same object.
+     */
+    private HandedResultSet rows(java.sql.ResultSet rows) {
+        HandedResultSet handed = HandedResultSet.of(rows, last, this, handle);
+        last = handed;
+        return handed;
+    }
+
+    private HandedResultSet last;
+
+    /**
      * The pool handle this was taken through. The statement behind it lives
      * across borrowers, so it cannot know which one holds it now.
      */
@@ -187,12 +200,12 @@ final class CachedPreparedStatement implements PreparedStatement {
 
     @Override
     public ResultSet executeQuery() throws SQLException {
-        return open().executeQuery();
+        return rows(open().executeQuery());
     }
 
     @Override
     public ResultSet executeQuery(String a0) throws SQLException {
-        return open().executeQuery(a0);
+        return rows(open().executeQuery(a0));
     }
 
     @Override
@@ -241,7 +254,7 @@ final class CachedPreparedStatement implements PreparedStatement {
 
     @Override
     public ResultSet getGeneratedKeys() throws SQLException {
-        return open().getGeneratedKeys();
+        return rows(open().getGeneratedKeys());
     }
 
     @Override
@@ -281,7 +294,7 @@ final class CachedPreparedStatement implements PreparedStatement {
 
     @Override
     public ResultSet getResultSet() throws SQLException {
-        return open().getResultSet();
+        return rows(open().getResultSet());
     }
 
     @Override
