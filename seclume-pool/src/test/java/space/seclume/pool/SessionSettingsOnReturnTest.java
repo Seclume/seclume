@@ -149,4 +149,44 @@ class SessionSettingsOnReturnTest {
             }
         }
     }
+    /** Set as a whole, the client info replaces what was set before - on a rebuilt connection too. */
+    @Test
+    void aRebuiltConnectionGetsTheClientInfoSetAsAWhole() throws Exception {
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool pool = new SeclumePool(source, settings())) {
+            try (Connection handle = pool.getConnection()) {
+                handle.setClientInfo("ApplicationName", "billing");
+                Properties all = new Properties();
+                all.setProperty("ClientUser", "alice");
+                handle.setClientInfo(all);
+                source.handedOut().getFirst().broken = true;
+                handle.getAutoCommit();                  // rebuilt underneath
+                StubDataSource.StubConnection renewed = source.handedOut().get(1);
+                assertSame(renewed.proxy, ((PooledConnection) handle).delegate());
+                assertEquals(Map.of("ClientUser", "alice"), renewed.clientInfo);
+            }
+        }
+    }
+
+    /**
+     * Client info reaches the session - a driver may send it to the server: a borrow that
+     * did nothing else is reset at the return like any other.
+     */
+    @Test
+    void aBorrowThatOnlySetClientInfoIsResetAtTheReturn() throws Exception {
+        StubDataSource source = new StubDataSource();
+        PoolSettings settings = settings();
+        settings.setResetSql("discard all");
+        try (SeclumePool pool = new SeclumePool(source, settings)) {
+            try (Connection handle = pool.getConnection()) {
+                assertFalse(handle.isClosed());
+            }
+            StubDataSource.StubConnection stub = source.handedOut().getFirst();
+            assertEquals(0, stub.statements.get(), "a borrow that did nothing was reset");
+            try (Connection handle = pool.getConnection()) {
+                handle.setClientInfo("ClientUser", "alice");
+            }
+            assertEquals(1, stub.statements.get(), "the reset did not run");
+        }
+    }
 }

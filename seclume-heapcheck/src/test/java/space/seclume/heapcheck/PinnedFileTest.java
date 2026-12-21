@@ -62,7 +62,11 @@ class PinnedFileTest {
     void aFifoInPlaceOfTheDumpIsRefusedWithoutBlocking(@TempDir Path directory) throws Exception {
         Assumptions.assumeTrue(System.getProperty("os.name", "").startsWith("Linux"), "Linux");
         Path dump = directory.resolve("d.hprof");
-        Process mkfifo = new ProcessBuilder("mkfifo", dump.toString()).start();
+        // By its absolute path, not whatever a PATH entry calls mkfifo.
+        Path executable = java.util.stream.Stream.of("/usr/bin/mkfifo", "/bin/mkfifo")
+                .map(Path::of).filter(Files::isExecutable).findFirst().orElse(null);
+        Assumptions.assumeTrue(executable != null, "mkfifo in /usr/bin or /bin");
+        Process mkfifo = new ProcessBuilder(executable.toString(), dump.toString()).start();
         Assumptions.assumeTrue(mkfifo.waitFor(30, TimeUnit.SECONDS) && mkfifo.exitValue() == 0,
                 "mkfifo");
         long start = System.nanoTime();

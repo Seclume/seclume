@@ -1,8 +1,8 @@
 package space.seclume.sqlserver.jdbc;
 
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -87,18 +87,17 @@ final class VarcharParameters {
     private static boolean[] ask(TdsConnection connection, String sql, TdsParameters parameters,
             boolean inTransaction) throws SQLException {
         String declared = parameters.declarationOfNonText();
-        // 16384 is XACT_ABORT in @@OPTIONS; checked by the server in the same
-        // request, so no round trip is added and no setting can change between.
-        // The application's own statement as an N'...' literal, quotes doubled -
-        // T-SQL has no other escape. nosemgrep: java.lang.security.audit.formatted-sql-string.formatted-sql-string
-        String question = (inTransaction ? "if (@@options & 16384) = 0 " : "")
-                + "exec sp_describe_undeclared_parameters @tsql = N'"
-                + sql.replace("'", "''") + "'"
-                + (declared.isEmpty() ? "" : ", @params = N'" + declared.replace("'", "''") + "'");
+        // The application's statement and the declaration go as parameters, never
+        // into the question's text: it is one of four constant texts.
+        String question = question(inTransaction, !declared.isEmpty());
         boolean[] varchar = new boolean[parameters.count()];
         boolean any = false;
-        try (Statement statement = internal(connection.createStatement())) {
-            if (!statement.execute(question)) { // nosemgrep: java.lang.security.audit.formatted-sql-string.formatted-sql-string
+        try (PreparedStatement statement = internal(connection.prepareStatement(question))) {
+            statement.setString(1, sql);
+            if (!declared.isEmpty()) {
+                statement.setString(2, declared);
+            }
+            if (!statement.execute()) {
                 return null; // the guard held: XACT_ABORT is on
             }
             ResultSet rows = statement.getResultSet();
@@ -123,8 +122,30 @@ final class VarcharParameters {
         return any ? varchar : NONE;
     }
 
-    /** The driver's own statement: no listener hears of it. */
-    private static Statement internal(Statement statement) {
+    private static final String ASK = "exec sp_describe_undeclared_parameters @tsql = ?";
+    private static final String ASK_DECLARED = ASK + ", @params = ?";
+    /**
+     * 16384 is XACT_ABORT in {@code @@OPTIONS}; checked by the server in the same request,
+     * so no round trip is added and no setting can change between.
+     */
+    private static final String UNLESS_XACT_ABORT = "if (@@options & 16384) = 0 ";
+
+    /**
+     * The question to the server: with the guard inside a transaction, with the declaration
+     * where there is one.
+     */
+    private static String question(boolean inTransaction, boolean declared) {
+        if (inTransaction) {
+            return declared ? UNLESS_XACT_ABORT + ASK_DECLARED : UNLESS_XACT_ABORT + ASK;
+        }
+        return declared ? ASK_DECLARED : ASK;
+    }
+
+    /**
+     * The driver's own statement: no listener hears of it, and its own text parameters are
+     * not asked about in turn.
+     */
+    private static PreparedStatement internal(PreparedStatement statement) {
         if (statement instanceof TdsStatement own) {
             own.internal = true;
         }

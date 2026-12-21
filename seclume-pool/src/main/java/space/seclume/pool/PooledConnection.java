@@ -1018,8 +1018,7 @@ final class PooledConnection implements Connection {
             throw new SQLClientInfoException(
                     "this connection was already returned to the pool", "08003", Map.of());
         }
-        set(REACHED, true);
-        set(USED, true);
+        set(USED, true);                                 // reached, too: see REACHED
         Changed noted = changed();
         if (!is(TOUCHED_CLIENT_INFO)) {
             Properties before;

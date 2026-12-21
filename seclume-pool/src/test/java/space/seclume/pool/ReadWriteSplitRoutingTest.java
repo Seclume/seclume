@@ -460,10 +460,37 @@ class ReadWriteSplitRoutingTest {
         write();
         assertTrue(read().endsWith("replica"), "caught up with the noted write");
         primary.inRecovery = true;                       // pg_current_wal_lsn() fails now
-        write();                                         // must not throw
+        List<String> warned = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler listening = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                warned.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+                // nothing is buffered
+            }
+
+            @Override
+            public void close() {
+                // nothing to release
+            }
+        };
+        Logger log = Logger.getLogger(ReadWriteSplit.class.getName());
+        log.addHandler(listening);
+        try {
+            write();                                     // must not throw
+        } finally {
+            log.removeHandler(listening);
+        }
         assertTrue(primary.calls.contains("commit[]"));
         assertEquals(1, split.writesNotNoted());
+        assertTrue(warned.stream().anyMatch(message -> message.contains("(SQLException, SQLState 55000)")
+                && message.contains("the commit stands")), warned.toString());
+        long fellBack = split.counts()[2];
         assertTrue(read().endsWith("primary"), "a write of unknown position, read on a replica");
+        assertEquals(fellBack + 1, split.counts()[2], "the read that went to the primary was not counted");
         try (Connection autoCommit = split.getConnection()) {
             try (Statement statement = autoCommit.createStatement()) {
                 assertNotNull(statement);

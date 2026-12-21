@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.time.Duration;
 
 import org.junit.jupiter.api.Test;
@@ -81,15 +82,22 @@ class RotationGraceTest {
         settings.setConnectionTimeout(Duration.ofSeconds(2));
         try (SeclumePool pool = new SeclumePool(source, settings)) {
             Connection held = pool.getConnection();
-            held.prepareStatement("select 1").close();     // kept in the connection's cache
-            FakePreparedStatement cached = source.handedOut().getFirst().prepared.getFirst();
+            try (PreparedStatement statement = held.prepareStatement("select 1")) {
+                assertFalse(statement.isClosed());           // closed, it stays in the cache
+            }
+            StubDataSource.StubConnection physical = source.handedOut().getFirst();
+            FakePreparedStatement cached = physical.prepared.getFirst();
             assertEquals(0, cached.closes.get(), "the cache did not keep it - the test proves nothing");
             pool.rotateSecret(false, Duration.ZERO);
+            // The driver's connection, not the handle: the grace marks the handle closed
+            // first and closes the driver's connection last, after anything it does to the
+            // cache.
             long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-            while (!held.isClosed() && System.nanoTime() < until) {
+            while (!physical.closed.get() && System.nanoTime() < until) {
                 Thread.sleep(10);
             }
-            assertTrue(held.isClosed(), "the grace did not close the old login");
+            assertTrue(physical.closed.get(), "the grace did not close the old login");
+            assertTrue(held.isClosed());
             assertTrue(cached.closedBy == null,
                     "the borrower's statement cache was closed from " + cached.closedBy);
             held.close();

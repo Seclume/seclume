@@ -59,7 +59,8 @@ public final class OraDriver implements Driver {
         OraConnection.SessionOpener opener = () -> space.seclume.internal.TrustChoice.using(trust,
                 () -> space.seclume.internal.Transports.using(transport,
                         () -> OracleSession.open(settings)));
-        OraConnection connection = new OraConnection(opener.open(), url).j2ee13Compliant(j2ee13);
+        OraConnection connection = new OraConnection(opener.open(), url);
+        connection.j2ee13Compliant(j2ee13);
         if (askOutcome) {
             // The question about a lost COMMIT goes over a session opened
             // exactly like this one - see CommitOutcome.

@@ -15,9 +15,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * PBKDF2 over OpenSSL's transforms gives exactly what this library's own code gives: for
- * the hashes and round counts the logins use, for results longer than one hash, for keys
- * longer than a block (hashed first), and for salts whose length puts the padding on
- * either side of a block's end - where a hash written by hand goes wrong.
+ * the hashes and round counts the logins use, for results longer than one hash and one
+ * byte short of a whole number of hashes, for keys longer than a block (hashed first), and
+ * for salts whose length puts the padding on either side of a block's end - where a hash
+ * written by hand goes wrong.
  *
  * <p>Where OpenSSL 3 is there, the transforms have to be taken: a {@code derive} that
  * quietly answered false would fall back to the slower Java code, and no assertion on the
@@ -29,6 +30,8 @@ class TransformPbkdf2Test {
     @CsvSource({
         "SHA_256, 4096, 32, 21, 16",
         "SHA_256, 1, 80, 21, 16",
+        "SHA_256, 2, 31, 21, 16",
+        "SHA_256, 2, 63, 21, 16",
         "SHA_256, 2, 32, 64, 16",
         "SHA_256, 2, 32, 65, 16",
         "SHA_256, 3, 32, 200, 16",
@@ -40,6 +43,7 @@ class TransformPbkdf2Test {
         "SHA_256, 2, 32, 0, 0",
         "SHA_1, 2, 20, 21, 16",
         "SHA_1, 5, 45, 70, 55",
+        "SHA_1, 2, 39, 21, 16",
         "SHA_512, 4096, 64, 21, 16",
         "SHA_512, 3, 32, 21, 16",
         "SHA_512, 2, 64, 128, 107",

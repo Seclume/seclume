@@ -309,8 +309,8 @@ public final class OraDataSource implements DataSource, ExpiringCredentials {
                 () -> space.seclume.internal.Transports.using(through,
                         () -> OracleSession.open(settings)));
         OraConnection connection = new OraConnection(opener.open(),
-                OraUrl.PREFIX + "//" + host + ":" + port + "/" + service)
-                .j2ee13Compliant(j2ee13);
+                OraUrl.PREFIX + "//" + host + ":" + port + "/" + service);
+        connection.j2ee13Compliant(j2ee13);
         if (commitOutcome) {
             // The question about a lost COMMIT goes over a session opened
             // exactly like this one - see CommitOutcome.

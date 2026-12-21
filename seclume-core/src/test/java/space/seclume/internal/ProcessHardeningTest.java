@@ -145,7 +145,7 @@ class ProcessHardeningTest {
         Matcher owner = Pattern.compile("\\(A;;0x([0-9A-F]+);;;OW\\)")
                 .matcher(ProcessHardening.TOKEN_DACL);
         assertTrue(owner.find());
-        int mask = Integer.parseInt(owner.group(1), 16);
+        int mask = java.util.HexFormat.fromHexDigits(owner.group(1));
         int adjust = 0x0020 | 0x0040 | 0x0080 | 0x0100;   // _PRIVILEGES, _GROUPS, _DEFAULT, _SESSIONID
         int writeDacOrOwner = 0x40000 | 0x80000;
         assertEquals(0, mask & (adjust | writeDacOrOwner), Integer.toHexString(mask));

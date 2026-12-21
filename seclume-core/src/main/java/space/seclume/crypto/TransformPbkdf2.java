@@ -6,6 +6,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.ByteOrder;
@@ -144,9 +145,9 @@ final class TransformPbkdf2 {
         long sum = key + block;
         long size = align(sum + hash);
         try (Arena arena = Arena.ofConfined()) {
+            // Sixteen bytes more than needed, so that a slice at the next multiple of 16 fits.
             MemorySegment raw = BlockDigest.allocate(arena, size + 16, true);
-            long skew = (16 - raw.address() % 16) % 16;
-            MemorySegment all = raw.asSlice(skew, size);
+            MemorySegment all = SegmentAllocator.slicingAllocator(raw).allocate(size, 16);
             try {
                 MemorySegment ctx = all.asSlice(context, shape.contextBytes());
                 MemorySegment inner = all.asSlice(innerBlock, block);
@@ -282,12 +283,9 @@ final class TransformPbkdf2 {
         }
     }
 
+    /** Every hash length here is a multiple of four: 20, 32, 48, 64. */
     private static void xorInto(MemorySegment target, MemorySegment source, int length) {
-        int i = 0;
-        for (; i + 8 <= length; i += 8) {
-            target.set(NE_LONG, i, target.get(NE_LONG, i) ^ source.get(NE_LONG, i));
-        }
-        for (; i + 4 <= length; i += 4) {
+        for (int i = 0; i < length; i += 4) {
             target.set(NE_INT, i, target.get(NE_INT, i) ^ source.get(NE_INT, i));
         }
     }

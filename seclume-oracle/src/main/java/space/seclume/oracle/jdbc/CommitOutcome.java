@@ -48,8 +48,7 @@ final class CommitOutcome {
         if (!hex(ltxid) || ltxid.length() < 16) {
             throw unknown;
         }
-        String database = Long.toString(Long.parseLong(ltxid.substring(14, 16)
-                + ltxid.substring(12, 14) + ltxid.substring(10, 12) + ltxid.substring(8, 10), 16));
+        String database = Long.toString(databaseId(ltxid));
         String said;
         try (OraConnection asking = new OraConnection(asker.open(), "commit outcome");
              Statement statement = asking.createStatement()) {
@@ -94,6 +93,16 @@ final class CommitOutcome {
         throw annotated(unknown, failure, "elsewhere".equals(said)
                 ? "the second session reached another database"
                 : "the server gave no answer");
+    }
+
+    /** Bytes 4 to 7 of the id, little-endian and unsigned - of an id that hex() accepted. */
+    private static long databaseId(String ltxid) {
+        long id = 0;
+        for (int at = 14; at >= 8; at -= 2) {
+            id = id << 8 | Character.digit(ltxid.charAt(at), 16) << 4
+                    | Character.digit(ltxid.charAt(at + 1), 16);
+        }
+        return id;
     }
 
     private static boolean hex(String text) {

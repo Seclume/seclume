@@ -1,6 +1,7 @@
 package space.seclume.pool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -76,6 +77,31 @@ class ResultSetsNameTheViewTest {
                 assertTrue(first.isWrapperFor(ResultSet.class));
                 assertSame(first, first.unwrap(ResultSet.class));
             }
+        }
+    }
+    /**
+     * A result is a wrapper for what it is and for what the driver's result is, and for
+     * nothing else. After the return it still unwraps to itself, but not to the driver's
+     * result: that leads to the driver's statement and connection, the next borrower's.
+     */
+    @Test
+    void aResultUnwrapsToTheDriversOnlyDuringTheBorrow() throws Exception {
+        StubDataSource source = new StubDataSource();
+        source.beforeReturn(connection -> connection.cacheable = true);
+        try (SeclumePool pool = new SeclumePool(source, settings())) {
+            ResultSet kept;
+            try (Connection handle = pool.getConnection();
+                 PreparedStatement prepared = handle.prepareStatement(SQL);
+                 ResultSet rows = prepared.executeQuery()) {
+                assertTrue(rows.isWrapperFor(ResultSet.class));
+                assertTrue(rows.isWrapperFor(FakePreparedStatement.VendorResult.class));
+                assertFalse(rows.isWrapperFor(Runnable.class), "a wrapper for anything at all");
+                kept = rows;
+            }
+            assertSame(kept, kept.unwrap(ResultSet.class), "its own type needs no driver object");
+            SQLException refused = assertThrows(SQLException.class,
+                    () -> kept.unwrap(FakePreparedStatement.VendorResult.class));
+            assertEquals("08003", refused.getSQLState());
         }
     }
 }

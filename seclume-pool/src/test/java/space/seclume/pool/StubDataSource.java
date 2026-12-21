@@ -67,6 +67,11 @@ final class StubDataSource implements DataSource {
         final List<Boolean> lentSaid = new CopyOnWriteArrayList<>();
         /** The handle the pool last put in front of it, or null. */
         volatile Connection frontedBy;
+        /**
+         * Run when the pool tells a fronted connection it is no longer lent: inside its
+         * return, after the checks that may retire it and before it is parked.
+         */
+        volatile Runnable whenTakenBack;
         private final space.seclume.internal.jdbc.Fronted frontedView =
                 new space.seclume.internal.jdbc.Fronted() {
                     @Override
@@ -77,6 +82,10 @@ final class StubDataSource implements DataSource {
                     @Override
                     public void lent(boolean lent) {
                         lentSaid.add(lent);
+                        Runnable hook = whenTakenBack;
+                        if (!lent && hook != null) {
+                            hook.run();
+                        }
                     }
                 };
         private final StubContext contextWriter = new StubContext() {
@@ -112,6 +121,8 @@ final class StubDataSource implements DataSource {
 
         final java.sql.Statement proxy;
         final AtomicBoolean closed = new AtomicBoolean();
+        /** How often it was asked whether it is closed. */
+        final AtomicInteger closedAsked = new AtomicInteger();
         boolean failClose;
 
         StubStatement(Class<?> type) {
@@ -134,7 +145,10 @@ final class StubDataSource implements DataSource {
                             closed.set(true);
                             yield null;
                         }
-                        case "isClosed" -> closed.get();
+                        case "isClosed" -> {
+                            closedAsked.incrementAndGet();
+                            yield closed.get();
+                        }
                         case "execute" -> false;
                         case "toString" -> "StubStatement";
                         case "hashCode" -> System.identityHashCode(self);
@@ -149,7 +163,9 @@ final class StubDataSource implements DataSource {
     private record Handler(StubConnection state) implements InvocationHandler {
 
         @Override
-        public Object invoke(Object proxy, Method method, Object[] args) throws SQLException {
+        public Object invoke(Object proxy, Method method, Object[] given) throws SQLException {
+            // A method without parameters is called with null, not with an empty array.
+            Object[] args = given != null ? given : new Object[0];
             // A connection that has broken answers nothing any more - that is
             // what a dropped socket looks like from up here.
             // Except what a driver answers from memory: whether it is closed,
@@ -238,7 +254,7 @@ final class StubDataSource implements DataSource {
                     yield null;
                 }
                 case "getClientInfo" -> {
-                    if (args == null) {
+                    if (args.length == 0) {
                         java.util.Properties all = new java.util.Properties();
                         all.putAll(state.clientInfo);
                         yield all;

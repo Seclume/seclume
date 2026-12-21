@@ -1,9 +1,11 @@
 package space.seclume.crypto;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.HexFormat;
 
 import javax.crypto.SecretKeyFactory;
@@ -12,10 +14,14 @@ import javax.crypto.spec.PBEKeySpec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import space.seclume.Segments;
 
-/** RFC 6070 (PBKDF2-HMAC-SHA-1) and a JCA cross-check for SHA-256/512. */
+/**
+ * RFC 6070 (PBKDF2-HMAC-SHA-1), a JCA cross-check for SHA-256/512, a hash no native code
+ * covers, and which code derives where secret pages are in use and where not.
+ */
 class Pbkdf2Test {
 
     @ParameterizedTest
@@ -73,6 +79,69 @@ class Pbkdf2Test {
                             algorithm + " len=" + length + " iterations=" + iterations);
                 }
             }
+        }
+    }
+    /**
+     * MD5 is derived by neither native way - the Java code does it, whatever the platform
+     * and whether secret pages are in use. Python's {@code hashlib.pbkdf2_hmac('md5', ...)}
+     * gave the values.
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "1,16,f31afb6d931392daa5e3130f47f9a9b6",
+        "2,16,042407b552be345ad6eee2cf2f7ed01d",
+        "2,40,042407b552be345ad6eee2cf2f7ed01dd9662d8f0c6950eaec7124aa0c82279ed0b7e2a854d0f29e",
+    })
+    void md5IsDerivedWhereNoNativeCodeCovers(int iterations, int length, String expected) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment password = Segments.ascii(arena, "password");
+            MemorySegment salt = Segments.ascii(arena, "salt");
+            MemorySegment out = arena.allocate(length);
+            Pbkdf2.derive(HashAlgorithm.MD5, password, salt, iterations, out);
+            assertEquals(expected, Segments.toHex(out));
+            for (boolean secretPages : new boolean[] {true, false}) {
+                MemorySegment again = arena.allocate(length);
+                assertEquals(Pbkdf2.Way.JAVA, Pbkdf2.derive(HashAlgorithm.MD5, password, salt,
+                        iterations, again, 16, (length + 15) / 16, secretPages));
+                assertEquals(expected, Segments.toHex(again), "secret pages " + secretPages);
+            }
+        }
+    }
+
+    /**
+     * Where secret pages are in use, OpenSSL's own PBKDF2 is never given the password: it
+     * keeps a copy of it in memory of its own. The transforms over secret pages derive there,
+     * or the Java code; elsewhere the library's PBKDF2 does, or the Java code. Each way gives
+     * the Java code's result.
+     */
+    @ParameterizedTest
+    @EnumSource(value = HashAlgorithm.class, names = {"SHA_1", "SHA_256", "SHA_384", "SHA_512"})
+    void secretPagesDecideWhichCodeDerives(HashAlgorithm hash) {
+        int length = 40;
+        int hashLength = hash.digestLength();
+        long blocks = (length + hashLength - 1) / hashLength;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment password = Segments.ascii(arena, "correct horse battery staple");
+            MemorySegment salt = Segments.ascii(arena, "seclume-ways");
+            MemorySegment expected = arena.allocate(length);
+            Pbkdf2.deriveInJava(hash, password, salt, 3, expected);
+
+            boolean transforms = TransformPbkdf2.derive(hash, password, salt, 3,
+                    arena.allocate(length));
+            MemorySegment secret = arena.allocate(length);
+            assertEquals(transforms ? Pbkdf2.Way.TRANSFORMS : Pbkdf2.Way.JAVA,
+                    Pbkdf2.derive(hash, password, salt, 3, secret, hashLength, blocks, true),
+                    "secret pages in use");
+            assertArrayEquals(expected.toArray(ValueLayout.JAVA_BYTE),
+                    secret.toArray(ValueLayout.JAVA_BYTE));
+
+            boolean library = NativePbkdf2.derive(hash, password, salt, 3, arena.allocate(length));
+            MemorySegment plain = arena.allocate(length);
+            assertEquals(library ? Pbkdf2.Way.LIBRARY : Pbkdf2.Way.JAVA,
+                    Pbkdf2.derive(hash, password, salt, 3, plain, hashLength, blocks, false),
+                    "no secret pages");
+            assertArrayEquals(expected.toArray(ValueLayout.JAVA_BYTE),
+                    plain.toArray(ValueLayout.JAVA_BYTE));
         }
     }
 }

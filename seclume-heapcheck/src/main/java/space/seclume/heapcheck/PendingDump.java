@@ -47,7 +47,10 @@ final class PendingDump {
     private final Thread hook;
     private final Object lock = new Object();
     private volatile boolean dumping = true;
+    /** Under {@link #lock}. */
     private boolean disarmed;
+    /** Under {@link #lock}: the hook is deleting, and disarm waits for it. */
+    private boolean running;
 
     private PendingDump(String where, Deletion deletion, Duration patience) {
         this.where = where;
@@ -81,13 +84,24 @@ final class PendingDump {
      */
     void disarm() {
         dumping = false;
+        boolean interrupted = false;
         synchronized (lock) {
             disarmed = true;
+            while (running) {
+                try {
+                    lock.wait();
+                } catch (InterruptedException e) {
+                    interrupted = true;         // the hook's deletion still has to end first
+                }
+            }
             try {
                 Runtime.getRuntime().removeShutdownHook(hook);
             } catch (IllegalStateException shuttingDown) {
-                // the hook ran, under this lock, and is done
+                // the hook ran, and is done
             }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -97,33 +111,49 @@ final class PendingDump {
             if (disarmed) {
                 return;
             }
-            System.err.println("stopped - deleting the heap dump at " + where
-                    + (dumping ? " once the process has finished writing it" : ""));
-            long deadline = System.nanoTime() + patience.toNanos();
-            while (true) {
-                boolean writing = dumping;
-                boolean gone;
-                try {
-                    gone = deletion.delete();
-                } catch (IOException | RuntimeException notYet) {
-                    gone = false;               // still being written, on Windows
-                }
-                if (gone && !writing) {
-                    return;
-                }
-                if (System.nanoTime() - deadline > 0) {
-                    System.err.println("could not delete the heap dump at " + where
-                            + (writing ? " - the process was still writing it" : "")
-                            + "; delete it by hand, it contains everything the process "
-                            + "had in memory");
-                    return;
-                }
-                try {
-                    Thread.sleep(200);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
+            running = true;
+        }
+        try {
+            deleteWhenWritten();
+        } finally {
+            synchronized (lock) {
+                running = false;
+                lock.notifyAll();
+            }
+        }
+    }
+
+    /**
+     * Tries until the dump is finished and deleted, or the patience is spent - outside the
+     * lock, so that it does not sleep holding it.
+     */
+    private void deleteWhenWritten() {
+        System.err.println("stopped - deleting the heap dump at " + where
+                + (dumping ? " once the process has finished writing it" : ""));
+        long deadline = System.nanoTime() + patience.toNanos();
+        while (true) {
+            boolean writing = dumping;
+            boolean gone;
+            try {
+                gone = deletion.delete();
+            } catch (IOException | RuntimeException notYet) {
+                gone = false;                   // still being written, on Windows
+            }
+            if (gone && !writing) {
+                return;
+            }
+            if (System.nanoTime() - deadline > 0) {
+                System.err.println("could not delete the heap dump at " + where
+                        + (writing ? " - the process was still writing it" : "")
+                        + "; delete it by hand, it contains everything the process "
+                        + "had in memory");
+                return;
+            }
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
             }
         }
     }

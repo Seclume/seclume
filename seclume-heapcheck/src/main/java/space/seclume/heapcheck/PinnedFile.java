@@ -9,6 +9,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.StructLayout;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -167,8 +168,10 @@ final class PinnedFile implements AutoCloseable {
                     FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
                             ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
                     Linker.Option.captureCallState("errno"));
-            CLOSE = linker.downcallHandle(linker.defaultLookup().find("close").orElseThrow(),
-                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+            // Its result is of no use: a descriptor that failed to close has nothing left to do.
+            CLOSE = MethodHandles.dropReturn(linker.downcallHandle(
+                    linker.defaultLookup().find("close").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT)));
         }
 
         static PinnedFile pin(Path name) throws IOException {
@@ -208,7 +211,7 @@ final class PinnedFile implements AutoCloseable {
 
         private static void close(int fd) {
             try {
-                int ignored = (int) CLOSE.invokeExact(fd);
+                CLOSE.invokeExact(fd);
             } catch (Throwable ignored) {
                 // nothing left to do with it
             }

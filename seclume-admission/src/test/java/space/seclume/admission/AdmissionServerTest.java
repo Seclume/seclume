@@ -182,18 +182,19 @@ class AdmissionServerTest {
                 new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), serving(),
                 Injection.Settings.of("img"))) {
             // Said to be larger, and the body not sent at all: refused unread.
-            java.net.Socket raw = new java.net.Socket(InetAddress.getLoopbackAddress(),
+            try (java.net.Socket raw = new java.net.Socket(InetAddress.getLoopbackAddress(),
                     server.port());
-            try (javax.net.ssl.SSLSocket tls = (javax.net.ssl.SSLSocket) trusting()
+                 javax.net.ssl.SSLSocket tls = (javax.net.ssl.SSLSocket) trusting()
                     .getSocketFactory().createSocket(raw, "127.0.0.1", server.port(), true)) {
                 tls.setSoTimeout(30_000);
                 tls.getOutputStream().write(("POST /mutate HTTP/1.1\r\nHost: x\r\n"
                         + "Content-Length: " + (3 << 20) + "\r\n\r\n")
                         .getBytes(StandardCharsets.US_ASCII));
                 tls.getOutputStream().flush();
-                String status = new java.io.BufferedReader(new java.io.InputStreamReader(
-                        tls.getInputStream(), StandardCharsets.US_ASCII)).readLine();
-                assertEquals("HTTP/1.1 413 Request Entity Too Large", status);
+                try (java.io.BufferedReader reply = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(tls.getInputStream(), StandardCharsets.US_ASCII))) {
+                    assertEquals("HTTP/1.1 413 Request Entity Too Large", reply.readLine());
+                }
             }
         }
     }

@@ -79,4 +79,26 @@ class PendingDumpTest {
         pending.stopped();
         assertEquals(0, attempts.get());
     }
+    /**
+     * A disarm while the hook deletes returns only once the hook is done: what it deletes
+     * through may be closed right after.
+     */
+    @Test
+    void aDisarmWaitsForTheRunningHook() throws Exception {
+        java.util.concurrent.CountDownLatch deleting = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean deleted = new java.util.concurrent.atomic.AtomicBoolean();
+        PendingDump pending = PendingDump.arm("test", () -> {
+            deleting.countDown();
+            java.util.concurrent.locks.LockSupport.parkNanos(Duration.ofMillis(300).toNanos());
+            deleted.set(true);
+            return true;
+        }, Duration.ofSeconds(30));
+        pending.dumped();
+        Thread hook = new Thread(pending::stopped);
+        hook.start();
+        assertTrue(deleting.await(10, java.util.concurrent.TimeUnit.SECONDS), "the hook did not start");
+        pending.disarm();
+        assertTrue(deleted.get(), "disarm returned while the hook was still deleting");
+        hook.join();
+    }
 }

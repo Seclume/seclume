@@ -206,7 +206,10 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         }
         TdsSession session = connection.session();
         String sql = currentSql();
-        parameters.preferVarchar(VarcharParameters.of(connection, sql, parameters));
+        // The driver's own question about another statement's parameters is not asked
+        // about in turn.
+        parameters.preferVarchar(internal ? null
+                : VarcharParameters.of(connection, sql, parameters));
         String declaration = parameters.declaration();
         // A fetch size means the server keeps the rows and hands them out in
         // blocks - see TdsStatement#openCursor. Only for a statement that

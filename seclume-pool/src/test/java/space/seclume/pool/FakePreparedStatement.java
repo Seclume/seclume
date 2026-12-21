@@ -135,12 +135,24 @@ final class FakePreparedStatement {
                 });
     }
 
+    /** A type of the driver's own that its results implement - for an unwrap to it. */
+    interface VendorResult {
+    }
+
     /** A result as a driver hands it out: it names the driver's statement as its own. */
     private static ResultSet rows(PreparedStatement statement) {
         boolean[] closed = {false};
         return (ResultSet) Proxy.newProxyInstance(FakePreparedStatement.class.getClassLoader(),
-                new Class<?>[] {ResultSet.class}, (self, method, args) -> switch (method.getName()) {
+                new Class<?>[] {ResultSet.class, VendorResult.class},
+                (self, method, args) -> switch (method.getName()) {
                     case "getStatement" -> statement;
+                    case "isWrapperFor" -> ((Class<?>) args[0]).isInstance(self);
+                    case "unwrap" -> {
+                        if (!((Class<?>) args[0]).isInstance(self)) {
+                            throw new SQLException("not a wrapper for " + args[0]);
+                        }
+                        yield self;
+                    }
                     case "next" -> false;
                     case "close" -> {
                         closed[0] = true;

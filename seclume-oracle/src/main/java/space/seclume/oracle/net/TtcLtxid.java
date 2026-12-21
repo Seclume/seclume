@@ -142,12 +142,13 @@ public final class TtcLtxid {
             if (length > MOST_BYTES || (in.getByte(p) & 0xff) != length || p + 1 + length > end) {
                 return null;
             }
-            StringBuilder hex = new StringBuilder((int) length * 2);
-            for (int i = 0; i < length; i++) {
+            int bytes = (int) length;                    // at most MOST_BYTES, checked above
+            StringBuilder hex = new StringBuilder(bytes * 2);
+            for (int i = 0; i < bytes; i++) {
                 int b = in.getByte(p + 1 + i) & 0xff;
                 hex.append(Character.forDigit(b >> 4, 16)).append(Character.forDigit(b & 15, 16));
             }
-            return new Read(hex.toString(), p + 1 + (int) length);
+            return new Read(hex.toString(), p + 1 + bytes);
         } catch (RuntimeException misread) {
             return null;
         }
