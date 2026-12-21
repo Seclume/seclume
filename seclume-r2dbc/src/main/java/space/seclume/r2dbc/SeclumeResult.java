@@ -17,8 +17,8 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
- * What one execution answered: rows, read as they are asked for, or an
- * update count.
+ * What one execution answered as rows, read as they are asked for. An update
+ * count is {@link #counted}: read already, it needs no statement held open.
  *
  * <p>Rows are read on the connection's lane, one per request - the
  * backpressure R2DBC promises, and nothing read that nobody asked for. A
@@ -30,36 +30,44 @@ final class SeclumeResult implements Result {
     private final Lane lane;
     private final Statement statement;
     private final ResultSet rows;
-    private final long updateCount;
     private final Predicate<Segment> filter;
     private final AtomicBoolean consumed;
 
-    private SeclumeResult(Lane lane, Statement statement, ResultSet rows, long updateCount,
+    private SeclumeResult(Lane lane, Statement statement, ResultSet rows,
                           Predicate<Segment> filter, AtomicBoolean consumed) {
         this.lane = lane;
         this.statement = statement;
         lane.opened(statement);
         this.rows = rows;
-        this.updateCount = updateCount;
         this.filter = filter;
         this.consumed = consumed;
     }
 
     static SeclumeResult ofRows(Lane lane, Statement statement, ResultSet rows) {
-        return new SeclumeResult(lane, statement, rows, -1, segment -> true, new AtomicBoolean());
+        return new SeclumeResult(lane, statement, rows, segment -> true, new AtomicBoolean());
     }
 
-    static SeclumeResult ofCount(Lane lane, Statement statement, long count) {
-        return new SeclumeResult(lane, statement, null, count, segment -> true,
-                new AtomicBoolean());
+    /**
+     * The update count {@code statement} answered, on the lane: the statement
+     * is closed here, at once. Held open until the result was read to its
+     * end, it stayed open whenever the subscriber stopped before - took the
+     * first segment, failed in its mapping - until the connection closed: on
+     * a long-lived connection, one more open cursor each time. One that fails
+     * to close is left to the connection's close. No count (-1) is a result
+     * without segments.
+     */
+    static Result counted(Lane lane, Statement statement, long count) {
+        try {
+            statement.close();
+        } catch (SQLException e) {
+            lane.opened(statement);
+        }
+        return MaterializedResult.ofCount(count);
     }
 
     @Override
     public Publisher<Long> getRowsUpdated() {
-        if (rows != null) {
-            return close().then(Mono.empty());
-        }
-        return close().then(updateCount < 0 ? Mono.empty() : Mono.just(updateCount));
+        return close().then(Mono.empty());
     }
 
     @Override
@@ -78,7 +86,7 @@ final class SeclumeResult implements Result {
 
     @Override
     public Result filter(Predicate<Segment> wanted) {
-        return new SeclumeResult(lane, statement, rows, updateCount, filter.and(wanted), consumed);
+        return new SeclumeResult(lane, statement, rows, filter.and(wanted), consumed);
     }
 
     @Override
@@ -86,18 +94,10 @@ final class SeclumeResult implements Result {
         return segments().concatMap(mapping::apply);
     }
 
-    /**
-     * The segments, filtered: a row segment per row - the row valid only
-     * until the next is read - or one update count.
-     */
+    /** The segments, filtered: a row segment per row, the row valid only until the next is read. */
     private Flux<Segment> segments() {
         if (!consumed.compareAndSet(false, true)) {
             return Flux.error(new IllegalStateException("a result can be consumed only once"));
-        }
-        if (rows == null) {
-            Flux<Segment> count = updateCount < 0 ? Flux.empty()
-                    : Flux.just((UpdateCount) () -> updateCount);
-            return count.filter(filter).concatWith(close().then(Mono.empty()));
         }
         Flux<Segment> read = Flux.<Segment, SeclumeRowMetadata>generate(
                 () -> {

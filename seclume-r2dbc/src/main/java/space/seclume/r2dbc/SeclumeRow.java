@@ -61,8 +61,11 @@ final class SeclumeRow implements Row {
                 String text = rows.getString(column);
                 value = text == null ? null
                         : io.r2dbc.spi.Clob.from(reactor.core.publisher.Mono.just(text));
-            } else if (!type.isPrimitive() && (type.isInterface()
-                    // a primitive's Class is abstract too: int.class was refused here
+            } else if (type == byte[].class) {
+                value = rows.getBytes(column); // seclume-allow: a column's value as the application asked for it, not a credential
+            } else if (!type.isPrimitive() && !type.isArray() && (type.isInterface()
+                    // a primitive's Class is abstract too: int.class was refused here,
+                    // and so is an array's - byte[].class was answered a ByteBuffer
                     || java.lang.reflect.Modifier.isAbstract(type.getModifiers()))) {
                 // Number, CharSequence, Temporal...: the value as it comes,
                 // if it is one - what R2DBC drivers answer for a supertype.

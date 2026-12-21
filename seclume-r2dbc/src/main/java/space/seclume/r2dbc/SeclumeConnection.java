@@ -96,7 +96,9 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
     @Override
     public Mono<Void> beginTransaction(TransactionDefinition definition) {
         return lane.run(() -> {
-            IsolationLevel level = definition.getAttribute(TransactionDefinition.ISOLATION_LEVEL);
+            IsolationLevel asked = definition.getAttribute(TransactionDefinition.ISOLATION_LEVEL);
+            // Before anything changes: a level that cannot be mapped fails the begin.
+            IsolationLevel level = asked == null ? null : standard(asked);
             if (level != null && !level.equals(isolation)) {
                 IsolationLevel before = isolation;
                 jdbc.setTransactionIsolation(jdbcIsolation(level));
@@ -182,7 +184,7 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
 
     @Override
     public Batch createBatch() {
-        return new SeclumeBatch(jdbc, lane);
+        return new SeclumeBatch(jdbc, lane, queryTimeoutSeconds);
     }
 
     @Override
@@ -193,8 +195,16 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
     @Override
     public Mono<Void> setAutoCommit(boolean value) {
         return lane.run(() -> {
+            // Switched back on, it commits the transaction open: that ends
+            // it as a commit does - its savepoints go, and what its
+            // definition changed is put back.
+            boolean ending = value && !jdbc.getAutoCommit();
             jdbc.setAutoCommit(value);
             autoCommit = value;
+            if (ending) {
+                savepoints.clear();
+                restoreAfterTransaction();
+            }
         });
     }
 
@@ -204,8 +214,12 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
     }
 
     @Override
-    public Mono<Void> setTransactionIsolationLevel(IsolationLevel level) {
+    public Mono<Void> setTransactionIsolationLevel(IsolationLevel asked) {
+        if (asked == null) {
+            throw new IllegalArgumentException("isolationLevel must not be null");
+        }
         return lane.run(() -> {
+            IsolationLevel level = standard(asked);
             jdbc.setTransactionIsolation(jdbcIsolation(level));
             isolation = level;
             // Asked for in its own words: it stays, the transaction's end
@@ -312,9 +326,32 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
         }
     }
 
+    /**
+     * One of the four standard levels, for {@code level} in any case and with
+     * an underscore or a space between its words - {@code IsolationLevel}
+     * compares its text exactly. Any other level - SNAPSHOT, a misspelling -
+     * fails: JDBC has no number for it, and run as another level it would
+     * weaken the isolation the application asked for without a word.
+     */
+    private static IsolationLevel standard(IsolationLevel level) throws java.sql.SQLException {
+        String words = level.asSql().trim().replaceAll("[\\s_]+", " ").toUpperCase(java.util.Locale.ROOT);
+        for (IsolationLevel known : new IsolationLevel[] {IsolationLevel.READ_UNCOMMITTED,
+                IsolationLevel.READ_COMMITTED, IsolationLevel.REPEATABLE_READ, IsolationLevel.SERIALIZABLE}) {
+            if (known.asSql().equals(words)) {
+                return known;
+            }
+        }
+        throw new java.sql.SQLFeatureNotSupportedException(
+                "isolation level '" + level.asSql() + "' is not supported", "0A000");
+    }
+
+    /** JDBC's number for one of the four levels {@link #standard} answers. */
     private static int jdbcIsolation(IsolationLevel level) {
         if (IsolationLevel.READ_UNCOMMITTED.equals(level)) {
             return java.sql.Connection.TRANSACTION_READ_UNCOMMITTED;
+        }
+        if (IsolationLevel.READ_COMMITTED.equals(level)) {
+            return java.sql.Connection.TRANSACTION_READ_COMMITTED;
         }
         if (IsolationLevel.REPEATABLE_READ.equals(level)) {
             return java.sql.Connection.TRANSACTION_REPEATABLE_READ;
@@ -322,7 +359,7 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
         if (IsolationLevel.SERIALIZABLE.equals(level)) {
             return java.sql.Connection.TRANSACTION_SERIALIZABLE;
         }
-        return java.sql.Connection.TRANSACTION_READ_COMMITTED;
+        throw new IllegalStateException("not a standard isolation level: " + level.asSql());
     }
 
     private static IsolationLevel isolation(int jdbcLevel) {

@@ -87,6 +87,72 @@ class ConnectionTest {
                 "a level R2DBC has no name for is read committed");
     }
 
+    /**
+     * A level with no JDBC counterpart - SNAPSHOT, or a misspelling - is
+     * refused, not run as read committed while the connection reports the
+     * level asked for; nothing about the connection changes.
+     */
+    @Test
+    void anIsolationLevelThatCannotBeMappedIsRefused() throws Exception {
+        jdbc.isolation = java.sql.Connection.TRANSACTION_SERIALIZABLE;
+        SeclumeConnection connection = connection();
+        for (String unknown : List.of("SNAPSHOT", "READ_COMMITED", "CHAOS")) {
+            IsolationLevel level = IsolationLevel.valueOf(unknown);
+            R2dbcException refused = assertInstanceOf(R2dbcNonTransientResourceException.class,
+                    failure(connection.setTransactionIsolationLevel(level)));
+            assertEquals("0A000", refused.getSqlState());
+            assertTrue(refused.getMessage().contains(unknown), refused.getMessage());
+            assertInstanceOf(R2dbcNonTransientResourceException.class,
+                    failure(connection.beginTransaction(definition(Map.of(
+                            TransactionDefinition.ISOLATION_LEVEL, level,
+                            TransactionDefinition.READ_ONLY, true)))));
+        }
+        assertEquals(List.of(), jdbc.calls, "nothing was changed on the JDBC connection");
+        assertEquals(IsolationLevel.SERIALIZABLE, connection.getTransactionIsolationLevel());
+        assertEquals(java.sql.Connection.TRANSACTION_SERIALIZABLE, jdbc.isolation);
+        assertTrue(connection.isAutoCommit(), "no transaction was begun");
+        assertFalse(jdbc.readOnly);
+        assertThrows(IllegalArgumentException.class, () -> connection.setTransactionIsolationLevel(null));
+        connection.close().block(WAIT);
+    }
+
+    /** The standard levels in any case, with an underscore or a space between the words. */
+    @Test
+    void theStandardLevelsAreTakenInTheirCommonSpellings() throws Exception {
+        Map<String, Integer> spellings = Map.of(
+                "serializable", java.sql.Connection.TRANSACTION_SERIALIZABLE,
+                "REPEATABLE_READ", java.sql.Connection.TRANSACTION_REPEATABLE_READ,
+                "repeatable read", java.sql.Connection.TRANSACTION_REPEATABLE_READ,
+                "Read_Uncommitted", java.sql.Connection.TRANSACTION_READ_UNCOMMITTED,
+                " read  committed ", java.sql.Connection.TRANSACTION_READ_COMMITTED);
+        Map<Integer, IsolationLevel> standard = Map.of(
+                java.sql.Connection.TRANSACTION_SERIALIZABLE, IsolationLevel.SERIALIZABLE,
+                java.sql.Connection.TRANSACTION_REPEATABLE_READ, IsolationLevel.REPEATABLE_READ,
+                java.sql.Connection.TRANSACTION_READ_UNCOMMITTED, IsolationLevel.READ_UNCOMMITTED,
+                java.sql.Connection.TRANSACTION_READ_COMMITTED, IsolationLevel.READ_COMMITTED);
+        for (Map.Entry<String, Integer> spelling : spellings.entrySet()) {
+            int other = spelling.getValue() == java.sql.Connection.TRANSACTION_SERIALIZABLE
+                    ? java.sql.Connection.TRANSACTION_READ_COMMITTED
+                    : java.sql.Connection.TRANSACTION_SERIALIZABLE;
+            jdbc.isolation = other;
+            SeclumeConnection connection = connection();
+            connection.setTransactionIsolationLevel(IsolationLevel.valueOf(spelling.getKey())).block(WAIT);
+            assertEquals(spelling.getValue(), jdbc.isolation, spelling.getKey());
+            assertEquals(standard.get(spelling.getValue()), connection.getTransactionIsolationLevel(),
+                    "reported as the standard level");
+            connection.close().block(WAIT);
+
+            jdbc.isolation = other;
+            connection = connection();
+            connection.beginTransaction(definition(Map.of(TransactionDefinition.ISOLATION_LEVEL,
+                    IsolationLevel.valueOf(spelling.getKey())))).block(WAIT);
+            assertEquals(spelling.getValue(), jdbc.isolation, spelling.getKey());
+            assertEquals(standard.get(spelling.getValue()), connection.getTransactionIsolationLevel());
+            connection.rollbackTransaction().block(WAIT);
+            connection.close().block(WAIT);
+        }
+    }
+
     @Test
     void aTransactionBeginsAndCommits() throws Exception {
         SeclumeConnection connection = connection();
@@ -242,6 +308,56 @@ class ConnectionTest {
         connection.close().block(WAIT);
     }
 
+    /**
+     * Auto-commit switched back on commits the transaction, so it ends it:
+     * what its definition changed is put back and its savepoints are gone.
+     */
+    @Test
+    void autoCommitBackOnEndsTheTransactionLikeACommit() throws Exception {
+        SeclumeConnection connection = connection();
+        connection.beginTransaction(definition(Map.of(
+                TransactionDefinition.ISOLATION_LEVEL, IsolationLevel.SERIALIZABLE,
+                TransactionDefinition.READ_ONLY, true))).block(WAIT);
+        connection.createSavepoint("s1").block(WAIT);
+        jdbc.calls.clear();
+        connection.setAutoCommit(true).block(WAIT);
+        assertEquals(List.of("setAutoCommit true",
+                "setTransactionIsolation " + java.sql.Connection.TRANSACTION_READ_COMMITTED,
+                "setReadOnly false"), jdbc.calls);
+        assertTrue(connection.isAutoCommit());
+        assertEquals(IsolationLevel.READ_COMMITTED, connection.getTransactionIsolationLevel());
+        assertFalse(jdbc.readOnly, "auto-commit writes after the transaction failed as read-only");
+        R2dbcException gone = assertInstanceOf(R2dbcException.class,
+                failure(connection.rollbackTransactionToSavepoint("s1")));
+        assertEquals("3B001", gone.getSqlState(), "a savepoint does not outlive its transaction");
+
+        jdbc.calls.clear();
+        connection.beginTransaction().block(WAIT);
+        connection.commitTransaction().block(WAIT);
+        assertEquals(List.of("setAutoCommit false", "commit", "setAutoCommit true"), jdbc.calls,
+                "put back once, not again at the next transaction's end");
+
+        jdbc.calls.clear();
+        connection.setAutoCommit(true).block(WAIT);
+        assertEquals(List.of("setAutoCommit true"), jdbc.calls,
+                "already on: nothing ended, nothing to put back");
+        connection.close().block(WAIT);
+    }
+
+    /** A level set in the transaction's own words stays when auto-commit ends it. */
+    @Test
+    void autoCommitBackOnKeepsALevelSetInTheTransaction() throws Exception {
+        SeclumeConnection connection = connection();
+        connection.beginTransaction(definition(Map.of(
+                TransactionDefinition.ISOLATION_LEVEL, IsolationLevel.REPEATABLE_READ))).block(WAIT);
+        connection.setTransactionIsolationLevel(IsolationLevel.SERIALIZABLE).block(WAIT);
+        jdbc.calls.clear();
+        connection.setAutoCommit(true).block(WAIT);
+        assertEquals(List.of("setAutoCommit true"), jdbc.calls);
+        assertEquals(IsolationLevel.SERIALIZABLE, connection.getTransactionIsolationLevel());
+        connection.close().block(WAIT);
+    }
+
     @Test
     void noLockWaitTimeoutIsEachDatabasesOwnNone() throws Exception {
         String[][] expected = {
@@ -272,6 +388,35 @@ class ConnectionTest {
                 .blockLast(WAIT);
         assertTrue(jdbc.calls.contains("setQueryTimeout 1"), "a millisecond is at least a second: "
                 + jdbc.calls);
+        connection.close().block(WAIT);
+    }
+
+    /** The statement timeout bounds a script and each statement of a batch as well. */
+    @Test
+    void aStatementTimeoutBoundsScriptsAndBatches() throws Exception {
+        SeclumeConnection connection = connection();
+        connection.setStatementTimeout(Duration.ofMillis(1500)).block(WAIT);
+        jdbc.answer(1L, 1L);
+        Flux.from(connection.createStatement("update a set x = 1; update b set y = 2").execute())
+                .concatMap(Result::getRowsUpdated).blockLast(WAIT);
+        assertEquals(List.of("createStatement", "setQueryTimeout 2",
+                "execute update a set x = 1; update b set y = 2", "statement.close"),
+                jdbc.calls, "the script ran without the bound");
+        jdbc.calls.clear();
+        jdbc.answer(1L, 3L);
+        Flux.from(connection.createBatch().add("insert into t values (1)").add("delete from t").execute())
+                .concatMap(Result::getRowsUpdated).blockLast(WAIT);
+        assertEquals(2, jdbc.calls.stream().filter("setQueryTimeout 2"::equals).count(),
+                "each batch statement is bounded: " + jdbc.calls);
+
+        connection.setStatementTimeout(Duration.ZERO).block(WAIT);
+        jdbc.calls.clear();
+        jdbc.answer(1L, 1L, 1L);
+        Flux.from(connection.createStatement("update a set x = 1; update b set y = 2").execute())
+                .concatMap(Result::getRowsUpdated).blockLast(WAIT);
+        Flux.from(connection.createBatch().add("delete from t").execute())
+                .concatMap(Result::getRowsUpdated).blockLast(WAIT);
+        assertTrue(jdbc.calls.stream().noneMatch(c -> c.startsWith("setQueryTimeout")), jdbc.calls.toString());
         connection.close().block(WAIT);
     }
 

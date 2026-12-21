@@ -37,9 +37,10 @@ final class MaterializedResult implements Result {
         this.consumed = consumed;
     }
 
+    /** One update count; none (-1, as SQL Server under NOCOUNT answers) is no segment at all. */
     static MaterializedResult ofCount(long count) {
-        return new MaterializedResult(List.of((UpdateCount) () -> count), s -> true,
-                new AtomicBoolean());
+        return new MaterializedResult(count < 0 ? List.of() : List.of((UpdateCount) () -> count),
+                s -> true, new AtomicBoolean());
     }
 
     /** Every row of {@code rows}, copied out as R2DBC's objects. */
@@ -98,7 +99,7 @@ final class MaterializedResult implements Result {
             if (index < 0 || index >= values.length) {
                 throw new IndexOutOfBoundsException("column " + index + " of " + values.length);
             }
-            return convert(values[index], type);
+            return convert(values[index], type, index);
         }
 
         @Override
@@ -107,7 +108,7 @@ final class MaterializedResult implements Result {
         }
 
         @SuppressWarnings("unchecked")
-        private static <T> T convert(Object value, Class<T> type) {
+        private static <T> T convert(Object value, Class<T> type, int index) {
             // A primitive as its box: boolean.class was refused for a Boolean.
             Class<?> boxed = type.isPrimitive()
                     ? java.lang.invoke.MethodType.methodType(type).wrap().returnType() : type;
@@ -115,20 +116,29 @@ final class MaterializedResult implements Result {
                 return (T) value;
             }
             if (value instanceof Number number) {
-                if (type == Integer.class || type == int.class) {
-                    return (T) Integer.valueOf(number.intValue());
+                if (boxed == Integer.class) {
+                    return (T) Integer.valueOf((int) fitting(number, Integer.MIN_VALUE, Integer.MAX_VALUE,
+                            index, "an int"));
                 }
-                if (type == Long.class || type == long.class) {
-                    return (T) Long.valueOf(number.longValue());
+                if (boxed == Long.class) {
+                    return (T) Long.valueOf(fitting(number, Long.MIN_VALUE, Long.MAX_VALUE, index, "a long"));
                 }
-                if (type == Short.class || type == short.class) {
-                    return (T) Short.valueOf(number.shortValue());
+                if (boxed == Short.class) {
+                    return (T) Short.valueOf((short) fitting(number, Short.MIN_VALUE, Short.MAX_VALUE,
+                            index, "a short"));
                 }
-                if (type == Double.class || type == double.class) {
+                if (boxed == Byte.class) {
+                    // Up to 255, an unsigned TINYINT, as the JDBC drivers read a byte.
+                    return (T) Byte.valueOf((byte) fitting(number, Byte.MIN_VALUE, 255, index, "a byte"));
+                }
+                if (boxed == Double.class) {
                     return (T) Double.valueOf(number.doubleValue());
                 }
+                if (boxed == Float.class) {
+                    return (T) Float.valueOf(number.floatValue());
+                }
                 if (type == BigDecimal.class) {
-                    return (T) new BigDecimal(number.toString());
+                    return (T) decimal(number, index);
                 }
             }
             if (type == String.class) {
@@ -141,6 +151,51 @@ final class MaterializedResult implements Result {
             }
             throw new IllegalArgumentException("a " + value.getClass().getName()
                     + " cannot be read as " + type.getName());
+        }
+
+        /**
+         * {@code number} as an integer of the range given, a fraction cut
+         * toward zero as JDBC's getLong cuts it. A number cut to the type's
+         * bits is another number, with nothing to say so - 2,147,483,648
+         * read as an int was -2,147,483,648 here, while the live row's driver
+         * refused it: refused here too, the value left out of the message.
+         */
+        private static long fitting(Number number, long least, long most, int index, String what) {
+            long value;
+            if (number instanceof Long || number instanceof Integer || number instanceof Short
+                    || number instanceof Byte) {
+                value = number.longValue();
+            } else {
+                try {
+                    value = decimal(number, index).setScale(0, java.math.RoundingMode.DOWN).longValueExact();
+                } catch (ArithmeticException tooLarge) {
+                    throw outOfRange(index, what);
+                }
+            }
+            if (value < least || value > most) {
+                throw outOfRange(index, what);
+            }
+            return value;
+        }
+
+        private static BigDecimal decimal(Number number, int index) {
+            if (number instanceof BigDecimal decimal) {
+                return decimal;
+            }
+            if (number instanceof Double || number instanceof Float) {
+                double value = number.doubleValue();
+                if (Double.isNaN(value) || Double.isInfinite(value)) {
+                    throw outOfRange(index, "a decimal");
+                }
+                return BigDecimal.valueOf(value);
+            }
+            return new BigDecimal(number.toString());
+        }
+
+        private static io.r2dbc.spi.R2dbcNonTransientResourceException outOfRange(int index, String what) {
+            return new io.r2dbc.spi.R2dbcNonTransientResourceException("column " + index
+                    + " holds a number that does not fit " + what
+                    + " - read it as a Long or a BigDecimal", "22003");
         }
     }
 }

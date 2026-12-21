@@ -59,8 +59,8 @@ class ResultTest {
                 table.resultSet());
     }
 
-    private SeclumeResult count(long count) throws SQLException {
-        return SeclumeResult.ofCount(lane, jdbc.connection().prepareStatement("update"), count);
+    private Result count(long count) throws SQLException {
+        return SeclumeResult.counted(lane, jdbc.connection().prepareStatement("update"), count);
     }
 
     /** Waits for a close that happens on the lane, after the subscriber has heard. */
@@ -186,6 +186,56 @@ class ResultTest {
         assertEquals(0, jdbc.openStatements.get());
     }
 
+    /**
+     * An update count leaves no JDBC statement open, whatever the subscriber
+     * does with it: takes the first segment and cancels, fails in its
+     * mapping or its filter, or filters the count away.
+     */
+    @Test
+    void anUpdateCountLeavesNoStatementOpenWhateverTheSubscriberDoes() throws Exception {
+        SeclumeConnection connection = new SeclumeConnection(jdbc.connection(), lane,
+                Placeholders.Dialect.POSTGRESQL);
+        List<java.util.function.Function<Result, org.reactivestreams.Publisher<?>>> uses = List.of(
+                result -> Flux.from(result.flatMap(Mono::just)).take(1),
+                result -> Mono.from(result.flatMap(segment -> Mono.just(1))),
+                result -> result.flatMap(segment -> Mono.error(new IllegalStateException("mapping"))),
+                result -> result.filter(segment -> {
+                    throw new IllegalStateException("filter");
+                }).flatMap(Mono::just),
+                result -> result.filter(segment -> false).getRowsUpdated());
+        for (java.util.function.Function<Result, org.reactivestreams.Publisher<?>> use : uses) {
+            jdbc.answer(4L, 4L);
+            Flux.from(connection.createStatement("update t set x = 1").execute())
+                    .concatMap(use::apply)
+                    .onErrorResume(IllegalStateException.class, failure -> Flux.empty())
+                    .blockLast(WAIT);
+            Flux.from(connection.createBatch().add("update t set x = 2").execute())
+                    .concatMap(use::apply)
+                    .onErrorResume(IllegalStateException.class, failure -> Flux.empty())
+                    .blockLast(WAIT);
+            connection.onLane(() -> "one more task").block(WAIT);
+            assertEquals(0, jdbc.openStatements.get(), "a statement was left open: " + jdbc.calls);
+        }
+        assertTrue(jdbc.answers.isEmpty());
+        assertTrue(!jdbc.closed(), "only closing the connection closed the statements");
+        connection.close().block(WAIT);
+    }
+
+    /** A filtered-away count is not delivered, and a count result is consumed once. */
+    @Test
+    void anUpdateCountIsFilteredAndConsumedOnce() throws Exception {
+        SeclumeConnection connection = new SeclumeConnection(jdbc.connection(), lane,
+                Placeholders.Dialect.POSTGRESQL);
+        jdbc.answer(4L);
+        Result result = Flux.from(connection.createStatement("update t set x = 1").execute())
+                .blockFirst(WAIT);
+        StepVerifier.create(result.filter(segment -> false).getRowsUpdated())
+                .expectComplete().verify(WAIT);
+        StepVerifier.create(result.getRowsUpdated())
+                .expectError(IllegalStateException.class).verify(WAIT);
+        connection.close().block(WAIT);
+    }
+
     @Test
     void aFilterKeepsTheSegmentsWanted() throws Exception {
         List<Object> ids = Flux.from(rows(people())
@@ -270,6 +320,52 @@ class ResultTest {
                 () -> row.get(2, Integer.class));
         assertTrue(refused.getMessage().contains("java.lang.String")
                 && refused.getMessage().contains("java.lang.Integer"), refused.getMessage());
+    }
+
+    /**
+     * A copied row narrows a number only where it fits, as the live row's
+     * driver does: one too large is refused with 22003, never cut to the
+     * type's bits; a fraction read as an integer type is cut toward zero.
+     */
+    @Test
+    void aCopiedRowRefusesANumberThatDoesNotFitTheTypeAskedFor() throws Exception {
+        Row row = copiedRow(List.of(
+                new FakeJdbc.Column("big", Types.BIGINT, "int8"),
+                new FakeJdbc.Column("small", Types.BIGINT, "int8"),
+                new FakeJdbc.Column("amount", Types.NUMERIC, "numeric"),
+                new FakeJdbc.Column("huge", Types.NUMERIC, "numeric"),
+                new FakeJdbc.Column("int", Types.INTEGER, "int4"),
+                new FakeJdbc.Column("nan", Types.DOUBLE, "float8")),
+                new Object[] {Integer.MAX_VALUE + 1L, Integer.MIN_VALUE - 1L, new BigDecimal("12.75"),
+                    new BigDecimal("1e30"), 70000, Double.NaN});
+        for (Class<?> type : List.of(Integer.class, int.class, Short.class, Byte.class)) {
+            assertOutOfRange(() -> row.get("big", type));
+            assertOutOfRange(() -> row.get("small", type));
+        }
+        assertOutOfRange(() -> row.get("int", Short.class));
+        assertOutOfRange(() -> row.get("int", short.class));
+        assertOutOfRange(() -> row.get("huge", Long.class));
+        assertOutOfRange(() -> row.get("huge", Integer.class));
+        assertOutOfRange(() -> row.get("nan", Long.class));
+        assertEquals(Integer.MAX_VALUE + 1L, row.get("big", Long.class));
+        assertEquals(Integer.MIN_VALUE - 1L, row.get("small", long.class));
+        assertEquals(70000, row.get("int", Integer.class));
+        assertEquals(70000L, row.get("int", Long.class));
+        assertEquals(12L, row.get("amount", Long.class), "a fraction is cut toward zero, as getLong does");
+        assertEquals(12, row.get("amount", Integer.class));
+        assertEquals(new BigDecimal("1e30"), row.get("huge", BigDecimal.class));
+        assertEquals(new BigDecimal("12.75"), row.get("amount", BigDecimal.class));
+        assertEquals(12.75f, row.get("amount", Float.class));
+        assertEquals((byte) 100, copiedRow(List.of(new FakeJdbc.Column("b", Types.INTEGER, "int4")),
+                new Object[] {100}).get(0, Byte.class));
+    }
+
+    private static void assertOutOfRange(org.junit.jupiter.api.function.Executable read) {
+        io.r2dbc.spi.R2dbcNonTransientResourceException refused = assertThrows(
+                io.r2dbc.spi.R2dbcNonTransientResourceException.class, read);
+        assertEquals("22003", refused.getSqlState());
+        assertTrue(!refused.getMessage().contains("2147483648") && !refused.getMessage().contains("70000"),
+                "the value stays out of the message: " + refused.getMessage());
     }
 
     @Test

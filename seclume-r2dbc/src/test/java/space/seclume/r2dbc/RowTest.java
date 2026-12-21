@@ -83,6 +83,30 @@ class RowTest {
         assertEquals("22018", refused.getSqlState());
     }
 
+    /** byte[] and other arrays, asked for by their class: as the copied row of a script answers them. */
+    @Test
+    void bytesAndArraysComeAsTheArrayAskedFor() throws Exception {
+        List<FakeJdbc.Column> columns = List.of(
+                new FakeJdbc.Column("data", Types.VARBINARY, "bytea"),
+                new FakeJdbc.Column("empty", Types.VARBINARY, "bytea"),
+                new FakeJdbc.Column("none", Types.VARBINARY, "bytea"),
+                new FakeJdbc.Column("tags", Types.ARRAY, "_text"));
+        Object[] values = {new byte[] {1, 2, 3}, new byte[0], null, new String[] {"a", "b"}};
+        SeclumeRow row = onFirstRow(new FakeJdbc.Table(columns, values));
+        assertArrayEquals(new byte[] {1, 2, 3}, row.get(0, byte[].class));
+        assertArrayEquals(new byte[] {1, 2, 3}, row.get("DATA", byte[].class));
+        assertArrayEquals(new byte[0], row.get("empty", byte[].class));
+        assertNull(row.get(2, byte[].class));
+        assertArrayEquals(new String[] {"a", "b"}, row.get("tags", String[].class));
+
+        io.r2dbc.spi.Row copied = Flux.from(MaterializedResult.ofRows(
+                new FakeJdbc.Table(columns, values).resultSet()).map((r, metadata) -> r)).blockFirst();
+        for (int i = 0; i < 3; i++) {
+            assertArrayEquals(copied.get(i, byte[].class), row.get(i, byte[].class),
+                    "a live row and a copied one answer alike");
+        }
+    }
+
     @Test
     void bytesComeAsAByteBufferBlobOrTextAsAClob() throws Exception {
         SeclumeRow row = row();
