@@ -1263,7 +1263,7 @@ public final class TdsSession implements AutoCloseable {
         }
 
         private int handle;
-        private String declaration = "";
+        private String[] types;
 
         public int handle() {
             return handle;
@@ -1284,10 +1284,11 @@ public final class TdsSession implements AutoCloseable {
          * That is a data error with no error message, and it is what a check
          * constraint caught here by accident. The declaration is therefore
          * kept and compared, and the statement is compiled again when it
-         * changes.
+         * changes. A null is the one exception - it has nothing to truncate;
+         * see {@link TdsParameters#fit}.
          */
-        boolean fits(String wanted) {
-            return handle != 0 && declaration.equals(wanted);
+        boolean fits(TdsParameters wanted) throws SQLException {
+            return handle != 0 && wanted.fit(types);
         }
     }
 
@@ -1327,7 +1328,7 @@ public final class TdsSession implements AutoCloseable {
                         + "number", "HY000");
             }
             prepared.handle = handle;
-            prepared.declaration = declaration;
+            prepared.types = parameters.types();
             handlesHeld++;
             // updateCount(), not updateCounts(): the latter is only filled
             // when a number of answers was announced in advance, which is the
@@ -1353,7 +1354,17 @@ public final class TdsSession implements AutoCloseable {
             out.putShortLe((short) 0);
             TdsParameters.writeInt(out, "", handle);
             channel.send(Tds.TYPE_RPC);
-            readAnswer(null);
+            try {
+                readAnswer(null);
+            } finally {
+                // Answered either way - given back, or not known to the server
+                // any more. Counted down so that a session whose statements
+                // were all closed can be recovered again: this count only ever
+                // went up, and after the first batch none could.
+                if (handlesHeld > 0) {
+                    handlesHeld--;
+                }
+            }
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
         }
@@ -1384,7 +1395,7 @@ public final class TdsSession implements AutoCloseable {
         long[] counts = new long[count]; // seclume-allow: update counts, not a secret
         int at = 0;
         binder.bind(0);
-        if (!prepared.fits(parameters.declaration())) {
+        if (!prepared.fits(parameters)) {
             // The first row compiles the statement and brings the handle back.
             // It costs a round trip of its own - once per statement, not once
             // per batch - and every row after it travels as a handle and its
@@ -1408,7 +1419,7 @@ public final class TdsSession implements AutoCloseable {
                 putAllHeaders(out);
                 while (at < count && sent < BATCH_ROWS && out.position() < BATCH_BYTES) {
                     binder.bind(at);
-                    if (!prepared.fits(parameters.declaration())) {
+                    if (!prepared.fits(parameters)) {
                         // This row needs other types than the handle was
                         // compiled with - a longer string, a value where the
                         // last row had a null. Send what is gathered, then
@@ -1442,6 +1453,56 @@ public final class TdsSession implements AutoCloseable {
                 long[] reported = answer.updateCounts();
                 for (int i = 0; i < sent; i++) {
                     counts[start + i] = i < reported.length ? Math.max(reported[i], 0) : 0;
+                }
+            }
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection(e);
+        }
+        return counts;
+    }
+
+    /**
+     * Several different statements as {@code sp_executesql} calls in as few
+     * requests as {@link #BATCH_BYTES} allows - the blocks of a rewritten
+     * insert batch, which differ in their row count and so in their text.
+     *
+     * @return one update count per statement, in order
+     */
+    public long[] rpcGroup(java.util.List<String> sqls, java.util.List<String> declarations,
+                           java.util.List<TdsParameters> values) throws SQLException {
+        int count = sqls.size();
+        long[] counts = new long[count]; // seclume-allow: update counts, not a secret
+        java.util.List<space.seclume.internal.jdbc.NativeValue> group = new java.util.ArrayList<>();
+        flushPending();
+        try {
+            int at = 0;
+            while (at < count) {
+                int start = at;
+                WireBuffer out = beginMessage();
+                putAllHeaders(out);
+                while (at < count && (at == start || out.position() < BATCH_BYTES)) {
+                    if (at > start) {
+                        out.putByte((byte) RPC_SEPARATOR);
+                    }
+                    out.putShortLe((short) 0xffff);
+                    out.putShortLe((short) PROC_SP_EXECUTESQL);
+                    out.putShortLe((short) 0);        // no options
+                    TdsParameters.writeStatementText(out, sqls.get(at));
+                    TdsParameters.writeStatementText(out, declarations.get(at));
+                    // Every block's, not the last one's: the answer to any of
+                    // them may echo a value.
+                    group.addAll(values.get(at).sensitive());
+                    values.get(at).writeAll(out);
+                    channel.sendFull(Tds.TYPE_RPC);   // full packets leave now
+                    at++;
+                }
+                int sent = at - start;
+                sensitive = java.util.List.copyOf(group);
+                group.clear();
+                channel.send(Tds.TYPE_RPC);
+                long[] reported = readAnswer(null, sent).updateCounts();
+                for (int i = 0; i < sent; i++) {
+                    counts[start + i] = i < reported.length ? reported[i] : -1;
                 }
             }
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
@@ -1538,7 +1599,7 @@ public final class TdsSession implements AutoCloseable {
      */
     public long pipelineExecute(Prepared prepared, String sql, TdsParameters parameters)
             throws SQLException {
-        if (!prepared.fits(parameters.declaration())) {
+        if (!prepared.fits(parameters)) {
             // Either never compiled, or compiled for other types than these
             // values need. Both mean: send what is gathered, then compile.
             flushPipeline();

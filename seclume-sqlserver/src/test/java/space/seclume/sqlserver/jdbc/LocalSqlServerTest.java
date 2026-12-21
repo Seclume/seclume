@@ -421,10 +421,14 @@ class LocalSqlServerTest {
                         }
                         insert.addBatch();
                     }
+                    // Asked once per statement text and process, so forgotten
+                    // here to count it whichever test ran the text before.
+                    VarcharParameters.forget();
                     long before = RoundTrips.of(connection);
                     int[] counts = insert.executeBatch();
-                    assertEquals(2, RoundTrips.of(connection) - before,
-                            "the first batch compiles the statement, then sends the rest");
+                    assertEquals(3, RoundTrips.of(connection) - before,
+                            "the question which parameters meet a varchar column, the first"
+                            + " batch compiling the statement, then the rest");
                     assertEquals(200, counts.length);
                     for (int count : counts) {
                         assertEquals(1, count, "every row reports its own count");

@@ -197,6 +197,8 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         // keep; the defaults where nothing was written down.
         connection.sendTimeAsDatetime(!"false".equals(facts.option("sendTimeAsDatetime")));
         connection.varcharParameters(!"off".equals(facts.option("varcharParameters")));
+        connection.rewriteBatchedInserts(Boolean.parseBoolean(
+                facts.option("rewriteBatchedInserts")));
         return connection;
     }
 
@@ -208,7 +210,8 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
                 0, savepointCounter, java.util.Map.of(
                         "sendTimeAsDatetime", Boolean.toString(sendTimeAsDatetime),
-                        "varcharParameters", varcharParameters ? "auto" : "off"));
+                        "varcharParameters", varcharParameters ? "auto" : "off",
+                        "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts)));
     }
 
     TdsConnection(TdsSession session, String url) {
@@ -326,6 +329,17 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
             return new java.sql.Timestamp(time.getTime()).toLocalDateTime();
         }
         return value;
+    }
+
+    /** Batches of plain inserts as multi-row inserts - {@code rewriteBatchedInserts}. */
+    private boolean rewriteBatchedInserts;
+
+    void rewriteBatchedInserts(boolean on) {
+        this.rewriteBatchedInserts = on;
+    }
+
+    boolean rewriteBatchedInserts() {
+        return rewriteBatchedInserts;
     }
 
     void varcharParameters(boolean on) {

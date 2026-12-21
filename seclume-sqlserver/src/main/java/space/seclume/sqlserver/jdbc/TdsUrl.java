@@ -53,6 +53,27 @@ final class TdsUrl {
     }
 
     /**
+     * {@code rewriteBatchedInserts=true}: a batch of {@code INSERT ... VALUES (?, ...)}
+     * goes as multi-row inserts - see TdsPreparedStatement#executeLargeBatch.
+     */
+    static boolean rewriteBatchedInserts(String url, Properties properties) throws SQLException {
+        String prefix = url != null && url.startsWith(MSSQL_PREFIX) ? MSSQL_PREFIX : PREFIX;
+        String value;
+        try {
+            value = JdbcUrl.parse(url, properties, prefix, DEFAULT_PORT)
+                    .option("rewriteBatchedInserts", "false");
+        } catch (IllegalArgumentException e) {
+            throw new SQLException(e.getMessage(), "08001", e);
+        }
+        return switch (value.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "true" -> true;
+            case "false" -> false;
+            default -> throw new SQLException("rewriteBatchedInserts=" + value
+                    + " - it is true or false", "08001");
+        };
+    }
+
+    /**
      * {@code varcharParameters}: {@code auto} (the default) sends ASCII text
      * as varchar where the server compares it with a varchar column,
      * {@code off} sends every text as nvarchar - see VarcharParameters.

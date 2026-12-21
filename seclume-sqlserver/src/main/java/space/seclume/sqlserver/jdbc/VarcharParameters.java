@@ -20,11 +20,14 @@ import space.seclume.sqlserver.tds.TdsParameters;
  * {@link TdsParameters#preferVarchar} for what is done with the answer, and why
  * only ASCII text is ever sent as {@code varchar}.
  *
- * <p><b>Never inside a transaction.</b> A statement the server cannot describe
- * is an error, and with {@code XACT_ABORT ON} an error rolls the transaction
- * back - the caller's work, for a question the caller never asked. So inside
- * one the answer is "not known yet", the text goes as {@code nvarchar} as it
- * always did, and the question waits for a moment outside a transaction.
+ * <p><b>Inside a transaction only when it cannot cost the transaction.</b> A
+ * statement the server cannot describe is an error. With {@code XACT_ABORT OFF},
+ * the default, that error ends the question and nothing else - the transaction
+ * stays open and committable. With {@code XACT_ABORT ON} the same error would
+ * roll the caller's work back for a question the caller never asked, so the
+ * question carries its own guard: the server checks the option first and, when
+ * it is on, asks nothing. Then the answer is "not known yet", the text goes as
+ * {@code nvarchar} as it always did, and the question is asked again later.
  *
  * <p>An answer is kept per server, database and statement text, for every
  * connection of the process; a statement the server could not describe is
@@ -63,10 +66,12 @@ final class VarcharParameters {
             known = KNOWN.get(key);
         }
         if (known == null) {
-            if (!connection.getAutoCommit() || connection.session().transactionDescriptor() != 0) {
-                return null;
+            boolean inTransaction = !connection.getAutoCommit()
+                    || connection.session().transactionDescriptor() != 0;
+            known = ask(connection, sql, parameters, inTransaction);
+            if (known == null) {
+                return null; // skipped under XACT_ABORT ON: asked again later
             }
-            known = ask(connection, sql, parameters);
             synchronized (KNOWN) {
                 KNOWN.put(key, known);
             }
@@ -74,18 +79,29 @@ final class VarcharParameters {
         return known.length == 0 ? null : known;
     }
 
-    private static boolean[] ask(TdsConnection connection, String sql, TdsParameters parameters)
-            throws SQLException {
+    /**
+     * The server's answer, {@link #NONE} when it has none, or null when the
+     * question was not asked because an error would have rolled the
+     * transaction back.
+     */
+    private static boolean[] ask(TdsConnection connection, String sql, TdsParameters parameters,
+            boolean inTransaction) throws SQLException {
         String declared = parameters.declarationOfNonText();
+        // 16384 is XACT_ABORT in @@OPTIONS; checked by the server in the same
+        // request, so no round trip is added and no setting can change between.
         // The application's own statement as an N'...' literal, quotes doubled -
         // T-SQL has no other escape. nosemgrep: java.lang.security.audit.formatted-sql-string.formatted-sql-string
-        String question = "exec sp_describe_undeclared_parameters @tsql = N'"
+        String question = (inTransaction ? "if (@@options & 16384) = 0 " : "")
+                + "exec sp_describe_undeclared_parameters @tsql = N'"
                 + sql.replace("'", "''") + "'"
                 + (declared.isEmpty() ? "" : ", @params = N'" + declared.replace("'", "''") + "'");
         boolean[] varchar = new boolean[parameters.count()];
         boolean any = false;
-        try (Statement statement = internal(connection.createStatement());
-             ResultSet rows = statement.executeQuery(question)) { // nosemgrep: java.lang.security.audit.formatted-sql-string.formatted-sql-string
+        try (Statement statement = internal(connection.createStatement())) {
+            if (!statement.execute(question)) { // nosemgrep: java.lang.security.audit.formatted-sql-string.formatted-sql-string
+                return null; // the guard held: XACT_ABORT is on
+            }
+            ResultSet rows = statement.getResultSet();
             while (rows.next()) {
                 String name = rows.getString("name");
                 int type = rows.getInt("suggested_system_type_id");
