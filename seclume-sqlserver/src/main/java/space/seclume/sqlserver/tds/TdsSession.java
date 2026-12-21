@@ -412,14 +412,28 @@ public final class TdsSession implements AutoCloseable {
      * @param enlisted whether the session is joined to a distributed transaction's
      *            branch - only when the caller carries the branch on, see
      *            {@link #detach(boolean)}
+     * @param resetOwed whether a RESETCONNECTION was asked for - at the end of a
+     *            borrow, see {@link #resetBeforeNextRequest()} - and has not gone
+     *            out yet: whoever continues the session sends it with the first
+     *            request, so the next user does not run in the previous one's
+     *            session state
      */
     public record Detached(space.seclume.internal.Transport stream, int packetSize,
                            String database, String serverName, int serverVersion,
                            space.seclume.internal.TlsLayer tls, long transactionDescriptor,
-                           int[] cursors, boolean enlisted) {
+                           int[] cursors, boolean enlisted, boolean resetOwed) {
 
         public Detached {
             cursors = cursors == null ? new int[0] : cursors.clone();
+        }
+
+        /** No reset owed. */
+        public Detached(space.seclume.internal.Transport stream, int packetSize,
+                        String database, String serverName, int serverVersion,
+                        space.seclume.internal.TlsLayer tls, long transactionDescriptor,
+                        int[] cursors, boolean enlisted) {
+            this(stream, packetSize, database, serverName, serverVersion, tls,
+                    transactionDescriptor, cursors, enlisted, false);
         }
 
         /** Not in a distributed transaction. */
@@ -516,7 +530,7 @@ public final class TdsSession implements AutoCloseable {
         space.seclume.internal.TlsLayer tls = channel.tlsLayer();
         Detached detached = new Detached(channel.transport(), channel.packetSize(),
                 database, serverName, serverVersion, tls, transactionDescriptor, openCursors(),
-                enlisted);
+                enlisted, resetAsked);
         channel.release(tls != null);
         return detached;
     }
@@ -559,7 +573,8 @@ public final class TdsSession implements AutoCloseable {
         }
         flushPending();
         return new Detached(channel.transport(), channel.packetSize(), database, serverName,
-                serverVersion, channel.tlsLayer(), transactionDescriptor, openCursors(), enlisted);
+                serverVersion, channel.tlsLayer(), transactionDescriptor, openCursors(), enlisted,
+                resetAsked);
     }
 
     /**
@@ -598,13 +613,19 @@ public final class TdsSession implements AutoCloseable {
     /**
      * Continues what {@link #detach()} or {@link #snapshot()} described, the
      * open transaction included: its descriptor is quoted from the first
-     * request on. Cursors it had open are closed before that request.
+     * request on. Cursors it had open are closed before that request, and a
+     * reset still owed goes out with the first one.
      */
     public static TdsSession resume(Detached detached) {
         TdsSession session = resume(detached.stream(), detached.packetSize(), detached.database(),
                 detached.serverName(), detached.serverVersion(), detached.tls());
         session.transactionDescriptor = detached.transactionDescriptor();
         session.enlisted = detached.enlisted();
+        if (detached.resetOwed()) {
+            // Owed by the end of the last borrow, not caused by the move: it is
+            // paid where the session goes on, with its first request.
+            session.resetBeforeNextRequest();
+        }
         session.cursorsLeft = detached.cursors();
         for (int handle : session.cursorsLeft) {
             session.cursorHandles.add(handle);   // carried on if it moves before then
@@ -626,6 +647,13 @@ public final class TdsSession implements AutoCloseable {
      * Closes the cursors the session brought along - nobody here can fetch from
      * them. Before the first request, so the server has let go of them before
      * anything else happens on this session.
+     *
+     * <p>Each on its own. A close the server answers with an error - the cursor
+     * was already gone there, ended by a commit under
+     * {@code CURSOR_CLOSE_ON_COMMIT}, say - leaves the server holding nothing
+     * by that handle, which is all the close was for: it is not the error of
+     * the request that is about to go out, and the cursors behind it are
+     * closed all the same. Only a connection that broke ends the loop.
      */
     private void closeCursorsLeft() throws SQLException {
         if (cursorsLeft.length == 0) {
@@ -634,7 +662,15 @@ public final class TdsSession implements AutoCloseable {
         int[] closing = cursorsLeft;
         cursorsLeft = new int[0];
         for (int handle : closing) {
-            cursorClose(handle);
+            try {
+                cursorClose(handle);
+            } catch (java.sql.SQLNonTransientConnectionException broken) {
+                throw broken;                    // not an answer: the connection is gone
+            } catch (SQLException answered) {
+                if (!channel.isOpen()) {
+                    throw answered;
+                }
+            }
         }
     }
 
@@ -1028,6 +1064,12 @@ public final class TdsSession implements AutoCloseable {
      * @param handler may be {@code null} if the rows are of no interest
      */
     public TokenStream sqlBatch(String sql, TokenStream.RowHandler handler) throws SQLException {
+        if (hasPending() && opensItsBatch(sql)) {
+            // T-SQL refuses these anywhere but first in their batch (error 111):
+            // what is waiting goes in a batch of its own, the round trip paid
+            // only here.
+            flushPending();
+        }
         try {
             WireBuffer out = beginMessage();
             putAllHeaders(out);
@@ -1142,6 +1184,72 @@ public final class TdsSession implements AutoCloseable {
         }
     }
 
+    /** The statements T-SQL accepts only as the first of their batch, after CREATE or ALTER. */
+    private static final java.util.Set<String> FIRST_IN_BATCH = java.util.Set.of(
+            "view", "proc", "procedure", "function", "trigger", "schema", "default", "rule");
+
+    /**
+     * Whether a statement has to open its batch: {@code CREATE [OR ALTER]} or
+     * {@code ALTER} of a view, procedure, function or trigger, and {@code
+     * CREATE SCHEMA}, {@code DEFAULT} or {@code RULE} - read past leading
+     * blanks, semicolons and comments. A statement taken for one by mistake
+     * costs a round trip; one missed would fail, so the test is generous.
+     */
+    static boolean opensItsBatch(String sql) {
+        int[] at = {0};
+        String first = word(sql, at);
+        String second = word(sql, at);
+        if ("create".equals(first) && "or".equals(second)) {
+            if (!"alter".equals(word(sql, at))) {
+                return false;
+            }
+            second = word(sql, at);
+        } else if (!"create".equals(first) && !"alter".equals(first)) {
+            return false;
+        }
+        return FIRST_IN_BATCH.contains(second);
+    }
+
+    /** The next word in lower case, past blanks, semicolons and comments; empty at anything else. */
+    private static String word(String sql, int[] at) {
+        int i = at[0];
+        int n = sql.length();
+        while (i < n) {
+            char c = sql.charAt(i);
+            if (Character.isWhitespace(c) || c == ';') {
+                i++;
+            } else if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-') {
+                while (i < n && sql.charAt(i) != '\n') {
+                    i++;
+                }
+            } else if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {
+                int depth = 0;                    // T-SQL block comments nest
+                while (i < n) {
+                    if (sql.startsWith("/*", i)) {
+                        depth++;
+                        i += 2;
+                    } else if (sql.startsWith("*/", i)) {
+                        depth--;
+                        i += 2;
+                        if (depth == 0) {
+                            break;
+                        }
+                    } else {
+                        i++;
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        int start = i;
+        while (i < n && (Character.isLetterOrDigit(sql.charAt(i)) || sql.charAt(i) == '_')) {
+            i++;
+        }
+        at[0] = i;
+        return sql.substring(start, i).toLowerCase(java.util.Locale.ROOT);
+    }
+
     /** Takes the pending text and clears it - the caller sends it along. */
     private String takePending() {
         String sql = pending == null ? pendingContext
@@ -1240,11 +1348,19 @@ public final class TdsSession implements AutoCloseable {
             out.putShortLe((short) 0);
             TdsParameters.writeInt(out, "", handle);
             channel.send(Tds.TYPE_RPC);
-            readAnswer(null);
-            // A cursor, not a compiled statement: counting it off the
-            // statements' handles let a session with one still prepared be
-            // put on a new connection, where the handle means nothing.
-            cursorHandles.remove(handle);
+            try {
+                readAnswer(null);
+            } finally {
+                // A cursor, not a compiled statement: counting it off the
+                // statements' handles let a session with one still prepared be
+                // put on a new connection, where the handle means nothing.
+                // Answered with an error or not, the server holds no cursor by
+                // this handle afterwards - and one still counted here would
+                // keep the session off a new connection for good and travel
+                // with every hand-over. A connection that broke ends the
+                // session anyway.
+                cursorHandles.remove(handle);
+            }
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
         }
