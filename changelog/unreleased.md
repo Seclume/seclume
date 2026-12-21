@@ -161,6 +161,15 @@ Everything merged since the last release, in full - each pull request adds its e
   stopped `--watch` at every look - it was never deleted, even with `--delete-unredactable`, and the dumps after
   it stayed unredacted - and ended `--redact-dir` with exit 2. It is now one failed dump: reported once, deleted
   where that is asked for.
+- **SQL Server: a reset owed at a hand-over is no longer lost.** A session detached or snapshotted while it still
+  owed the reset of the borrow before carries that along, and the first request after the resume pays it; before,
+  the next borrower ran in the previous borrower's session state. Code that rebuilds `Detached` from its fields
+  must carry the new `resetOwed`.
+- **SQL Server: a carried-over cursor the server already closed** no longer fails the first request on the
+  receiving side, and the cursors after it are still closed - they blocked session recovery before.
+- **SQL Server: `CREATE VIEW`, `PROCEDURE`, `FUNCTION`, `TRIGGER`, `SCHEMA` right after a changed setting.**
+  Settings still to be sent (auto-commit, isolation, those put back after a pool return) went in the same batch,
+  and these statements must open theirs (error 111). For them alone the settings now go in a batch of their own.
 
 ## Compatibility
 
