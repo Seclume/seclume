@@ -170,6 +170,25 @@ class DumpFolderTest {
         assertTrue(Files.exists(fresh), "a redaction in progress lost its copy");
     }
 
+    /** The partial copy a redaction makes itself, left by one that died, goes too. */
+    @Test
+    void aStalePartialCopyAsTheRedactionNamesItIsRemoved(@TempDir Path folder)
+            throws IOException {
+        Path stale = Redactor.partialCopy(folder);
+        Files.writeString(stale, "the dump, not overwritten yet");
+        Files.setLastModifiedTime(stale, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
+        Path fresh = Redactor.partialCopy(folder);
+        DumpFolder.redactAll(folder, DumpFolder.Settings.discovery(Set.of()));
+        assertFalse(Files.exists(stale), "a dead redaction's copy is still there");
+        assertTrue(Files.exists(fresh), "a redaction in progress lost its copy");
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder,
+                DumpFolder.Settings.discovery(Set.of()), Duration.ofHours(1), outcome -> { })) {
+            Files.setLastModifiedTime(fresh, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
+            watch.checkNow();
+            assertFalse(Files.exists(fresh), "the watch left a dead redaction's copy");
+        }
+    }
+
     /** Watching: a dump is taken once it is finished and has stopped growing - and a failure is said once. */
     @Test
     void theWatchTakesADumpOnceItHasStoppedGrowing(@TempDir Path folder) throws Exception {

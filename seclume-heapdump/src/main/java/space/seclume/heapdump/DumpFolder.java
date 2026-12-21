@@ -242,11 +242,8 @@ public final class DumpFolder {
     static void removeStaleParts(Path folder) throws IOException {
         Instant before = Instant.now().minus(STALE_PART);
         try (Stream<Path> files = Files.list(folder)) {
-            for (Path part : files.filter(file -> {
-                String name = file.getFileName().toString();
-                return name.startsWith(".seclume-redact-")
-                        && (name.endsWith(".hprof.part") || name.endsWith(".jfr.part"));
-            }).toList()) {
+            for (Path part : files.filter(file -> Redactor.isPartialCopy(
+                    file.getFileName().toString())).toList()) {
                 if (Files.getLastModifiedTime(part, LinkOption.NOFOLLOW_LINKS).toInstant().isBefore(before)) {
                     Files.deleteIfExists(part);
                 }

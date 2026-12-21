@@ -387,6 +387,13 @@ public final class Discovery {
         return discovery.result();
     }
 
+    /** The same over an open channel, in windows of {@code chunk} - for the tests. */
+    static Result scan(FileChannel channel, Set<String> ignore, int chunk) throws IOException {
+        Discovery discovery = new Discovery(ignore);
+        discovery.scan(channel, chunk);
+        return discovery.result();
+    }
+
     /** Searches bytes in memory - for the tests of what builds on this. */
     public static Result scan(byte[] data, Set<String> ignore) {
         return scan(data, ignore, CHUNK);
@@ -460,8 +467,13 @@ public final class Discovery {
             byte[] window = new byte[(int) Math.min(chunk, Math.max(size, 1))];
             long start = 0;
             while (start < size) {
-                int length = source.read(window, start, (int) Math.min(window.length,
-                        size - start));
+                int wanted = (int) Math.min(window.length, size - start);
+                int length = source.read(window, start, wanted);
+                if (length < wanted) {
+                    // Taken as the end, the next window would begin before
+                    // this one did, again and again.
+                    throw Redactor.changed(start + length, size);
+                }
                 long end = start + length;
                 boolean first = start == 0;
                 boolean last = end >= size;
@@ -517,9 +529,9 @@ public final class Discovery {
             }
         }
         // Text in one byte order reads, one byte further on, as text in the
-        // other - one character shorter at each end. That shadow lies wholly
-        // inside the real run; without dropping it, every match would be
-        // counted twice and the second one would be cut short.
+        // other: a shadow of it. Without dropping the shadow, every match
+        // would be counted twice, and the second one would be cut short or
+        // reach into what follows - see shadow().
         Map<Integer, Utf16> bigEndianAt = new java.util.HashMap<>();
         Map<Integer, Utf16> littleEndianAt = new java.util.HashMap<>();
         for (Utf16 candidate : runs) {
@@ -529,12 +541,51 @@ public final class Discovery {
         for (Utf16 candidate : runs) {
             Utf16 real = (candidate.bigEndian() ? littleEndianAt : bigEndianAt)
                     .get(candidate.from() - 1);
-            boolean shadow = real != null && candidate.to() < real.to();
-            if (!shadow) {
+            if (!shadow(data, candidate, real)) {
                 match(candidate, candidate.bigEndian() ? "UTF-16BE" : "UTF-16LE",
                         base + candidate.from(), 2, acceptFrom, acceptTo);
             }
         }
+    }
+
+    /**
+     * Whether {@code candidate}, which begins one byte after {@code real} (a
+     * run in the other byte order, or {@code null}), is only {@code real} read
+     * the other way.
+     *
+     * <ul>
+     *   <li>It ends before {@code real} does: it lies wholly inside it, one
+     *       character shorter at each end.
+     *   <li>It ends one byte after {@code real}, and {@code real} is
+     *       big-endian: the same characters as {@code real}, the zero bytes
+     *       on the other side - overwriting either is the same.
+     *   <li>It ends one byte after {@code real}, {@code real} is
+     *       little-endian, and that byte is the tag of an HPROF record
+     *       ({@code 0x20}-{@code 0x23}, {@code 0x2c}): a {@code String}'s
+     *       UTF-16 bytes that end with their array, read big-endian, take
+     *       the next record's tag for one more character. Taken, the match
+     *       would count twice and its fill would overwrite the tag.
+     * </ul>
+     *
+     * <p>Otherwise both are text, and both are matched: which of the two the
+     * bytes are cannot be told, and a value left half overwritten is worse
+     * than one overwritten twice.
+     */
+    private static boolean shadow(byte[] data, Utf16 candidate, Utf16 real) {
+        if (real == null) {
+            return false;
+        }
+        if (candidate.to() < real.to()) {
+            return true;
+        }
+        if (candidate.to() != real.to() + 1) {
+            return false;
+        }
+        if (!candidate.bigEndian()) {
+            return true;
+        }
+        int last = data[candidate.to() - 1] & 0xff;
+        return (last >= 0x20 && last <= 0x23) || last == 0x2c;
     }
 
     private static boolean printable(int b) {

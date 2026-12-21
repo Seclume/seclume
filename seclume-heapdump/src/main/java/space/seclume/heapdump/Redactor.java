@@ -59,6 +59,11 @@ public final class Redactor {
 
     private static final int WINDOW = 8 * 1024 * 1024;
 
+    /** What the name of a partial copy begins with. */
+    private static final String PARTIAL_PREFIX = ".seclume-redact-";
+    /** What the name of a partial copy ends with. */
+    private static final String PARTIAL_SUFFIX = ".part";
+
     /** The most occurrences one redaction overwrites before it gives up as a sign of something wrong. */
     static final int MOST_REGIONS = 10_000_000;
 
@@ -87,17 +92,64 @@ public final class Redactor {
         /** {@code 2A 00} per character. */
         UTF16_LE,
         /** Zero bytes: a binary secret, a key. */
-        ZERO;
+        ZERO,
+        /**
+         * {@code *} per character in as many bytes as the character had, each
+         * character a LEB128 number as a Flight Recorder string holds it: the
+         * string keeps its number of characters and every byte that follows
+         * stays where it was.
+         */
+        VARINT_CHARS;
 
         void write(byte[] out) {
+            if (this == VARINT_CHARS) {
+                throw new IllegalStateException("a fill by character needs the pattern it covers");
+            }
             for (int i = 0; i < out.length; i++) {
                 out[i] = switch (this) {
                     case ASCII -> (byte) '*';
                     case UTF16_BE -> (i % 2 == 0) ? 0 : (byte) '*';
                     case UTF16_LE -> (i % 2 == 0) ? (byte) '*' : 0;
-                    case ZERO -> 0;
+                    default -> 0;
                 };
             }
+        }
+
+        /**
+         * The bytes that overwrite an occurrence of {@code pattern}. Only the
+         * bit of each byte that says whether its character goes on is taken
+         * from the pattern, never its value.
+         */
+        byte[] over(byte[] pattern) {
+            byte[] out = new byte[pattern.length];
+            if (this != VARINT_CHARS) {
+                write(out);
+                return out;
+            }
+            boolean first = true;
+            for (int i = 0; i < pattern.length; i++) {
+                boolean more = (pattern[i] & 0x80) != 0;
+                out[i] = (byte) ((more ? 0x80 : 0) | (first ? '*' : 0));
+                first = !more;
+            }
+            return out;
+        }
+
+        /** The same for a pattern in native memory. */
+        byte[] over(java.lang.foreign.MemorySegment pattern) {
+            byte[] out = new byte[(int) pattern.byteSize()];
+            if (this != VARINT_CHARS) {
+                write(out);
+                return out;
+            }
+            boolean first = true;
+            for (int i = 0; i < out.length; i++) {
+                boolean more = (pattern.get(java.lang.foreign.ValueLayout.JAVA_BYTE, i) & 0x80)
+                        != 0;
+                out[i] = (byte) ((more ? 0x80 : 0) | (first ? '*' : 0));
+                first = !more;
+            }
+            return out;
         }
 
         static Fill of(String encoding) {
@@ -127,7 +179,11 @@ public final class Redactor {
         public record Pattern(String encoding, byte[] bytes, Fill fill) {
         }
 
-        /** A secret that is text - in every encoding {@link Encodings} names. */
+        /**
+         * A secret that is text - in every encoding {@link Encodings} names,
+         * and, where it is not ASCII, character by character as a Flight
+         * Recorder string holds it ({@link Fill#VARINT_CHARS}).
+         */
         public static Needle text(String label, String secret) {
             if (secret.isEmpty()) {
                 throw new IllegalArgumentException("an empty secret matches everywhere");
@@ -141,6 +197,11 @@ public final class Redactor {
                         case "UTF-16LE" -> Fill.UTF16_LE;
                         default -> Fill.ASCII;
                     })));
+            byte[] recorded = Encodings.recordedChars(secret);
+            if (recorded != null) {
+                patterns.add(new Pattern("Flight Recorder characters", recorded,
+                        Fill.VARINT_CHARS));
+            }
             return new Needle(label, List.copyOf(patterns));
         }
 
@@ -185,7 +246,27 @@ public final class Redactor {
         }
     }
 
-    record Region(long position, int length, Fill fill) {
+    /**
+     * A byte range to overwrite.
+     *
+     * @param over what to write there, shared by every occurrence of one
+     *             pattern, or {@code null} for what {@code fill} writes
+     */
+    record Region(long position, int length, Fill fill, byte[] over) {
+
+        Region(long position, int length, Fill fill) {
+            this(position, length, fill, null);
+        }
+
+        /** The bytes written over this range. */
+        byte[] replacement() {
+            if (over != null) {
+                return over;
+            }
+            byte[] bytes = new byte[length];
+            fill.write(bytes);
+            return bytes;
+        }
     }
 
     /**
@@ -275,9 +356,7 @@ public final class Redactor {
         if (Files.exists(out)) {
             throw new IOException(out + " exists already; a redaction does not overwrite a file");
         }
-        Path directory = out.toAbsolutePath().getParent();
-        Path partial = Files.createTempFile(directory, ".seclume-redact-",
-                ".dump.part");
+        Path partial = partialCopy(out.toAbsolutePath().getParent());
         boolean done = false;
         try {
             restrict(partial);
@@ -341,13 +420,15 @@ public final class Redactor {
             // A String's cached hash is a heap dump's; a recording has none.
             List<Long> hashes = starts.length == 0 || recording ? List.of()
                     : Attribution.analyse(partial, starts).stringHashes();
+            // What is overwritten in a heap dump is values; its structure, read
+            // before and after, has to come out the same.
+            boolean heapDump = !recording && starts.length > 0;
+            long structure = heapDump ? structure(partial, "the dump") : 0;
 
             try (FileChannel channel = FileChannel.open(partial, StandardOpenOption.WRITE,
                     java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 for (Region region : regions) {
-                    byte[] fill = new byte[region.length()];
-                    region.fill().write(fill);
-                    write(channel, region.position(), fill);
+                    write(channel, region.position(), region.replacement());
                 }
                 for (long hash : hashes) {
                     write(channel, hash, new byte[4]);
@@ -358,6 +439,10 @@ public final class Redactor {
             if (recording) {
                 // Overwritten in place, every length kept - and read back to be sure.
                 Recordings.readable(partial);
+            } else if (heapDump && structure(partial, "the redacted copy") != structure) {
+                throw new Incomplete("an overwritten place was part of the dump's structure, "
+                        + "not a value: the redacted copy no longer reads as the heap dump it was "
+                        + "- it was deleted, not handed out");
             }
             publish(partial, out);
             done = true;
@@ -367,6 +452,30 @@ public final class Redactor {
             if (!done) {
                 Files.deleteIfExists(partial);
             }
+        }
+    }
+
+    /**
+     * A new, empty partial copy in {@code directory}: a dot-file, so that no
+     * one takes it for a dump, named so that {@link #isPartialCopy} knows it
+     * when a redaction that died has left it behind.
+     */
+    static Path partialCopy(Path directory) throws IOException {
+        return Files.createTempFile(directory, PARTIAL_PREFIX, ".dump" + PARTIAL_SUFFIX);
+    }
+
+    /** Whether {@code name} is that of a partial copy, whatever the kind of dump. */
+    static boolean isPartialCopy(String name) {
+        return name.startsWith(PARTIAL_PREFIX) && name.endsWith(PARTIAL_SUFFIX);
+    }
+
+    /** {@link Attribution#structure}, or why {@code what} cannot be read to its end. */
+    private static long structure(Path dump, String what) throws Incomplete {
+        try {
+            return Attribution.structure(dump);
+        } catch (IOException e) {
+            throw new Incomplete(what + " does not read as a heap dump to its end ("
+                    + e.getMessage() + ") - the copy was deleted, not handed out");
         }
     }
 
@@ -407,20 +516,31 @@ public final class Redactor {
     }
 
     /**
-     * Whether {@code length} bytes at {@code position} lie inside a place found
-     * for the same secret already - since {@code first} - in another of its
-     * encodings: Base64 found whole and its stretch inside a longer one are one
-     * place, counted once.
+     * How many places the regions found for one secret - since {@code first} -
+     * are: one that lies inside another, found in another of its encodings or
+     * twice, is no place of its own. Base64 found whole and its stretch inside
+     * a longer one are one place, counted once. Sorted by where they begin,
+     * longest first, a region is a place of its own when it reaches past all
+     * before it - one sort, not every region against every other.
      */
-    private static boolean within(List<Region> regions, int first, long position, int length) {
-        for (int i = first; i < regions.size(); i++) {
-            Region known = regions.get(i);
-            if (known.position() <= position
-                    && position + length <= known.position() + known.length()) {
-                return true;
+    static long places(List<Region> regions, int first) {
+        if (regions.size() <= first) {
+            return 0;
+        }
+        List<Region> sorted = new ArrayList<>(regions.subList(first, regions.size()));
+        sorted.sort((a, b) -> a.position() != b.position()
+                ? Long.compare(a.position(), b.position())
+                : Integer.compare(b.length(), a.length()));
+        long places = 0;
+        long reach = Long.MIN_VALUE;
+        for (Region region : sorted) {
+            long end = region.position() + region.length();
+            if (end > reach) {
+                places++;
+                reach = end;
             }
         }
-        return false;
+        return places;
     }
 
     private static void add(List<Region> regions, Region region) {
@@ -479,23 +599,29 @@ public final class Redactor {
     /** The same in windows of {@code windowSize} - small ones for the tests. */
     static long find(Path dump, Needle needle, List<Region> regions, int windowSize)
             throws IOException {
+        try (FileChannel channel = FileChannel.open(dump, StandardOpenOption.READ,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return find(channel, needle, regions, windowSize);
+        }
+    }
+
+    /** The same over an open channel. */
+    static long find(FileChannel dump, Needle needle, List<Region> regions, int windowSize)
+            throws IOException {
         int longest = needle.patterns().stream().mapToInt(p -> p.bytes().length).max()
                 .orElse(1);
-        long[] count = new long[1];
         int first = regions.size();
         windows(dump, longest, windowSize, (window, length, acceptBelow, start) -> {
             for (Needle.Pattern pattern : needle.patterns()) {
                 byte[] p = pattern.bytes();
+                byte[] over = pattern.fill() == Fill.VARINT_CHARS ? pattern.fill().over(p) : null;
                 for (int i = indexOf(window, length, p, 0); i >= 0 && i < acceptBelow;
                         i = indexOf(window, length, p, i + 1)) {
-                    if (!within(regions, first, start + i, p.length)) {
-                        count[0]++;
-                    }
-                    add(regions, new Region(start + i, p.length, pattern.fill()));
+                    add(regions, new Region(start + i, p.length, pattern.fill(), over));
                 }
             }
         });
-        return count[0];
+        return places(regions, first);
     }
 
     /**
@@ -505,11 +631,18 @@ public final class Redactor {
      */
     static long find(Path dump, OffHeapSecrets.Needle needle, List<Region> regions,
             int windowSize) throws IOException {
+        try (FileChannel channel = FileChannel.open(dump, StandardOpenOption.READ,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return find(channel, needle, regions, windowSize);
+        }
+    }
+
+    /** The same over an open channel. */
+    static long find(FileChannel channel, OffHeapSecrets.Needle needle, List<Region> regions,
+            int windowSize) throws IOException {
         int longest = needle.longest();
-        long count = 0;
         int known = regions.size();
-        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined();
-             FileChannel channel = FileChannel.open(dump, StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
             long size = channel.size();
             java.lang.foreign.MemorySegment window = arena.allocate(
                     Math.min((long) windowSize + longest, Math.max(size, 1)));
@@ -522,21 +655,22 @@ public final class Redactor {
                     do {
                         read = channel.read(into, start + into.position());
                     } while (read >= 0 && into.hasRemaining());
-                    length = into.position();
+                    if (into.hasRemaining()) {
+                        throw changed(start + into.position(), size);
+                    }
                     boolean last = start + length >= size;
                     int acceptBelow = last ? length : length - longest + 1;
                     for (OffHeapSecrets.Pattern pattern : needle.patterns()) {
                         java.lang.foreign.MemorySegment p = pattern.bytes();
                         int n = (int) p.byteSize();
+                        byte[] over = pattern.fill() == Fill.VARINT_CHARS
+                                ? pattern.fill().over(p) : null;
                         byte first = p.get(java.lang.foreign.ValueLayout.JAVA_BYTE, 0);
                         for (int i = 0; i < acceptBelow && i + n <= length; i++) {
                             if (window.get(java.lang.foreign.ValueLayout.JAVA_BYTE, i) == first
                                     && java.lang.foreign.MemorySegment.mismatch(window, i,
                                             i + n, p, 0, n) == -1) {
-                                if (!within(regions, known, start + i, n)) {
-                                    count++;
-                                }
-                                add(regions, new Region(start + i, n, pattern.fill()));
+                                add(regions, new Region(start + i, n, pattern.fill(), over));
                             }
                         }
                     }
@@ -549,7 +683,7 @@ public final class Redactor {
                 window.fill((byte) 0);
             }
         }
-        return count;
+        return places(regions, known);
     }
 
     /** What is done with one window of the file. */
@@ -570,22 +704,38 @@ public final class Redactor {
     private static void windows(Path file, int longest, int windowSize, Window each)
             throws IOException {
         try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            long size = channel.size();
-            byte[] window = new byte[(int) Math.min((long) windowSize + longest,
-                    Math.max(size, 1))];
-            long start = 0;
-            while (start < size) {
-                int length = read(channel, window, start,
-                        (int) Math.min(window.length, size - start));
-                boolean last = start + length >= size;
-                int acceptBelow = last ? length : length - longest + 1;
-                each.search(window, length, acceptBelow, start);
-                if (last) {
-                    break;
-                }
-                start += acceptBelow;
-            }
+            windows(channel, longest, windowSize, each);
         }
+    }
+
+    private static void windows(FileChannel channel, int longest, int windowSize, Window each)
+            throws IOException {
+        long size = channel.size();
+        byte[] window = new byte[(int) Math.min((long) windowSize + longest,
+                Math.max(size, 1))];
+        long start = 0;
+        while (start < size) {
+            int wanted = (int) Math.min(window.length, size - start);
+            int length = read(channel, window, start, wanted);
+            if (length < wanted) {
+                // Taken as the end, the next window would begin before
+                // this one did, again and again.
+                throw changed(start + length, size);
+            }
+            boolean last = start + length >= size;
+            int acceptBelow = last ? length : length - longest + 1;
+            each.search(window, length, acceptBelow, start);
+            if (last) {
+                break;
+            }
+            start += acceptBelow;
+        }
+    }
+
+    /** A file that ends before the size it had when its reading began. */
+    static IOException changed(long endsAt, long size) {
+        return new IOException("the dump changed while it was read: it ends at " + endsAt
+                + " and had " + size + " bytes");
     }
 
     private static int read(FileChannel channel, byte[] into, long from, int length)
@@ -674,7 +824,7 @@ public final class Redactor {
                 for (Region region : found) {
                     byte[] raw = new byte[region.length()];
                     if (read(channel, raw, region.position(), raw.length) != raw.length) {
-                        continue;
+                        throw changed(region.position(), channel.size());
                     }
                     byte[] ascii = narrow(raw, region.fill());
                     if (ascii.length >= SHORTEST_ECHO) {

@@ -18,6 +18,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -351,6 +352,76 @@ class RedactorTest {
         Redactor.redact(dump, out, List.of(Redactor.Needle.bytes("key.der", key)), false,
                 Set.of());
         assertArrayEquals(new byte[32], slice(Files.readAllBytes(out), segment + keyAt, 32));
+    }
+
+    /**
+     * A secret whose bytes are also the dump's own structure - here the last
+     * record, {@code HEAP DUMP END} - is overwritten there too, and the copy
+     * no longer reads as a dump. It is not handed out: the copy is read back,
+     * record by record, before it is.
+     */
+    @Test
+    void aCopyWhoseStructureWasOverwrittenIsRefusedAndDeleted(@TempDir Path directory)
+            throws IOException {
+        byte[] key = {0x2c, 0, 0, 0, 0, 0, 0, 0, 0};
+        TestHprof h = new TestHprof(8);
+        h.byteArray(0x900, key, new long[1]);
+        h.finish();
+        h.end();
+        Path dump = Files.write(directory.resolve("structure.hprof"), h.file.toByteArray());
+        assertTrue(DumpFolder.complete(dump));
+        Path out = directory.resolve("redacted.hprof");
+        Redactor.Incomplete refused = assertThrows(Redactor.Incomplete.class,
+                () -> Redactor.redact(dump, out, List.of(Redactor.Needle.bytes("key", key)),
+                        false, Set.of()));
+        assertTrue(refused.getMessage().contains("heap dump"), refused.getMessage());
+        assertFalse(Files.exists(out), "a copy that does not read as a dump was handed out");
+        try (Stream<Path> files = Files.list(directory)) {
+            assertEquals(List.of("structure.hprof"),
+                    files.map(f -> f.getFileName().toString()).toList(), "a partial copy is left");
+        }
+    }
+
+    /** Held while this JVM dumps its own heap. */
+    private static volatile String held;
+
+    /** HotSpot's own dump reads to its end, and its redacted copy has the same structure. */
+    @Test
+    void aRealDumpKeepsItsStructureWhenRedacted(@TempDir Path directory) throws IOException {
+        held = "held-for-the-dump-" + alnum(20);
+        Path dump = directory.resolve("self.hprof");
+        java.lang.management.ManagementFactory.getPlatformMXBean(
+                com.sun.management.HotSpotDiagnosticMXBean.class).dumpHeap(dump.toString(), true);
+        Path out = directory.resolve("redacted.hprof");
+        Redactor.Report report = Redactor.redact(dump, out,
+                List.of(Redactor.Needle.text("held", held)), false, Set.of());
+        assertTrue(report.named().get("held") > 0, report.named().toString());
+        assertEquals(Attribution.structure(dump), Attribution.structure(out));
+    }
+
+    /**
+     * A short secret found very often - a password in every line of a log
+     * buffer: each occurrence is told from the ones before in time that grows
+     * with their number, not with its square.
+     */
+    @Test
+    void manyOccurrencesOfOneSecretAreFoundInLinearTime(@TempDir Path directory)
+            throws IOException {
+        byte[] secret = "pw12".getBytes(StandardCharsets.US_ASCII);
+        int occurrences = 400_000;
+        byte[] data = new byte[occurrences * (secret.length + 1)];
+        for (int i = 0; i < occurrences; i++) {
+            System.arraycopy(secret, 0, data, i * (secret.length + 1), secret.length);
+            data[i * (secret.length + 1) + secret.length] = (byte) 0xa5;
+        }
+        Path file = Files.write(directory.resolve("log-buffers.bin"), data);
+        List<Redactor.Region> regions = new ArrayList<>();
+        long found = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                java.time.Duration.ofSeconds(10),
+                () -> Redactor.find(file, Redactor.Needle.text("pw", "pw12"), regions),
+                "telling the occurrences apart takes time that grows with their square");
+        assertEquals(occurrences, found);
+        assertEquals(occurrences, regions.size());
     }
 
     /** Small windows, so that occurrences fall on every edge: all found, none twice. */
