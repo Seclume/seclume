@@ -76,6 +76,9 @@ jobs:
           printf 'Cr1!%s' "$(openssl rand -hex 16)" > "$RUNNER_TEMP/pw/mssql"
           printf 'MSSQL_SA_PASSWORD=%s\n' "$(cat "$RUNNER_TEMP/pw/mssql")" > "$RUNNER_TEMP/pw/mssql.env"
           chmod 644 "$RUNNER_TEMP/pw/pg" "$RUNNER_TEMP/pw/my" "$RUNNER_TEMP/pw/ora" "$RUNNER_TEMP/pw/orasys"
+          # The Oracle image reads its files as its own user: it may pass through
+          # the folder, not list it; the SQL Server files stay the runner's.
+          chmod 711 "$RUNNER_TEMP/pw"
 
       - name: The four servers
         run: |
