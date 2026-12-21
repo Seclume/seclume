@@ -19,8 +19,8 @@ import org.springframework.core.env.MapPropertySource;
 /**
  * seclume.logging.redact=true with Log4j 2 as the application's logging: the
  * starter installs the masker, a log4j2.xml with %redact{...} masks the
- * application's secret in message and stack trace - and once the context is
- * closed the masker is gone and lines are written as they are.
+ * application's secret in message and stack trace - also in what is logged
+ * after the context is closed.
  *
  * <p>Log4j's own context, made here, not the one LogManager would pick: other
  * logging on the test class path must not decide which is used. Isolated: the
@@ -85,7 +85,8 @@ class Log4j2RedactionStarterTest {
         assertFalse(during.contains(SECRET), written);
         assertTrue(during.contains("INFO calling the API with [redacted:seclume.heapdump.secrets.api]"), written);
         assertTrue(during.contains("401 for key [redacted:seclume.heapdump.secrets.api]"), written);
-        assertTrue(written.contains("after the context: " + SECRET),
-                "the masker goes with the context; nothing stays installed: " + written);
+        assertFalse(written.contains(SECRET), written);
+        assertTrue(written.contains("after the context: [redacted:seclume.heapdump.secrets.api]"),
+                "what is logged after the context, its shutdown included, is still masked: " + written);
     }
 }

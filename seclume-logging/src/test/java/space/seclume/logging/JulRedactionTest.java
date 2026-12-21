@@ -169,12 +169,49 @@ class JulRedactionTest {
         LogManager.getLogManager().readConfiguration(new ByteArrayInputStream(
                 "space.seclume.logging.jul.RedactingFormatter.delegate=com.example.Mine\n"
                         .getBytes(StandardCharsets.UTF_8)));
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, RedactingFormatter::new);
-        assertTrue(e.getMessage().contains("com.example.Mine"), e.getMessage());
+        String withheld = new RedactingFormatter().format(new LogRecord(Level.INFO, "x"));
+        assertTrue(withheld.contains("com.example.Mine"), withheld);
+        assertFalse(withheld.contains("x\n"), withheld);
 
         LogManager.getLogManager().reset();
         assertInstanceOf(SimpleFormatter.class, new RedactingFormatter().delegate(), "the default");
         assertThrows(IllegalArgumentException.class, () -> new RedactingFormatter(null));
+    }
+
+    /**
+     * A delegate the configuration names that the formatter cannot make: the
+     * LogManager makes the handler's formatter itself and, should that throw,
+     * quietly gives the handler its default one instead - every line unmasked.
+     * The formatter is made, and withholds each line instead.
+     */
+    @Test
+    void anUnsupportedDelegateNeverLeavesTheLineUnmasked() throws Exception {
+        String properties = """
+                handlers=java.util.logging.ConsoleHandler
+                java.util.logging.ConsoleHandler.formatter=space.seclume.logging.jul.RedactingFormatter
+                space.seclume.logging.jul.RedactingFormatter.delegate=com.example.JsonFormatter
+                """;
+        java.io.PrintStream err = System.err;
+        ByteArrayOutputStream reported = new ByteArrayOutputStream();
+        Handler console;
+        try {
+            System.setErr(new java.io.PrintStream(reported, true, StandardCharsets.UTF_8));
+            LogManager.getLogManager().readConfiguration(
+                    new ByteArrayInputStream(properties.getBytes(StandardCharsets.UTF_8)));
+            console = Logger.getLogger("").getHandlers()[0];
+        } finally {
+            System.setErr(err);
+        }
+        try (SecretMasker _ = masker()) {
+            String line = console.getFormatter().format(
+                    new LogRecord(Level.SEVERE, "connecting with password " + SECRET));
+            assertFalse(line.contains(SECRET), line);
+            assertTrue(line.contains("com.example.JsonFormatter"), "says why: " + line);
+        }
+        assertInstanceOf(RedactingFormatter.class, console.getFormatter(),
+                "not replaced by the handler's default formatter");
+        assertTrue(reported.toString(StandardCharsets.UTF_8).contains("com.example.JsonFormatter"),
+                "said once, where the logging configuration's errors go: " + reported);
     }
 
     @Test

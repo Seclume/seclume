@@ -25,19 +25,39 @@ import space.seclume.logging.SecretMasker;
  * or {@link #wrap(Handler)} for a handler that has its formatter already.
  * {@code getHead} and {@code getTail} - an XML document's frame - are masked
  * too.
+ *
+ * <p>A {@code delegate} other than those two is not loaded by name. The
+ * formatter is still made - the LogManager would otherwise give the handler
+ * its default formatter, which masks nothing, without a word - and writes
+ * every line as a notice that it was withheld, naming the setting; the reason
+ * is printed once to {@code System.err} as well.
  */
 public class RedactingFormatter extends Formatter {
 
     private final Formatter delegate;
+    /** Why every line is withheld - a delegate that cannot be made - or null. */
+    private final String refused;
 
     /**
      * The formatter that {@code space.seclume.logging.jul.RedactingFormatter.delegate}
      * names in the logging configuration - {@code SimpleFormatter} or
      * {@code XMLFormatter}, as no class is loaded by name here - or
-     * {@link SimpleFormatter}.
+     * {@link SimpleFormatter}. Any other name withholds every line, see the class.
      */
     public RedactingFormatter() {
-        this(configured());
+        String name = LogManager.getLogManager().getProperty(RedactingFormatter.class.getName() + ".delegate");
+        Formatter formatter = configured(name);
+        if (formatter == null) {
+            this.delegate = new SimpleFormatter();
+            this.refused = "[seclume: line withheld - " + RedactingFormatter.class.getName() + ".delegate="
+                    + name.strip() + " is not supported: only java.util.logging.SimpleFormatter or "
+                    + "XMLFormatter can be named there - for another, call new RedactingFormatter(formatter) "
+                    + "in code]" + System.lineSeparator();
+            System.err.print(refused);
+        } else {
+            this.delegate = formatter;
+            this.refused = null;
+        }
     }
 
     /** Masks what {@code delegate} makes of each record. */
@@ -46,6 +66,7 @@ public class RedactingFormatter extends Formatter {
             throw new IllegalArgumentException("a formatter to mask the output of");
         }
         this.delegate = delegate;
+        this.refused = null;
     }
 
     /** Gives {@code handler} this formatter around the one it has; returns the handler. */
@@ -64,40 +85,33 @@ public class RedactingFormatter extends Formatter {
 
     @Override
     public String format(LogRecord record) {
-        return SecretMasker.maskInstalled(delegate.format(record));
+        return refused != null ? refused : SecretMasker.maskInstalled(delegate.format(record));
     }
 
     @Override
     public String getHead(Handler handler) {
-        return SecretMasker.maskInstalled(delegate.getHead(handler));
+        return refused != null ? "" : SecretMasker.maskInstalled(delegate.getHead(handler));
     }
 
     @Override
     public String getTail(Handler handler) {
-        return SecretMasker.maskInstalled(delegate.getTail(handler));
+        return refused != null ? "" : SecretMasker.maskInstalled(delegate.getTail(handler));
     }
 
     @Override
     public String formatMessage(LogRecord record) {
-        return SecretMasker.maskInstalled(delegate.formatMessage(record));
+        return refused != null ? refused.strip() : SecretMasker.maskInstalled(delegate.formatMessage(record));
     }
 
-    private static Formatter configured() {
-        String name = LogManager.getLogManager().getProperty(RedactingFormatter.class.getName() + ".delegate");
+    /** The delegate {@code name} stands for, {@link SimpleFormatter} for none, or null for one not supported. */
+    private static Formatter configured(String name) {
         if (name == null || name.isBlank()) {
             return new SimpleFormatter();
         }
-        name = name.strip();
-        Formatter formatter = switch (name) {
+        return switch (name.strip()) {
             case "java.util.logging.SimpleFormatter" -> new SimpleFormatter();
             case "java.util.logging.XMLFormatter" -> new java.util.logging.XMLFormatter();
             default -> null;
         };
-        if (formatter == null) {
-            throw new IllegalArgumentException(RedactingFormatter.class.getName() + ".delegate=" + name
-                    + ": only java.util.logging.SimpleFormatter or XMLFormatter can be named here - "
-                    + "for another, call new RedactingFormatter(formatter) in code");
-        }
-        return formatter;
     }
 }

@@ -64,6 +64,8 @@ class LogbackRedactionTest {
                     "jdbc:postgresql://db/app?password=hunter2-but-longer refused"));
             logger.info("an ordinary line");
             context.stop();
+        } finally {
+            SecretMasker.install(null);
         }
         String written = Files.readString(log);
         assertTrue(written.contains("INFO "), "nothing was written: " + written);

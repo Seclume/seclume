@@ -90,6 +90,12 @@ public final class SecretMasker implements AutoCloseable {
      */
     private record Index(List<Form> forms, long base, int[] lengths, long[] powers, int[] first) {
         static final Index EMPTY = new Index(List.of(), 1, new int[0], new long[0], new int[1]);
+        /**
+         * Wiped for a checkpoint: no forms, as {@link #EMPTY}, but not "no
+         * secrets" - a line that finds it is withheld until they are read again.
+         * Compared by identity.
+         */
+        static final Index FORGOTTEN = new Index(List.of(), 1, new int[0], new long[0], new int[1]);
 
         static Index of(List<Form> sorted, long base) {
             List<Form> forms = List.copyOf(sorted);
@@ -125,8 +131,11 @@ public final class SecretMasker implements AutoCloseable {
     private volatile SecretScope key;
     private volatile Index index = Index.EMPTY;
     private volatile boolean closed;
-    /** Wiped for a checkpoint; the next {@link #mask} makes a new key and reads the secrets. */
-    private volatile boolean forgotten;
+    /**
+     * Counts the wipes: a reading after a restore that a later wipe overtook
+     * publishes nothing. Guarded by the masker's lock.
+     */
+    private long generation;
     /** The forms by label, kept for a refresh whose provider fails. */
     private Map<String, List<Form>> byLabel = new LinkedHashMap<>();
     /** The forms a label had before its last rotation - looked for until the next refresh. */
@@ -186,16 +195,21 @@ public final class SecretMasker implements AutoCloseable {
         return fresh;
     }
 
-    /** Wipes the key and every form - before a checkpoint. */
+    /**
+     * Wipes the key and every form - before a checkpoint. Again on every wipe:
+     * one that lands while the secrets are read after a restore wipes the new
+     * key and what was read with it, and that reading publishes nothing.
+     */
     private synchronized void forget() {
-        if (closed || forgotten) {
+        if (closed) {
             return;
         }
-        index = Index.EMPTY;
+        generation++;
+        index = Index.FORGOTTEN;
         byLabel = new LinkedHashMap<>();
         retiring.clear();
+        restoring = null;
         key.close();
-        forgotten = true;
     }
 
     /** How long a line waits for the secrets to be read again after a restore. */
@@ -204,6 +218,9 @@ public final class SecretMasker implements AutoCloseable {
     /** What a line is written as that the masker cannot check yet. */
     static final String WITHHELD = "[seclume: line withheld - the secrets to mask it with are "
             + "still being read after a restore]";
+
+    /** What a line is written as that a closed masker is asked to mask. */
+    static final String CLOSED = "[seclume: line withheld - the masker that masks it was closed]";
 
     /** The reading started after a restore, until it is done. */
     private java.util.concurrent.CompletableFuture<Void> restoring;
@@ -217,25 +234,34 @@ public final class SecretMasker implements AutoCloseable {
         if (restoring != null) {
             return restoring;
         }
-        if (!forgotten || closed) {
+        if (index != Index.FORGOTTEN || closed) {
             return null;
         }
         key = newKey();
+        long wipe = generation;
         java.util.concurrent.CompletableFuture<Void> done = new java.util.concurrent.CompletableFuture<>();
         restoring = done;
         Thread.ofVirtual().name("seclume-log-restore").start(() -> {
             try {
-                read();
-            } catch (RuntimeException | Error e) {
-                LOG.log(System.Logger.Level.WARNING, "seclume: the secrets could not be read "
-                        + "again after a restore; lines are masked for what could be read: "
-                        + e.getMessage());
-                incomplete = true;
-            } finally {
                 synchronized (this) {
-                    forgotten = false;
-                    restoring = null;
+                    if (generation == wipe && !closed) {
+                        try {
+                            read();
+                        } catch (RuntimeException | Error e) {
+                            LOG.log(System.Logger.Level.WARNING, "seclume: the secrets could not be "
+                                    + "read again after a restore; lines are masked for what could "
+                                    + "be read: " + e.getMessage());
+                            incomplete = true;
+                            if (index == Index.FORGOTTEN) {
+                                index = Index.EMPTY;
+                            }
+                        }
+                    }
+                    if (restoring == done) {
+                        restoring = null;
+                    }
                 }
+            } finally {
                 done.complete(null);
             }
         });
@@ -264,7 +290,11 @@ public final class SecretMasker implements AutoCloseable {
         }
     }
 
-    /** Makes {@code masker} the one {@link #maskInstalled} and the Logback converters use. */
+    /**
+     * Makes {@code masker} the one {@link #maskInstalled} and the Logback
+     * converters use; {@code null} uninstalls the one there is. Closing a
+     * masker does not uninstall it - see {@link #close()}.
+     */
     public static void install(SecretMasker masker) {
         installed = masker;
     }
@@ -286,7 +316,7 @@ public final class SecretMasker implements AutoCloseable {
      * a restore needs instead - the key it would fingerprint with is wiped.
      */
     public synchronized void refresh() {
-        if (forgotten) {
+        if (index == Index.FORGOTTEN) {
             restore();
             return;
         }
@@ -549,15 +579,31 @@ public final class SecretMasker implements AutoCloseable {
 
     /**
      * {@code text} with every secret found in it replaced by
-     * {@code [redacted:<label>]} - the same instance when there is none.
+     * {@code [redacted:<label>]} - the same instance when there is none. A
+     * closed masker can no longer tell: it returns a notice that the line was
+     * withheld.
      */
     public String mask(String text) {
-        if (forgotten && text != null && !closed && !restored()) {
-            return WITHHELD;
+        if (text == null) {
+            return null;
         }
+        if (closed) {
+            return CLOSED;
+        }
+        // One reading of the index decides: a wipe that lands while this line
+        // waits leaves the line withheld, never treated as "no secrets".
         Index scanned = index;
+        if (scanned == Index.FORGOTTEN) {
+            if (!restored()) {
+                return WITHHELD;
+            }
+            scanned = index;
+            if (scanned == Index.FORGOTTEN) {
+                return WITHHELD;
+            }
+        }
         List<Form> now = scanned.forms();
-        if (text == null || now.isEmpty() || closed) {
+        if (now.isEmpty()) {
             return text;
         }
         List<int[]> hits = scan(scanned, text.length(), text::charAt, null, null);
@@ -567,17 +613,27 @@ public final class SecretMasker implements AutoCloseable {
         // writer that escapes = ' < > & as backslash-u-003d (Gson's default). So the line
         // is also read decoded - percent-decoded, with and without + for a
         // blank, and JSON-unescaped - in native memory, and a secret found
-        // there is masked where its encoded form stands in the line.
-        if (text.indexOf('%') >= 0 || text.indexOf('+') >= 0) {
+        // there is masked where its encoded form stands in the line. A view is
+        // made only where the line has something it decodes: native memory for
+        // every '+' of a timestamp's offset, every '\\' of a path and every '&'
+        // of a URL cost each such line many times a plain one.
+        if (percentEscaped(text)) {
             hits = viewed(scanned, text, View.PERCENT, hits);
             hits = viewed(scanned, text, View.FORM, hits);
+        } else if (text.indexOf('+') >= 0) {
+            // A '+' for a blank and nothing else: the view is the line itself,
+            // character for character - no copy of it needed.
+            hits = merged(hits, scan(scanned, text.length(), i -> {
+                char c = text.charAt(i);
+                return c == '+' ? ' ' : c;
+            }, null, null));
         }
-        if (text.indexOf('\\') >= 0) {
+        if (jsonEscaped(text)) {
             hits = viewed(scanned, text, View.JSON, hits);
         }
         // XML and HTML: java.util.logging's XMLFormatter, Log4j 2's %enc{...}{XML}
         // and {HTML}, XML and HTML layouts write & < > " ' as entities, named or numeric.
-        if (text.indexOf('&') >= 0) {
+        if (hasReference(text)) {
             hits = viewed(scanned, text, View.MARKUP, hits);
         }
         if (hits == null) {
@@ -658,6 +714,63 @@ public final class SecretMasker implements AutoCloseable {
     /** How a line is read decoded. */
     private enum View { PERCENT, FORM, JSON, MARKUP }
 
+    private static List<int[]> merged(List<int[]> hits, List<int[]> found) {
+        if (found == null) {
+            return hits;
+        }
+        if (hits == null) {
+            return found;
+        }
+        hits.addAll(found);
+        return hits;
+    }
+
+    /** Whether {@code text} has a {@code %XX} - what the percent views decode. */
+    static boolean percentEscaped(String text) {
+        for (int i = text.indexOf('%'); i >= 0; i = text.indexOf('%', i + 1)) {
+            if (hexAt(text, i)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether {@code text} has an escape {@link #unescaped} reads. */
+    static boolean jsonEscaped(String text) {
+        for (int i = text.indexOf('\\'); i >= 0 && i + 1 < text.length(); i = text.indexOf('\\', i + 1)) {
+            switch (text.charAt(i + 1)) {
+                case '"', '\\', '/', 'n', 'r', 't', 'b', 'f':
+                    return true;
+                case 'u':
+                    if (i + 6 <= text.length() && isHex(text, i + 2, i + 6)) {
+                        return true;
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        return false;
+    }
+
+    /** Whether {@code text} has a character reference {@link #entitiesRead} reads. */
+    static boolean hasReference(String text) {
+        int nextSemicolon = -1;
+        for (int i = text.indexOf('&'); i >= 0; i = text.indexOf('&', i + 1)) {
+            if (nextSemicolon != Integer.MAX_VALUE && nextSemicolon < i + 2) {
+                int found = text.indexOf(';', i + 2);
+                nextSemicolon = found < 0 ? Integer.MAX_VALUE : found;
+            }
+            if (nextSemicolon == Integer.MAX_VALUE) {
+                return false;
+            }
+            if (nextSemicolon <= i + 32 && entity(text, i + 1, nextSemicolon) >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** {@code hits} and those found in {@code text} read as {@code view}. */
     private List<int[]> viewed(Index scanned, String text, View view, List<int[]> hits) {
         int size = text.length();
@@ -698,12 +811,18 @@ public final class SecretMasker implements AutoCloseable {
         int at = 0;
         boolean changed = false;
         int i = 0;
+        // Where each decoded byte's %XX ends - one buffer for the whole text, as
+        // large as its longest run can be: one per run made every run cost the
+        // whole text's length.
+        int[] ends = null;
         while (i < text.length()) {
             char c = text.charAt(i);
             if (c == '%' && hexAt(text, i)) {
                 int start = i;
                 int n = 0;
-                int[] ends = new int[text.length()];
+                if (ends == null) {
+                    ends = new int[(text.length() - i) / 3];
+                }
                 while (i < text.length() && text.charAt(i) == '%' && hexAt(text, i)) {
                     bytes.set(ValueLayout.JAVA_BYTE, n, (byte) Integer.parseInt(text, i + 1, i + 3, 16));
                     i += 3;
@@ -997,17 +1116,21 @@ public final class SecretMasker implements AutoCloseable {
         }
     }
 
-    /** Forgets every fingerprint and wipes the key; the providers stay open. */
+    /**
+     * Forgets every fingerprint and wipes the key; the providers stay open.
+     * Installed, it stays installed, and every line masked with it from now
+     * on is withheld - a framework that closes it on shutdown, or on a start
+     * that failed, still logs. Uninstall it with {@code install(null)}, or
+     * install another, to have lines written as they are.
+     */
     @Override
     public synchronized void close() {
         if (closed) {
             return;
         }
         closed = true;
+        generation++;
         index = Index.EMPTY;
-        if (installed == this) {
-            installed = null;
-        }
         key.close();
     }
 }

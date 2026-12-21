@@ -80,6 +80,41 @@ class RestoreOffTheLogThreadTest {
         }
     }
 
+    /**
+     * While a checkpoint is prepared the secrets are wiped again and again. A
+     * line that waited for the reading after one wipe, released just as the
+     * next wipe landed, found no forms - and went out as it was.
+     */
+    @Test
+    void aWipeDuringTheRestoreNeverReleasesALineUnmasked() throws Exception {
+        for (int round = 0; round < 3; round++) {
+            SlowProvider provider = new SlowProvider();
+            try (SecretMasker masker = new SecretMasker(Map.of("db", provider))) {
+                space.seclume.internal.Checkpoint.wipeAll();
+                CountDownLatch gate = new CountDownLatch(1);
+                provider.gate = gate;
+                AtomicReference<String> line = new AtomicReference<>();
+                Thread logger = Thread.ofPlatform().start(
+                        () -> line.set(masker.mask("x restored-Pa55word")));
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (provider.readOn.get() == null && System.nanoTime() < deadline) {
+                    Thread.sleep(5);
+                }
+                // The next wipe arrives while the secrets are being read, and
+                // the reading ends right after.
+                Thread wipe = Thread.ofPlatform().start(space.seclume.internal.Checkpoint::wipeAll);
+                Thread.sleep(50);
+                gate.countDown();
+                wipe.join();
+                logger.join();
+                String written = line.get();
+                assertTrue(written.equals("x [redacted:db]") || written.equals(SecretMasker.WITHHELD),
+                        "round " + round + ": " + written);
+                provider.gate = null;
+            }
+        }
+    }
+
     /** A refresh due after a restore, before any line, starts the reading the restore needs. */
     @Test
     void aRefreshAfterARestoreReadsUnderANewKey() throws Exception {
