@@ -3,6 +3,19 @@
 # cert-manager, issue the seclume-admission-tls certificate for
 # seclume-admission.seclume-system.svc and let its CA injector set caBundle
 # (annotation cert-manager.io/inject-ca-from on the configuration).
+#
+# The webhook answers any TLS client. Admit only the API server with a
+# NetworkPolicy of the cluster's own - its addresses are the cluster's, see the
+# Helm chart's README, "Who may call the webhook":
+#   apiVersion: networking.k8s.io/v1
+#   kind: NetworkPolicy
+#   metadata: {name: seclume-admission, namespace: seclume-system}
+#   spec:
+#     podSelector: {matchLabels: {app: seclume-admission}}
+#     policyTypes: [Ingress]
+#     ingress:
+#       - from: [{ipBlock: {cidr: 10.0.0.0/24}}]     # the control-plane nodes
+#         ports: [{protocol: TCP, port: https}]
 apiVersion: v1
 kind: Namespace
 metadata:

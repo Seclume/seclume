@@ -13,12 +13,21 @@ import java.util.Map;
  *
  * <p>An {@code AdmissionReview} is the API server's, not an attacker's, but
  * it is read defensively all the same: nesting deeper than
- * {@value #DEEPEST} and anything after the value are refused.
+ * {@value #DEEPEST}, more than {@value #MOST_VALUES} values and anything
+ * after the value are refused.
  */
 final class Json {
 
     /** Deeper than any pod; deep enough that a stack is never at risk. */
     static final int DEEPEST = 128;
+
+    /**
+     * More values than any pod's review holds - a large one has a few
+     * thousand. Each value read is an object of its own, many times the
+     * bytes it was written in, so this, not the length of the text, is what
+     * bounds the heap one review takes.
+     */
+    static final int MOST_VALUES = 100_000;
 
     /** A number as it was written. */
     record Number(String text) {
@@ -26,6 +35,7 @@ final class Json {
 
     private final String text;
     private int at;
+    private int values;
 
     private Json(String text) {
         this.text = text;
@@ -61,6 +71,9 @@ final class Json {
     private Object value(int depth) {
         if (depth > DEEPEST) {
             throw error("nesting deeper than " + DEEPEST);
+        }
+        if (++values > MOST_VALUES) {
+            throw error("more than " + MOST_VALUES + " values");
         }
         if (at >= text.length()) {
             throw error("the end where a value belongs");

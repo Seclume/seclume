@@ -38,6 +38,22 @@ class JsonTest {
         }
     }
 
+    /**
+     * Each value read is an object of its own, many times the bytes it was
+     * written in: a megabyte of {@code 1,} was tens of megabytes of heap.
+     */
+    @Test
+    void moreValuesThanAnyPodHasAreRefused() {
+        String many = "[" + "1,".repeat(1_000_000) + "1]";
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> Json.parse(many));
+        assertEquals(true, e.getMessage().contains("values"), e.getMessage());
+        String objects = "[" + "{},".repeat(1_000_000) + "{}]";
+        assertThrows(IllegalArgumentException.class, () -> Json.parse(objects));
+        String fine = "[" + "1,".repeat(Json.MOST_VALUES - 2) + "1]";
+        assertEquals(Json.MOST_VALUES - 1, Json.asArray(Json.parse(fine)).size());
+    }
+
     @Test
     void nestingTooDeepIsRefusedRatherThanOverflowingTheStack() {
         String deep = "[".repeat(10_000) + "]".repeat(10_000);

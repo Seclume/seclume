@@ -13,3 +13,10 @@ and are changed only when they ask, by annotation:
 
 What was injected is in the pod's annotation seclume.space/injected; what could
 not be is a warning kubectl prints when the pod is created.
+{{- if not .Values.networkPolicy.enabled }}
+
+No NetworkPolicy limits who may call the webhook: any pod that can reach the
+service can send it work, and pods created while it is kept busy are let
+through unchanged. Set networkPolicy.enabled=true and networkPolicy.from to
+the API server's addresses (see the chart's README).
+{{- end }}
