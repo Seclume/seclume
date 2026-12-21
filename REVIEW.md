@@ -29,6 +29,22 @@ What the crash job checks, as run locally:
   - The client reconnects 2 to 10 s after the restart.
   - Its output holds no password.
 
+### Fixes from a code review of R2DBC, MongoDB, heap-dump redaction and process hardening
+
+Each fix came after a test that failed on the old code; the tests named are those red tests.
+
+| Change | Evidence |
+|---|---|
+| **MongoDB: a closed or handed-off session cannot act on the next caller's transaction.** The pool retires the object a session used and pools a successor; the old one, and iterables or publishers made with it, are refused before server selection. | `ClosedSessionTest` (3), `ClosedSessionPublisherTest`: before, a stale `commitTransaction()` publisher committed the next borrower's transaction. Module: 195 tests, 0 failures; the live session tests run in CI. |
+| **R2DBC: no pooled connection lost on early cancel**, on every `create()` path. | `R2dbcCancelDescribeTest`: `Mono.zip(Mono.error(..), create())`, also inside `usingWhen` - borrowed 50 / returned 0 before, equal now. |
+| **R2DBC: an unmappable isolation level is refused** (`0A000`), the connection unchanged. | `ConnectionTest.anIsolationLevelThatCannotBeMappedIsRefused`, `theStandardLevelsAreTakenInTheirCommonSpellings`. |
+| R2DBC: auto-commit back on, statement timeout for scripts and batches, update-count statement closed at once, arrays on live rows, range check on copied rows. | `ConnectionTest`, `ResultTest`, `RowTest`; module 334 tests, 0 failures. |
+| MongoDB: cursor completion without extra demand, nulls left out of reactive `distinct`, bulk retryability from the model type, partial result on a later `getMore` failure. | `CursorEndTest`, `BulkRetryableTest`, `ClientBulkWriteGetMoreTest`. |
+| **Redaction of non-ASCII secrets in Flight Recorder files**, length-preserving per character. | `RecordedCharsRedactionTest` (child JVM, `Pässwört€…ß` and Latin-1 secrets; a visible non-ASCII text as control); the JDK reader reads the masked events back. |
+| Redacted dumps read back for structure; stale partial copies removed; a shrinking dump ends the scan; linear placement of many matches; no UTF-16 shadow match. | `RedactorTest` (a real HotSpot dump as control), `DumpFolderTest`, `ShrunkDumpTest` (looped before), `DiscoveryTest`; 400 000 matches 0.06 s, timed out at 10 s before. Module 70 tests, 0 failures. |
+| **An invalid `seclume.mlock[.required]` value fails closed.** | `ProcessHardeningTest.aMemoryLockSettingThatIsNoneOfTheValuesIsRefused` (a child made the secret with `mlock=yes` before), `MemoryLockRegressionTest`. |
+| **Windows: the token's own DACL is protected** before the default DACL is set. | `ProcessHardeningTest.aClosedProcessTokenCannotBeAdjustedByTheUser` reads the token DACL of a closed child: full access for the user before, read and query only now. |
+
 ## Transactions
 
 | Change | Evidence |

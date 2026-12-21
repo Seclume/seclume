@@ -67,6 +67,52 @@ Everything merged since the last release, in full - each pull request adds its e
   every batch and never down - so after the first `executeBatch` on a connection a dropped connection was an
   error for the rest of its life, closed statements or not. Giving a statement back now counts it down.
   `LocalSessionRecoveryTest`.
+- **MongoDB: a closed session could act on the next caller's transaction.** The session pool handed the same
+  internal object to the next borrower, and a `ClientSession` kept it after `close()` or a hand-off. Such a
+  leftover session - and an iterable or publisher made with it - could start, commit or abort a transaction, or
+  run a query, inside the transaction of whoever had the server session now. A closed or handed-off session and
+  everything made with it is now refused with `IllegalStateException`; the pool keeps a fresh object per borrow.
+- **R2DBC: a connection could stay borrowed for good.** A PostgreSQL or MySQL connection the pool could lend at
+  once was not closed when the subscriber cancelled before requesting it (for example `Mono.zip` with a sibling
+  that fails immediately), so the pool slot never came back. It is now closed and returned.
+- **R2DBC: an unknown isolation level ran as READ COMMITTED.** A level the connection cannot map (for example
+  `SNAPSHOT`) now fails with `R2dbcNonTransientResourceException` (`0A000`) and leaves the connection unchanged;
+  before, it ran as READ COMMITTED while `getTransactionIsolationLevel()` reported the level asked for. The
+  standard levels are accepted in any case and with underscores (`serializable`, `REPEATABLE_READ`).
+- **R2DBC, smaller fixes.**
+  - Switching auto-commit back on inside a transaction ends it like a commit: isolation and read-only of its
+    `TransactionDefinition` are restored, savepoints discarded.
+  - `setStatementTimeout` also bounds multi-statement texts and every statement of a `Batch`.
+  - The statement behind an update count is closed as soon as the count is read, so a subscriber that takes
+    only the first segment no longer leaves it open; such results honour `filter` and are read once, as the
+    specification requires.
+  - `Row.get(column, byte[].class)` and other array types work on rows of single statements.
+  - Rows of multi-statement texts and Oracle implicit results refuse a number that does not fit the integer
+    type asked for (`22003`) instead of wrapping it; `Byte` and `Float` can be requested.
+- **MongoDB, smaller fixes.**
+  - Reactive publishers over a cursor complete as soon as the cursor is exhausted, without waiting for more
+    demand.
+  - Reactive `distinct` leaves out BSON nulls instead of emitting `null`, as the reference driver does.
+  - `bulkWrite` no longer reads an inserted document's own `multi` or `limit` fields as write options.
+  - A client `bulkWrite` whose result `getMore` fails after the first batch throws `ClientBulkWriteException`
+    with the partial result of the batches already applied.
+- **Heap-dump redaction.**
+  - A secret with characters beyond ASCII is also found and masked in Flight Recorder files, in the form events
+    written from Java store it - character by character, keeping the string's length. Such a secret was left in
+    the copy, and the copy was reported clean. `Redactor.Fill.VARINT_CHARS` is the new fill for it.
+  - A redacted heap dump is read back record by record before it is handed out; a copy whose structure an
+    overwrite hit is deleted and the redaction fails.
+  - A partial copy left behind by a redaction that died is removed after an hour, as documented.
+  - A dump cut short while it is searched now ends the search with an error instead of looping.
+  - A short secret that occurs hundreds of thousands of times is placed in linear time.
+  - A UTF-16 string at the end of its array is no longer reported twice, the second time reaching into the
+    next record.
+- **`seclume.mlock` and `seclume.mlock.required` are read like the other switches.** Case and surrounding spaces
+  are ignored, and a value that is neither `true` nor `false` keeps the protection on and is refused at the
+  first secret. Before, a value such as `yes` switched memory locking and the dump exclusion off in silence.
+- **Windows: threads made later could be opened by a process of the same user.** The process token now carries
+  a protected DACL of its own before its default DACL is set, so that default can no longer be reset through
+  the token.
 
 ## Compatibility
 
