@@ -48,11 +48,30 @@ abstract sealed class BlockDigest implements Digest
     private boolean closed;
 
     BlockDigest(int blockLength, int lengthFieldBytes, long stateBytes) {
+        this(blockLength, lengthFieldBytes, stateBytes, false);
+    }
+
+    /**
+     * @param secret whether what it hashes is key material - an HMAC key's
+     *               padded block, and the chaining value after it. Then its
+     *               buffers are secret pages where the kernel has them: an
+     *               ordinary native buffer is readable by root through
+     *               {@code /proc/<pid>/mem}, and key ^ ipad gives the key back
+     *               (crash job, 21.12.2026).
+     */
+    BlockDigest(int blockLength, int lengthFieldBytes, long stateBytes, boolean secret) {
         this.blockLength = blockLength;
         this.lengthFieldBytes = lengthFieldBytes;
-        this.block = arena.allocate(blockLength);
-        this.state = arena.allocate(stateBytes);
+        this.block = allocate(arena, blockLength, secret);
+        this.state = allocate(arena, stateBytes, secret);
         initState();
+    }
+
+    /** Secret pages for key material where there are any, an ordinary buffer otherwise. */
+    static MemorySegment allocate(Arena arena, long length, boolean secret) {
+        MemorySegment segment = secret
+                ? space.seclume.internal.SecretMemory.allocate(length, arena) : null;
+        return segment != null ? segment : arena.allocate(length);
     }
 
     /** Sets the chaining value to the constants of the algorithm. */
