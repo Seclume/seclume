@@ -150,10 +150,13 @@ How it works:
 **In the application itself.** The Spring Boot starter does the same in the application's own
 JVM. It watches wherever the JVM writes its dumps, if it writes any:
 
-- `HeapDumpPath`, or the working directory when that is not set;
+- `HeapDumpPath` - a folder, or the file it names (`%p` and a `.1` suffix included) - or the working
+  directory when that is not set;
 - `seclume.heapdump.oom.folder` names another folder;
 - `seclume.heapdump.oom.interval` sets how often it looks (default 30s);
-- `seclume.heapdump.oom.redact=false` turns it off.
+- `seclume.heapdump.oom.redact=false` turns it off and is named among the weakened settings; any value
+  other than `true` or `false` stops the start. The application's own secrets stay in
+  `/actuator/heapdump` and the log masker either way.
 
 A dump from before a restart is redacted once the application is up again. A JVM that exits on
 the error (`-XX:+ExitOnOutOfMemoryError`) leaves the dump to that next start. The starter looks for

@@ -1470,7 +1470,9 @@ Tomcat takes every kind of bundle - files, `vault-pki=`, `spiffe=` - and for the
 themselves it shares the bundle's key manager: one key, one certificate, and a renewed one
 served from the next handshake on, the connector untouched. `seclume.server.ssl.client-auth`
 (`none`, `want`, `need`) asks clients for a certificate - checked against the trust domain's
-bundle for a SPIFFE bundle, so that only its workloads (or those `peer-ids` names) get in.
+bundle for a SPIFFE bundle, so that only its workloads (or those `peer-ids` names) get in, and
+for a file or `vault-pki` bundle against `seclume.ssl.bundles.<name>.trust-certificates` (the
+clients' CA, PEM), without which the application does not start; never the JVM's `cacerts`.
 Without Spring: `SeclumeTomcat.enableHttps(connector, keyManager, trustManager, ClientAuth.NEED)`.
 
 - **Keys:** RSA, EC and Ed25519, as PEM or DER (PKCS#8, PKCS#1, SEC 1), or as OpenSSH's own
