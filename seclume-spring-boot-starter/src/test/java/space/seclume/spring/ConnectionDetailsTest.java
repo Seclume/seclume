@@ -257,22 +257,37 @@ class ConnectionDetailsTest {
             String secret = Files.readString(password, StandardCharsets.UTF_8).strip(); // seclume-allow: a test database's password, handed over the way a container does
             String url = "jdbc:postgresql://" + TestHosts.postgres() + ":"
                     + TestHosts.postgresPort() + "/seclume_test?loggerLevel=OFF";
-            return new JdbcConnectionDetails() {
-                @Override
-                public String getUsername() {
-                    return "seclume_test";
-                }
+            return new LiveContainer(url, secret);
+        }
+    }
 
-                @Override
-                public String getPassword() {
-                    return secret;
-                }
+    /** As a PostgreSQLContainer's service connection hands it over: of the container's class. */
+    static final class LiveContainer
+            extends org.springframework.boot.testcontainers.service.connection
+                    .ContainerConnectionDetailsFactory.ContainerConnectionDetails
+            implements JdbcConnectionDetails {
 
-                @Override
-                public String getJdbcUrl() {
-                    return url;
-                }
-            };
+        private final String url;
+        private final String secret;
+
+        LiveContainer(String url, String secret) {
+            this.url = url;
+            this.secret = secret;
+        }
+
+        @Override
+        public String getUsername() {
+            return "seclume_test";
+        }
+
+        @Override
+        public String getPassword() {
+            return secret;
+        }
+
+        @Override
+        public String getJdbcUrl() {
+            return url;
         }
     }
 }
