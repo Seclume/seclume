@@ -89,11 +89,11 @@ public final class O5Login12c {
                                     MemorySegment verifierData, long verifierOffset,
                                     int verifierLength,
                                     int iterations, MemorySegment out, long outOffset) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment secret = arena.allocate(Math.max(passwordLength, 1));
+        try (SecretArena arena = new SecretArena()) {
+            MemorySegment secret = arena.secret(passwordLength);
             MemorySegment salt = arena.allocate(verifierLength + SPEEDY_KEY.length);
-            MemorySegment derived = arena.allocate(DERIVED_LENGTH);
-            MemorySegment digest = arena.allocate(HashAlgorithm.SHA_512.digestLength());
+            MemorySegment derived = arena.secret(DERIVED_LENGTH);
+            MemorySegment digest = arena.secret(HashAlgorithm.SHA_512.digestLength());
             try {
                 MemorySegment.copy(password, passwordOffset, secret, 0, passwordLength);
                 MemorySegment.copy(verifierData, verifierOffset, salt, 0, verifierLength);
@@ -136,8 +136,8 @@ public final class O5Login12c {
                                    MemorySegment verifierData, long verifierOffset,
                                    int verifierLength,
                                    int iterations, MemorySegment out, long outOffset) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment secret = arena.allocate(Math.max(passwordLength, 1));
+        try (SecretArena arena = new SecretArena()) {
+            MemorySegment secret = arena.secret(passwordLength);
             MemorySegment salt = arena.allocate(verifierLength + SPEEDY_KEY.length);
             try {
                 MemorySegment.copy(password, passwordOffset, secret, 0, passwordLength);
@@ -162,8 +162,8 @@ public final class O5Login12c {
                                         MemorySegment verifierData, long verifierOffset,
                                         int verifierLength,
                                         MemorySegment out, long outOffset) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment digest = arena.allocate(HashAlgorithm.SHA_512.digestLength());
+        try (SecretArena arena = new SecretArena()) {
+            MemorySegment digest = arena.secret(HashAlgorithm.SHA_512.digestLength());
             try {
                 try (Digest sha512 = HashAlgorithm.SHA_512.newDigest()) {
                     sha512.update(passwordKey, keyOffset, DERIVED_LENGTH);
@@ -232,8 +232,8 @@ public final class O5Login12c {
                                   MemorySegment salt, long saltOffset, int saltLength,
                                   int iterations, MemorySegment out, long outOffset) {
         int half = SESSION_KEY_LENGTH_32;
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment text = arena.allocate(half * 4L);
+        try (SecretArena arena = new SecretArena()) {
+            MemorySegment text = arena.secret(half * 4L);
             MemorySegment saltCopy = arena.allocate(Math.max(saltLength, 1));
             try {
                 toUpperHex(clientKey.asSlice(clientOffset, half), half, text, 0);
@@ -273,10 +273,10 @@ public final class O5Login12c {
     public static void comboKey(MemorySegment serverKey, long serverOffset,
                                 MemorySegment clientKey, long clientOffset,
                                 MemorySegment out, long outOffset) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment mixed = arena.allocate(24);
-            MemorySegment first = arena.allocate(16);
-            MemorySegment second = arena.allocate(16);
+        try (SecretArena arena = new SecretArena()) {
+            MemorySegment mixed = arena.secret(24);
+            MemorySegment first = arena.secret(16);
+            MemorySegment second = arena.secret(16);
             try {
                 for (int i = 0; i < 24; i++) {
                     byte a = serverKey.get(ValueLayout.JAVA_BYTE, serverOffset + 16 + i);
@@ -332,8 +332,8 @@ public final class O5Login12c {
         int padding = Aes.BLOCK - (plainLength % Aes.BLOCK);
         int paddedLength = plainLength + padding;
 
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment plain = arena.allocate(paddedLength);
+        try (SecretArena arena = new SecretArena()) {
+            MemorySegment plain = arena.secret(paddedLength);
             MemorySegment cipher = arena.allocate(paddedLength);
             MemorySegment iv = arena.allocate(Aes.BLOCK);
             try {
