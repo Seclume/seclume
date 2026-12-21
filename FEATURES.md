@@ -49,6 +49,14 @@ providers each have a page of their own: [TLS.md](TLS.md),
 
 ## Oracle only
 
+- **Anonymous PL/SQL blocks through `prepareCall`.** `begin ? := f(?); end;` and
+  `declare ... begin ... end;` take `?` parameters as ojdbc does: inputs are set and outputs registered and
+  read as for a `{call}`, including a `REF_CURSOR` the block opens. A `?` inside a literal or a comment is not
+  a parameter. Two limits:
+  - A block with a q-quoted literal (`q'[...]'`) is refused rather than risk numbering a `?` inside it.
+  - Parameters have no names, so asking for one by name is refused.
+
+  `LocalAnonymousBlockTest`.
 - **`tnsnames.ora` aliases.** `jdbc:seclume:oracle:tns:ORDERS` looks the alias up in
   `tnsnames.ora` (`tnsAdmin`, `-Doracle.net.tns_admin` or `TNS_ADMIN`). Address lists become the
   host list, `SERVICE_NAME` the service, and TCPS switches on TLS.
@@ -161,8 +169,9 @@ providers each have a page of their own: [TLS.md](TLS.md),
 - **`varchar` parameters for `varchar` columns.** Text normally goes as `nvarchar`, and a
   `varchar` column compared with an `nvarchar` parameter is converted row by row. Under a SQL
   collation that turns an index seek into a scan. seclume asks the server once per statement
-  text (`sp_describe_undeclared_parameters`, never inside a transaction) which parameters meet
-  a `varchar` column, and sends those as `varchar` when the value is plain ASCII. ASCII is the
+  text (`sp_describe_undeclared_parameters`, inside a transaction too, unless `XACT_ABORT` is on)
+  which parameters meet a `varchar` column, and sends those as `varchar` when the value is plain
+  ASCII. ASCII is the
   same byte in every code page, so no collation can misread it. Other text stays `nvarchar`.
   `varcharParameters=off` switches this off.
 
@@ -269,6 +278,23 @@ providers each have a page of their own: [TLS.md](TLS.md),
   transaction, keeps an ordinary failure, because its outcome is known. This is shown on all
   four against a relay that lets the COMMIT through and drops the answer: the client is told
   "unknown", and the row is there.
+- **Oracle: a lost commit is asked about, with Transaction Guard.** On a service created with
+  `COMMIT_OUTCOME = TRUE`, the server hands out each transaction's logical id before it starts. When
+  the answer to `commit()` is lost, the driver opens a second session the same way as the first and
+  calls `DBMS_APP_CONT.GET_LTXID_OUTCOME` - on the same database only, which the id names.
+  - Committed: `commit()` returns normally.
+  - Not committed: `SQLTransactionRollbackException`, SQLState `40000`. Oracle now blocks that
+    transaction from ever committing, so running it again does the work once.
+  - Anything else stays `08007`, and the message says why. That includes a service without
+    `COMMIT_OUTCOME`, where nothing is asked, and no second session.
+  - It needs nothing to work as before. A user without `EXECUTE` on `DBMS_APP_CONT` gets `08007` as
+    always, and the message says that `GRANT EXECUTE ON DBMS_APP_CONT TO <user>` would let the driver
+    find out. On by default; `commitOutcome=off` only reports.
+  - The relay tests above, against 23ai Free: the session's first transaction, a later one, one after
+    the pool's log-in-again, a COMMIT that never arrived, without the grant. `LocalCommitOutcomeTest`.
+  - PostgreSQL has no equivalent that costs nothing. The transaction id would have to be fetched in a
+    round trip of its own before every COMMIT, because when it comes back with the COMMIT's answer it is
+    lost along with it. PostgreSQL and the others keep `08007`.
 
 ## Time limits
 
@@ -362,6 +388,26 @@ and PBKDF2 belong to the operating system's cryptography, not to the JVM:
 or macOS. Whatever is loaded must report OpenSSL 3 or later, or it is not used. Where there is
 no OpenSSL 3, AES-GCM and PBKDF2 fall back to their constant-time Java versions, and what has
 no fallback - the TLS key exchange, signing with a private key - says what it needs.
+
+**PBKDF2 stays in seclume's own code where secret pages are in use** (Linux with `memfd_secret`).
+OpenSSL keeps a copy of the password in its HMAC state, in memory of its own, for as long as the
+derivation runs. Root can read that memory through `/proc/<pid>/mem`, which secret pages exist to
+prevent. The crash job found the password there in 3 of 20 reads during PostgreSQL logins. With secret
+pages, the HMAC is seclume's own: the key, its padded blocks, the chaining values and every
+intermediate value are in secret pages, and only the compression function is OpenSSL's
+(`SHA256_Transform` and its kin), working on that memory. The crash job found nothing in 40 reads, and
+logins are as fast as with OpenSSL's PBKDF2.
+
+**The crash job** (`.github/workflows/crash.yml`, weekly and on changes to login and secret code)
+covers all four databases.
+- **The seclume process is killed in the middle of logins.** Its memory, read 40 times by root, its
+  hs_err file, its core dump and its output must not hold the password, in any form a driver could
+  leave it in: UTF-8, UTF-16, SQL Server's LOGIN7 scrambling, or XORed into an HMAC key. A positive
+  control that holds the password on purpose must be found in memory and in its core dump. The same
+  user must not be able to read the process at all.
+- **The database server is killed under a client**, in a query and in logins. This must give a
+  clean `SQLException` within a minute, no hang, no password in what the client wrote, and a
+  working connection once the server is back.
 
 ## The pool
 

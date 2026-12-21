@@ -1,0 +1,86 @@
+# Review notes for the open pull request
+
+What this pull request changes, why, and what shows that it works. It is kept up to date while the
+pull request is open, and it is rewritten for the next one. The user-facing account is
+`changelog/unreleased.md`.
+
+Every live test named here ran against real servers in local containers: PostgreSQL 16, MySQL 8.4,
+SQL Server 2022 and Oracle 23ai Free. A counter-check means the test was run once more with the
+change taken out or turned off, and it failed there.
+
+## Security
+
+| Change | Evidence |
+|---|---|
+| **PBKDF2 in secret pages.** Where `memfd_secret` is in use, PBKDF2 runs in seclume's HMAC (`TransformPbkdf2`), with the key, padded blocks, chaining values and every U in secret pages. Only the compression function is OpenSSL's (`SHA1/256/512_Transform`), given a context in that memory. OpenSSL's `PKCS5_PBKDF2_HMAC` is not used there, because it copies the password into ordinary memory for the length of the derivation. Without OpenSSL, the Java digests keep their key-material buffers in secret pages too. | Crash job, PostgreSQL. With OpenSSL's PBKDF2, root found the password in 3 of 20 reads of `/proc/<pid>/mem` during logins. With the fix it found nothing in 40 reads, across five forms that include the HMAC pads. `TransformPbkdf2Test`, 21 cases on Linux, matches the Java code: SHA-1/256/384/512, keys longer than a block, salts that put the padding on either side of a block's end, results longer than one hash. Speed: 270 logins/s with it, against 268 with OpenSSL's PBKDF2 (SCRAM-SHA-256, 4096 rounds). The Java-only path managed 161. |
+| **Crash job** (`.github/workflows/crash.yml`, `.github/crash/`, `.github/scripts/crash_scan.py`). | Local run on all four databases (see below). zizmor clean. `pinned_inputs.py --check` clean. All images are pinned by digest. |
+
+What the crash job checks, as run locally:
+
+- **The seclume process is killed in the middle of logins** (PostgreSQL; the job runs all four).
+  - The positive control is found in memory and in its core dump.
+  - The same user cannot read the process.
+  - Root reads it during logins and finds nothing.
+  - Three crashes at random moments leave hs_err files without the password and no core dump.
+- **The server is killed under a client.** On every database, a query in flight and a stream of
+  logins each end in an `SQLException` within a second:
+  - `08007` for an auto-commit statement in flight;
+  - `08001`/`08006` for logins.
+  - The client reconnects 2 to 10 s after the restart.
+  - Its output holds no password.
+
+## Transactions
+
+| Change | Evidence |
+|---|---|
+| **Oracle Transaction Guard.** On a service with `COMMIT_OUTCOME = TRUE`, a COMMIT whose answer is lost is resolved by `DBMS_APP_CONT.GET_LTXID_OUTCOME` on a second session, and only on the same database (`CON_DBID`). Committed: `commit()` returns. Not committed: `40000`, and the transaction is blocked for good. Anything else: `08007` with the reason. Without the `EXECUTE` grant it reports `08007` and names the grant. | `LocalCommitOutcomeTest`, 8 tests against a relay that swallows answers or drops requests: the first transaction of a session, a later one, after a log-in-again, a COMMIT that never arrived, off, no second session, and a variant without the grant run separately. Counter-check: the walk stopping at the piggyback turns two of them red. The full Oracle module, 429 tests, is green against both a plain service and a Transaction Guard service. |
+| **How the id arrives** was measured, not assumed. It comes as server piggyback type 23, kind 7, and is always the id of the next transaction. The login answer carries it behind a replay-context piggyback (kind 8). Both are parsed by their layout and never searched for. A wrong id could be reported "not committed" while the real one committed. | Probe against 23ai Free. `GET_LTXID_OUTCOME` said committed for the id that came with the commit before, and not committed for the one still to come. |
+| **Fix: answers on Transaction Guard services were cut short.** The walk stopped at the piggyback, so an auto-committed `INSERT ... SELECT` of three rows reported 0. | `anAnswerWithAnIdInFrontIsReadToTheEnd`. Red without the fix (0 instead of 3). |
+| PostgreSQL keeps `08007`. Its transaction id comes back in the same packet as the COMMIT's answer, so it is lost with it. Getting it reliably costs one more round trip per COMMIT. | Built and tested, then left out on purpose. |
+
+## SQL Server
+
+| Change | Evidence |
+|---|---|
+| **The type question inside transactions.** Varchar parameters are described inside transactions too, guarded by `if (@@options & 16384) = 0` so that `XACT_ABORT` cannot cost the transaction. Before, any string parameter inside a transaction went as `nvarchar(4000)`, and against a `varchar` key that is a scan, with locks on every row. | `VarcharParametersTest` 6/6. Red before. Counter-check without the guard: `XACT_ABORT` loses the row. |
+| **`rewriteBatchedInserts=true`** (opt-in): multi-row inserts in blocks of up to 1000 rows and 2098 parameters, all blocks sent as RPCs in as few requests as fit. | `InsertBatchTest`, `LocalRewrittenBatchTest` (2500 rows, 6 trips at most; a failing block; generated keys; off by default). |
+| **Nulls fit a compiled statement.** A null no longer forces a new compile when its declared type differs from the value's. | `LocalBatchNullsTest`: 1000 rows, alternating null, 4 trips at most. Counter-check: 2000 round trips. |
+| **Fix: session recovery stayed off after the first batch.** | `LocalSessionRecoveryTest`. Red before. |
+
+## Oracle compatibility
+
+| Change | Evidence |
+|---|---|
+| `prepareCall` takes anonymous PL/SQL blocks with `?` parameters: inputs, outputs and cursors. A `?` inside a literal or comment stays as it is. A q-quoted literal is refused, and names are not guessed. | `LocalAnonymousBlockTest` 5/5. The callable, ref-cursor and implicit-result tests are green. |
+
+## Observability
+
+| Change | Evidence |
+|---|---|
+| `seclume.query-storms=true` in Spring Boot: the N+1 detector that already existed, a warning with a suggested fix (rate-limited), and the `seclume.query.storms` counter. | `QueryStormsAutoConfigurationTest`, `QueryMetricsTest`. |
+
+## Measured and left out
+
+- **PostgreSQL re-parse behind `DISCARD ALL`.** The gap is the round trip that confirms the reset,
+  not parsing. Sending ahead of an unconfirmed reset fails open in every variant tried.
+- **PostgreSQL `unnest` batches.** −2 % with cached plans, which is seclume's path. It would need
+  the values as array text on the heap.
+- **MySQL byte-sized blocks.** Blocks of one size are already pipelined.
+- **SQL Server deferred unprepare.** Reading its answer later can cross a `cancel()` from another
+  thread.
+
+## CI
+
+| Change | Evidence |
+|---|---|
+| The crash job runs on pull requests only when they touch crypto, secret or login code (`auth/` of each driver). The rest of a driver is left to the weekly run. | The paths filter. Each run costs about 15 runner minutes. |
+| The crash scripts use `head -n`/`tail -n`. The coreutils on `ubuntu-26.04` refuse the old `-20` form. | Found in a local run on an image with the same coreutils. |
+
+Mutation testing takes 628 of a pull request's 770 runner minutes. Setup is under 3 % of that, PIT uses all four cores, and the shards were weighed again on 20.12. The rest is the analysis itself. Shorter PIT timeouts would be faster, but they would change results, so they stay.
+
+## Checks before the pull request
+
+- `ForbiddenApiTest`, `ErrorMessageTest`, `ConfigurationReferenceTest`: green.
+- The modules touched: green with the local servers, and with
+  `-Dseclume.sqlserver.allowCleartextOverUnverifiedTls=true` as CI sets it.
+- Still to do: the full reactor once everything is merged into one branch.

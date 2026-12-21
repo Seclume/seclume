@@ -90,6 +90,29 @@ class QueryMetricsTest {
         }
     }
 
+    /** An N+1 found by QueryStorms becomes a counter under its fingerprint. */
+    @Test
+    void aQueryStormBecomesACounter() throws Exception {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        try (SeclumeQueryMetrics metrics = new SeclumeQueryMetrics(Duration.ZERO, 100);
+             SeclumeQueryStorms storms = new SeclumeQueryStorms(3, Duration.ofSeconds(5), null)) {
+            metrics.bindTo(registry);
+            storms.install();
+            for (int i = 0; i < 4; i++) {
+                Observed.endQuery(Observed.beginQuery("postgresql"), "postgresql",
+                        "select * from orders where id = " + i,
+                        QueryFingerprint.Dialect.POSTGRESQL, 1, false);
+            }
+            until(() -> registry.find("seclume.query.storms").counter() != null,
+                    "the storm to reach the registry");
+            var counter = registry.find("seclume.query.storms").counter();
+            assertEquals("postgresql", counter.getId().getTag("kind"));
+            assertTrue(counter.getId().getTag("fingerprint").contains("orders"),
+                    counter.getId().getTag("fingerprint"));
+            assertEquals(1.0, counter.count(), "once per window, not once per statement");
+        }
+    }
+
     /** A refusal counts by rule and setting name - the event has no value to leak. */
     @Test
     void aProtectionRefusalBecomesACounterByRuleAndSetting() throws Exception {

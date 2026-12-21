@@ -111,6 +111,7 @@ into Micrometer meters as they happen: `seclume.query.slow`, `seclume.statement.
 | `seclume.tls.handshakes` (timer) | `stack` |
 | `seclume.protection.refusals` (counter) | `rule` (strict-setting, strict-tls, memory-lock), `setting` (its name) |
 | `seclume.pool.handovers` (counter) | `pool`, `direction` (detach, adopt), `outcome` |
+| `seclume.query.storms` (counter) | `kind`, `fingerprint` - with `seclume.query-storms=true`, below |
 
 No meter is tagged by a user, a target host or anything else that grows with traffic. The `pool` tag is the pool's configured name, as it is on the pool's own meters: give pools stable names that say nothing sensitive, never a customer, a tenant or a host. The
 drivers and modules need no second instrumentation, and a meter carries nothing the events do
@@ -532,6 +533,18 @@ serves it as JSON; `seclume-verify --quantum` as Markdown or `--json`.
   logging cannot see this, because two hundred statements of a millisecond each all look
   healthy on their own. It carries the fingerprint and nothing else, which is what lets it
   stay on.
+  In Spring Boot one property installs it, beside the tracing listener when there is one:
+
+  ```properties
+  seclume.query-storms=true                # off by default: every statement then computes its fingerprint
+  seclume.query-storms.threshold=20        # executions of one shape that make a storm
+  seclume.query-storms.window=1s           # how long the counting runs on a thread
+  ```
+
+  A storm is logged as a warning - at most once a minute per shape - saying what to do instead:
+  a join, `in (?)` with the whole collection bound to the one parameter, or writes as a batch
+  or through `Pipeline`. With `seclume.metrics.queries=true` it is also the counter
+  `seclume.query.storms`.
 - **Server capacity**: at its first connection, the pool asks how many connections the server
   allows and how many are open (`space.seclume.ServerCapacity`). It warns when the pool alone
   could fill what is left, or when there is room for only one instance of it. That is the
