@@ -63,11 +63,11 @@ MSYS_NO_PATHCONV=1 docker run --rm "${mounts[@]}" -e TAG="$tag" -e MODE="$mode" 
     apt-get update -qq >/dev/null
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git gnupg python3-minimal unzip >/dev/null
     # unzip: without it mvnw fetches the .tar.gz, whose checksum is not the
-    # .zip's that maven-wrapper.properties names.
+    # checksum of the .zip that maven-wrapper.properties names.
     git clone --quiet --depth 1 --branch "$TAG" "$REPO" /build
     cd /build
     # As in reproducible.yml: every artifact with an entry in .mvn/checksums
-    # against it. Not failIfMissing: that refuses the reactor's own modules.
+    # against it. Not failIfMissing: that refuses the modules of the reactor itself.
     export MAVEN_ARGS="--strict-checksums \
       -Daether.artifactResolver.postProcessor.trustedChecksums=true \
       -Daether.artifactResolver.postProcessor.trustedChecksums.checksumAlgorithms=SHA-256 \
@@ -82,6 +82,9 @@ MSYS_NO_PATHCONV=1 docker run --rm "${mounts[@]}" -e TAG="$tag" -e MODE="$mode" 
     else
       mkdir -m 700 /root/.gnupg
       cp -r /run/gnupg/. /root/.gnupg/
+      # Lock files of gpg processes on the host come along with the copy; gpg
+      # here would wait for their holders, which do not exist in this container.
+      find /root/.gnupg \( -name "*.lock" -o -name ".#lk*" \) -delete
       chmod -R go-rwx /root/.gnupg
       MAVEN_GPG_PASSPHRASE="$(cat /run/passphrase)" ./mvnw -B -ntp -s /run/settings.xml \
         -Prelease,central -DskipTests deploy
