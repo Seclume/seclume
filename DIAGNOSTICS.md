@@ -483,10 +483,17 @@ from outside. Give the format an appender of your own and wrap its encoder:
 whole: the part that is left is written. Cut after masking (`%.20redact{%msg}`) or not at all.
 Logback's `%.20msg` is cut after the rule's converter has masked it, and is safe.
 
-**Is anything masked?** With `seclume.logging.redact=true`, the starter checks at start that
-Logback runs one of seclume's converters or a `RedactingEncoder`, and warns when it does not -
-the switch alone installs the masker and masks no line. `seclume.logging.redact.strict=true`
-refuses to start instead.
+**Is anything masked?** With `seclume.logging.redact=true`, the starter checks at start every
+output of the backend SLF4J writes through, and warns about each that does not mask - the switch
+alone installs the masker and masks no line. Logback: every appender, through async ones, needs
+seclume's message and stack-trace converters (and a stack-trace word in its pattern) or a
+`RedactingEncoder`; other appenders cannot be vouched for. Log4j 2: a `PatternLayout` with the
+message and the throwable inside `%redact{}`. java.util.logging: a `RedactingFormatter` on every
+root handler. `seclume.logging.redact.strict=true` refuses to start instead, and so it does for a
+backend it cannot check.
+
+A closed masker withholds the lines it is asked for rather than pass them through; with the
+starter it stays installed after the context closes, so a failed start is reported masked.
 
 **java.util.logging**, and `System.Logger`, which writes there unless something else is
 installed - `RedactingFormatter` masks what another formatter makes of a record:

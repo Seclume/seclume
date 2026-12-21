@@ -59,6 +59,16 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Starter: excluding `SeclumeRedactionSecretsAutoConfiguration`** while keeping the heap-dump endpoint, the OOM
   watch or log masking now fails at start-up instead of running without the application's secrets.
 
+- **Log masking: a closed masker withholds lines instead of passing them through.** `SecretMasker.close()` no
+  longer uninstalls it; while a closed masker is installed, every line it is asked to mask becomes a "line
+  withheld" notice. `SecretMasker.install(null)` stops masking. With the starter, lines logged after the context is
+  closed - a failed start's report among them - stay masked.
+- **Log masking: every output is checked.** With `seclume.logging.redact.strict=true` (or `seclume.strict=true`),
+  the start is refused when any Logback appender, Log4j 2 layout or java.util.logging handler does not mask -
+  appenders other than console and file ones included, and any logging backend seclume cannot check; without
+  strict a warning is logged. `new RedactingFormatter()` with an unsupported `delegate` no longer throws; it
+  withholds every line.
+
 ## Fixes
 
 - **SQL Server: `varchar` parameters inside a transaction too.** The question which text parameters meet a
@@ -203,6 +213,16 @@ Everything merged since the last release, in full - each pull request adds its e
   `PASSWORD` or `SECRET` are masked now, in every dialect.
 - **Starter: a `-XX:HeapDumpPath` that names a file** (not ending in `.hprof`, with `%p` or a `.1` suffix) is watched
   as that file; the OOM watch said such dumps were redacted and never touched them.
+- **java.util.logging printed secrets in clear when the redacting formatter was refused.** An unsupported
+  `delegate` made its constructor throw, and JUL quietly put an unmasked `SimpleFormatter` in its place.
+- **A line logged during a CRaC checkpoint or SnapStart snapshot could come out unmasked**: it waited behind the
+  restore and was released just as the next wipe emptied the masker. It is withheld now; a restore overtaken by
+  a wipe does not publish, and no fresh key of one reaches the image.
+- **Log masking stays linear** in a line with many `%XX` runs (one array per run made it quadratic - 64 KB took
+  almost a second), and takes no secret memory for a line with nothing to decode; a `+`, as in a timestamp's
+  `+01:00`, made every line about 80 times slower.
+- **Logback reported masking in use when any one converter was seclume's**, so strict passed while stack traces
+  (a pattern without a stack-trace word) or a second appender (a JSON encoder) went out unmasked.
 
 ## Compatibility
 
