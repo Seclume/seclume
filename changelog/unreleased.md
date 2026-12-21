@@ -33,6 +33,10 @@ Everything merged since the last release, in full - each pull request adds its e
   as another user than the application, fail to read the dump, and leave it unredacted on the node. The
   sidecar now runs with `--delete-unredactable` and a `RuntimeDefault` seccomp profile. The options are set only
   as `JDK_JAVA_OPTIONS`; a container that sets it already gets a warning instead.
+- **`seclume-heapcheck --pid` takes the dump with `jcmd` only.** It no longer starts the application's local
+  management agent, nor connects to a JMX address the examined process names - that process chose the endpoint
+  the check connected to and the objects it read. A JRE without `jcmd` is refused; use a JDK. In
+  `--secret-dir`, an entry that is not a readable file now stops the check (exit 2) instead of being skipped.
 
 ## Fixes
 
@@ -135,6 +139,12 @@ Everything merged since the last release, in full - each pull request adds its e
   values of one review are limited, and the bytes and reviews in flight share a budget (`503` beyond it), so
   one large request can no longer take the webhook down. The image exits on `OutOfMemoryError`. The chart
   ships an opt-in NetworkPolicy (`networkPolicy.enabled`, `networkPolicy.from`).
+- **A stopped check left the whole heap dump behind.** Ctrl-C, SIGTERM or a timeout during `--pid` left the
+  unredacted dump on disk. It is now deleted on the way out (after the JVM finished writing it), and a dump
+  left by a check killed with SIGKILL is removed by the next check after an hour.
+- **The dump is pinned once and read through that.** On Linux it is opened with `O_PATH` and read through the
+  descriptor; on Windows it is held open. A file swapped in between the checks is no longer read.
+- **Named secrets in dumps over 2 GB** are searched in overlapping windows; the search failed before.
 
 ## Compatibility
 

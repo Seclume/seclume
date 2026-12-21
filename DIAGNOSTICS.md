@@ -74,6 +74,11 @@ carries; templates (`${...}`), masks (`****`) and the word `password` itself are
 `--ignore <detector>` leaves a detector out when its findings are understood; an unknown id is
 an error, not a filter that filters nothing. It reads about 40 MB of dump a second.
 
+Named secrets are found in dumps over 2 GB too: there the search goes through the file in
+overlapping windows, which finds what the search array by array would. In `--secret-dir`, every
+entry not starting with a dot is a secret; outside `--in-target`, an entry that is not a readable
+file - a sub-directory included - stops the check with exit code 2 instead of being skipped.
+
 ## What holds it
 
 An offset says a credential is in the dump; an audit needs the line of code. So for every
