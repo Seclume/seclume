@@ -145,6 +145,22 @@ Everything merged since the last release, in full - each pull request adds its e
 - **The dump is pinned once and read through that.** On Linux it is opened with `O_PATH` and read through the
   descriptor; on Windows it is held open. A file swapped in between the checks is no longer read.
 - **Named secrets in dumps over 2 GB** are searched in overlapping windows; the search failed before.
+- **Field encryption: one unreadable value no longer stops a column rotation or a census.** A value under a key
+  the ring no longer holds, or not in the field encryption format, is left as it is and counted -
+  `Progress.unreadable()` with its row id in `unreadableIds()`, and in a census `Census.unreadable()` per column
+  with `unreadableIds()` (the first 100 row ids, never a value). `requireNoneUnder(key)` refuses while any value
+  is unreadable: which key it is under is not known, and it may be the one about to go.
+- **Field encryption: `SubjectKeys` no longer keeps an entry for every subject it ever shredded.** A shred is
+  remembered only while a read of that subject is under way - what keeps a read from handing out a key shredded
+  meanwhile.
+- **Heap-dump redaction overwrites inside values only.** A search of the file meets a secret wherever its bytes
+  are, so a match could run on past the end of the value holding it into the next record's tag or id. Written
+  over in full, the structure broke, and the read-back refused the copy - a real dump redacted with discovery kept
+  every secret it held. What is overwritten is now cut to the values; the copy is still searched again.
+- **A dump the redaction cannot open stops nothing else.** Another user's dump in a shared folder (mode 0600)
+  stopped `--watch` at every look - it was never deleted, even with `--delete-unredactable`, and the dumps after
+  it stayed unredacted - and ended `--redact-dir` with exit 2. It is now one failed dump: reported once, deleted
+  where that is asked for.
 
 ## Compatibility
 
@@ -201,6 +217,9 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Build
 
+- **Mutation testing takes over fewer earlier results.** Where the tests can load classes by a name made at run
+  time and any class of the project could read a repository file, a mutant now runs again whenever a tracked file
+  changes.
 - **A crash job, `crash.yml`.** Weekly, by hand, and on pull requests that touch login, secret or crypto
   code. It runs against all four databases.
   - It kills the seclume process in the middle of logins. It then scans its memory (as the same user,
