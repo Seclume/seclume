@@ -228,11 +228,25 @@ public final class DumpFolder {
         removeStaleParts(folder);
         List<Outcome> outcomes = new ArrayList<>();
         for (Path dump : candidates(folder)) {
-            if (complete(dump)) {
+            if (due(dump)) {
                 outcomes.add(redact(dump, settings));
             }
         }
         return outcomes;
+    }
+
+    /**
+     * Whether to take {@code dump} on now: finished - or not to be opened at
+     * all, another user's dump in a shared folder, which {@link #redact}
+     * reports as the failure it is and deletes where that is asked for. Left
+     * to throw here, it stopped the look, and every dump after it.
+     */
+    private static boolean due(Path dump) {
+        try {
+            return complete(dump);
+        } catch (IOException | RuntimeException e) {
+            return true;
+        }
     }
 
     /**
@@ -311,16 +325,22 @@ public final class DumpFolder {
                 List<Path> candidates = candidates(folder);
                 failed.keySet().retainAll(candidates);
                 for (Path dump : candidates) {
-                    long size = Files.readAttributes(dump,
-                            java.nio.file.attribute.BasicFileAttributes.class,
-                            LinkOption.NOFOLLOW_LINKS).size();
-                    Instant written = Files.getLastModifiedTime(dump, LinkOption.NOFOLLOW_LINKS).toInstant();
+                    java.nio.file.attribute.BasicFileAttributes attributes;
+                    try {
+                        attributes = Files.readAttributes(dump,
+                                java.nio.file.attribute.BasicFileAttributes.class,
+                                LinkOption.NOFOLLOW_LINKS);
+                    } catch (IOException gone) {
+                        continue;                 // gone since the listing: nothing to redact
+                    }
+                    long size = attributes.size();
+                    Instant written = attributes.lastModifiedTime().toInstant();
                     if (written.equals(failed.get(dump))) {
                         continue;                 // said once; not again every few seconds
                     }
                     seen.put(dump, size);
                     Long before = sizes.get(dump);
-                    if (before != null && before == size && complete(dump)) {
+                    if (before != null && before == size && due(dump)) {
                         Outcome outcome = redact(dump, settings);
                         if (!outcome.ok() && !outcome.deleted()) {
                             failed.put(dump, written);

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -217,5 +218,83 @@ class DumpFolderTest {
             assertEquals(List.of(0, 1, 0, 0), takes, "a dump that fails is tried once");
             assertNull(outcomes.get(outcomes.size() - 1).redacted());
         }
+    }
+
+    /**
+     * A dump the redaction cannot open - another user's, mode 0600, in a shared
+     * folder - is one failed dump: reported once, deleted where that is asked
+     * for, and the dumps after it are redacted all the same.
+     */
+    @Test
+    void aDumpThatCannotBeOpenedStopsNothingElse(@TempDir Path folder) throws Exception {
+        String token = "ghp_" + alnum(36);
+        Path unreadable = Files.write(folder.resolve("java_pid1.hprof"), dump("ghp_" + alnum(36), true));
+        Path readable = Files.write(folder.resolve("java_pid2.hprof"), dump(token, true));
+        Runnable restore = denyReading(unreadable);
+        try {
+            List<DumpFolder.Outcome> outcomes = new CopyOnWriteArrayList<>();
+            try (DumpFolder.Watch watch = DumpFolder.watch(folder,
+                    DumpFolder.Settings.discovery(Set.of()), Duration.ofHours(1), outcomes::add)) {
+                List<Integer> takes = new ArrayList<>();
+                for (int i = 0; i < 4; i++) {
+                    takes.add(watch.checkNow());
+                }
+                assertEquals(List.of(0, 2, 0, 0), takes, "both dumps taken on once");
+                assertEquals(2, outcomes.size(), outcomes.toString());
+                DumpFolder.Outcome failed = outcomes.get(0);
+                assertEquals(unreadable, failed.original());
+                assertFalse(failed.ok());
+                assertFalse(failed.deleted());
+                assertTrue(outcomes.get(1).ok(), outcomes.get(1).describe());
+            }
+            assertTrue(Files.exists(unreadable), "kept unless deleting is asked for");
+            assertFalse(Files.exists(readable));
+            for (String name : names(folder)) {
+                if (name.endsWith(".redacted.hprof")) {
+                    assertFalse(contains(Files.readAllBytes(folder.resolve(name)),
+                            token.getBytes(StandardCharsets.US_ASCII)), "the token is still there");
+                }
+            }
+
+            Files.write(folder.resolve("java_pid3.hprof"), dump("ghp_" + alnum(36), true));
+            List<DumpFolder.Outcome> all = DumpFolder.redactAll(folder,
+                    new DumpFolder.Settings(List.of(), true, Set.of(), true));
+            assertEquals(2, all.size(), all.toString());
+            assertTrue(all.get(0).deleted(), all.get(0).describe());
+            assertTrue(all.get(1).ok(), all.get(1).describe());
+            assertFalse(Files.exists(unreadable), "--delete-unredactable left the dump it could not open");
+        } finally {
+            restore.run();
+        }
+    }
+
+    /** Takes the right to read {@code file} from its owner; the returned action gives it back. */
+    private static Runnable denyReading(Path file) throws IOException {
+        java.nio.file.attribute.AclFileAttributeView acl = Files.getFileAttributeView(file,
+                java.nio.file.attribute.AclFileAttributeView.class);
+        if (acl != null) {
+            List<java.nio.file.attribute.AclEntry> original = acl.getAcl();
+            List<java.nio.file.attribute.AclEntry> denied = new ArrayList<>();
+            denied.add(java.nio.file.attribute.AclEntry.newBuilder()
+                    .setType(java.nio.file.attribute.AclEntryType.DENY)
+                    .setPrincipal(Files.getOwner(file))
+                    .setPermissions(java.nio.file.attribute.AclEntryPermission.READ_DATA).build());
+            denied.addAll(original);
+            acl.setAcl(denied);
+            assumeFalse(Files.isReadable(file), "the file system ignores the deny entry");
+            return () -> {
+                try {
+                    if (Files.exists(file)) {
+                        acl.setAcl(original);
+                    }
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            };
+        }
+        Files.setPosixFilePermissions(file,
+                java.nio.file.attribute.PosixFilePermissions.fromString("-w-------"));
+        assumeFalse(Files.isReadable(file), "root reads every file");
+        return () -> { };
     }
 }
