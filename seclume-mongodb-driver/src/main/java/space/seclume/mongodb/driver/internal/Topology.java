@@ -901,14 +901,19 @@ public final class Topology implements AutoCloseable {
         return new LogicalSession(explicit, causallyConsistent);
     }
 
+    /**
+     * Takes a session back. The object given is retired - a holder left with
+     * it is refused - and the pool gets a successor with the same server session.
+     */
     public void release(LogicalSession session) {
-        if (session.dirty() || closed) {
+        LogicalSession next = session.retire();
+        if (next.dirty() || closed) {
             return;
         }
-        session.used();
+        next.used();
         lock.lock();
         try {
-            sessionPool.addFirst(session);
+            sessionPool.addFirst(next);
         } finally {
             lock.unlock();
         }
@@ -937,6 +942,7 @@ public final class Topology implements AutoCloseable {
     /** A read: on the server the read preference chooses, retried once if that may help. */
     public Reply read(LogicalSession session, ReadPreference preference, String db,
             BsonDocument command) {
+        open(session);
         boolean inTransaction = session != null && session.inTransaction();
         ReadPreference chosen = inTransaction && session.transactionOptions()
                 .getReadPreference() != null ? session.transactionOptions().getReadPreference()
@@ -996,6 +1002,7 @@ public final class Topology implements AutoCloseable {
      */
     public Reply write(LogicalSession session, String db, BsonDocument command,
             String sequenceId, List<? extends BsonDocument> sequence, boolean retryable) {
+        open(session);
         boolean inTransaction = session != null && session.inTransaction();
         boolean retry = retryable && !inTransaction && retryableWritesSupported();
         if (!retry) {
@@ -1079,6 +1086,7 @@ public final class Topology implements AutoCloseable {
     /** A command as given - {@code runCommand}, DDL: no retry. */
     public Reply command(LogicalSession session, ReadPreference preference, String db,
             BsonDocument command) {
+        open(session);
         if (!command.isEmpty()
                 && LOGIN_COMMANDS.contains(command.getFirstKey().toLowerCase(java.util.Locale.ROOT))) {
             throw new IllegalArgumentException("'" + command.getFirstKey() + "' is refused: "
@@ -1091,7 +1099,15 @@ public final class Topology implements AutoCloseable {
     /** A command for a server already chosen: {@code getMore}, {@code killCursors}. */
     public BsonDocument on(ServerPool server, LogicalSession session, String db,
             BsonDocument command) {
+        open(session);
         return run(server, session, db, command, null, null, false);
+    }
+
+    /** Refuses a session given back or handed off - before a server is chosen. */
+    private static void open(LogicalSession session) {
+        if (session != null) {
+            session.checkOpen();
+        }
     }
 
     private Reply withImplicit(LogicalSession session,
@@ -1421,6 +1437,7 @@ public final class Topology implements AutoCloseable {
      * answer says the commit is durable whatever the first attempt did.
      */
     public void commit(LogicalSession session) {
+        session.checkOpen();
         LogicalSession.Transaction state = session.transaction();
         if (state == LogicalSession.Transaction.NONE) {
             throw new IllegalStateException("there is no transaction to commit");
@@ -1464,6 +1481,7 @@ public final class Topology implements AutoCloseable {
 
     /** Aborts; errors are ignored - the server aborts a transaction it no longer hears about. */
     public void abort(LogicalSession session) {
+        session.checkOpen();
         LogicalSession.Transaction state = session.transaction();
         if (state == LogicalSession.Transaction.NONE) {
             throw new IllegalStateException("there is no transaction to abort");
@@ -1495,6 +1513,7 @@ public final class Topology implements AutoCloseable {
     }
 
     private void endTransaction(LogicalSession session, String verb, boolean majority) {
+        session.checkOpen();
         BsonDocument command = new BsonDocument(verb, new BsonInt32(1))
                 .append("lsid", session.lsid())
                 .append("txnNumber", new BsonInt64(session.transactionNumber()))

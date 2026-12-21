@@ -41,7 +41,7 @@ public class PublishersTckTest extends PublisherVerification<Long> {
 
             @Override
             public int available() {
-                return 0;
+                return (int) Math.min(Integer.MAX_VALUE, count - next);   // all in one batch
             }
 
             @Override

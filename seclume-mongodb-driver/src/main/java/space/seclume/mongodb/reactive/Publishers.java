@@ -55,18 +55,34 @@ final class Publishers {
         });
     }
 
-    /** A cursor's documents, as many as are asked for at a time. */
+    /**
+     * A cursor's documents, as many as are asked for at a time. It completes
+     * as soon as the cursor is known to be at its end - nothing left in the
+     * batch and no cursor left on the server - without waiting for more
+     * demand, as the official driver does; a tailable cursor stays open on
+     * the server and so waits. A null value - a BSON null among
+     * {@code distinct}'s values - is left out, as the official driver does:
+     * Reactive Streams forbids {@code onNext(null)} (rule 2.13).
+     */
     static <T> Publisher<T> many(Supplier<MongoCursor<T>> open) {
         return subscriber -> subscribe(subscriber, emit -> {
             try (MongoCursor<T> cursor = emit.cursorCall(open)) {
-                while (emit.awaitDemand() && emit.cursorCall(cursor::hasNext)) {
+                boolean read = false;
+                while (!(read && exhausted(cursor)) && emit.awaitDemand()
+                        && emit.cursorCall(cursor::hasNext)) {
                     T next = emit.cursorCall(cursor::next);
-                    if (!emit.next(next)) {
+                    read = true;
+                    if (next != null && !emit.next(next)) {
                         return;
                     }
                 }
             }
         });
+    }
+
+    /** Whether a cursor has nothing more - known without asking the server. */
+    private static boolean exhausted(MongoCursor<?> cursor) {
+        return cursor.available() == 0 && cursor.getServerCursor() == null;
     }
 
     /** The elements of a list the call returns, as many as are asked for at a time. */
@@ -77,6 +93,9 @@ final class Publishers {
                 return;
             }
             for (T next : call.call()) {
+                if (next == null) {
+                    continue;                  // never onNext(null) (rule 2.13)
+                }
                 if (!emit.awaitDemand() || !emit.next(next)) {
                     return;
                 }
