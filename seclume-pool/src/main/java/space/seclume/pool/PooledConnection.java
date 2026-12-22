@@ -683,13 +683,18 @@ final class PooledConnection implements Connection {
         return new HandedStatement(statement, this);
     }
 
+    /** Work that ran without a statement of this handle: in a transaction it forbids a rebuild. */
+    void worked() {
+        if (!is(AUTO_COMMIT_ON)) {
+            set(WORK_SINCE_BOUNDARY, true);
+        }
+    }
+
     private void recordStatement(Statement statement) {
         {
-            if (!is(AUTO_COMMIT_ON)) {
-                // Inside a transaction a statement is work, whether or not it
-                // is still open by the time anything breaks.
-                set(WORK_SINCE_BOUNDARY, true);
-            }
+            // Inside a transaction a statement is work, whether or not it
+            // is still open by the time anything breaks.
+            worked();
             if (handedOut == null) {
                 handedOut = new ArrayList<>(4);
             }

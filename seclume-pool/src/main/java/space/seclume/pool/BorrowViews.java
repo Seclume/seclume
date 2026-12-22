@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 
+import space.seclume.Bulk;
 import space.seclume.Flight;
 import space.seclume.OpenStatements;
 import space.seclume.Pipeline;
@@ -148,6 +149,18 @@ final class BorrowViews {
                     open(handle);
                     return deferred(handle, driver.deferQuery(driverStatement(handle, statement)),
                             statement);
+                }
+            };
+        }
+        if (type == Bulk.Loading.class) {
+            Bulk.Loading driver = (Bulk.Loading) target;
+            return new Bulk.Loading() {
+                @Override
+                public Bulk.Loaded bulkLoad(String table, String[] columns,
+                        java.util.Iterator<Object[]> rows) throws SQLException {
+                    open(handle);
+                    handle.worked();
+                    return driver.bulkLoad(table, columns, rows);
                 }
             };
         }

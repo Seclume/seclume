@@ -330,17 +330,32 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             return borrow(now, left, byRequest, null);
         }
         long waited = lanes.enter(lane, left);
-        try {
-            return borrow(waited == 0 ? now : System.nanoTime(), Math.max(1, left - waited),
-                    byRequest, lane);
-        } catch (SQLException | RuntimeException | Error e) {
-            lane.free.release();
-            throw e;
-        }
+        return borrow(waited == 0 ? now : System.nanoTime(), Math.max(1, left - waited),
+                byRequest, lane);
     }
 
     private Connection borrow(long now, long left, boolean byRequest, PoolLanes.Lane lane)
             throws SQLException {
+        PoolEntry entry;
+        try {
+            entry = take(now, left, byRequest);
+        } catch (SQLException | RuntimeException | Error e) {
+            if (lane != null) {
+                lane.free.release();
+            }
+            throw e;
+        }
+        if (lane != null) {
+            // From here the place is the entry's, and goes back with it - from
+            // lend() too, which gives back a connection it cannot lend. Given
+            // back here as well, each such borrow made the lane one wider.
+            entry.lane(lane);
+        }
+        return lend(entry, now);
+    }
+
+    /** A usable connection: a free one, or one opened or waited for. */
+    private PoolEntry take(long now, long left, boolean byRequest) throws SQLException {
         PoolEntry entry = takeUsable(now, now + left);
         if (entry == null) {
             // Only here: a borrow that found a free connection waited for
@@ -355,17 +370,14 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 PoolEvents.endWait(waiting, settings.getName(), borrowed.sum(), timedOut);
             }
         }
-        // Before lending: the lane's place goes back with the connection,
-        // whichever way it comes back.
-        if (lane == null) {
-            return lend(entry, now);
-        }
-        entry.lane(lane);
-        try {
-            return lend(entry, now);
-        } catch (SQLException | RuntimeException | Error e) {
-            entry.takeLane();
-            throw e;
+        return entry;
+    }
+
+    /** Gives the place of the entry's borrower back to its lane, if it has one. */
+    private static void leaveLane(PoolEntry entry) {
+        PoolLanes.Lane lane = entry.takeLane();
+        if (lane != null) {
+            lane.free.release();
         }
     }
 
@@ -1370,10 +1382,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
 
     /** Returns a connection - the route out of {@link PooledConnection}. */
     void release(PoolEntry entry, boolean broken) {
-        PoolLanes.Lane lane = entry.takeLane();
-        if (lane != null) {
-            lane.free.release();
-        }
+        leaveLane(entry);
         if (entry.state() == PoolEntry.State.CLOSED) {
             // Closed under its borrower - a rotation's grace, a shutdown past
             // its drain - which left the statement cache to this thread: see
@@ -1455,6 +1464,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
         PoolEntry entry = handle.entry();
         Connection connection = handle.giveUp();
+        leaveLane(entry);
         entry.set(PoolEntry.State.CLOSED);
         entry.closeStatements();
         if (entries.remove(entry)) {

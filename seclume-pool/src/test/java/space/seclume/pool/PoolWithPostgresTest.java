@@ -147,6 +147,25 @@ class PoolWithPostgresTest {
         }
     }
 
+    /** A bulk load through the pool goes by COPY, and the connection is lent again after it. */
+    @Test
+    void aBulkLoadThroughThePoolKeepsTheConnection() throws Exception {
+        try (SeclumePool pool = new SeclumePool(dataSource(), settings(1))) {
+            for (int i = 0; i < 3; i++) {
+                try (Connection connection = pool.getConnection();
+                     Statement statement = connection.createStatement()) {
+                    connection.setAutoCommit(false);
+                    statement.execute("create temp table pool_bulk (id int) on commit drop");
+                    assertEquals(new space.seclume.Bulk.Loaded(2, "COPY"), space.seclume.Bulk.insert(
+                            connection, "pool_bulk", new String[] {"id"},
+                            List.of(new Object[] {1}, new Object[] {2})));
+                    connection.commit();
+                }
+            }
+            assertEquals(1, pool.statistics().created(), "a bulk load cost the connection");
+        }
+    }
+
     /** A statement closed before its group is sent: the query runs, nobody gets its rows. */
     @Test
     void aStatementClosedInsideTheBlockTakesItsQueryAlong() throws Exception {

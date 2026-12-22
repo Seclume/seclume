@@ -111,6 +111,46 @@ class PoolLaneTest {
         }
     }
 
+    /**
+     * A borrow whose session context cannot be had gives its place back once, not twice: each
+     * request without a tenant would have made the lane one connection wider.
+     */
+    @Test
+    void aBorrowThatFailsAfterTakingItsPlaceGivesItBackOnce() throws Exception {
+        PoolSettings settings = settings();
+        boolean[] known = {false};
+        settings.setSessionContext(() -> {
+            if (!known[0]) {
+                throw new IllegalStateException("no tenant");
+            }
+            return Map.of();
+        });
+        try (SeclumePool pool = new SeclumePool(new StubDataSource(), settings)) {
+            for (int i = 0; i < 5; i++) {
+                assertThrows(IllegalStateException.class,
+                        () -> PoolLane.call("report", pool::getConnection));
+            }
+            known[0] = true;
+            assertEquals(Map.of("report", 0), pool.lanesInUse());
+            try (Connection one = PoolLane.call("report", pool::getConnection);
+                 Connection two = PoolLane.call("report", pool::getConnection)) {
+                assertThrows(SQLTransientConnectionException.class,
+                        () -> PoolLane.call("report", pool::getConnection), "a third in a lane of 2");
+            }
+        }
+    }
+
+    /** A connection handed on is no longer the lane's: its place is free, as the pool's slot is. */
+    @Test
+    void aDetachedConnectionGivesItsPlaceBack() throws Exception {
+        try (SeclumePool pool = new SeclumePool(new StubDataSource(), settings())) {
+            for (int i = 0; i < 3; i++) {
+                pool.detach(PoolLane.call("report", pool::getConnection)).close();
+                assertEquals(Map.of("report", 0), pool.lanesInUse());
+            }
+        }
+    }
+
     /** The wait is recorded with its lane: the number an operator looks for. */
     @Test
     void theWaitIsRecordedWithItsLane() throws Exception {

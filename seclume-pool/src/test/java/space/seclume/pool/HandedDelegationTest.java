@@ -41,7 +41,7 @@ class HandedDelegationTest {
         try (var pool = new SeclumePool(new StubDataSource(), settings)) {
             for (Class<?> type : List.of(space.seclume.SessionContext.class, space.seclume.RoundTrips.class,
                     space.seclume.ServerCapacity.class, space.seclume.ServerIdleLimit.class,
-                    space.seclume.Pipelined.class, space.seclume.Flight.class, space.seclume.Secured.class,
+                    space.seclume.Pipelined.class, space.seclume.Bulk.Loading.class, space.seclume.Flight.class, space.seclume.Secured.class,
                     space.seclume.OpenStatements.class, space.seclume.SessionReset.class)) {
                 for (boolean yes : new boolean[] {true, false}) {
                     checkExtension(pool, type, yes);
@@ -414,6 +414,9 @@ class HandedDelegationTest {
         }
         if (type == space.seclume.ServerCapacity.Capacity.class) {
             return new space.seclume.ServerCapacity.Capacity(100, 10);
+        }
+        if (type == space.seclume.Bulk.Loaded.class) {
+            return new space.seclume.Bulk.Loaded(7, "COPY");
         }
         if (type == java.time.Duration.class) {
             return java.time.Duration.ofSeconds(30);
