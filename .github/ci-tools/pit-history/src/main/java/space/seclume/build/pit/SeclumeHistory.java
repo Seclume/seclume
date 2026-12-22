@@ -191,9 +191,12 @@ final class SeclumeHistory implements History {
     @Override
     public synchronized void close() {
         PrintWriter out = output.create();
-        HistoryFile.write(out, next);
+        int unholdable = HistoryFile.write(out, next);
         List<String> lines = new ArrayList<>();
         lines.add("seclume-pit-history, mode " + mode.name().toLowerCase(Locale.ROOT));
+        if (unholdable > 0) {
+            lines.add(unholdable + " results left out: a test name with a tab or a line break");
+        }
         lines.addAll(notes);
         lines.add(seen + " mutants with tests, " + found + " of them with a result in the history "
                 + (mode == Mode.REUSE ? "taken over" : "checked against this run (" + verified + " compared)"));

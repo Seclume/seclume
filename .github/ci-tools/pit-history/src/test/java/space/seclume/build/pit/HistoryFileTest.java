@@ -1,7 +1,6 @@
 package space.seclume.build.pit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -58,9 +57,23 @@ class HistoryFileTest {
                 new StringBuilder()));
     }
 
+    /**
+     * A test name the format cannot hold leaves its result out - that mutant
+     * runs again next time - and every other result is written.
+     */
     @Test
-    void aTestNameWithATabIsRefusedWhenWriting() {
-        assertThrows(IllegalArgumentException.class, () -> HistoryFile.write(new PrintWriter(new StringWriter()),
-                Map.of(KEY, new HistoryFile.Result(HistoryFile.Status.KILLED, 1, List.of("a\tb"), List.of()))));
+    void aTestNameWithATabLeavesOnlyItsResultOut() throws IOException {
+        String other = "cd".repeat(32);
+        Map<String, HistoryFile.Result> results = Map.of(
+                KEY, new HistoryFile.Result(HistoryFile.Status.KILLED, 1, List.of("a\tb"), List.of()),
+                "ef".repeat(32), new HistoryFile.Result(HistoryFile.Status.SURVIVED, 1, List.of(),
+                        List.of("x\ny")),
+                other, new HistoryFile.Result(HistoryFile.Status.KILLED, 1, List.of("c()"), List.of()));
+        StringWriter out = new StringWriter();
+        assertEquals(2, HistoryFile.write(new PrintWriter(out), results));
+        StringBuilder problem = new StringBuilder();
+        assertEquals(Map.of(other, results.get(other)),
+                HistoryFile.read(new StringReader(out.toString()), problem));
+        assertEquals("", problem.toString());
     }
 }

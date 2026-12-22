@@ -54,7 +54,17 @@ final class MutantKeys {
         }
         TreeSet<String> roots = new TreeSet<>(m.testClasses());
         roots.add(m.className());
-        String closure = closures.computeIfAbsent(String.join("\n", roots), k -> closureHash(roots));
+        // A closure that cannot be hashed (git unavailable) is remembered as
+        // such: computeIfAbsent keeps no null, and every mutant of the same
+        // roots made it again and counted it again in the statistics.
+        String rootsKey = String.join("\n", roots);
+        String closure;
+        if (closures.containsKey(rootsKey)) {
+            closure = closures.get(rootsKey);
+        } else {
+            closure = closureHash(roots);
+            closures.put(rootsKey, closure);
+        }
         if (closure == null) {
             return unmatchable();
         }
