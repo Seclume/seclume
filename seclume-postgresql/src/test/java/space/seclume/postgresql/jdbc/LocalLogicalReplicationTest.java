@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import space.seclume.postgresql.PgReplicationStream;
 import space.seclume.tck.TestHosts;
@@ -35,6 +36,9 @@ import space.seclume.tck.TestHosts;
  * slot stands, and the connection takes statements again after the stream.
  */
 @Timeout(120)
+// Alone: a slot decodes the whole database, and a table another class drops
+// meanwhile ends the stream ("could not map filenumber ... to relation OID").
+@Isolated
 class LocalLogicalReplicationTest {
 
     private static final String SLOT = "seclume_test_slot";
