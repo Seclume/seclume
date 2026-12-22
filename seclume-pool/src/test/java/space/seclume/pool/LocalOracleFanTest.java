@@ -2,6 +2,7 @@ package space.seclume.pool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -33,14 +34,16 @@ import space.seclume.oracle.jdbc.OraDataSource;
  * services of one instance, the cluster's ONS subscribed to over TLS with its
  * key pinned. Stopping one service drains its pool - the free connection at
  * once, the lent one when it comes back, the borrower's work undisturbed - and
- * leaves the other pool alone.
+ * leaves the other pool alone. An aborted instance and a planned stop with a
+ * drain timeout are carried out by whoever runs the cluster, on request (see
+ * {@link #cluster}).
  *
  * <p>Needs {@code -Dseclume.oracle.fan.ons=host:6200}, {@code
  * -Dseclume.oracle.fan.pin=sha256/...} and two services, {@code
  * -Dseclume.oracle.fan.services=fan_a,fan_b}, which the configured user may
  * stop and start ({@code DBMS_SERVICE}); skipped without them.
  */
-@Timeout(300)
+@Timeout(900)
 class LocalOracleFanTest {
 
     private String host;
@@ -51,6 +54,8 @@ class LocalOracleFanTest {
     private String pin;
     private String serviceA;
     private String serviceB;
+    /** Where the cluster takes orders the database's SQL cannot give: see {@link #cluster}. */
+    private Path control;
 
     @BeforeEach
     void findTheCluster() throws Exception {
@@ -61,6 +66,8 @@ class LocalOracleFanTest {
                 .split(",");
         serviceA = services[0].trim();
         serviceB = services[1].trim();
+        String controlDir = System.getProperty("seclume.oracle.fan.control");
+        control = controlDir == null ? null : Path.of(controlDir);
         host = System.getProperty("seclume.oracle.host");
         port = Integer.getInteger("seclume.oracle.port", 1521);
         user = System.getProperty("seclume.oracle.user", "system");
@@ -97,6 +104,65 @@ class LocalOracleFanTest {
              Statement statement = connection.createStatement()) {
             statement.execute("begin dbms_service." + verb + "_service('" + name
                     + "', dbms_service.all_instances); end;");
+        }
+    }
+
+    /**
+     * Has the cluster do what only its tools can - abort the instance, stop
+     * the ONS: the command goes into {@code request} in the control directory,
+     * whoever runs the cluster carries it out and answers in {@code done} with
+     * the exit code. Skipped without {@code -Dseclume.oracle.fan.control}.
+     */
+    private void cluster(String command) throws Exception {
+        Assumptions.assumeTrue(control != null,
+                "no cluster control (seclume.oracle.fan.control)");
+        Path done = control.resolve("done");
+        Files.deleteIfExists(done);
+        Path request = control.resolve("request.tmp");
+        Files.writeString(request, command);
+        Files.move(request, control.resolve("request"),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        long until = System.nanoTime() + TimeUnit.MINUTES.toNanos(10);
+        while (!Files.exists(done)) {
+            assertTrue(System.nanoTime() < until, "the cluster did not answer " + command);
+            Thread.sleep(250);
+        }
+        String code = Files.readString(done).trim();
+        Files.delete(done);
+        assertEquals("0", code, command + " failed in the cluster");
+    }
+
+    private static void waitFor(java.util.function.BooleanSupplier condition, int seconds,
+                                java.util.function.Supplier<String> what) throws Exception {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        while (!condition.getAsBoolean()) {
+            assertTrue(System.nanoTime() < until, what);
+            Thread.sleep(100);
+        }
+    }
+
+    private OracleFan subscribe(SeclumePool... pools) {
+        Map<String, String> options = pin == null
+                ? Map.of(OracleFan.NODES, ons, OracleFan.TLS, "off")
+                : Map.of(OracleFan.NODES, ons, OracleFan.PIN, pin);
+        return OracleFan.subscribe(options, which -> {
+            for (SeclumePool pool : pools) {
+                pool.drain(which);
+            }
+        });
+    }
+
+    /** A connection through {@code pool}, once the service takes logins again. */
+    private static void reachable(SeclumePool pool) throws Exception {
+        long until = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+        while (true) {
+            try (Connection connection = pool.getConnection()) {
+                instanceOf(connection);
+                return;
+            } catch (SQLException notYet) {
+                assertTrue(System.nanoTime() < until, "the service did not come back: " + notYet);
+                Thread.sleep(2000);
+            }
         }
     }
 
@@ -178,6 +244,76 @@ class LocalOracleFanTest {
                     lentB.close();
                     assertEquals(2, b.totalCount());
                 } finally {
+                    service("start", serviceA);
+                }
+            }
+        }
+    }
+
+    /**
+     * The instance fails - aborted, nothing shut down in order. Its
+     * connections are dead whatever the pool thinks: the event drains the
+     * free ones of both pools, the lent one fails its next call and is not
+     * lent again.
+     */
+    @Test
+    void anAbortedInstanceTakesTheConnectionsOfEveryPoolOnItWithIt() throws Exception {
+        try (SeclumePool a = pool(serviceA); SeclumePool b = pool(serviceB)) {
+            Connection lentA = a.getConnection();
+            Connection idleA = a.getConnection();
+            Connection idleB = b.getConnection();
+            instanceOf(lentA);
+            instanceOf(idleB);
+            idleA.close();
+            idleB.close();
+            try (OracleFan fan = subscribe(a, b)) {
+                Thread.sleep(2000);
+                cluster("abort-instance");
+                try {
+                    waitFor(() -> a.drained() >= 1 && b.drained() >= 1, 120,
+                            () -> "the abort drained a: " + a.drained() + ", b: " + b.drained()
+                                    + " (" + fan.events() + " events)");
+                    assertEquals(0, a.idleCount());
+                    assertEquals(0, b.idleCount());
+                    assertThrows(SQLException.class, () -> instanceOf(lentA),
+                            "a call on the aborted instance answered");
+                    lentA.close();
+                    assertEquals(0, a.totalCount(), "the dead connection was kept");
+                } finally {
+                    cluster("start-instance");
+                }
+                reachable(a);
+                reachable(b);
+            }
+        }
+    }
+
+    /**
+     * Planned maintenance: the service is stopped with a drain timeout, so
+     * the borrowers get time to finish. The free connection goes at once,
+     * the lent one keeps working until it comes back.
+     */
+    @Test
+    void aPlannedStopWithADrainTimeoutLetsTheBorrowerFinish() throws Exception {
+        try (SeclumePool a = pool(serviceA)) {
+            Connection lentA = a.getConnection();
+            Connection idleA = a.getConnection();
+            instanceOf(lentA);
+            idleA.close();
+            try (OracleFan fan = subscribe(a)) {
+                Thread.sleep(2000);
+                cluster("drain-stop-a");
+                try {
+                    waitFor(() -> a.drained() >= 1, 60,
+                            () -> "the planned stop drained nothing (" + fan.events()
+                                    + " events)");
+                    assertEquals(0, a.idleCount());
+                    assertEquals(instanceOf(lentA), instanceOf(lentA),
+                            "the borrower's work was cut off inside the drain timeout");
+                    lentA.close();
+                    assertEquals(0, a.totalCount(), "the lent one was kept after its return");
+                } finally {
+                    Thread.sleep(15_000);                    // the stop runs out its timeout
                     service("start", serviceA);
                 }
             }
