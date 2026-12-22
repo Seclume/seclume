@@ -441,7 +441,7 @@ public final class Redactor {
                 }
                 channel.force(true);
             }
-            check(partial, needles, offHeap, discover, ignore, echoes);
+            check(partial, needles, offHeap, discover, ignore, echoes, heapDump ? writes : null);
             if (recording) {
                 // Overwritten in place, every length kept - and read back to be sure.
                 Recordings.readable(partial);
@@ -636,12 +636,12 @@ public final class Redactor {
     /** The redacted copy, searched as the original was. Anything found is a failure. */
     static void check(Path copy, List<Needle> needles, boolean discover,
             Set<String> ignore) throws IOException {
-        check(copy, needles, List.of(), discover, ignore, null);
+        check(copy, needles, List.of(), discover, ignore, null, null);
     }
 
     private static void check(Path copy, List<Needle> needles,
             List<OffHeapSecrets.Needle> offHeap, boolean discover, Set<String> ignore,
-            Echoes echoes) throws IOException {
+            Echoes echoes, List<Region> written) throws IOException {
         List<Region> left = new ArrayList<>();
         List<String> where = new ArrayList<>();
         for (Needle needle : needles) {
@@ -658,8 +658,10 @@ public final class Redactor {
             where.add("copies or parts of a discovered credential");
         }
         if (discover) {
-            Discovery.Result again = Discovery.scan(copy, ignore);
-            if (!again.clean()) {
+            List<Region> found = new ArrayList<>();
+            Discovery.Result again = Discovery.scan(copy, ignore, at -> found.add(
+                    new Region(at.valuePosition(), at.valueLength(), null)));
+            if (!again.clean() && (written == null || inAValue(copy, found, written))) {
                 where.add("discovered: " + String.join(", ",
                         again.valuesByDetector().keySet()));
             }
@@ -668,6 +670,95 @@ public final class Redactor {
             throw new Incomplete("the redacted copy still holds what was looked for ("
                     + String.join("; ", where) + ") - it was deleted, not handed out");
         }
+    }
+
+    /**
+     * Whether any of {@code found} - credential shapes discovery meets in the
+     * redacted copy of a heap dump - has a byte inside a value that was not
+     * overwritten. A shape the search puts together from the end of a value,
+     * overwritten now, and the tag and id of the record after it, or from
+     * those alone, is the dump's structure: what the JVM wrote about its
+     * objects, the same as in the original, and no one's secret. Anything else
+     * is a secret still there. A copy whose structure cannot be read counts as
+     * one that holds it.
+     */
+    private static boolean inAValue(Path copy, List<Region> found, List<Region> written) {
+        long[][] done = merged(written);
+        Region[] sorted = found.toArray(Region[]::new);
+        Arrays.sort(sorted, java.util.Comparator.comparingLong(Region::position));
+        long[] starts = new long[sorted.length];
+        int longest = 0;
+        for (int i = 0; i < sorted.length; i++) {
+            starts[i] = sorted[i].position();
+            longest = Math.max(longest, sorted[i].length());
+        }
+        int reach = longest;
+        boolean[] left = {false};
+        try {
+            Attribution.structure(copy, (position, length) -> {
+                long end = position + length;
+                for (int i = firstFrom(starts, position - reach); i < sorted.length && starts[i] < end; i++) {
+                    long from = Math.max(sorted[i].position(), position);
+                    long to = Math.min(sorted[i].position() + sorted[i].length(), end);
+                    if (from < to && !covered(done, from, to)) {
+                        left[0] = true;
+                    }
+                }
+            });
+        } catch (IOException unreadable) {
+            return true;
+        }
+        return left[0];
+    }
+
+    /** The regions as sorted, merged {start, end} ranges. */
+    private static long[][] merged(List<Region> regions) {
+        long[][] ranges = regions.stream()
+                .map(r -> new long[] {r.position(), r.position() + r.length()})
+                .sorted(java.util.Comparator.comparingLong(r -> r[0]))
+                .toArray(long[][]::new);
+        List<long[]> out = new ArrayList<>();
+        for (long[] range : ranges) {
+            if (!out.isEmpty() && range[0] <= out.get(out.size() - 1)[1]) {
+                long[] last = out.get(out.size() - 1);
+                last[1] = Math.max(last[1], range[1]);
+            } else {
+                out.add(range.clone());
+            }
+        }
+        return out.toArray(long[][]::new);
+    }
+
+    /** Whether {@code [from, to)} lies inside one of the merged {@code ranges}. */
+    private static boolean covered(long[][] ranges, long from, long to) {
+        int low = 0;
+        int high = ranges.length - 1;
+        while (low <= high) {
+            int middle = (low + high) >>> 1;
+            if (ranges[middle][1] <= from) {
+                low = middle + 1;
+            } else if (ranges[middle][0] > from) {
+                high = middle - 1;
+            } else {
+                return to <= ranges[middle][1];
+            }
+        }
+        return false;
+    }
+
+    /** The index of the first of the sorted {@code starts} at {@code position} or later. */
+    private static int firstFrom(long[] starts, long position) {
+        int low = 0;
+        int high = starts.length;
+        while (low < high) {
+            int middle = (low + high) >>> 1;
+            if (starts[middle] < position) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        return low;
     }
 
     /**

@@ -59,6 +59,35 @@ class StructureOverlapTest {
                 "the structure behind the value was overwritten");
     }
 
+    /**
+     * Discovery meets the same: a password parameter at the end of a value
+     * runs on into the tag and id of the next record. The value's part is
+     * overwritten; what the search makes of the structure behind it - the same
+     * as in the original - fails no redaction.
+     */
+    @Test
+    void aDiscoveredShapeRunningIntoTheNextRecordIsOverwrittenInsideItsValue() throws IOException {
+        TestHprof h = new TestHprof(8);
+        h.byteArray(0x500, "jdbc:x://db/app?password=Kq7Lm2Zr9"
+                .getBytes(StandardCharsets.US_ASCII), new long[1]);
+        // The next record: tag 0x23 ('#'), then an id that reads as text.
+        h.byteArray(0x4142434445464748L, "next".getBytes(StandardCharsets.US_ASCII), new long[1]);
+        h.finish();
+        h.end();
+        byte[] original = h.file.toByteArray();
+        Path dump = Files.write(directory.resolve("java_pid2.hprof"), original);
+        assertTrue(Discovery.scan(dump, Set.of()).valuesByDetector()
+                .containsKey("url-password-parameter"), "the test dump holds no password parameter");
+
+        Path out = directory.resolve("java_pid2.redacted.hprof");
+        Redactor.redact(dump, out, List.of(), true, Set.of());
+
+        byte[] copy = Files.readAllBytes(out);
+        assertEquals(-1, indexOf(copy, "Kq7Lm2Zr9".getBytes(StandardCharsets.US_ASCII)),
+                "the password is still in the copy");
+        assertEquals(Attribution.structure(dump), Attribution.structure(out));
+    }
+
     private static int indexOf(byte[] data, byte[] needle) {
         outer:
         for (int i = 0; i + needle.length <= data.length; i++) {
