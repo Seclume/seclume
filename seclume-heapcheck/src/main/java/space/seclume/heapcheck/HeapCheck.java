@@ -1023,9 +1023,28 @@ public final class HeapCheck {
             return Files.readSymbolicLink(mine).equals(
                     Files.readSymbolicLink(Path.of("/proc", pid, "ns", "mnt")))
                     ? FileSystemSight.SAME : FileSystemSight.OTHER;
-        } catch (IOException | UnsupportedOperationException | SecurityException unknown) {
-            return FileSystemSight.UNKNOWN;
+        } catch (IOException | UnsupportedOperationException | SecurityException unreadable) {
+            // A process that closed itself (dumpable 0, as seclume does) keeps its
+            // namespace from its own user. Its mount table is still readable: the
+            // same table, mount for mount and by the same mount ids, is the same
+            // namespace - the dump is found here.
+            try {
+                return sameMounts(Files.readString(Path.of("/proc/self/mountinfo")), // seclume-allow: the mount table - paths and devices, no secret
+                        Files.readString(Path.of("/proc", pid, "mountinfo"))) // seclume-allow: the same
+                        ? FileSystemSight.SAME : FileSystemSight.UNKNOWN;
+            } catch (IOException | UnsupportedOperationException | SecurityException unknown) {
+                return FileSystemSight.UNKNOWN;
+            }
         }
+    }
+
+    /**
+     * Two mount tables of one namespace: equal line for line, mount ids
+     * included - another namespace has mounts of its own ids even where it
+     * copied every mount. Empty tables say nothing.
+     */
+    static boolean sameMounts(String mine, String theirs) {
+        return !mine.isBlank() && mine.equals(theirs);
     }
 
     /** Whether the process may see another file system: another, or not known. */

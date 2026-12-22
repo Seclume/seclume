@@ -19,7 +19,9 @@ Everything merged since the last release, in full - each pull request adds its e
   `dynamic-agents` is no longer reported.
 - **On Windows a redacted heap dump is its owner's only**, as it already was elsewhere (mode 0600). Copy it to share it.
 - **heapcheck refuses a process whose mount namespace it cannot read** unless `--in-target`, `--dump-dir` or
-  `--keep-dump` says where the dump goes, as for a process in another container.
+  `--keep-dump` says where the dump goes, as for a process in another container. A process that closed itself
+  (dumpable 0, as seclume does) hides its namespace from its own user; its mount table, still readable, tells
+  whether it is this one, and such a process is checked as before.
 - **The pool warns once when a foreign driver has no session reset and no `resetSql` is set**: what a borrower
   leaves in the session goes to the next one. Set `resetSql`; seclume's own drivers reset on their own.
 - **Seventeen integration modules are now five.** Same classes, same package names; only the artifact to depend
