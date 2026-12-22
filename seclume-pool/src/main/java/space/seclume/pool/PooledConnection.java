@@ -699,7 +699,7 @@ final class PooledConnection implements Connection {
         {
             // Inside a transaction a statement is work, whether or not it
             // is still open by the time anything breaks.
-            worked();
+            worked(); // mutation-equivalent: the statement noted below forbids the rebuild by itself - see canRenew
             if (handedOut == null) {
                 handedOut = new ArrayList<>(4);
             }

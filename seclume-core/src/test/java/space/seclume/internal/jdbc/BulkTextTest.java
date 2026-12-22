@@ -45,6 +45,8 @@ class BulkTextTest {
         for (BulkText.Dialect dialect : BulkText.Dialect.values()) {
             assertEquals("1,2,3,4,5.5,6.5,7,100\n", text(dialect, numbers));
         }
+        assertEquals("NaN,-Infinity\n", text(BulkText.Dialect.POSTGRESQL_CSV, new Object[] {
+            Double.NaN, Float.NEGATIVE_INFINITY}));
     }
 
     /** Read a few bytes at a time, as a driver with a small buffer would; the rows are counted. */
@@ -77,6 +79,7 @@ class BulkTextTest {
     @Test
     void whatADialectCannotCarryEndsTheStream() {
         for (Object refused : List.of(new Object(), new byte[] {1}, Double.NaN,
+                Float.POSITIVE_INFINITY,
                 java.time.Instant.EPOCH)) {
             BulkText stream = new BulkText(List.<Object[]>of(new Object[] {refused}).iterator(), 1,
                     BulkText.Dialect.MYSQL_LOAD_DATA);

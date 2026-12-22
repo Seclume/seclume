@@ -60,6 +60,42 @@ class RenewBrokenConnectionTest {
         }
     }
 
+    /**
+     * Work inside a transaction is lost with its connection, whether a statement did it - closed
+     * long ago - or a bulk load, which hands out none: a new connection would commit without it.
+     */
+    @Test
+    void workInATransactionForbidsTheRebuild() throws SQLException {
+        for (boolean bulk : new boolean[] {false, true}) {
+            StubDataSource source = new StubDataSource();
+            try (SeclumePool pool = new SeclumePool(source, settings());
+                 Connection connection = pool.getConnection()) {
+                connection.setAutoCommit(false);
+                if (bulk) {
+                    space.seclume.Bulk.Loading driver = (table, columns, rows) ->
+                            new space.seclume.Bulk.Loaded(1, "COPY");
+                    ((space.seclume.Bulk.Loading) BorrowViews.view((PooledConnection) connection,
+                            space.seclume.Bulk.Loading.class, driver)).bulkLoad("t",
+                            new String[] {"id"}, java.util.List.<Object[]>of().iterator());
+                } else {
+                    connection.createStatement().close();
+                }
+                source.handedOut().get(0).broken = true;
+                assertThrows(SQLException.class, connection::createStatement, "bulk " + bulk);
+                assertEquals(0, pool.statistics().renewed(), "bulk " + bulk);
+            }
+        }
+        // Nothing done yet in the transaction: nothing is lost, and it is rebuilt.
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool pool = new SeclumePool(source, settings());
+             Connection connection = pool.getConnection()) {
+            connection.setAutoCommit(false);
+            source.handedOut().get(0).broken = true;
+            connection.createStatement().close();
+            assertEquals(1, pool.statistics().renewed());
+        }
+    }
+
     /** And what it kept on the way: the settings this connection was given. */
     @Test
     void theNewConnectionIsSetUpLikeTheOldOne() throws SQLException {

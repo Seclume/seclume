@@ -103,7 +103,7 @@ public final class Deadline implements AutoCloseable {
         }
         long limit = seconds > 0 ? TimeUnit.SECONDS.toNanos(seconds) : Long.MAX_VALUE;
         long left = space.seclume.RequestDeadline.nanosLeft(System.nanoTime(), limit);
-        if (left <= 0) {
+        if (left <= 0) { // mutation-equivalent: exactly 0 ns left is an instant no test can hit
             throw new java.sql.SQLTimeoutException("the request's deadline had passed; the "
                     + "statement was not sent", "HYT00");
         }

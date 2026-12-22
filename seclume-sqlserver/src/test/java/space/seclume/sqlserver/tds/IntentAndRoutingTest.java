@@ -1,5 +1,6 @@
 package space.seclume.sqlserver.tds;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -63,8 +64,15 @@ class IntentAndRoutingTest {
     void aRoutingThatDoesNotFitIsRefused() {
         assertThrows(RuntimeException.class, () -> answer(routing(1, 14330, "replica")));
         byte[] cut = routing(0, 14330, "replica");
-        cut[6] = 40;                                // AlternateServer longer than the value
+        cut[9] = 8;                                 // AlternateServer longer than the value
         assertThrows(RuntimeException.class, () -> answer(cut));
+        byte[] past = routing(0, 14330, "replica");
+        past[4] += 10;                              // the value longer than its token
+        assertThrows(RuntimeException.class, () -> answer(past));
+        byte[] exact = java.util.Arrays.copyOf(cut, cut.length - 2);
+        exact[1] -= 2;                              // no old value: the value ends the token
+        exact[9] = 7;
+        assertDoesNotThrow(() -> assertEquals("replica", answer(exact).routing().host()));
     }
 
     /** Followed once, with every setting but the server; a second routing is refused. */
@@ -101,7 +109,7 @@ class IntentAndRoutingTest {
             });
             try (TdsChannel channel = MultiSubnet.connect("localhost", server.getLocalPort(),
                     5000)) {
-                assertTrue(channel != null);
+                assertTrue(channel.isOpen(), "the one that won is the one that stays");
             }
             accepted.join();
         }

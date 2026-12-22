@@ -30,6 +30,19 @@ class TdsVectorTest {
         assertEquals("[1.5,-0.0,3.4028235E38]", TdsVector.text(values));
     }
 
+    /** A count past one byte, up to the most there may be; and a header alone is a vector of none. */
+    @Test
+    void theCountHasTwoBytes() {
+        for (int count : new int[] {300, TdsVector.MOST_ELEMENTS}) {
+            float[] values = new float[count];
+            values[count - 1] = 2.5f;
+            byte[] bytes = TdsVector.bytes(values);
+            assertArrayEquals(values, TdsVector.read(buffer(bytes), 0, bytes.length));
+        }
+        byte[] none = {(byte) 0xa9, 1, 0, 0, 0, 0, 0, 0};
+        assertEquals(0, TdsVector.read(buffer(none), 0, none.length).length);
+    }
+
     @Test
     void whatIsNoFloat32VectorIsRefused() {
         byte[] good = TdsVector.bytes(new float[] {1f, 2f});

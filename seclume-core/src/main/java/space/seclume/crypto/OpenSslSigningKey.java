@@ -188,7 +188,7 @@ public final class OpenSslSigningKey implements PrivateSigningKey {
                            MemorySegment plaintext) {
         use.readLock().lock();
         try {
-            checkOpen();
+            checkOpen(); // mutation-equivalent: is() refuses a closed key as well
             if (!is("RSA")) {
                 throw new IllegalStateException("OAEP needs an RSA key, and this one is not");
             }

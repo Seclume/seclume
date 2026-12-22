@@ -226,14 +226,37 @@ class PoolLaneTest {
             assertEquals("report", waits.get(0).getString("lane"));
             assertEquals(2, waits.get(0).getLong("inUse"));
             assertTrue(waits.get(0).getBoolean("timedOut"));
+            long waited = waits.get(0).getDuration().toMillis();
+            assertTrue(waited >= 250 && waited < 5000, "the event is as long as the wait: " + waited);
         } finally {
             java.nio.file.Files.deleteIfExists(file);
+        }
+    }
+
+    /** A lane that would not be counted is refused, not let through: the limit's limit. */
+    @Test
+    void moreLanesThanCanBeCountedAreRefused() throws Exception {
+        PoolSettings settings = settings();
+        settings.setOtherLaneLimit(1);
+        try (SeclumePool pool = new SeclumePool(new StubDataSource(), settings)) {
+            for (int i = 0; i < PoolLanes.MOST_OTHER_LANES; i++) {
+                PoolLane.call("tenant-" + i, pool::getConnection).close();
+            }
+            SQLTransientConnectionException refused = assertThrows(
+                    SQLTransientConnectionException.class,
+                    () -> PoolLane.call("one-more", pool::getConnection));
+            assertEquals("08004", refused.getSQLState());
+            PoolLane.call("tenant-0", pool::getConnection).close();
         }
     }
 
     @Test
     void aLimitOutsideThePoolIsRefused() {
         PoolSettings settings = settings();
+        settings.setLanes(Map.of("report", 4));                    // as large as the pool: allowed
+        new SeclumePool(new StubDataSource(), settings).close();
+        settings.setOtherLaneLimit(0);
+        assertThrows(IllegalArgumentException.class, () -> settings.setOtherLaneLimit(-1));
         settings.setLanes(Map.of("report", 5));
         assertThrows(IllegalArgumentException.class,
                 () -> new SeclumePool(new StubDataSource(), settings).close());

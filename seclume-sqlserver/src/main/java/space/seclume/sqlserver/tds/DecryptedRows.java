@@ -106,7 +106,7 @@ final class DecryptedRows {
             case TdsTypes.INTN -> base.size();
             default -> -1;
         };
-        if (size > 0 && length == 8 && size < 8) {
+        if (size > 0 && length == 8 && size < 8) { // mutation-equivalent: no type has size 0, and eight bytes copied as a number are the eight bytes
             long value = plain.get(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(
                     java.nio.ByteOrder.LITTLE_ENDIAN), 0);
             long limit = type == TdsTypes.BIT || type == TdsTypes.BITN ? 1
@@ -125,7 +125,7 @@ final class DecryptedRows {
                 // Fixed-length text and binary are encrypted without their
                 // padding; in a row they have it.
                 buffer.putBytes(plain, 0, length);
-                for (int i = length; i < base.size(); i++) {
+                for (int i = length; i < base.size(); i++) { // mutation-equivalent: one byte of padding more lies past the length the cell is given
                     buffer.putByte(type == TdsTypes.BIGBINARY || (type == TdsTypes.NCHAR
                             && (i & 1) == 1) ? 0 : (byte) ' ');
                 }

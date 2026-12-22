@@ -52,7 +52,7 @@ public final class TdsVector {
 
     /** {@code [1.5,2.0,3.0]} - the JSON array SQL Server reads a vector from. */
     public static String text(float[] elements) {
-        StringBuilder text = new StringBuilder(elements.length * 8 + 2).append('[');
+        StringBuilder text = new StringBuilder(elements.length * 8 + 2).append('['); // mutation-equivalent: a first capacity, it grows
         for (int i = 0; i < elements.length; i++) {
             if (i > 0) {
                 text.append(',');

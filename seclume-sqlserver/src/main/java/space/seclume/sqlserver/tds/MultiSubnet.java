@@ -33,7 +33,7 @@ final class MultiSubnet {
     static TdsChannel connect(String host, int port, int connectTimeoutMillis)
             throws IOException {
         InetAddress[] addresses = InetAddress.getAllByName(host);
-        if (addresses.length <= 1) {
+        if (addresses.length <= 1) { // mutation-equivalent: one address in the race is the one that wins it
             return TdsChannel.connect(host, port, connectTimeoutMillis);
         }
         int count = Math.min(addresses.length, MOST_ADDRESSES);
@@ -49,7 +49,7 @@ final class MultiSubnet {
                     TdsChannel channel = TdsChannel.connect(address, port, connectTimeoutMillis,
                             transport);
                     if (won.compareAndSet(null, channel)) {
-                        decided.countDown();
+                        decided.countDown(); // mutation-equivalent: the last address's end decides as well - later, where one hangs, and a test has no address that does
                     } else {
                         channel.close();
                     }

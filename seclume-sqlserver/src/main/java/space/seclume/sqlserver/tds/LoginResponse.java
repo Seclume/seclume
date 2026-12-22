@@ -163,7 +163,8 @@ public final class LoginResponse {
     private void readRouting(WireBuffer in, int p, int end) {
         int length = readUShort(in, p);
         p += 2;
-        if (length < 5 || p + length > end || (in.getByte(p) & 0xff) != 0) {
+        if (length < 5 // mutation-equivalent: five bytes name no server, which is refused below
+                || p + length > end || (in.getByte(p) & 0xff) != 0) {
             throw space.seclume.internal.WireBuffer.malformed(
                     "a routing ENVCHANGE that is not TCP or does not fit its token");
         }

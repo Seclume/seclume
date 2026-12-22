@@ -178,7 +178,7 @@ public final class ColumnEncryption {
             for (int v = 0; v < values; v++) {
                 int length = ushort(in, p);
                 p += 2;
-                in.checkAt(p, length);
+                in.checkAt(p, length); // mutation-equivalent: copyOut checks the same; asked here so that no array is made for bytes that are not there
                 byte[] encrypted = new byte[length]; // seclume-allow: a key wrapped under the master key - ciphertext, not a secret
                 in.copyOut(p, encrypted, length);
                 p += length;
@@ -203,7 +203,7 @@ public final class ColumnEncryption {
     }
 
     private static String text(WireBuffer in, int at, int chars) {
-        in.checkAt(at, chars * 2);
+        in.checkAt(at, chars * 2); // mutation-equivalent: copyOut checks the same, before the array is made
         byte[] bytes = new byte[chars * 2]; // seclume-allow: a key store's name, a key path, an algorithm - metadata, not a secret
         in.copyOut(at, bytes, bytes.length);
         return new String(bytes, StandardCharsets.UTF_16LE); // seclume-allow: the same metadata
@@ -238,7 +238,7 @@ public final class ColumnEncryption {
 
         /** Room for one value's plaintext. */
         synchronized MemorySegment plain(int length) {
-            if (plain.byteSize() < length) {
+            if (plain.byteSize() < length) { // mutation-equivalent: a segment of just the length made anew holds the same
                 if (plainArena != null) {
                     plain.fill((byte) 0);
                     plainArena.close();
@@ -270,7 +270,7 @@ public final class ColumnEncryption {
             for (CellKey key : keys.values()) {
                 key.close();
             }
-            keys.clear();
+            keys.clear(); // mutation-equivalent: the session is closed: key() refuses, and closing a key twice does nothing
             if (rows != null) {
                 rows.close();
             }
@@ -340,7 +340,7 @@ public final class ColumnEncryption {
                             + length + " bytes, not the 32 AEAD_AES_256_CBC_HMAC_SHA256 takes",
                             "28000");
                 }
-                root.length(length);
+                root.length(length); // mutation-equivalent: what the scope says of itself; derive reads the segment
                 return derive(root.segment());
             }
         }
@@ -364,7 +364,7 @@ public final class ColumnEncryption {
      * the ciphertext, the signature. Null for anything else.
      */
     static int[] parts(byte[] wrapped) {
-        if (wrapped.length < 5 || wrapped[0] != 1) {
+        if (wrapped.length < 5 || wrapped[0] != 1) { // mutation-equivalent: five bytes hold the header alone, which the empty ciphertext below refuses
             return null;
         }
         int pathLength = (wrapped[1] & 0xff) | ((wrapped[2] & 0xff) << 8);
@@ -402,8 +402,8 @@ public final class ColumnEncryption {
             try {
                 label(root, ENCRYPTION_LABEL, encryption.segment(), arena);
                 label(root, MAC_LABEL, mac.segment(), arena);
-                encryption.length(32);
-                mac.length(32);
+                encryption.length(32); // mutation-equivalent: what the scope says of itself; the keys are read from the segment
+                mac.length(32); // mutation-equivalent: what the scope says of itself; the keys are read from the segment
                 return new CellKey(new AesKey(encryption.segment(), 0, 32), mac);
             } catch (RuntimeException e) {
                 mac.close();

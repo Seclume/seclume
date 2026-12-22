@@ -129,7 +129,7 @@ final class PoolLanes {
                     + " had all its " + lane.limit + " connections in use for the whole wait",
                     "08003");
         }
-        return System.nanoTime() - began;
+        return System.nanoTime() - began; // mutation-equivalent: the borrow ends at the same instant whichever way the wait is counted; it makes the clock be read again
     }
 
     /** What each lane has borrowed now. */

@@ -67,6 +67,23 @@ class RequestDeadlineTest {
         assertTrue(took < 3000, "took " + took + " ms");
     }
 
+    /** Inside a longer request the statement's own timeout holds, and says so; none is none. */
+    @Test
+    void aShorterQueryTimeoutHoldsInsideTheRequest() throws Exception {
+        CountDownLatch cancelled = new CountDownLatch(1);
+        RequestDeadline.call(Duration.ofSeconds(60), () -> {
+            try (Deadline deadline = Deadline.forStatement(1, cancelled::countDown, null)) {
+                assertTrue(cancelled.await(10, TimeUnit.SECONDS), "the query timeout was ignored");
+                String told = assertThrows(SQLTimeoutException.class, deadline::check).getMessage();
+                assertTrue(told.contains("query timeout"), told);
+            }
+            try (Deadline none = Deadline.forStatement(0, () -> { }, null)) {
+                assertFalse(none.expired());
+            }
+            return null;
+        });
+    }
+
     /** Without a request deadline the query timeout is what it was. */
     @Test
     void outsideARequestTheQueryTimeoutStands() throws Exception {

@@ -15,6 +15,14 @@ import org.junit.jupiter.api.Test;
  */
 class TdsBulkTest {
 
+    /** A row shorter than the columns says nothing of those it lacks; check() refuses it as it is sent. */
+    @Test
+    void aShortRowInTheSampleIsNoFailure() throws Exception {
+        List<TdsBulk.Column> columns = TdsBulk.columns(new String[] {"a", "b"},
+                List.of(new Object[] {1}, new Object[] {2, 3L}), null);
+        assertEquals(TdsBulk.Kind.BIGINT, columns.get(1).kind());
+    }
+
     @Test
     void aDoubleAfterAFloatMakesTheColumnFloat() throws SQLException {
         List<Object[]> sample = List.of(new Object[] {1.5f}, new Object[] {0.1234567890123d});
