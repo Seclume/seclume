@@ -71,6 +71,9 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **SQL Server: the login message is written in secret memory.** LOGIN7 carries the password, only obfuscated, and
+  was written in the connection's ordinary send buffer, readable by root through `/proc/<pid>/mem` until it was
+  zeroed after the send (once in 40 reads in the new crash job).
 - **Oracle: the password was in the process's ordinary memory during a login.** The 12c and 11g login copied it -
   for the 4096 PBKDF2 rounds, the encrypted `AUTH_PASSWORD` and the 11g verifier - and the keys made from it into
   plain native memory, where root read it through `/proc/<pid>/mem` (once in 40 reads in the new crash job). They
