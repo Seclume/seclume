@@ -46,7 +46,7 @@ public final class SecretMemoryArena implements Arena {
             throw new IllegalArgumentException("size " + byteSize + ", alignment " + byteAlignment);
         }
         long room = Math.max(1, byteSize) + byteAlignment - 1;
-        if (room > Integer.MAX_VALUE) {
+        if (room > Integer.MAX_VALUE) { // mutation-equivalent: a secret scope of Integer.MAX_VALUE bytes is past any memlock limit and refused either way
             throw new IllegalArgumentException("a secret of " + byteSize + " bytes");
         }
         SecretScope scope = SecretScope.in(arena, (int) room);
