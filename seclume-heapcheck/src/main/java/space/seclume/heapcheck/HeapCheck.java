@@ -662,8 +662,11 @@ public final class HeapCheck {
             boolean recording = !takesDump && Recordings.isRecording(dump);
             List<Secret> recorded = new ArrayList<>();
             if (recording) {
+                // The names are the recorded process's: a recording from elsewhere
+                // may carry escape sequences in them, which redrew the terminal.
                 Recordings.secretSettings(dump).forEach((label, value) -> recorded.add(
-                        new Secret(label + " (in the recording)", value.strip(), null)));
+                        new Secret(space.seclume.internal.ServerText.printable(label)
+                                + " (in the recording)", value.strip(), null)));
             }
             if (secrets.isEmpty() && recorded.isEmpty() && !options.discover()) {
                 // Nothing to look for: "not found" would be true of anything, and

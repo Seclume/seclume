@@ -158,6 +158,36 @@ class ProcessHeapTest {
         }
     }
 
+    @Test
+    void aPathGoesToJcmdAsOneArgument() throws IOException {
+        assertEquals("'/a b/x.hprof'", ProcessHeap.quoted("/a b/x.hprof"));
+        assertEquals("\"/it's/x.hprof\"", ProcessHeap.quoted("/it's/x.hprof"));
+        assertThrows(IOException.class, () -> ProcessHeap.quoted("/'\"/x.hprof"));
+    }
+
+    /**
+     * jcmd echoes the path - and split it at a space: a folder named for a
+     * failure is no failure, and a space no second argument. The
+     * dump is judged by the JVM's own word that it was created.
+     */
+    @Test
+    void aPathThatSaysFailedIsNoFailure(@TempDir Path directory) throws Exception {
+        String canary = "zlFailedPath" + Long.toHexString(System.nanoTime());
+        Process target = start(canary);
+        try {
+            // a space too: jcmd split the path there
+            Path folder = Files.createDirectories(directory.resolve("failed Exception"));
+            Path dump = folder.resolve("dump.hprof");
+            ProcessHeap.dump(Long.toString(target.pid()), dump);
+            assertIsTheDumpOf(dump, canary);
+            IOException refused = assertThrows(IOException.class,
+                    () -> ProcessHeap.dump(Long.toString(target.pid()), dump));
+            assertTrue(refused.getMessage().contains("jcmd"), refused.getMessage());
+        } finally {
+            target.destroyForcibly();
+        }
+    }
+
     /**
      * An agent that runs already is not used either: its address is the
      * process's to say. The dump goes through the attach mechanism.
