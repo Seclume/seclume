@@ -1,5 +1,6 @@
 package space.seclume.heapcheck;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -184,7 +185,25 @@ class ProcessHeapTest {
     @Test
     void aProcessOfThisFileSystemIsNotInAnother() {
         assertFalse(HeapCheck.otherFileSystem(Long.toString(ProcessHandle.current().pid())));
-        assertFalse(HeapCheck.otherFileSystem("999999999"), "unknown is not another");
+        assertEquals(HeapCheck.FileSystemSight.SAME,
+                HeapCheck.fileSystemOf(Long.toString(ProcessHandle.current().pid())));
+    }
+
+    /**
+     * A mount namespace that cannot be read is not taken for this one: the
+     * dump would stay in the process's file system. Where there are no mount
+     * namespaces, every process sees this one.
+     */
+    @Test
+    void aFileSystemThatCannotBeToldIsNotTakenForThisOne() {
+        assertEquals(HeapCheck.FileSystemSight.SAME, HeapCheck.fileSystemOf("999999999"),
+                "no such process: the attach says so, not this");
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                Files.exists(Path.of("/proc/self/ns/mnt"), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        && !"root".equals(System.getProperty("user.name")),
+                "Linux, not as root: init's mount namespace cannot be read");
+        assertEquals(HeapCheck.FileSystemSight.UNKNOWN, HeapCheck.fileSystemOf("1"));
+        assertTrue(HeapCheck.otherFileSystem("1"));
     }
 
     /**
