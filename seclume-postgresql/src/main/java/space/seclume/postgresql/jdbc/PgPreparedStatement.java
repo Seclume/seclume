@@ -214,6 +214,22 @@ class PgPreparedStatement extends PgStatement
         return Math.max(updateCountValue(), 0);
     }
 
+    /** One query into the block - see {@link space.seclume.Pipeline#query}. */
+    PgDeferredQuery deferred() throws SQLException {
+        checkOpen();
+        PgSession session = connection.session();
+        prepare();
+        if (parameters.count() < expectedParameters) {
+            throw new SQLException("the statement has " + expectedParameters
+                    + " parameters but only " + parameters.count() + " were set");
+        }
+        connection.sessionState().note(originalSql);
+        PgDeferredQuery later = new PgDeferredQuery(this, connection, session, originalSql);
+        keepDeferred(later);
+        session.pipelineQuery(name, parameters, sql, later);
+        return later;
+    }
+
     /** One execution into the block, without waiting for its count. */
     private long buffered(PgSession session) throws SQLException {
         prepare();

@@ -36,6 +36,16 @@ public interface Pipelined {
      */
     void flushPipeline() throws SQLException;
 
+    /**
+     * A query into the block - see {@link Pipeline#query}. Without a way to
+     * buffer reads it runs at once, after what is buffered.
+     */
+    default Pipeline.Deferred deferQuery(java.sql.PreparedStatement statement)
+            throws SQLException {
+        java.sql.ResultSet now = statement.executeQuery();
+        return () -> now;
+    }
+
     /** The connection as a pipeline, or {@code null} if it is not one. */
     static Pipelined of(Connection connection) throws SQLException {
         if (connection instanceof Pipelined pipelined) {

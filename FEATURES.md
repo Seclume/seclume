@@ -293,6 +293,13 @@ providers each have a page of their own: [TLS.md](TLS.md),
   unknown". Anything that really needs an answer flushes them first: a query, a commit, or a
   requested count. The block only works inside a transaction, so a failure cannot leave half a
   unit of work behind.
+  Reads can share the round trip too: `unit.query(preparedStatement)` answers with a
+  `Pipeline.Deferred`. On PostgreSQL the query is written into the group like a write, and its
+  rows come back with the group's other answers. Three lookups and a write cost one round trip,
+  and `get()` sends the group if it has not gone yet. A failure before the query is the query's
+  answer too, and it names the statement that failed. The result holds all its rows until its
+  statement is closed. On MySQL, SQL Server and Oracle the query runs at once, after what is
+  buffered.
 - **`Retry`**: runs a transaction again when the server says it has to be, and not otherwise.
   The classification is the point and it is public:
   - retried: SQLState class 40 and `SQLTransientException`;

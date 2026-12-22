@@ -285,4 +285,28 @@ class PipelineTest {
             insert.executeUpdate();
         }
     }
+
+    /** MySQL does not buffer reads: a query runs at once, after what the block holds. */
+    @Test
+    void aQueryRunsAtOnceAfterWhatIsBuffered() throws Exception {
+        try (Connection connection = DriverManager.getConnection(url);
+                PreparedStatement insert = connection.prepareStatement(
+                        "insert into pipeline_demo values (?, 'n')");
+                PreparedStatement count = connection.prepareStatement(
+                        "select count(*) from pipeline_demo")) {
+            connection.setAutoCommit(false);
+            try (Pipeline unit = Pipeline.open(connection)) {
+                insert.setInt(1, 1);
+                insert.executeUpdate();
+                insert.setInt(1, 2);
+                insert.executeUpdate();
+                Pipeline.Deferred all = unit.query(count);
+                try (ResultSet counted = all.get()) {
+                    assertTrue(counted.next());
+                    assertEquals(2, counted.getLong(1), "the writes went first");
+                }
+            }
+            connection.rollback();
+        }
+    }
 }

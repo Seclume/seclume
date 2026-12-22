@@ -1,6 +1,8 @@
 package space.seclume;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 
 /**
@@ -53,6 +55,14 @@ import java.sql.SQLException;
  * <p>The two that bundle differ in one thing worth knowing: after a failure
  * PostgreSQL <b>skips</b> the rest of the group, MySQL <b>runs</b> it. Both
  * say which in the message of the exception.
+ *
+ * <p><b>Reads, too, with {@link #query}.</b> A query handed to the block
+ * answers with a {@link Deferred}: on PostgreSQL it is written into the group
+ * like a write, and its rows are read with the group's other answers - three
+ * lookups, one round trip. {@link Deferred#get} sends the group if it has not
+ * gone yet. The result holds all its rows and stays readable until its
+ * statement is closed. On the other drivers the query runs at once, after
+ * what is buffered, and the deferred result is there already.
  */
 public final class Pipeline implements AutoCloseable {
 
@@ -93,8 +103,34 @@ public final class Pipeline implements AutoCloseable {
     }
 
     /**
+     * A query's result, once the block has sent it - see {@link #query}.
+     */
+    @FunctionalInterface
+    public interface Deferred {
+        /**
+         * The result, sending the block's group first if it has not gone.
+         *
+         * @throws SQLException the query's failure, or the one before it in
+         *         the group that made the server skip it - the message says
+         *         which statement it was
+         */
+        ResultSet get() throws SQLException;
+    }
+
+    /**
+     * Buffers a prepared query: its parameters are taken now, its rows come
+     * back with the group - see {@link Deferred}.
+     */
+    public Deferred query(PreparedStatement statement) throws SQLException {
+        if (closed) {
+            throw new SQLException("this pipeline block is closed", "HY010");
+        }
+        return connection.deferQuery(statement);
+    }
+
+    /**
      * The update counts of the buffered statements, in the order they were
-     * written - available once the block is closed.
+     * written - available once the block is closed. A query counts -1.
      */
     public long[] counts() {
         return counts.clone();

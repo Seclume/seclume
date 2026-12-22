@@ -465,6 +465,16 @@ class PgStatement implements Statement, PgSession.RowHandler {
         answers++;
     }
 
+    /** The queries this statement buffered in a pipeline block, closed with it. */
+    private java.util.List<PgDeferredQuery> deferred;
+
+    void keepDeferred(PgDeferredQuery query) {
+        if (deferred == null) {
+            deferred = new java.util.ArrayList<>();
+        }
+        deferred.add(query);
+    }
+
     /** Frees the later results that are waiting or being filled. */
     private void dropMoreResults() {
         if (laterBlock != null) {
@@ -1070,6 +1080,12 @@ class PgStatement implements Statement, PgSession.RowHandler {
             closed = true;
             closeResult();
             dropMoreResults();
+            if (deferred != null) {
+                for (PgDeferredQuery query : deferred) {
+                    query.discard();
+                }
+                deferred = null;
+            }
             if (reusable != null) {
                 // Not freed: the connection keeps it for the next statement.
                 // See PgConnection#takeSpareBlock for what that is worth.

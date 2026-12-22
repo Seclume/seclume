@@ -1273,7 +1273,28 @@ public final class PgConnection
     @Override
     public void flushPipeline() throws SQLException {
         checkOpen();
-        session.flushPipeline();
+        try {
+            session.flushPipeline();
+        } catch (SQLException failed) {
+            throw afterFailure(failed);
+        }
+    }
+
+    /**
+     * A query into the pipeline block, its rows read with the group's other
+     * answers - see {@link space.seclume.Pipeline#query}. A statement of
+     * another connection, or one outside a block, runs at once.
+     */
+    @Override
+    public space.seclume.Pipeline.Deferred deferQuery(java.sql.PreparedStatement statement)
+            throws SQLException {
+        checkOpen();
+        PgPreparedStatement pg = statement.isWrapperFor(PgPreparedStatement.class)
+                ? statement.unwrap(PgPreparedStatement.class) : null;
+        if (pg == null || pg.connection != this || !session.isPipelining()) {
+            return Pipelined.super.deferQuery(statement);
+        }
+        return pg.deferred();
     }
 
     @Override

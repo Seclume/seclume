@@ -240,6 +240,13 @@ public final class PgSession implements AutoCloseable {
         /** A statement of the text is done, with its command tag. Simple protocol only. */
         default void completed(String commandTag) throws SQLException {
         }
+
+        /**
+         * A query of a pipeline block ran into a failure - its own, or one
+         * before it that made the server skip it. Pipeline blocks only.
+         */
+        default void failed(SQLException failure) {
+        }
     }
 
     /** How many rows of a batch go out before a Sync closes the group. */
@@ -307,6 +314,8 @@ public final class PgSession implements AutoCloseable {
     private long[] pipelineCounts = new long[0]; // seclume-allow: update counts, not a secret
     private int pipelineCount;
     private final java.util.List<String> pipelineSql = new java.util.ArrayList<>();
+    /** What takes each answer of the group being written: a query's rows, null for a write. */
+    private final java.util.List<RowHandler> groupRows = new java.util.ArrayList<>();
     /** Set when the server stopped at a row limit - see executeMore. */
     private boolean portalSuspended;
     private ResultLimit resultLimit = ResultLimit.NONE;
@@ -2194,12 +2203,51 @@ public final class PgSession implements AutoCloseable {
         writeBindAndExecute(statement, parameters);
         pipelineGroup++;
         pipelineSql.add(sql);
+        groupRows.add(null);
         // The group is bounded for the same reason the batch is: if both sides
         // keep writing, both buffers fill and both block.
         if (pipelineGroup >= PIPELINE_ROWS || channel.pending() >= PIPELINE_BYTES) {
             flushPipeline();
         }
         return java.sql.Statement.SUCCESS_NO_INFO;
+    }
+
+    /**
+     * Buffers one execution of a prepared query: its rows go to {@code rows}
+     * when the group is sent - with the block's end, a flush, or anything
+     * that needs an answer. A query in the group costs no round trip of its
+     * own, which is the point: several reads, one wait.
+     */
+    public void pipelineQuery(String statement, PgParameters parameters, String sql,
+            RowHandler rows) throws SQLException {
+        if (!pending.isEmpty()) {
+            flushPipeline();
+        }
+        if (pipelineGroup == 0) {
+            startExtended();
+        }
+        writePendingParse(statement);
+        WireBuffer out = command(PgProtocol.BIND);
+        out.putCString("");                       // the unnamed portal
+        out.putCString(statement);
+        sensitive = parameters.sensitive();
+        parameters.write(out);
+        out.putShort((short) 0);                  // the result in text format
+        channel.end();
+        out = command(PgProtocol.DESCRIBE);       // the columns, before the rows
+        out.putByte((byte) 'P');
+        out.putCString("");
+        channel.end();
+        out = command(PgProtocol.EXECUTE);
+        out.putCString("");
+        out.putInt(0);
+        channel.end();
+        pipelineGroup++;
+        pipelineSql.add(sql);
+        groupRows.add(rows);
+        if (pipelineGroup >= PIPELINE_ROWS || channel.pending() >= PIPELINE_BYTES) {
+            flushPipeline();
+        }
     }
 
     /**
@@ -2216,13 +2264,22 @@ public final class PgSession implements AutoCloseable {
         }
         int group = pipelineGroup;
         pipelineGroup = 0;                        // before reading: a failure ends the group too
+        java.util.List<RowHandler> rows = new java.util.ArrayList<>(groupRows);
+        groupRows.clear();
         try {
             command(PgProtocol.SYNC);
             channel.end();
             channel.flush();
-            readPipelineAnswers(group, pipelineCount);
+            readPipelineAnswers(group, pipelineCount, rows);
         } catch (IOException | WireBuffer.Truncated e) {
-            throw brokenConnection("the connection broke while sending the pipeline", e);
+            SQLException broken = brokenConnection("the connection broke while sending the "
+                    + "pipeline", e);
+            for (RowHandler query : rows) {
+                if (query != null) {
+                    query.failed(broken);
+                }
+            }
+            throw broken;
         }
     }
 
@@ -2247,23 +2304,39 @@ public final class PgSession implements AutoCloseable {
      * says so. "Something in the block went wrong" is not something anybody
      * can act on.
      */
-    private void readPipelineAnswers(int expected, int groupStart)
+    private void readPipelineAnswers(int expected, int groupStart, java.util.List<RowHandler> rows)
             throws IOException, SQLException {
         int seen = 0;
         SQLException failure = null;
         int failedAt = -1;
         while (true) {
             byte tag = nextExecutionMessage();
+            RowHandler query = seen < rows.size() ? rows.get(seen) : null;
             switch (tag) {
-                case PgProtocol.ROW_DESCRIPTION -> readRowDescription();
+                case PgProtocol.ROW_DESCRIPTION -> {
+                    readRowDescription();
+                    if (query != null) {
+                        query.described();
+                    }
+                }
                 case PgProtocol.DATA_ROW -> {
-                    readDataRow();                // a write that returns rows: not kept
+                    Row row = readDataRow();      // a write that returns rows: not kept
+                    if (query != null) {
+                        try {
+                            query.row(row);       // copies it
+                        } catch (SQLException tooMuch) {
+                            query.failed(tooMuch);    // its own; the group reads on
+                        }
+                    }
                     channel.endMessage();
                 }
                 case PgProtocol.COMMAND_COMPLETE -> {
                     lastCommandTag = commandComplete();
                     if (seen < expected) {
-                        rememberPipelineCount(affectedRowsOf(lastCommandTag));
+                        rememberPipelineCount(query != null ? -1 : affectedRowsOf(lastCommandTag));
+                        if (query != null) {
+                            query.completed(lastCommandTag);
+                        }
                         seen++;
                     }
                     channel.endMessage();
@@ -2280,8 +2353,14 @@ public final class PgSession implements AutoCloseable {
                     channel.endMessage();
                     settleParses();
                     if (failure != null) {
-                        throw pipelineFailure(failure, groupStart + failedAt,
+                        SQLException told = pipelineFailure(failure, groupStart + failedAt,
                                 expected - failedAt - 1);
+                        for (int i = Math.max(failedAt, 0); i < rows.size(); i++) {
+                            if (rows.get(i) != null) {
+                                rows.get(i).failed(told);
+                            }
+                        }
+                        throw told;
                     }
                     return;
                 }

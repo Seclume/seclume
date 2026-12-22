@@ -1,6 +1,7 @@
 package space.seclume.postgresql.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -230,6 +231,106 @@ class PipelineTest {
             insert.setInt(1, i);
             insert.setString(2, "row " + i);
             insert.executeUpdate();
+        }
+    }
+
+    /** Three reads and a write, one round trip: the queries wait for nothing. */
+    @Test
+    void queriesInTheBlockShareItsRoundTrip() throws Exception {
+        try (Connection connection = DriverManager.getConnection(url);
+                PreparedStatement insert = connection.prepareStatement(
+                        "insert into pipeline_demo values (?, ?)");
+                PreparedStatement byId = connection.prepareStatement(
+                        "select note from pipeline_demo where id = ?");
+                PreparedStatement count = connection.prepareStatement(
+                        "select count(*) from pipeline_demo")) {
+            connection.setAutoCommit(false);
+            byId.setInt(1, 0);
+            byId.executeQuery().close();          // parsed before: the block sends no Parse
+            count.executeQuery().close();
+            long before = RoundTrips.of(connection);
+            space.seclume.Pipeline.Deferred one;
+            space.seclume.Pipeline.Deferred two;
+            space.seclume.Pipeline.Deferred all;
+            try (Pipeline unit = Pipeline.open(connection)) {
+                insert.setInt(1, 1);
+                insert.setString(2, "first");
+                insert.executeUpdate();
+                insert.setInt(1, 2);
+                insert.setString(2, "second");
+                insert.executeUpdate();
+                byId.setInt(1, 1);
+                one = unit.query(byId);
+                byId.setInt(1, 2);                // the first's value was taken already
+                two = unit.query(byId);
+                all = unit.query(count);
+                assertEquals(0, RoundTrips.of(connection) - before, "a query went out alone");
+                try (ResultSet first = one.get()) {
+                    assertEquals(1, RoundTrips.of(connection) - before);
+                    assertTrue(first.next());
+                    assertEquals("first", first.getString(1));
+                    assertFalse(first.next());
+                }
+            }
+            assertEquals(1, RoundTrips.of(connection) - before, "the block cost more than one");
+            try (ResultSet second = two.get(); ResultSet counted = all.get()) {
+                assertTrue(second.next());
+                assertEquals("second", second.getString(1));
+                assertTrue(counted.next());
+                assertEquals(2, counted.getLong(1), "the query saw the writes before it");
+            }
+            connection.commit();
+        }
+    }
+
+    /** A failure before a query is the query's answer too: it never ran. */
+    @Test
+    void aQueryBehindAFailureSaysWhichOneFailed() throws Exception {
+        try (Connection connection = DriverManager.getConnection(url);
+                PreparedStatement insert = connection.prepareStatement(
+                        "insert into pipeline_demo values (?, ?)");
+                PreparedStatement count = connection.prepareStatement(
+                        "select count(*) from pipeline_demo")) {
+            connection.setAutoCommit(false);
+            space.seclume.Pipeline.Deferred all;
+            Pipeline unit = Pipeline.open(connection);
+            insert.setInt(1, 7);
+            insert.setString(2, "x");
+            insert.executeUpdate();
+            insert.executeUpdate();               // the same key: fails
+            all = unit.query(count);
+            SQLException skipped = assertThrows(SQLException.class, all::get);
+            assertTrue(skipped.getMessage().contains("statement 2 of the pipeline block failed"),
+                    skipped.getMessage());
+            assertThrows(SQLException.class, all::get, "asked again, the same answer");
+            unit.close();                         // reported once, by the query
+            connection.rollback();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("try")
+    void aWriteHandedToQueryIsNoResultAndAStatementClosedFreesIt() throws Exception {
+        try (Connection connection = DriverManager.getConnection(url);
+                PreparedStatement insert = connection.prepareStatement(
+                        "insert into pipeline_demo values (9, 'w')");
+                PreparedStatement count = connection.prepareStatement(
+                        "select count(*) from pipeline_demo")) {
+            connection.setAutoCommit(false);
+            space.seclume.Pipeline.Deferred write;
+            space.seclume.Pipeline.Deferred all;
+            try (Pipeline unit = Pipeline.open(connection)) {
+                write = unit.query(insert);
+                all = unit.query(count);
+            }
+            assertEquals("07000", assertThrows(SQLException.class, write::get).getSQLState());
+            ResultSet counted = all.get();
+            assertTrue(counted.next());
+            assertEquals(1, counted.getLong(1));
+            count.close();
+            assertTrue(counted.isClosed(), "a result outlived its statement");
+            assertThrows(SQLException.class, all::get);
+            connection.rollback();
         }
     }
 }
