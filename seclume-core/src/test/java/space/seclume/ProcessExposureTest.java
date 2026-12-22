@@ -58,14 +58,77 @@ class ProcessExposureTest {
                 "0"));
     }
 
+    /**
+     * HotSpot takes the last of a boolean flag given twice: an option file or
+     * JAVA_TOOL_OPTIONS first, the command line after it. With the attach
+     * mechanism off, no agent can be loaded later.
+     */
+    @Test
+    void aFlagCountsAsItsLastOccurrence() {
+        assertTrue(found(List.of("-XX:-EnableDynamicAgentLoading",
+                "-XX:+EnableDynamicAgentLoading"), Map.of(), true, null)
+                .containsKey("dynamic-agents"));
+        assertFalse(found(List.of("-XX:+EnableDynamicAgentLoading",
+                "-XX:-EnableDynamicAgentLoading"), Map.of(), true, null)
+                .containsKey("dynamic-agents"));
+        Map<String, ProcessExposure.Severity> attachOff = found(List.of(
+                "-XX:+DisableAttachMechanism"), Map.of(), true, null);
+        assertFalse(attachOff.containsKey("dynamic-agents"), attachOff.toString());
+        assertFalse(attachOff.containsKey("attach"), attachOff.toString());
+        assertTrue(found(List.of("-XX:+DisableAttachMechanism", "-XX:-DisableAttachMechanism"),
+                Map.of(), true, null).containsKey("attach"));
+        assertFalse(found(List.of("-XX:+HeapDumpBeforeFullGC", "-XX:-HeapDumpBeforeFullGC",
+                "-XX:+HeapDumpOnOutOfMemoryError", "-XX:-HeapDumpOnOutOfMemoryError"),
+                Map.of(), true, null).keySet().stream().anyMatch(id -> id.contains("heap-dumps")));
+    }
+
+    /**
+     * Remote JMX may be set up in the management.properties a system property
+     * names. The file is not read - it is the application's - but named.
+     */
+    @Test
+    void aManagementConfigFileIsNamed() {
+        assertEquals(ProcessExposure.Severity.INFO, found(List.of(), Map.of(
+                "com.sun.management.config.file", "/etc/app/management.properties"), true, null)
+                .get("jmx-config-file"));
+        assertFalse(found(List.of(), Map.of("com.sun.management.config.file", "/m.properties",
+                "com.sun.management.jmxremote.port", "9010"), true, null)
+                .containsKey("jmx-config-file"), "the port says more");
+    }
+
+    /** A process seclume could not close - a warning only, by default - is a finding. */
+    @Test
+    void aProcessThatCouldNotBeClosedIsAFinding() {
+        List<ProcessExposure.Finding> found = ProcessExposure.check(List.of(), Map.<String, String>of()::get,
+                true, null, false, "prctl(PR_SET_DUMPABLE) failed");
+        ProcessExposure.Finding open = found.stream()
+                .filter(f -> f.id().equals("process-not-closed")).findFirst().orElseThrow();
+        assertEquals(ProcessExposure.Severity.MEDIUM, open.severity());
+        assertTrue(open.what().contains("PR_SET_DUMPABLE"), open.what());
+        assertFalse(ProcessExposure.check(List.of(), Map.<String, String>of()::get, true, null,
+                false, null).stream().anyMatch(f -> f.id().equals("process-not-closed")));
+    }
+
+    /**
+     * A listening debugger is HIGH: any local user, or another machine, may
+     * drive the JVM. One that dials out is HIGH when it dials another machine -
+     * that machine drives it - and MEDIUM to this one.
+     */
     @Test
     void aListeningDebuggerIsHighAndAClientOneMedium() {
         assertEquals(ProcessExposure.Severity.HIGH, found(List.of(
                 "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005"),
                 Map.of(), true, null).get("debug-agent"));
-        assertEquals(ProcessExposure.Severity.MEDIUM, found(List.of(
+        assertEquals(ProcessExposure.Severity.HIGH, found(List.of(
                 "-agentlib:jdwp=transport=dt_socket,server=n,address=ide:5005"),
                 Map.of(), true, null).get("debug-agent"));
+        for (String here : List.of("localhost:5005", "127.0.0.1:5005", "[::1]:5005", "5005")) {
+            assertEquals(ProcessExposure.Severity.MEDIUM, found(List.of(
+                    "-agentlib:jdwp=transport=dt_socket,server=n,address=" + here),
+                    Map.of(), true, null).get("debug-agent"), here);
+        }
+        assertEquals("ide", ProcessExposure.jdwpHost("-agentlib:jdwp=address=ide:5005,server=n"));
+        assertEquals("", ProcessExposure.jdwpHost("-xrunjdwp:transport=dt_socket"));
         assertTrue(found(List.of("-Xrunjdwp:transport=dt_socket,server=y"), Map.of(), true, null)
                 .containsKey("debug-agent"));
     }
