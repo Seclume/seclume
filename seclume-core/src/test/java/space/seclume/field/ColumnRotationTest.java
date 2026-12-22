@@ -261,6 +261,20 @@ class ColumnRotationTest {
         }
     }
 
+    /** A census keeps the first IDS_KEPT ids of rows whose values do not open, and counts all. */
+    @Test
+    void aCensusKeepsTheFirstHundredIdsOfUnreadableRows() throws SQLException {
+        Table table = table(120);
+        for (int i = 1; i <= Progress.IDS_KEPT + 1; i++) {
+            table.rows.get(i)[0][0] = 0x7f;
+        }
+        try (FieldKeys both = ring(2, KEY1, KEY2)) {
+            ColumnRotation.Census census = rotation(both, 500, null, null).census(connection(table));
+            assertEquals(Progress.IDS_KEPT + 1, census.unreadable().get("secret"));
+            assertEquals(Progress.IDS_KEPT, census.unreadableIds().size());
+        }
+    }
+
     /** A count of none under a key is no value under it: the key may go. */
     @Test
     void aKeyCountedWithNoValuesMayGo() {

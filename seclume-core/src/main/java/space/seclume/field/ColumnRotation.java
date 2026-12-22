@@ -157,7 +157,7 @@ public final class ColumnRotation {
             long unknown = 0;
             List<String> where = new ArrayList<>();
             for (Map.Entry<String, Long> column : new TreeMap<>(unreadable).entrySet()) {
-                if (column.getValue() > 0) {
+                if (column.getValue() > 0) { // mutation-equivalent: a count of none adds nothing, and only the sum decides
                     unknown += column.getValue();
                     where.add(column.getKey() + " (" + column.getValue() + ")");
                 }
