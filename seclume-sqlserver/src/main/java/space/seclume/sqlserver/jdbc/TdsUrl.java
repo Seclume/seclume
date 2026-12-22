@@ -135,6 +135,24 @@ final class TdsUrl {
         return integrated;
     }
 
+    /**
+     * mssql-jdbc's {@code applicationIntent}: {@code ReadOnly} or
+     * {@code ReadWrite} (null too), case ignored.
+     *
+     * @throws IllegalArgumentException for anything else - reported as 08001
+     *         before a connection is opened
+     */
+    static boolean readOnlyIntent(String value) {
+        if (value == null || value.strip().equalsIgnoreCase("ReadWrite")) {
+            return false;
+        }
+        if (value.strip().equalsIgnoreCase("ReadOnly")) {
+            return true;
+        }
+        throw new IllegalArgumentException("applicationIntent is ReadOnly or ReadWrite, not "
+                + space.seclume.internal.ServerText.printable(value));
+    }
+
     static TdsSession.Settings settings(String url, Properties properties) throws SQLException {
         String prefix = url != null && url.startsWith(MSSQL_PREFIX) ? MSSQL_PREFIX : PREFIX;
         JdbcUrl.Parsed parsed;
@@ -180,7 +198,12 @@ final class TdsUrl {
                     space.seclume.internal.jdbc.TlsStack.of(parsed.option("tlsStack", null)),
                     space.seclume.tls.ClientIdentities.of(parsed.options()),
                     parsed.flag("allowCleartextOverUnverifiedTls",
-                            TdsSession.Settings.cleartextByDefault()));
+                            TdsSession.Settings.cleartextByDefault()),
+                    new TdsSession.Settings.Intent(
+                            readOnlyIntent(parsed.option("applicationIntent", null)),
+                            parsed.flag("multiSubnetFailover", false)))
+                    .withColumnEncryption(space.seclume.sqlserver.tds.ColumnEncryption.of(
+                            parsed.options()));
         } catch (IllegalArgumentException e) {
             throw new SQLException(e.getMessage(), "08001", e);
         }

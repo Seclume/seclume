@@ -421,6 +421,11 @@ public final class OracleSession implements AutoCloseable {
         return session;
     }
 
+    /** The instance the login answer named, or null - no round trip, from any thread. */
+    public OracleInstance instance() {
+        return channel.instance();
+    }
+
     /** The transport carrying this session, for whoever may take it apart. */
     public space.seclume.internal.Transport transport() {
         return channel.transport();
@@ -2549,6 +2554,14 @@ public final class OracleSession implements AutoCloseable {
 
     public boolean isOpen() {
         return channel.isOpen();
+    }
+
+    /**
+     * Whether the server said in band that this session is to end - its
+     * service stopped or is draining. See {@link NsChannel#sessionEnding()}.
+     */
+    public boolean ending() {
+        return channel.sessionEnding();
     }
 
     @Override

@@ -52,12 +52,29 @@ public final class ColumnMetadata {
      * @param at the position just after the token byte
      */
     public static Parsed read(WireBuffer in, int at) {
+        return read(in, at, false);
+    }
+
+    /**
+     * Reads the token content; with {@code encryption} - the session has
+     * Always Encrypted on - also the table of column encryption keys between
+     * the count and the columns, and each encrypted column's description of
+     * the type its values have once decrypted.
+     */
+    public static Parsed read(WireBuffer in, int at, boolean encryption) {
         int count = ushort(in, at);
         int p = at + 2;
         if (count == NO_METADATA) {
             return new Parsed(List.of(), p);
         }
+        List<ColumnEncryption.Cek> keys = List.of();
+        if (encryption) {
+            ColumnEncryption.CekTable table = ColumnEncryption.readCekTable(in, p);
+            keys = table.keys();
+            p = table.end();
+        }
         List<TdsColumn> columns = new ArrayList<>(count);
+        List<ColumnEncryption.Encrypted> encrypted = null;
         for (int i = 0; i < count; i++) {
             int userType = in.getIntLe(p);
             p += 4;
@@ -65,103 +82,164 @@ public final class ColumnMetadata {
             p += 2;
             boolean nullable = (flags & 0x0001) != 0;
 
-            int type = in.getByte(p) & 0xff;
-            p++;
-
-            int size = 0;
-            int precision = 0;
-            int scale = 0;
-            boolean plp = false;
-            String udtName = null;
-            // The code page of single-byte text - see TdsCollation. Read for
-            // the national types too, where it goes unused: their bytes are
-            // UTF-16 whatever the collation.
-            java.nio.charset.Charset charset = null;
-
-            int fixed = TdsTypes.fixedLength(type);
-            if (fixed >= 0) {
-                size = fixed;
-            } else if (type == TdsTypes.DATEN) {
-                // The only variable-length type without anything in the
-                // description at all - the value carries its own length byte.
-                size = 3;
-            } else if (type == TdsTypes.TIMEN || type == TdsTypes.DATETIME2N
-                    || type == TdsTypes.DATETIMEOFFSETN) {
-                scale = in.getByte(p) & 0xff;
+            TypeInfo info = typeInfo(in, p, false);
+            p = info.end();
+            ColumnEncryption.Encrypted crypto = null;
+            if (encryption && (flags & ColumnEncryption.ENCRYPTED_FLAG) != 0) {
+                int ordinal = ushort(in, p);
+                p += 2 + 4;                                // the ordinal, the base UserType
+                TypeInfo base = typeInfo(in, p, true);
+                p = base.end();
+                int algorithm = in.getByte(p) & 0xff;
                 p++;
-                if (scale > TdsValues.MAX_TIME_SCALE) {
-                    throw space.seclume.internal.WireBuffer.malformed("a time scale of " + scale);
+                if (algorithm == 0) {                     // a custom algorithm, by name
+                    p += 1 + (in.getByte(p) & 0xff) * 2;
                 }
-                size = timeSize(type, scale);
-            } else if (type == TdsTypes.XML) {
-                // Before the four-byte types, which XML is counted among: its
-                // description is not a length but a schema flag and names, and
-                // its values are PLP. Read the other way it took four bytes of
-                // the flag and the next name for a size, and every column after
-                // it - and the rows - from the wrong place: the connection broke
-                // on the first xml column anybody selected.
-                p = skipXmlInfo(in, p);
-                size = TdsColumn.MAX_SIZE;
-                plp = true;
-            } else if (type == TdsTypes.UDT) {
-                // geography, geometry, hierarchyid: a two-byte size and four
-                // names - database, schema, type and the .NET assembly - the
-                // last with a two-byte length. Unread, the parser took the
-                // first name for a column name and the connection broke on
-                // the first geography anybody selected.
-                size = ushort(in, p);
+                int kind = in.getByte(p) & 0xff;
+                int normalization = in.getByte(p + 1) & 0xff;
                 p += 2;
-                p += 1 + (in.getByte(p) & 0xff) * 2;      // database
-                p += 1 + (in.getByte(p) & 0xff) * 2;      // schema
-                int chars = in.getByte(p) & 0xff;
-                udtName = readName(in, p + 1, chars);
-                p += 1 + chars * 2;
-                p += 2 + ushort(in, p) * 2;               // assembly-qualified name
-                // Always chunked, whatever the size says: a hierarchyid of at
-                // most 892 bytes still arrives as PLP.
-                plp = true;
-            } else if (TdsTypes.hasFourByteLength(type)) {
-                size = in.getIntLe(p);
-                p += 4;
-                if (type == TdsTypes.TEXT || type == TdsTypes.NTEXT) {
-                    charset = collation(in, p);
-                    p += COLLATION_SIZE;
+                if (ordinal >= keys.size()) {
+                    throw WireBuffer.malformed("an encrypted column naming key " + ordinal
+                            + " of " + keys.size());
                 }
-                p = skipTableName(in, p);
-            } else if (type == TdsTypes.SQLVARIANT) {
-                // A four-byte maximum length and nothing else - no collation
-                // and no table name, unlike the other four-byte types. What a
-                // value actually is travels with the value.
-                size = in.getIntLe(p);
-                p += 4;
-            } else if (TdsTypes.hasTwoByteLength(type)) {
-                size = ushort(in, p);
-                p += 2;
-                if (type == TdsTypes.BIGCHAR || type == TdsTypes.BIGVARCHAR
-                        || type == TdsTypes.NCHAR || type == TdsTypes.NVARCHAR) {
-                    charset = collation(in, p);
-                    p += COLLATION_SIZE;
-                }
-                plp = size == TdsColumn.MAX_SIZE;
-            } else {
-                size = in.getByte(p) & 0xff;
-                p++;
-                if (type == TdsTypes.DECIMAL || type == TdsTypes.DECIMALN
-                        || type == TdsTypes.NUMERIC || type == TdsTypes.NUMERICN) {
-                    precision = in.getByte(p) & 0xff;
-                    scale = in.getByte(p + 1) & 0xff;
-                    p += 2;
-                }
+                crypto = new ColumnEncryption.Encrypted(keys.get(ordinal), algorithm, kind,
+                        normalization, base);
             }
 
             int nameChars = in.getByte(p) & 0xff;
             String name = readName(in, p + 1, nameChars);
             p += 1 + nameChars * 2;
 
-            columns.add(new TdsColumn(name, type, size, precision, scale, nullable, plp,
-                    userType == ROWVERSION ? "timestamp" : udtName, charset));
+            columns.add(info.column(name, nullable, userType == ROWVERSION ? "timestamp" : null));
+            if (crypto != null) {
+                if (encrypted == null) {
+                    encrypted = new ArrayList<>(java.util.Collections.nCopies(count, null));
+                }
+                encrypted.set(i, crypto);
+            }
         }
-        return new Parsed(List.copyOf(columns), p);
+        return new Parsed(List.copyOf(columns), p,
+                encrypted == null ? null : java.util.Collections.unmodifiableList(encrypted));
+    }
+
+    /** A TYPE_INFO, read. */
+    record TypeInfo(int type, int size, int precision, int scale, boolean plp, String udtName,
+                    java.nio.charset.Charset charset, int end) {
+
+        TdsColumn column(String name, boolean nullable, String typeName) {
+            return new TdsColumn(name, type, size, precision, scale, nullable, plp,
+                    typeName != null ? typeName : udtName, charset);
+        }
+    }
+
+    /**
+     * A TYPE_INFO from {@code at}. A {@code base} one - the type of an
+     * encrypted column's values - has no table name after a text type.
+     */
+    static TypeInfo typeInfo(WireBuffer in, int at, boolean base) {
+        int p = at;
+        int type = in.getByte(p) & 0xff;
+        p++;
+
+        int size = 0;
+        int precision = 0;
+        int scale = 0;
+        boolean plp = false;
+        String udtName = null;
+        // The code page of single-byte text - see TdsCollation. Read for
+        // the national types too, where it goes unused: their bytes are
+        // UTF-16 whatever the collation.
+        java.nio.charset.Charset charset = null;
+
+        int fixed = TdsTypes.fixedLength(type);
+        if (fixed >= 0) {
+            size = fixed;
+        } else if (type == TdsTypes.DATEN) {
+            // The only variable-length type without anything in the
+            // description at all - the value carries its own length byte.
+            size = 3;
+        } else if (type == TdsTypes.TIMEN || type == TdsTypes.DATETIME2N
+                || type == TdsTypes.DATETIMEOFFSETN) {
+            scale = in.getByte(p) & 0xff;
+            p++;
+            if (scale > TdsValues.MAX_TIME_SCALE) {
+                throw space.seclume.internal.WireBuffer.malformed("a time scale of " + scale);
+            }
+            size = timeSize(type, scale);
+        } else if (type == TdsTypes.XML) {
+            // Before the four-byte types, which XML is counted among: its
+            // description is not a length but a schema flag and names, and
+            // its values are PLP. Read the other way it took four bytes of
+            // the flag and the next name for a size, and every column after
+            // it - and the rows - from the wrong place: the connection broke
+            // on the first xml column anybody selected.
+            p = skipXmlInfo(in, p);
+            size = TdsColumn.MAX_SIZE;
+            plp = true;
+        } else if (type == TdsTypes.JSON) {
+            // Nothing describes it; every value is chunked.
+            size = TdsColumn.MAX_SIZE;
+            plp = true;
+        } else if (type == TdsTypes.VECTOR) {
+            // The largest value in bytes, then the element type.
+            size = ushort(in, p);
+            scale = in.getByte(p + 2) & 0xff;
+            p += 3;
+            TdsVector.bytesPerElement(scale);       // a type this driver cannot read: refused
+        } else if (type == TdsTypes.UDT) {
+            // geography, geometry, hierarchyid: a two-byte size and four
+            // names - database, schema, type and the .NET assembly - the
+            // last with a two-byte length. Unread, the parser took the
+            // first name for a column name and the connection broke on
+            // the first geography anybody selected.
+            size = ushort(in, p);
+            p += 2;
+            p += 1 + (in.getByte(p) & 0xff) * 2;      // database
+            p += 1 + (in.getByte(p) & 0xff) * 2;      // schema
+            int chars = in.getByte(p) & 0xff;
+            udtName = readName(in, p + 1, chars);
+            p += 1 + chars * 2;
+            p += 2 + ushort(in, p) * 2;               // assembly-qualified name
+            // Always chunked, whatever the size says: a hierarchyid of at
+            // most 892 bytes still arrives as PLP.
+            plp = true;
+        } else if (TdsTypes.hasFourByteLength(type)) {
+            size = in.getIntLe(p);
+            p += 4;
+            if (type == TdsTypes.TEXT || type == TdsTypes.NTEXT) {
+                charset = collation(in, p);
+                p += COLLATION_SIZE;
+            }
+            if (!base) {
+                p = skipTableName(in, p);
+            }
+        } else if (type == TdsTypes.SQLVARIANT) {
+            // A four-byte maximum length and nothing else - no collation
+            // and no table name, unlike the other four-byte types. What a
+            // value actually is travels with the value.
+            size = in.getIntLe(p);
+            p += 4;
+        } else if (TdsTypes.hasTwoByteLength(type)) {
+            size = ushort(in, p);
+            p += 2;
+            if (type == TdsTypes.BIGCHAR || type == TdsTypes.BIGVARCHAR
+                    || type == TdsTypes.NCHAR || type == TdsTypes.NVARCHAR) {
+                charset = collation(in, p);
+                p += COLLATION_SIZE;
+            }
+            plp = size == TdsColumn.MAX_SIZE;
+        } else {
+            size = in.getByte(p) & 0xff;
+            p++;
+            if (type == TdsTypes.DECIMAL || type == TdsTypes.DECIMALN
+                    || type == TdsTypes.NUMERIC || type == TdsTypes.NUMERICN) {
+                precision = in.getByte(p) & 0xff;
+                scale = in.getByte(p + 1) & 0xff;
+                p += 2;
+            }
+        }
+
+        return new TypeInfo(type, size, precision, scale, plp, udtName, charset, p);
     }
 
     /**
@@ -223,7 +301,19 @@ public final class ColumnMetadata {
         return (in.getByte(at) & 0xff) | ((in.getByte(at + 1) & 0xff) << 8);
     }
 
-    /** The columns and the position just after the token. */
-    public record Parsed(List<TdsColumn> columns, int end) {
+    /**
+     * The columns and the position just after the token.
+     *
+     * @param encrypted per column, what Always Encrypted says of it - null for
+     *                  a column in the clear, and null as a whole when no
+     *                  column is encrypted
+     */
+    public record Parsed(List<TdsColumn> columns, int end,
+                         List<ColumnEncryption.Encrypted> encrypted) {
+
+        public Parsed(List<TdsColumn> columns, int end) {
+            this(columns, end, null);
+        }
+
     }
 }

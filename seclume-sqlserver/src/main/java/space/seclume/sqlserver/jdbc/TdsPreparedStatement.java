@@ -271,6 +271,19 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
             throw new SQLException("the statement has " + parameterCount
                     + " parameters, so " + index + " does not exist");
         }
+        if (value instanceof float[] vector) {
+            if (!connection.session().vectors()) {
+                throw new java.sql.SQLFeatureNotSupportedException("a float[] goes out as a "
+                        + "vector(n), and this server did not say it takes one - SQL Server "
+                        + "2025 does; bind the text form ([1.5,2,3]) instead", "0A000");
+            }
+            if (vector.length == 0
+                    || vector.length > space.seclume.sqlserver.tds.TdsVector.MOST_ELEMENTS) {
+                throw new SQLException("a vector has 1 to "
+                        + space.seclume.sqlserver.tds.TdsVector.MOST_ELEMENTS + " elements, not "
+                        + vector.length, "22003");
+            }
+        }
         space.seclume.internal.jdbc.InLists.Bound list = space.seclume.internal.jdbc.InLists.of(
                 value, space.seclume.internal.jdbc.InLists.Dialect.SQLSERVER);
         lists = space.seclume.internal.jdbc.InLists.note(lists, index, list);

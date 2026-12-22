@@ -138,7 +138,67 @@ public final class TdsSession implements AutoCloseable {
                            TdsVersion tdsVersion,
                            space.seclume.internal.jdbc.TlsStack tlsStack,
                            space.seclume.tls.ClientIdentity identity,
-                           boolean allowCleartextOverUnverifiedTls) {
+                           boolean allowCleartextOverUnverifiedTls, Intent intent,
+                           ColumnEncryption columnEncryption) {
+
+        /** Without Always Encrypted - every caller from before it was here. */
+        public Settings(String host, int port, String database, String user,
+                        SecretProvider secret, String applicationName,
+                        int connectTimeoutMillis, boolean trustServerCertificate,
+                        HostList hosts, ResultLimit resultLimit,
+                        TdsVersion tdsVersion,
+                        space.seclume.internal.jdbc.TlsStack tlsStack,
+                        space.seclume.tls.ClientIdentity identity,
+                        boolean allowCleartextOverUnverifiedTls, Intent intent) {
+            this(host, port, database, user, secret, applicationName, connectTimeoutMillis,
+                    trustServerCertificate, hosts, resultLimit, tdsVersion, tlsStack, identity,
+                    allowCleartextOverUnverifiedTls, intent, null);
+        }
+
+        /** The same settings with Always Encrypted as {@code encryption} says - null for off. */
+        public Settings withColumnEncryption(ColumnEncryption encryption) {
+            return new Settings(host, port, database, user, secret, applicationName,
+                    connectTimeoutMillis, trustServerCertificate, hosts, resultLimit, tdsVersion,
+                    tlsStack, identity, allowCleartextOverUnverifiedTls, intent, encryption);
+        }
+
+        /**
+         * mssql-jdbc's {@code applicationIntent=ReadOnly} and
+         * {@code multiSubnetFailover=true}.
+         *
+         * @param readOnly the login says it only reads - an availability
+         *                 group's listener routes it to a readable secondary
+         * @param multiSubnet every address of the host name is dialled at
+         *                    once and the first to answer is taken - an
+         *                    availability group whose listener spans subnets
+         */
+        public record Intent(boolean readOnly, boolean multiSubnet) {
+            public static final Intent DEFAULT = new Intent(false, false);
+        }
+
+        public Settings {
+            intent = intent == null ? Intent.DEFAULT : intent;
+        }
+
+        public Settings(String host, int port, String database, String user,
+                        SecretProvider secret, String applicationName,
+                        int connectTimeoutMillis, boolean trustServerCertificate,
+                        HostList hosts, ResultLimit resultLimit,
+                        TdsVersion tdsVersion,
+                        space.seclume.internal.jdbc.TlsStack tlsStack,
+                        space.seclume.tls.ClientIdentity identity,
+                        boolean allowCleartextOverUnverifiedTls) {
+            this(host, port, database, user, secret, applicationName, connectTimeoutMillis,
+                    trustServerCertificate, hosts, resultLimit, tdsVersion, tlsStack, identity,
+                    allowCleartextOverUnverifiedTls, Intent.DEFAULT);
+        }
+
+        /** The same settings with {@code intent}. */
+        public Settings withIntent(Intent intent) {
+            return new Settings(host, port, database, user, secret, applicationName,
+                    connectTimeoutMillis, trustServerCertificate, hosts, resultLimit, tdsVersion,
+                    tlsStack, identity, allowCleartextOverUnverifiedTls, intent, columnEncryption);
+        }
 
         /**
          * The process-wide default of {@code allowCleartextOverUnverifiedTls}:
@@ -171,7 +231,7 @@ public final class TdsSession implements AutoCloseable {
         public Settings allowingCleartext() {
             return new Settings(host, port, database, user, secret, applicationName,
                     connectTimeoutMillis, trustServerCertificate, hosts, resultLimit, tdsVersion,
-                    tlsStack, identity, true);
+                    tlsStack, identity, true, intent, columnEncryption);
         }
 
         /**
@@ -224,7 +284,8 @@ public final class TdsSession implements AutoCloseable {
         Settings at(HostList.Host server) {
             return new Settings(server.host(), server.port(), database, user, secret,
                     applicationName, connectTimeoutMillis, trustServerCertificate, hosts,
-                    resultLimit, tdsVersion, tlsStack, identity, allowCleartextOverUnverifiedTls);
+                    resultLimit, tdsVersion, tlsStack, identity, allowCleartextOverUnverifiedTls,
+                    intent, columnEncryption);
         }
 
     }
@@ -507,6 +568,12 @@ public final class TdsSession implements AutoCloseable {
      * stays joined - the descriptor goes along as for any transaction.
      */
     public Detached detach(boolean branchGoesAlong) throws SQLException {
+        if (columnKeys != null) {
+            // Its results carry a table of keys that a session resumed
+            // elsewhere would not know to read.
+            throw new SQLException("a session with Always Encrypted on cannot be handed over",
+                    "0A000");
+        }
         drainPending();                      // a paused answer is read in first
         if (!channel.isIdle()) {
             throw new SQLException("this session has work in flight - a stream can only be "
@@ -733,6 +800,17 @@ public final class TdsSession implements AutoCloseable {
         return channel.isIdle();
     }
 
+    /**
+     * Whether this login's server acknowledged vector(n) - only then does a
+     * float[] parameter go out as one. A session taken over from elsewhere
+     * does not know, and so sends none.
+     */
+    private boolean vectors;
+
+    public boolean vectors() {
+        return vectors;
+    }
+
     private TdsSession(TdsChannel channel, String database, String serverName,
                        int serverVersion) {
         this.channel = channel;
@@ -743,6 +821,7 @@ public final class TdsSession implements AutoCloseable {
 
     private TdsSession(TdsChannel channel, LoginResponse login) {
         this.channel = channel;
+        this.vectors = login.vectors();
         this.serverName = login.serverName();
         this.serverVersion = login.serverVersion();
         this.database = login.database();
@@ -799,12 +878,63 @@ public final class TdsSession implements AutoCloseable {
         }
     }
 
+    /**
+     * The login was routed - see {@link LoginResponse#routing()}. Thrown
+     * through the login's own handling, which closes the connection.
+     */
+    static final class Routed extends SQLException {
+        private static final long serialVersionUID = 1L;
+        private final transient LoginResponse.Routing to;
+
+        Routed(LoginResponse.Routing to) {
+            super("the server routed the login to another server", "08001");
+            this.to = to;
+        }
+    }
+
+    /**
+     * Logs in, and follows the server's routing once: an availability group's
+     * listener sends a read-only login to a secondary, Azure SQL's gateway to
+     * the database's node. The routed server is dialled with every setting of
+     * this one - its certificate checked against its own name - and a second
+     * routing is refused: a server that routes on and on is not followed
+     * round in circles.
+     */
     private static TdsSession connectAndLogIn(Settings settings, byte[] recoveryData)
+            throws SQLException {
+        return followingRouting(settings, at -> connectAndLogInOnce(at, recoveryData));
+    }
+
+    /** One connect and login, for {@link #followingRouting}. */
+    @FunctionalInterface
+    interface Login {
+        TdsSession to(Settings settings) throws SQLException;
+    }
+
+    static TdsSession followingRouting(Settings settings, Login login) throws SQLException {
+        try {
+            return login.to(settings);
+        } catch (Routed routed) {
+            Settings there = settings.at(new HostList.Host(routed.to.host(), routed.to.port()));
+            try {
+                return login.to(there);
+            } catch (Routed again) {
+                throw new SQLNonTransientConnectionException("the server "
+                        + space.seclume.internal.ServerText.printable(routed.to.host())
+                        + " routed the login on once more; a routing is followed once", "08001");
+            }
+        }
+    }
+
+    private static TdsSession connectAndLogInOnce(Settings settings, byte[] recoveryData)
             throws SQLException {
         TdsChannel channel;
         try {
-            channel = TdsChannel.connect(settings.host(), settings.port(),
-                    settings.connectTimeoutMillis());
+            channel = settings.intent().multiSubnet()
+                    ? MultiSubnet.connect(settings.host(), settings.port(),
+                            settings.connectTimeoutMillis())
+                    : TdsChannel.connect(settings.host(), settings.port(),
+                            settings.connectTimeoutMillis());
             // Before the login, because a login that fails is exactly when
             // somebody wants to know what the server said. See
             // space.seclume.Flight.
@@ -876,7 +1006,8 @@ public final class TdsSession implements AutoCloseable {
             // The URL's user, or a dynamic secret's own (Vault's database engine).
             Login7.Settings login = new Login7.Settings(settings.host(), settings.database(),
                     space.seclume.secret.DynamicUser.loginUser(settings.user(), settings.secret()),
-                    settings.secret(), settings.applicationName(), "seclume", recoveryData);
+                    settings.secret(), settings.applicationName(), "seclume", recoveryData,
+                    settings.intent().readOnly(), settings.columnEncryption() != null);
             LoginResponse response;
             if (Kerberos.is(settings.secret())) {
                 response = integrated(channel, login, preLogin,
@@ -889,6 +1020,10 @@ public final class TdsSession implements AutoCloseable {
             if (response.failure() != null) {
                 throw response.failure();
             }
+            if (response.routing() != null) {
+                // Not a session to use: the server sends the login elsewhere.
+                throw new Routed(response.routing());
+            }
             if (!response.isLoggedIn()) {
                 throw new SQLNonTransientConnectionException(
                         "the server sent no LOGINACK", "08004");
@@ -897,6 +1032,15 @@ public final class TdsSession implements AutoCloseable {
                 channel.packetSize(response.packetSize());
             }
             TdsSession session = new TdsSession(channel, response);
+            if (settings.columnEncryption() != null) {
+                if (response.columnEncryption() < ColumnEncryption.VERSION) {
+                    session.close();
+                    throw new SQLNonTransientConnectionException("columnEncryptionSetting="
+                            + "Enabled, and the server did not take Always Encrypted up - it "
+                            + "would send the encrypted columns as they are", "08001");
+                }
+                session.columnKeys = settings.columnEncryption().open();
+            }
             byte[] acknowledged = response.recoveryAcknowledged();
             if (acknowledged != null) {
                 try {
@@ -1876,8 +2020,20 @@ public final class TdsSession implements AutoCloseable {
             WireBuffer out = beginMessage();
             TdsBulk.writeMetadata(out, columns);
             long number = 0;
-            while (rows.hasNext()) {
-                Object[] row = rows.next();
+            while (true) {
+                Object[] row;
+                try {
+                    if (!rows.hasNext()) {
+                        break;
+                    }
+                    row = rows.next();
+                } catch (RuntimeException failed) {
+                    // The caller's rows broke off: the message is ended and
+                    // dropped as for a refused row, or the session would be
+                    // left in the middle of one.
+                    abandonBulk(out);
+                    throw failed;
+                }
                 number++;
                 try {
                     TdsBulk.check(columns, row, number);
@@ -1944,6 +2100,7 @@ public final class TdsSession implements AutoCloseable {
     private TokenStream readAnswer(TokenStream.RowHandler handler, int expectedCounts)
             throws IOException, SQLException {
         TokenStream tokens = new TokenStream();
+        tokens.columnEncryption(columnKeys);
         tokens.sensitive(sensitive);
         sensitive = java.util.List.of();
         if (expectedCounts > 0) {
@@ -2231,8 +2388,14 @@ public final class TdsSession implements AutoCloseable {
         return channel.isOpen();
     }
 
+    /** The column encryption keys this session unwrapped; null without Always Encrypted. */
+    private ColumnEncryption.Session columnKeys;
+
     @Override
     public void close() {
         channel.close();
+        if (columnKeys != null) {
+            columnKeys.close();
+        }
     }
 }

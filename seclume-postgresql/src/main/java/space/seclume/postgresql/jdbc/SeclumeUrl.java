@@ -88,7 +88,10 @@ final class SeclumeUrl {
                     parsed.flag("allowLegacyHashOverUnverifiedTls",
                             PgSession.Settings.legacyHashByDefault()),
                     // pgjdbc's currentSchema: the search path to start with.
-                    parsed.option("currentSchema", null));
+                    parsed.option("currentSchema", null),
+                    // pgjdbc's options: startup settings, -c name=value.
+                    parsed.option("options", null))
+                    .withReplication(replication(parsed.option("replication", null)));
         } catch (IllegalArgumentException e) {
             throw new SQLException(e.getMessage(), "08001", e);
         }
@@ -116,6 +119,53 @@ final class SeclumeUrl {
                     + "does; leave the option out or say unspecified", "08001");
         }
         throw new SQLException("stringtype is unspecified, not '" + value + "'", "08001");
+    }
+
+    /**
+     * pgjdbc's {@code replication}: {@code database} opens a connection for
+     * logical replication - see {@link space.seclume.postgresql.PgReplicationStream}.
+     * {@code true}, physical replication, is refused: nothing here reads WAL
+     * as it is.
+     */
+    static boolean replication(String value) {
+        if (value == null || value.equalsIgnoreCase("false")) {
+            return false;
+        }
+        if (value.equalsIgnoreCase("database")) {
+            return true;
+        }
+        throw new IllegalArgumentException("replication is database (logical replication) or "
+                + "false, not '" + space.seclume.internal.ServerText.printable(value)
+                + "' - physical replication is not offered");
+    }
+
+    /** pgjdbc's {@code autosave}, as given; null when it is not. */
+    static String autosave(String url, java.util.Properties properties) {
+        try {
+            return JdbcUrl.parse(url, properties, PREFIX, DEFAULT_PORT).option("autosave", null);
+        } catch (RuntimeException e) {
+            return null;                      // reported by settings() already
+        }
+    }
+
+    /**
+     * {@code never} (null too), {@code always} or {@code conservative}, as
+     * pgjdbc spells them.
+     *
+     * @throws SQLException ({@code 08001}) for anything else - before a
+     *         connection is opened for it
+     */
+    static PgSession.Autosave autosaveMode(String value) throws SQLException {
+        if (value == null) {
+            return PgSession.Autosave.NEVER;
+        }
+        return switch (value.strip().toLowerCase(java.util.Locale.ROOT)) {
+            case "never" -> PgSession.Autosave.NEVER;
+            case "always" -> PgSession.Autosave.ALWAYS;
+            case "conservative" -> PgSession.Autosave.CONSERVATIVE;
+            default -> throw new SQLException("autosave is never, always or conservative, not "
+                    + space.seclume.internal.ServerText.printable(value), "08001");
+        };
     }
 
     /**

@@ -106,6 +106,10 @@ public final class LoginResponse {
         int p = at + 2;
         int kind = in.getByte(p) & 0xff;
         p++;
+        if (kind == ENV_ROUTING) {
+            readRouting(in, p, end);
+            return end;
+        }
         int newChars = in.getByte(p) & 0xff;
         p++;
         String newValue = readUtf16(in, p, newChars);
@@ -130,6 +134,60 @@ public final class LoginResponse {
             }
         }
         return end;
+    }
+
+    /** ENVCHANGE type 20: the server sends the login elsewhere. */
+    private static final int ENV_ROUTING = 20;
+
+    /** Where the server routed the login - see {@link #routing()}. */
+    public record Routing(String host, int port) {
+    }
+
+    private Routing routing;
+
+    /**
+     * Where the server sends the login instead - an availability group's
+     * listener routing a read-only login to a secondary, or Azure SQL's
+     * gateway - or null. The login on this connection is not one to use.
+     */
+    public Routing routing() {
+        return routing;
+    }
+
+    /**
+     * RoutingDataValueLength (USHORT), Protocol (BYTE, 0 = TCP),
+     * ProtocolProperty (USHORT, the port), AlternateServer (US_VARCHAR).
+     * Anything else - another protocol, a length past the token - is no
+     * routing this driver follows, and refused.
+     */
+    private void readRouting(WireBuffer in, int p, int end) {
+        int length = readUShort(in, p);
+        p += 2;
+        if (length < 5 // mutation-equivalent: five bytes name no server, which is refused below
+                || p + length > end || (in.getByte(p) & 0xff) != 0) {
+            throw space.seclume.internal.WireBuffer.malformed(
+                    "a routing ENVCHANGE that is not TCP or does not fit its token");
+        }
+        int port = readUShort(in, p + 1);
+        int chars = readUShort(in, p + 3);
+        if (5 + chars * 2 > length || chars == 0 || port == 0) {
+            throw space.seclume.internal.WireBuffer.malformed(
+                    "a routing ENVCHANGE whose server does not fit it");
+        }
+        routing = new Routing(readUtf16(in, p + 5, chars), port);
+    }
+
+    private boolean vectors;
+    private int columnEncryption;
+
+    /** The Always Encrypted version the server took up; 0 for none. */
+    public int columnEncryption() {
+        return columnEncryption;
+    }
+
+    /** Whether the server takes and sends vector(n) natively - VECTORSUPPORT acknowledged. */
+    public boolean vectors() {
+        return vectors;
     }
 
     /** An error or a message: number, severity, text. */
@@ -169,6 +227,12 @@ public final class LoginResponse {
             if (dataLength < 0 || (long) p + 4 + dataLength > limit) {
                 throw new IOException("a FEATUREEXTACK entry of " + dataLength
                         + " bytes runs past the end of the login answer");
+            }
+            if (feature == ColumnEncryption.FEATURE && dataLength >= 1) {
+                columnEncryption = in.getByte(p + 4) & 0xff;
+            }
+            if (feature == Login7.FEATURE_VECTOR && dataLength >= 1) {
+                vectors = (in.getByte(p + 4) & 0xff) >= 1;
             }
             if (feature == RecoveryState.FEATURE) {
                 recoveryAcknowledged = bytes(in, p + 4, dataLength);

@@ -149,6 +149,38 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
         return allowCleartextOverUnverifiedTls;
     }
 
+    /** mssql-jdbc's {@code applicationIntent}: ReadOnly or ReadWrite (null). */
+    private String applicationIntent;
+
+    public void setApplicationIntent(String applicationIntent) {
+        this.applicationIntent = applicationIntent;
+    }
+
+    public String getApplicationIntent() {
+        return applicationIntent;
+    }
+
+    /** mssql-jdbc's {@code multiSubnetFailover}: every address of the host dialled at once. */
+    private boolean multiSubnetFailover;
+
+    public void setMultiSubnetFailover(boolean multiSubnetFailover) {
+        this.multiSubnetFailover = multiSubnetFailover;
+    }
+
+    public boolean getMultiSubnetFailover() {
+        return multiSubnetFailover;
+    }
+
+    /**
+     * Always Encrypted, as the URL's {@code columnEncryptionSetting} and
+     * {@code columnMasterKey-} settings say; null for off.
+     */
+    private space.seclume.sqlserver.tds.ColumnEncryption columnEncryption;
+
+    public void setColumnEncryption(space.seclume.sqlserver.tds.ColumnEncryption columnEncryption) {
+        this.columnEncryption = columnEncryption;
+    }
+
     /** The provider directly, when the application builds it itself. */
     public void setSecretProvider(SecretProvider secret) {
         this.secret = secret;
@@ -281,24 +313,39 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
         this.applicationName = settings.applicationName();
         this.trustServerCertificate = settings.trustServerCertificate();
         this.allowCleartextOverUnverifiedTls = settings.allowCleartextOverUnverifiedTls();
+        this.applicationIntent = settings.intent().readOnly() ? "ReadOnly" : null;
+        this.multiSubnetFailover = settings.intent().multiSubnet();
+        this.columnEncryption = settings.columnEncryption();
         this.tdsVersion = settings.tdsVersion();
         this.varcharParameters = TdsUrl.varcharParameters(url, properties);
         this.rewriteBatchedInserts = TdsUrl.rewriteBatchedInserts(url, properties);
         this.sendTimeAsDatetime = TdsUrl.sendTimeAsDatetime(url, properties);
     }
 
-    @Override
-    public Connection getConnection() throws SQLException {
+    /** What a connection is opened with - every setting, the URL's and the setters'. */
+    TdsSession.Settings settings() throws SQLException {
         SecretProvider provider = resolvedSecret();
         if ((user == null || user.isBlank())
                 && !space.seclume.sqlserver.tds.AccessToken.is(provider)) {
             throw new SQLException("no user configured - seclume does not guess it");
         }
-        TdsSession.Settings settings = new TdsSession.Settings(host, port, database, user,
+        TdsSession.Settings.Intent intent;
+        try {
+            intent = new TdsSession.Settings.Intent(TdsUrl.readOnlyIntent(applicationIntent),
+                    multiSubnetFailover);
+        } catch (IllegalArgumentException e) {
+            throw new SQLException(e.getMessage(), "08001", e);
+        }
+        return new TdsSession.Settings(host, port, database, user,
                 provider, applicationName, connectTimeoutMillis, trustServerCertificate,
                 hosts != null ? hosts : HostList.of(host, port),
                 ResultLimit.of(maxResultBytes, maxResultRows), tdsVersion, tlsStack,
-                resolvedIdentity(), allowCleartextOverUnverifiedTls);
+                resolvedIdentity(), allowCleartextOverUnverifiedTls, intent, columnEncryption);
+    }
+
+    @Override
+    public Connection getConnection() throws SQLException {
+        TdsSession.Settings settings = settings();
         TdsSession session = space.seclume.internal.TrustChoice.using(
                 trust, () -> space.seclume.internal.Transports.using(transport,
                         () -> TdsSession.open(settings)));

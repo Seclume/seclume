@@ -151,6 +151,7 @@ final class OraCallableStatement extends OraStatement
         if (index < 1) {
             throw new SQLException("parameter indexes start at 1, got " + index);
         }
+        space.seclume.oracle.net.TtcBinds.check(value);
         inputs.put(index, value);
     }
 

@@ -252,6 +252,14 @@ public final class TrustChoice {
         return CHOSEN.get();
     }
 
+    /**
+     * A pin as written, checked, in the form {@link #pinOf} gives - for a key
+     * pinned outside a connection's options, as the ONS's.
+     */
+    public static String canonicalPin(String text) throws SQLException {
+        return "sha256/" + Base64.getEncoder().encodeToString(parsePin(text)); // seclume-allow: a pin, public by design
+    }
+
     /** {@code sha256/<base64>} - or {@code sha256//<base64>}, the way curl writes it. */
     static byte[] parsePin(String text) throws SQLException {
         String value = text.trim();

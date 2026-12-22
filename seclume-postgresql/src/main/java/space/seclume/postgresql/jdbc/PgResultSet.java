@@ -53,9 +53,14 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
     private final PgStatement owner;
 
     PgResultSet(ResultBlock block, Statement statement) {
+        this(block, statement, false);
+    }
+
+    /** @param whole all the rows are in the block: nothing more is fetched */
+    PgResultSet(ResultBlock block, Statement statement, boolean whole) {
         super(statement);
         this.block = block;
-        this.owner = statement instanceof PgStatement pg ? pg : null;
+        this.owner = !whole && statement instanceof PgStatement pg ? pg : null;
     }
 
     /**

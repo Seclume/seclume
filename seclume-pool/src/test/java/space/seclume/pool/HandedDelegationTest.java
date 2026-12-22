@@ -41,7 +41,7 @@ class HandedDelegationTest {
         try (var pool = new SeclumePool(new StubDataSource(), settings)) {
             for (Class<?> type : List.of(space.seclume.SessionContext.class, space.seclume.RoundTrips.class,
                     space.seclume.ServerCapacity.class, space.seclume.ServerIdleLimit.class,
-                    space.seclume.Pipelined.class, space.seclume.Flight.class, space.seclume.Secured.class,
+                    space.seclume.Pipelined.class, space.seclume.Bulk.Loading.class, space.seclume.Flight.class, space.seclume.Secured.class,
                     space.seclume.OpenStatements.class, space.seclume.SessionReset.class)) {
                 for (boolean yes : new boolean[] {true, false}) {
                     checkExtension(pool, type, yes);
@@ -73,6 +73,11 @@ class HandedDelegationTest {
                 if (args.length > 0) {
                     org.junit.jupiter.api.Assertions.assertArrayEquals(args, call.arguments());
                 }
+                if (method.getReturnType() == space.seclume.Pipeline.Deferred.class) {
+                    // A view of the driver's answer: aDeferredQueryIsTheBorrowersOwn.
+                    assertTrue(result != null && result != answers.get(method), method.toString());
+                    continue;
+                }
                 assertEquals(answers.get(method), result, method.toString());
             }
         }
@@ -86,6 +91,70 @@ class HandedDelegationTest {
             }
         }
         assertTrue(calls.isEmpty(), calls.toString());
+    }
+
+    /**
+     * A pipelined query reaches the driver with the driver's own statement - it buffers no
+     * other - and comes back as the borrower's: the rows name the handed statement, and
+     * after the return nothing of it reaches the driver.
+     */
+    @Test
+    void aDeferredQueryIsTheBorrowersOwn() throws Exception {
+        java.sql.ResultSet rows = (java.sql.ResultSet) answer(java.sql.ResultSet.class, true);
+        List<PreparedStatement> buffered = new ArrayList<>();
+        java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        space.seclume.Pipelined driver = (space.seclume.Pipelined) Proxy.newProxyInstance(
+                space.seclume.Pipelined.class.getClassLoader(),
+                new Class<?>[] {space.seclume.Pipelined.class}, (self, method, args) -> {
+                    buffered.add((PreparedStatement) args[0]);
+                    return (space.seclume.Pipeline.Deferred) () -> {
+                        asked.incrementAndGet();
+                        return rows;
+                    };
+                });
+        PreparedStatement own = (PreparedStatement) answer(PreparedStatement.class, true);
+        PoolSettings settings = new PoolSettings();
+        settings.setMinimumIdle(0);
+        settings.setMaximumPoolSize(1);
+        try (var pool = new SeclumePool(new StubDataSource(), settings)) {
+            Connection handle = pool.getConnection();
+            space.seclume.Pipeline.Deferred kept = whileBorrowed(own, rows, handle, driver, buffered,
+                    asked);
+            handle.close();
+            asked.set(0);
+            assertEquals("08003", org.junit.jupiter.api.Assertions.assertThrows(
+                    java.sql.SQLException.class, kept::get).getSQLState());
+            assertEquals(0, asked.get(), "reached the driver after the return");
+        }
+    }
+
+    private static space.seclume.Pipeline.Deferred whileBorrowed(PreparedStatement own,
+            java.sql.ResultSet rows, Connection handle, space.seclume.Pipelined driver,
+            List<PreparedStatement> buffered,
+            java.util.concurrent.atomic.AtomicInteger asked) throws Exception {
+        try (PreparedStatement foreign = new HandedPreparedStatement(own, handle(false));
+             PreparedStatement plain = new HandedPreparedStatement(own, handle);
+             PreparedStatement cached = CachedPreparedStatement.wrap(new StatementCache(1),
+                     "select 1", own, handle)) {
+            var view = (space.seclume.Pipelined) BorrowViews.view((PooledConnection) handle,
+                    space.seclume.Pipelined.class, driver);
+            for (PreparedStatement handed : List.of(plain, cached)) {
+                buffered.clear();
+                asked.set(0);
+                space.seclume.Pipeline.Deferred later = view.deferQuery(handed);
+                assertEquals(1, buffered.size());
+                assertSame(own, buffered.get(0), "the driver's own statement");
+                assertEquals(0, asked.get(), "asked for before it was wanted");
+                java.sql.ResultSet result = later.get();
+                assertSame(handed, result.getStatement());
+                assertSame(rows, ((HandedResultSet) result).delegate());
+                assertSame(result, later.get(), "the same result, the same object");
+            }
+            buffered.clear();
+            space.seclume.Pipeline.Deferred kept = view.deferQuery(foreign);
+            assertSame(foreign, buffered.get(0), "another borrow's statement is not opened up");
+            return kept;
+        }
     }
 
     @Test
@@ -357,6 +426,9 @@ class HandedDelegationTest {
         }
         if (type == space.seclume.ServerCapacity.Capacity.class) {
             return new space.seclume.ServerCapacity.Capacity(100, 10);
+        }
+        if (type == space.seclume.Bulk.Loaded.class) {
+            return new space.seclume.Bulk.Loaded(7, "COPY");
         }
         if (type == java.time.Duration.class) {
             return java.time.Duration.ofSeconds(30);

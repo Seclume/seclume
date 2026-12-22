@@ -31,7 +31,23 @@ public final class Login7 {
     /** Connection settings. The password is not in here, only its source. */
     public record Settings(String host, String database, String user, SecretProvider secret,
                            String applicationName, String clientHostName,
-                           byte[] sessionRecovery) {
+                           byte[] sessionRecovery, boolean readOnlyIntent,
+                           boolean columnEncryption) {
+
+        /** Without Always Encrypted. */
+        public Settings(String host, String database, String user, SecretProvider secret,
+                        String applicationName, String clientHostName,
+                        byte[] sessionRecovery, boolean readOnlyIntent) {
+            this(host, database, user, secret, applicationName, clientHostName, sessionRecovery,
+                    readOnlyIntent, false);
+        }
+
+        /** Without read-only intent. */
+        public Settings(String host, String database, String user, SecretProvider secret,
+                        String applicationName, String clientHostName, byte[] sessionRecovery) {
+            this(host, database, user, secret, applicationName, clientHostName, sessionRecovery,
+                    false);
+        }
 
         public Settings(String host, String database, String user, SecretProvider secret) {
             this(host, database, user, secret, "seclume", "seclume");
@@ -69,12 +85,21 @@ public final class Login7 {
     /** OptionFlags3: a feature list follows (fExtension). */
     private static final int FEXTENSION = 0x10;
     private static final int FEATURE_FEDAUTH = 0x02;
+    /**
+     * SQL Server 2025's json and vector(n) in their own types, version 1 each
+     * (vector: float32): asked for at every login - a server that does not
+     * know them leaves them unacknowledged, and sends both as text.
+     */
+    static final int FEATURE_JSON = 0x0d;
+    static final int FEATURE_VECTOR = 0x0e;
     private static final int FEATURE_TERMINATOR = 0xff;
     /** bFedAuthLibrary: the client has the token already. */
     private static final int LIBRARY_SECURITY_TOKEN = 0x01;
     /** OptionFlags2: ODBC behaviour, and fIntSecurity for an integrated login. */
     private static final int OPTION_FLAGS2 = 0x03;
     private static final int INTEGRATED_SECURITY = 0x80;
+    /** TypeFlags' fReadOnlyIntent. */
+    static final int READ_ONLY_INTENT = 0x20;
 
     private Login7() {
     }
@@ -113,7 +138,7 @@ public final class Login7 {
         boolean token = AccessToken.is(settings.secret());
         boolean integrated = sspi != null;
         byte[] recovery = settings.sessionRecovery();
-        boolean features = token || recovery != null;
+        boolean features = true;                        // json and vector, at the least
         // The password, only obfuscated, is in this message: written in secret
         // memory, not in the ordinary send buffer.
         WireBuffer out = channel.beginSecret();
@@ -143,7 +168,8 @@ public final class Login7 {
         out.putIntLe(0);                              // connection id
         out.putByte((byte) 0xe0);                     // OptionFlags1: little-endian, ASCII
         out.putByte((byte) (OPTION_FLAGS2 | (integrated ? INTEGRATED_SECURITY : 0)));
-        out.putByte((byte) 0x00);                     // TypeFlags
+        // TypeFlags: fReadOnlyIntent for applicationIntent=ReadOnly.
+        out.putByte((byte) (settings.readOnlyIntent() ? READ_ONLY_INTENT : 0x00));
         out.putByte((byte) (features ? FEXTENSION : 0x00)); // OptionFlags3: features follow?
         out.putIntLe(0);                              // time zone
         out.putIntLe(0);                              // LCID
@@ -225,6 +251,17 @@ public final class Login7 {
                 out.putByte((byte) RecoveryState.FEATURE);
                 out.putIntLe(recovery.length);
                 out.putBytes(MemorySegment.ofArray(recovery), 0, recovery.length);
+            }
+            out.putByte((byte) FEATURE_JSON);
+            out.putIntLe(1);
+            out.putByte((byte) 1);
+            out.putByte((byte) FEATURE_VECTOR);
+            out.putIntLe(1);
+            out.putByte((byte) 1);
+            if (settings.columnEncryption()) {
+                out.putByte((byte) ColumnEncryption.FEATURE);
+                out.putIntLe(1);
+                out.putByte((byte) ColumnEncryption.VERSION);
             }
             out.putByte((byte) FEATURE_TERMINATOR);
         }

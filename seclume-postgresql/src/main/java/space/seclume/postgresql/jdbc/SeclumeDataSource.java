@@ -213,6 +213,35 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
         return currentSchema;
     }
 
+    /** pgjdbc's {@code options}: startup settings, {@code -c name=value}; none when null. */
+    private String options;
+
+    public void setOptions(String options) {
+        this.options = options;
+    }
+
+    public String getOptions() {
+        return options;
+    }
+
+    /**
+     * pgjdbc's {@code replication}: {@code database} for a logical
+     * replication connection - see {@link space.seclume.postgresql.PgReplicationStream}.
+     */
+    private boolean replication;
+
+    public void setReplication(String replication) throws SQLException {
+        try {
+            this.replication = SeclumeUrl.replication(replication);
+        } catch (IllegalArgumentException e) {
+            throw new SQLException(e.getMessage(), "08001", e);
+        }
+    }
+
+    public String getReplication() {
+        return replication ? "database" : "false";
+    }
+
     /**
      * pgjdbc's {@code stringtype}: only {@code unspecified}, which is what
      * seclume does anyway - see SeclumeUrl#stringType for why
@@ -270,11 +299,14 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
         this.requireAuth = settings.requireAuth();
         this.allowLegacyHashOverUnverifiedTls = settings.allowLegacyHashOverUnverifiedTls();
         this.currentSchema = settings.currentSchema();
+        this.options = settings.options();
+        this.replication = settings.replication();
         this.database = settings.database();
         this.applicationName = settings.applicationName();
         this.tls = settings.tls();
         this.statementCacheSize = SeclumeUrl.statementCacheSize(url, properties);
         this.rewriteBatchedInserts = SeclumeUrl.rewriteBatchedInserts(url, properties);
+        this.autosave = SeclumeUrl.autosave(url, properties);
     }
 
     /**
@@ -321,13 +353,15 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
         if (user == null || user.isBlank()) {
             throw new SQLException("no user configured - seclume does not guess it");
         }
+        // Refused before a connection is opened for it.
+        PgSession.Autosave autosaveMode = SeclumeUrl.autosaveMode(autosave);
         SecretProvider provider = resolvedSecret();
         PgSession.Settings settings = new PgSession.Settings(host, port, database, user,
                 provider, applicationName, connectTimeoutMillis,
                 hosts != null ? hosts : HostList.of(host, port),
                 ResultLimit.of(maxResultBytes, maxResultRows), tls, tlsStack,
                 resolvedIdentity(), directTls, requireAuth, allowLegacyHashOverUnverifiedTls,
-                currentSchema);
+                currentSchema, options, replication);
         PgSession session = space.seclume.internal.TrustChoice.using(trust,
                 () -> space.seclume.internal.Transports.using(transport,
                         () -> PgSession.open(settings)));
@@ -340,7 +374,19 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
                 statementCacheSize);
         connection.transactionPooler(transactionPooler);
         connection.rewriteBatchedInserts(rewriteBatchedInserts);
+        session.autosave(autosaveMode);
         return connection;
+    }
+
+    /** pgjdbc's {@code autosave}: never (null), always or conservative. */
+    private String autosave;
+
+    public void setAutosave(String autosave) {
+        this.autosave = autosave;
+    }
+
+    public String getAutosave() {
+        return autosave;
     }
 
     private boolean rewriteBatchedInserts;

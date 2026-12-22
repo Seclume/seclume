@@ -113,6 +113,11 @@ final class CachedPreparedStatement implements PreparedStatement {
         return statement;
     }
 
+    /** The driver's statement, if this handle may still be used - for the pool's own views. */
+    PreparedStatement delegate() throws SQLException {
+        return open();
+    }
+
     /** Gives the statement back to the cache; the handle refuses from here. */
     @Override
     public void close() throws SQLException {

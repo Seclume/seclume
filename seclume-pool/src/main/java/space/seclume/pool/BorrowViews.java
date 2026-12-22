@@ -1,12 +1,16 @@
 package space.seclume.pool;
 
 import java.security.cert.X509Certificate;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 
+import space.seclume.Bulk;
 import space.seclume.Flight;
 import space.seclume.OpenStatements;
+import space.seclume.Pipeline;
 import space.seclume.Pipelined;
 import space.seclume.RoundTrips;
 import space.seclume.Secured;
@@ -33,6 +37,42 @@ final class BorrowViews {
         if (handle.isClosed()) {
             throw new IllegalStateException("this connection was already returned to the pool");
         }
+    }
+
+    /**
+     * The driver's statement behind one of this borrow's own handles: the driver only
+     * buffers a statement it knows. Unwrapped by the driver, the handle would count as
+     * having given out a driver object, and the connection would be closed at its return.
+     * Any other statement goes on as it is, and the driver decides.
+     */
+    private static PreparedStatement driverStatement(PooledConnection handle,
+            PreparedStatement statement) throws SQLException {
+        if (statement instanceof HandedPreparedStatement handed && handed.getConnection() == handle) {
+            return handed.delegate();
+        }
+        if (statement instanceof CachedPreparedStatement cached && cached.getConnection() == handle) {
+            return cached.delegate();
+        }
+        return statement;
+    }
+
+    /**
+     * A deferred result as the borrower gets it: refused once the connection is back in the
+     * pool - it would send the next borrower's block - and its rows name the statement the
+     * borrower was handed, as those of {@code executeQuery()} do.
+     */
+    private static Pipeline.Deferred deferred(PooledConnection handle, Pipeline.Deferred driver,
+            PreparedStatement statement) {
+        return new Pipeline.Deferred() {
+            private HandedResultSet last;
+
+            @Override
+            public ResultSet get() throws SQLException {
+                open(handle);
+                last = HandedResultSet.of(driver.get(), last, statement, handle);
+                return last;
+            }
+        };
     }
 
     /** Null means an unknown extension whose lifetime the pool cannot enforce. */
@@ -102,6 +142,25 @@ final class BorrowViews {
                 public void flushPipeline() throws SQLException {
                     open(handle);
                     driver.flushPipeline();
+                }
+
+                @Override
+                public Pipeline.Deferred deferQuery(PreparedStatement statement) throws SQLException {
+                    open(handle);
+                    return deferred(handle, driver.deferQuery(driverStatement(handle, statement)),
+                            statement);
+                }
+            };
+        }
+        if (type == Bulk.Loading.class) {
+            Bulk.Loading driver = (Bulk.Loading) target;
+            return new Bulk.Loading() {
+                @Override
+                public Bulk.Loaded bulkLoad(String table, String[] columns,
+                        java.util.Iterator<Object[]> rows) throws SQLException {
+                    open(handle);
+                    handle.worked();
+                    return driver.bulkLoad(table, columns, rows);
                 }
             };
         }

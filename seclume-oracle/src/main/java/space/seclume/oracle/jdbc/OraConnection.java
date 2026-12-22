@@ -330,6 +330,16 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         return session;
     }
 
+    /**
+     * Which instance of which database this connection is on, as the server
+     * said at the login; null if it did not say. Sends nothing, and may be
+     * asked from any thread - by a pool deciding what an event about an
+     * instance concerns.
+     */
+    public space.seclume.oracle.OracleInstance instance() {
+        return session.instance();
+    }
+
     String url() {
         return url;
     }
@@ -874,6 +884,12 @@ public final class OraConnection implements Connection, space.seclume.internal.j
                     "22023");
         }
         if (closed || !session.isOpen()) {
+            return false;
+        }
+        if (session.ending()) {
+            // The server announced the session's end: its service stopped
+            // or is draining. A pool's check says no, and it is not lent
+            // again; the server would end it under the next borrower.
             return false;
         }
         try {

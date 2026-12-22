@@ -468,6 +468,18 @@ public final class TtcBinds {
         }
     }
 
+    /**
+     * Refuses, when it is bound, a value no bind can carry - found only while
+     * the call is being written, it would end that half written.
+     */
+    public static void check(Object value) throws SQLException {
+        try {
+            typeOf(value);
+        } catch (SQLException refused) {
+            throw new SQLException(refused.getMessage(), "HY004");
+        }
+    }
+
     /** The type byte the server is told about. */
     private static int typeOf(Object value) throws SQLException {
         return switch (value) {

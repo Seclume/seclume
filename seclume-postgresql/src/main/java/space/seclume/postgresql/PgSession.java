@@ -50,7 +50,52 @@ public final class PgSession implements AutoCloseable {
                            space.seclume.tls.ClientIdentity identity,
                            boolean directTls, RequireAuth requireAuth,
                            boolean allowLegacyHashOverUnverifiedTls,
-                           String currentSchema) {
+                           String currentSchema, String options, boolean replication) {
+
+        /** Not a replication connection - see {@link #withReplication}. */
+        public Settings(String host, int port, String database, String user,
+                        SecretProvider secret, String applicationName,
+                        int connectTimeoutMillis, HostList hosts, ResultLimit resultLimit,
+                        TlsMode tls, space.seclume.internal.jdbc.TlsStack tlsStack,
+                        space.seclume.tls.ClientIdentity identity, boolean directTls,
+                        RequireAuth requireAuth, boolean allowLegacyHashOverUnverifiedTls,
+                        String currentSchema, String options) {
+            this(host, port, database, user, secret, applicationName, connectTimeoutMillis,
+                    hosts, resultLimit, tls, tlsStack, identity, directTls, requireAuth,
+                    allowLegacyHashOverUnverifiedTls, currentSchema, options, false);
+        }
+
+        /**
+         * The same settings for a logical replication connection
+         * ({@code replication=database}) - see {@link PgReplicationStream}.
+         */
+        public Settings withReplication(boolean logical) {
+            return new Settings(host, port, database, user, secret, applicationName,
+                    connectTimeoutMillis, hosts, resultLimit, tls, tlsStack, identity, directTls,
+                    requireAuth, allowLegacyHashOverUnverifiedTls, currentSchema, options,
+                    logical);
+        }
+
+        /** Without pgjdbc's {@code options}: no startup settings beyond seclume's own. */
+        public Settings(String host, int port, String database, String user,
+                        SecretProvider secret, String applicationName,
+                        int connectTimeoutMillis, HostList hosts, ResultLimit resultLimit,
+                        TlsMode tls, space.seclume.internal.jdbc.TlsStack tlsStack,
+                        space.seclume.tls.ClientIdentity identity, boolean directTls,
+                        RequireAuth requireAuth, boolean allowLegacyHashOverUnverifiedTls,
+                        String currentSchema) {
+            this(host, port, database, user, secret, applicationName, connectTimeoutMillis,
+                    hosts, resultLimit, tls, tlsStack, identity, directTls, requireAuth,
+                    allowLegacyHashOverUnverifiedTls, currentSchema, null);
+        }
+
+        /** The same settings with pgjdbc's {@code options}: startup settings, {@code -c name=value}. */
+        public Settings withOptions(String startupOptions) {
+            return new Settings(host, port, database, user, secret, applicationName,
+                    connectTimeoutMillis, hosts, resultLimit, tls, tlsStack, identity, directTls,
+                    requireAuth, allowLegacyHashOverUnverifiedTls, currentSchema, startupOptions,
+                    replication);
+        }
 
         /**
          * Without {@code currentSchema}: the search path is the server's - the
@@ -72,7 +117,7 @@ public final class PgSession implements AutoCloseable {
          * talks to a server it knows has no certificate to check, and says so.
          */
         public Settings withTls(TlsMode mode) {
-            return new Settings(host, port, database, user, secret, applicationName, connectTimeoutMillis, hosts, resultLimit, mode, tlsStack, identity, directTls, requireAuth, allowLegacyHashOverUnverifiedTls, currentSchema);
+            return new Settings(host, port, database, user, secret, applicationName, connectTimeoutMillis, hosts, resultLimit, mode, tlsStack, identity, directTls, requireAuth, allowLegacyHashOverUnverifiedTls, currentSchema, options, replication);
         }
 
         public Settings {
@@ -109,7 +154,7 @@ public final class PgSession implements AutoCloseable {
         public Settings allowingLegacyHash() {
             return new Settings(host, port, database, user, secret, applicationName,
                     connectTimeoutMillis, hosts, resultLimit, tls, tlsStack, identity,
-                    directTls, requireAuth, true, currentSchema);
+                    directTls, requireAuth, true, currentSchema, options, replication);
         }
 
         /** Whatever login method the server asks for - what a URL without requireAuth means. */
@@ -199,7 +244,7 @@ public final class PgSession implements AutoCloseable {
             return new Settings(server.host(), server.port(), database, user, secret,
                     applicationName, connectTimeoutMillis, hosts, resultLimit, tls, tlsStack,
                     identity, directTls, requireAuth, allowLegacyHashOverUnverifiedTls,
-                    currentSchema);
+                    currentSchema, options, replication);
         }
 
     }
@@ -220,6 +265,13 @@ public final class PgSession implements AutoCloseable {
         /** A statement of the text is done, with its command tag. Simple protocol only. */
         default void completed(String commandTag) throws SQLException {
         }
+
+        /**
+         * A query of a pipeline block ran into a failure - its own, or one
+         * before it that made the server skip it. Pipeline blocks only.
+         */
+        default void failed(SQLException failure) {
+        }
     }
 
     /** How many rows of a batch go out before a Sync closes the group. */
@@ -231,12 +283,64 @@ public final class PgSession implements AutoCloseable {
     private boolean pipelining;
     /** How many executions are waiting for their Sync. */
     private int pipelineGroup;
-    /** A BEGIN at the head of the extended block has its own Parse and command tag. */
-    private boolean openingBlock;
+    /**
+     * The commands at the head of the extended block - a BEGIN, an autosave
+     * savepoint - whose answers are not the statement's: each has its own
+     * Parse and command tag.
+     */
+    private int openingCommands;
+    /** Whether the first of {@link #openingCommands} is a BEGIN. */
+    private boolean openingBegin;
+
+    /** pgjdbc's {@code autosave}: what a failed statement in a transaction takes back. */
+    public enum Autosave {
+        /** Nothing: the transaction is aborted, as the server leaves it. */
+        NEVER,
+        /** The failed statement alone: the transaction goes on without it. */
+        ALWAYS,
+        /**
+         * Only a statement whose plan the server no longer runs - a table
+         * changed under it - which is then parsed and run again.
+         */
+        CONSERVATIVE
+    }
+
+    /** The savepoint autosave sets; one name, as pgjdbc's, so it stacks no names. */
+    public static final String AUTOSAVE_SAVEPOINT = "seclume_autosave";
+
+    private Autosave autosave = Autosave.NEVER;
+
+    /** Whether the statement now running had an autosave savepoint set before it. */
+    private boolean saved;
+
+    public void autosave(Autosave mode) {
+        this.autosave = mode;
+    }
+
+    public Autosave autosave() {
+        return autosave;
+    }
+
+    /**
+     * Takes the transaction back to the savepoint set before the statement
+     * that just failed, when there is one and the transaction is aborted.
+     *
+     * @return whether it was taken back - the transaction goes on
+     */
+    public boolean rollBackToAutosave() throws SQLException {
+        if (!saved || transactionStatus != 'E') {
+            return false;
+        }
+        saved = false;
+        simpleQuery("ROLLBACK TO SAVEPOINT " + AUTOSAVE_SAVEPOINT, null);
+        return transactionStatus == 'T';
+    }
     private static final PgParameters NO_PARAMETERS = new PgParameters(0);
     private long[] pipelineCounts = new long[0]; // seclume-allow: update counts, not a secret
     private int pipelineCount;
     private final java.util.List<String> pipelineSql = new java.util.ArrayList<>();
+    /** What takes each answer of the group being written: a query's rows, null for a write. */
+    private final java.util.List<RowHandler> groupRows = new java.util.ArrayList<>();
     /** Set when the server stopped at a row limit - see executeMore. */
     private boolean portalSuspended;
     private ResultLimit resultLimit = ResultLimit.NONE;
@@ -662,6 +766,19 @@ public final class PgSession implements AutoCloseable {
                 // still the session's default after a pool's RESET ALL.
                 out.putCString("search_path").putCString(
                         startupValue("currentSchema", settings.currentSchema()));
+            }
+            if (settings.options() != null && !settings.options().isBlank()) {
+                // pgjdbc's options: -c name=value settings, applied by the
+                // server as the session's own defaults - a pool's RESET ALL
+                // keeps them. Sent before seclume's own values below, which
+                // the server applies after the options and which so stay as
+                // the driver reads the session.
+                out.putCString("options").putCString(startupValue("options", settings.options()));
+            }
+            if (settings.replication()) {
+                // A walsender for logical replication of this database: simple
+                // queries and the replication commands - see PgReplicationStream.
+                out.putCString("replication").putCString("database");
             }
             // The JVM's zone, as pgjdbc sends it: ::date, date_trunc and
             // timestamptz text then agree with the vendor driver.
@@ -1168,6 +1285,19 @@ public final class PgSession implements AutoCloseable {
      * injection.
      */
     public void simpleQuery(String sql, RowHandler handler) throws SQLException {
+        simpleQuery(sql, handler, false);
+    }
+
+    /**
+     * An application's statement in the simple protocol: in a transaction,
+     * autosave sets its savepoint first, in the same write.
+     */
+    public void statementQuery(String sql, RowHandler handler) throws SQLException {
+        simpleQuery(sql, handler, true);
+    }
+
+    private void simpleQuery(String sql, RowHandler handler, boolean application)
+            throws SQLException {
         noNul(sql);
         // Anything that really needs an answer sends the block first - that
         // is the promise of the pipeline: it saves round trips nobody waited
@@ -1176,10 +1306,27 @@ public final class PgSession implements AutoCloseable {
 
         try {
             beforeStatement();
+            boolean save = application && autosave != Autosave.NEVER && transactionStatus == 'T';
+            if (save) {
+                command(PgProtocol.QUERY).putCString("SAVEPOINT " + AUTOSAVE_SAVEPOINT);
+                channel.end();
+            }
             WireBuffer out = command(PgProtocol.QUERY);
             out.putCString(sql);
             channel.end();
             channel.flush();
+            saved = false;
+            if (save) {
+                // Its own answer, ahead of the statement's. Failed, there is
+                // no savepoint - and the statement behind it ran in an
+                // aborted transaction, which its own answer says.
+                try {
+                    runUntilReady(null);
+                    saved = true;
+                } catch (SQLException notSet) {
+                    // the statement's answer below carries the state
+                }
+            }
             // The columns are this statement's to describe, and a statement
             // without rows sends no RowDescription to overwrite the last
             // one. Left standing, the "select 1" a pool validates with made
@@ -1912,36 +2059,58 @@ public final class PgSession implements AutoCloseable {
         }
     }
 
-    /** BEGIN can share the caller's Sync. A failure skips everything up to that Sync. */
+    /**
+     * BEGIN can share the caller's Sync, and so can the savepoint autosave
+     * sets in a transaction. A failure skips everything up to that Sync.
+     */
     private void startExtended() throws SQLException {
         if (pending.size() != 1 || !hasPendingBegin()) {
             beforeStatement();
-            return;
+        } else {
+            writePendingCloses();
         }
-        writePendingCloses();
+        boolean begin = pending.remove("BEGIN");
+        boolean save = autosave != Autosave.NEVER && (begin || transactionStatus == 'T');
+        if (begin) {
+            writeOpening(beginStatement);
+        }
+        if (save) {
+            writeOpening("SAVEPOINT " + AUTOSAVE_SAVEPOINT);
+        }
+        openingCommands = (begin ? 1 : 0) + (save ? 1 : 0);
+        openingBegin = begin;
+        saved = save;
+    }
+
+    private void writeOpening(String sql) throws SQLException {
         WireBuffer out = command(PgProtocol.PARSE);
         out.putCString("");
-        out.putCString(beginStatement);
+        out.putCString(sql);
         out.putShort((short) 0);
         channel.end();
         writeBindAndExecute("", NO_PARAMETERS);
-        pending.clear();
-        openingBlock = true;
     }
 
-    /** Keep BEGIN's answers out of the plan queue and the per-row update counts. */
+    /** Keep BEGIN's and the savepoint's answers out of the plan queue and the update counts. */
     private byte nextExecutionMessage() throws IOException {
         byte tag = channel.nextMessage();
-        while (openingBlock) {
+        while (openingCommands > 0) {
             switch (tag) {
                 case PgProtocol.PARSE_COMPLETE, PgProtocol.BIND_COMPLETE -> channel.endMessage();
                 case PgProtocol.COMMAND_COMPLETE -> {
-                    openingBlock = false;
+                    openingCommands--;
+                    openingBegin = false;
                     channel.endMessage();
                 }
                 case PgProtocol.ERROR_RESPONSE, PgProtocol.READY_FOR_QUERY -> {
-                    openingBlock = false;
-                    pending.add("BEGIN");
+                    // The opening itself failed: a BEGIN not run is owed
+                    // again; a savepoint not set is no savepoint.
+                    if (openingBegin) {
+                        pending.add("BEGIN");
+                    }
+                    openingCommands = 0;
+                    openingBegin = false;
+                    saved = false;
                     return tag;
                 }
                 default -> {
@@ -2064,12 +2233,51 @@ public final class PgSession implements AutoCloseable {
         writeBindAndExecute(statement, parameters);
         pipelineGroup++;
         pipelineSql.add(sql);
+        groupRows.add(null);
         // The group is bounded for the same reason the batch is: if both sides
         // keep writing, both buffers fill and both block.
         if (pipelineGroup >= PIPELINE_ROWS || channel.pending() >= PIPELINE_BYTES) {
             flushPipeline();
         }
         return java.sql.Statement.SUCCESS_NO_INFO;
+    }
+
+    /**
+     * Buffers one execution of a prepared query: its rows go to {@code rows}
+     * when the group is sent - with the block's end, a flush, or anything
+     * that needs an answer. A query in the group costs no round trip of its
+     * own, which is the point: several reads, one wait.
+     */
+    public void pipelineQuery(String statement, PgParameters parameters, String sql,
+            RowHandler rows) throws SQLException {
+        if (!pending.isEmpty()) {
+            flushPipeline();
+        }
+        if (pipelineGroup == 0) {
+            startExtended();
+        }
+        writePendingParse(statement);
+        WireBuffer out = command(PgProtocol.BIND);
+        out.putCString("");                       // the unnamed portal
+        out.putCString(statement);
+        sensitive = parameters.sensitive();
+        parameters.write(out);
+        out.putShort((short) 0);                  // the result in text format
+        channel.end();
+        out = command(PgProtocol.DESCRIBE);       // the columns, before the rows
+        out.putByte((byte) 'P');
+        out.putCString("");
+        channel.end();
+        out = command(PgProtocol.EXECUTE);
+        out.putCString("");
+        out.putInt(0);
+        channel.end();
+        pipelineGroup++;
+        pipelineSql.add(sql);
+        groupRows.add(rows);
+        if (pipelineGroup >= PIPELINE_ROWS || channel.pending() >= PIPELINE_BYTES) {
+            flushPipeline();
+        }
     }
 
     /**
@@ -2086,13 +2294,22 @@ public final class PgSession implements AutoCloseable {
         }
         int group = pipelineGroup;
         pipelineGroup = 0;                        // before reading: a failure ends the group too
+        java.util.List<RowHandler> rows = new java.util.ArrayList<>(groupRows);
+        groupRows.clear();
         try {
             command(PgProtocol.SYNC);
             channel.end();
             channel.flush();
-            readPipelineAnswers(group, pipelineCount);
+            readPipelineAnswers(group, pipelineCount, rows);
         } catch (IOException | WireBuffer.Truncated e) {
-            throw brokenConnection("the connection broke while sending the pipeline", e);
+            SQLException broken = brokenConnection("the connection broke while sending the "
+                    + "pipeline", e);
+            for (RowHandler query : rows) {
+                if (query != null) {
+                    query.failed(broken);
+                }
+            }
+            throw broken;
         }
     }
 
@@ -2117,23 +2334,39 @@ public final class PgSession implements AutoCloseable {
      * says so. "Something in the block went wrong" is not something anybody
      * can act on.
      */
-    private void readPipelineAnswers(int expected, int groupStart)
+    private void readPipelineAnswers(int expected, int groupStart, java.util.List<RowHandler> rows)
             throws IOException, SQLException {
         int seen = 0;
         SQLException failure = null;
         int failedAt = -1;
         while (true) {
             byte tag = nextExecutionMessage();
+            RowHandler query = seen < rows.size() ? rows.get(seen) : null;
             switch (tag) {
-                case PgProtocol.ROW_DESCRIPTION -> readRowDescription();
+                case PgProtocol.ROW_DESCRIPTION -> {
+                    readRowDescription();
+                    if (query != null) {
+                        query.described();
+                    }
+                }
                 case PgProtocol.DATA_ROW -> {
-                    readDataRow();                // a write that returns rows: not kept
+                    Row row = readDataRow();      // a write that returns rows: not kept
+                    if (query != null) {
+                        try {
+                            query.row(row);       // copies it
+                        } catch (SQLException tooMuch) {
+                            query.failed(tooMuch);    // its own; the group reads on
+                        }
+                    }
                     channel.endMessage();
                 }
                 case PgProtocol.COMMAND_COMPLETE -> {
                     lastCommandTag = commandComplete();
                     if (seen < expected) {
-                        rememberPipelineCount(affectedRowsOf(lastCommandTag));
+                        rememberPipelineCount(query != null ? -1 : affectedRowsOf(lastCommandTag));
+                        if (query != null) {
+                            query.completed(lastCommandTag);
+                        }
                         seen++;
                     }
                     channel.endMessage();
@@ -2150,8 +2383,14 @@ public final class PgSession implements AutoCloseable {
                     channel.endMessage();
                     settleParses();
                     if (failure != null) {
-                        throw pipelineFailure(failure, groupStart + failedAt,
+                        SQLException told = pipelineFailure(failure, groupStart + failedAt,
                                 expected - failedAt - 1);
+                        for (int i = Math.max(failedAt, 0); i < rows.size(); i++) {
+                            if (rows.get(i) != null) {
+                                rows.get(i).failed(told);
+                            }
+                        }
+                        throw told;
                     }
                     return;
                 }
@@ -2676,8 +2915,236 @@ public final class PgSession implements AutoCloseable {
      * ever reaches a session whose reset was not confirmed.
      */
     private WireBuffer command(byte tag) throws SQLException {
+        if (replicating && tag != PgProtocol.COPY_DATA && tag != PgProtocol.COPY_DONE) {
+            throw new SQLException("this connection is streaming changes - close the "
+                    + "PgReplicationStream before anything else", "55000");
+        }
         settleDiscard();
         return channel.begin(tag);
+    }
+
+    // ---- logical replication --------------------------------------------
+
+    /** Whether a replication stream holds the connection - see PgReplicationStream. */
+    private boolean replicating;
+    /** The last position received, the last one the caller has made safe, and when told. */
+    private long replicationReceived;
+    private long replicationFlushed;
+    private long replicationToldAt;
+
+    /** How often the server hears where this client stands, at the least. */
+    private static final long STATUS_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+    /** Microseconds from 1970 to 2000-01-01, PostgreSQL's epoch. */
+    private static final long PG_EPOCH_MICROS = 946_684_800_000_000L;
+
+    public boolean isReplicating() {
+        return replicating;
+    }
+
+    /**
+     * Sends {@code START_REPLICATION ...} and takes the stream it opens.
+     *
+     * @throws SQLException ({@code 55000}) on a connection without
+     *         {@code replication=database}, or what the server refused
+     */
+    public void startReplication(String command, long from) throws SQLException {
+        if (settings == null || !settings.replication()) {
+            throw new SQLException("logical replication needs a connection opened with "
+                    + "replication=database", "55000");
+        }
+        flushPipeline();
+        try {
+            flushPending();
+            WireBuffer out = command(PgProtocol.QUERY);
+            out.putCString(command);
+            channel.end();
+            channel.flush();
+            SQLException failure = null;
+            while (true) {
+                byte tag = channel.nextMessage();
+                switch (tag) {
+                    case PgProtocol.COPY_BOTH_RESPONSE -> {
+                        channel.endMessage();
+                        replicating = true;
+                        replicationReceived = from;
+                        replicationFlushed = from;
+                        replicationToldAt = System.nanoTime();
+                        return;
+                    }
+                    case PgProtocol.ERROR_RESPONSE -> {
+                        SQLException error = readError();
+                        if (failure == null) {
+                            failure = error;
+                        }
+                    }
+                    case PgProtocol.READY_FOR_QUERY -> {
+                        transactionStatus = (char) channel.message().getByte();
+                        channel.endMessage();
+                        throw failure != null ? failure : new SQLException("the server did "
+                                + "not start a replication stream", "08P01");
+                    }
+                    case PgProtocol.ROW_DESCRIPTION, PgProtocol.DATA_ROW,
+                         PgProtocol.COMMAND_COMPLETE -> channel.endMessage();
+                    default -> handleAsynchronous(tag);
+                }
+            }
+        } catch (IOException | WireBuffer.Truncated e) {
+            throw brokenConnection("the connection broke while starting replication", e);
+        }
+    }
+
+    /**
+     * The next change of the stream; keepalives are answered on the way.
+     * Null once the server has ended the stream.
+     */
+    public PgReplicationStream.Change readReplication() throws SQLException {
+        requireReplicating();
+        try {
+            while (true) {
+                if (System.nanoTime() - replicationToldAt > STATUS_NANOS) {
+                    sendReplicationStatus(false);
+                }
+                byte tag = channel.nextMessage();
+                switch (tag) {
+                    case PgProtocol.COPY_DATA -> {
+                        WireBuffer in = channel.message();
+                        byte kind = in.getByte();
+                        if (kind == 'w') {
+                            long start = longOf(in);
+                            long end = longOf(in);
+                            longOf(in);                       // the server's clock
+                            int length = channel.messageRemaining();
+                            byte[] data = new byte[length]; // seclume-allow: the database's changes, application data, not a secret
+                            java.lang.foreign.MemorySegment.copy(in.segment(), in.position(),
+                                    java.lang.foreign.MemorySegment.ofArray(data), 0, length);
+                            channel.endMessage();
+                            replicationReceived = Math.max(replicationReceived, start);
+                            return new PgReplicationStream.Change(start, end, data);
+                        }
+                        if (kind == 'k') {
+                            long end = longOf(in);
+                            longOf(in);
+                            boolean reply = in.getByte() != 0;
+                            channel.endMessage();
+                            replicationReceived = Math.max(replicationReceived, end);
+                            if (reply) {
+                                sendReplicationStatus(false);
+                            }
+                            continue;
+                        }
+                        channel.endMessage();
+                        throw WireBuffer.malformed("a replication message of kind "
+                                + (kind & 0xff));
+                    }
+                    case PgProtocol.COPY_DONE -> {
+                        channel.endMessage();
+                        finishReplication(false);
+                        return null;
+                    }
+                    case PgProtocol.ERROR_RESPONSE -> {
+                        SQLException error = readError();
+                        replicating = false;
+                        throw brokenConnection("the server ended the replication stream: "
+                                + error.getMessage(), new IOException(error));
+                    }
+                    default -> handleAsynchronous(tag);
+                }
+            }
+        } catch (IOException | WireBuffer.Truncated e) {
+            throw brokenConnection("the connection broke while streaming changes", e);
+        }
+    }
+
+    /**
+     * Tells the server that everything up to {@code lsn} is safe on the
+     * caller's side: it may let go of the WAL before it.
+     */
+    public void acknowledgeReplication(long lsn) throws SQLException {
+        requireReplicating();
+        replicationFlushed = Math.max(replicationFlushed, lsn);
+        replicationReceived = Math.max(replicationReceived, replicationFlushed);
+        try {
+            sendReplicationStatus(false);
+        } catch (IOException | WireBuffer.Truncated e) {
+            throw brokenConnection("the connection broke while acknowledging changes", e);
+        }
+    }
+
+    /** Ends the stream: CopyDone, and the server's answers to it read to the end. */
+    public void stopReplication() throws SQLException {
+        if (!replicating) {
+            return;
+        }
+        try {
+            sendReplicationStatus(false);
+            channel.begin(PgProtocol.COPY_DONE);
+            channel.end();
+            channel.flush();
+            finishReplication(true);
+        } catch (IOException | WireBuffer.Truncated e) {
+            throw brokenConnection("the connection broke while ending replication", e);
+        }
+    }
+
+    private void finishReplication(boolean weEnded) throws IOException, SQLException {
+        boolean doneSent = !weEnded;
+        if (!weEnded) {
+            channel.begin(PgProtocol.COPY_DONE);      // our half of the stream, too
+            channel.end();
+            channel.flush();
+        }
+        SQLException failure = null;
+        while (true) {
+            byte tag = channel.nextMessage();
+            switch (tag) {
+                case PgProtocol.COPY_DATA, PgProtocol.COPY_DONE, PgProtocol.COMMAND_COMPLETE,
+                     PgProtocol.ROW_DESCRIPTION, PgProtocol.DATA_ROW -> channel.endMessage();
+                case PgProtocol.ERROR_RESPONSE -> {
+                    SQLException error = readError();
+                    if (failure == null) {
+                        failure = error;
+                    }
+                }
+                case PgProtocol.READY_FOR_QUERY -> {
+                    transactionStatus = (char) channel.message().getByte();
+                    channel.endMessage();
+                    replicating = false;
+                    if (failure != null && !doneSent) {
+                        throw failure;
+                    }
+                    return;
+                }
+                default -> handleAsynchronous(tag);
+            }
+        }
+    }
+
+    private void sendReplicationStatus(boolean replyNow) throws IOException, SQLException {
+        WireBuffer out = channel.begin(PgProtocol.COPY_DATA);
+        out.putByte((byte) 'r');
+        putLong(out, replicationReceived);            // written
+        putLong(out, replicationFlushed);             // flushed
+        putLong(out, replicationFlushed);             // applied
+        putLong(out, System.currentTimeMillis() * 1000 - PG_EPOCH_MICROS); // seclume-allow: the status message carries the wall-clock time the protocol asks for, it measures nothing
+        out.putByte((byte) (replyNow ? 1 : 0));
+        channel.end();
+        channel.flush();
+        replicationToldAt = System.nanoTime();
+    }
+
+    private void requireReplicating() throws SQLException {
+        if (!replicating) {
+            throw new SQLException("no replication stream is open on this connection", "55000");
+        }
+    }
+
+    private static long longOf(WireBuffer in) {
+        return ((long) in.getInt() << 32) | (in.getInt() & 0xffff_ffffL);
+    }
+
+    private static void putLong(WireBuffer out, long value) {
+        out.putInt((int) (value >>> 32));
+        out.putInt((int) value);
     }
 
     /**

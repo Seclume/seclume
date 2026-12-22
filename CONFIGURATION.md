@@ -50,6 +50,8 @@ is named among the weakened settings at start-up and in `/actuator/seclume`.
 | `tlsPin` | - | `sha256/<base64>` of the server's public key: trusted by its key, whatever signed it. `seclume-verify --print-pin` prints it. Checked even with `trustServerCertificate`. |
 | `tlsNegotiation` | `postgres` | PostgreSQL 17+: `direct` starts TLS without the protocol's request first (one round trip less). libpq's `sslnegotiation` is accepted. |
 | `trustServerCertificate` | `false` | SQL Server: `true` accepts any certificate (weakened), as mssql-jdbc's option. A SQL login then also needs `allowCleartextOverUnverifiedTls=true` (since 0.17.0); `tlsPin` keeps the check instead. |
+| `applicationIntent` | `ReadWrite` | SQL Server: `ReadOnly` says the login only reads, as mssql-jdbc's option - an availability group's listener routes it to a readable secondary. A login the server routes is followed once, with every setting, the certificate checked against the routed server's name; a second routing is refused. |
+| `multiSubnetFailover` | `false` | SQL Server: `true` dials every address of the host name at once and takes the first to answer, as mssql-jdbc's option - for a listener across subnets. TLS and the login run on that one connection only. |
 | `tds` | `7.4` | SQL Server: `7.4` puts TLS inside the login packets, as every SQL Server since 2016 speaks it; `8.0` (also `strict`) starts with TLS, as SQL Server 2022 offers - the only route to a client certificate. |
 | `nativeEncryption` | `accepted` | Oracle: Native Network Encryption on a listener without TCPS - `off`, `accepted` (if the server asks), `requested`, `required`. Encryption requires a checksum but does not authenticate the server. Use TCPS for server authentication. |
 
@@ -88,18 +90,39 @@ switch it as the vendor's option does ([MIGRATING.md](MIGRATING.md) lists every 
 | Option | Default | What it does |
 |---|---|---|
 | `currentSchema` | - | PostgreSQL: the search path to start with, as pgjdbc's. |
+| `autosave` | `never` | PostgreSQL: `always` or `conservative`, as pgjdbc's. In a transaction a savepoint goes ahead of each statement, in the same write - no round trip of its own. `always` takes a failed statement back to it and the transaction goes on; `conservative` only a statement whose plan the server no longer runs (a table changed under it), which then runs again. A batch or a pipeline group is taken back as a whole. |
+| `options` | - | PostgreSQL: startup settings, `-c name=value ...`, as pgjdbc's: the session's own defaults, which a pool's reset keeps. `DateStyle` output, `client_encoding`, `TimeZone` and `extra_float_digits` stay the driver's. A setting the server refuses fails the login. |
+| `replication` | `false` | PostgreSQL: `database` opens a connection for logical replication, read with `PgConnection.startLogicalReplication` (see [FEATURES.md](FEATURES.md#postgresql-only)). `true`, physical replication, is refused. |
 | `stringtype` | `unspecified` | PostgreSQL: string parameters leave their type to the server; `varchar` is refused. |
 | `statementCacheSize` | `32` | PostgreSQL: prepared statements kept per connection. `0` turns the cache off. |
 | `rewriteBatchedInserts` | `false` | PostgreSQL, MySQL and SQL Server: a batch of inserts as multi-row inserts, as pgjdbc's and Connector/J's option. On SQL Server blocks of up to 1000 rows and 2098 parameters; each block succeeds, fails and commits as a whole. |
 | `useAffectedRows` | `false` | MySQL: an `UPDATE` counts the rows changed instead of the rows matched. |
 | `tinyInt1isBit` | `true` | MySQL: `TINYINT(1)` reads as a boolean. |
 | `zeroDateTimeBehavior` | `EXCEPTION` | MySQL: `CONVERT_TO_NULL` or `ROUND` for `0000-00-00`. |
+| `sessionVariables` | none | MySQL: `name=value` pairs, separated by commas or semicolons, set at the login and again after every session reset, as Connector/J's option - `sql_mode='STRICT_TRANS_TABLES,NO_ZERO_DATE'`, `@tenant='t-1'`. A value is a quoted string, a number or a word; anything else is refused when connecting, and so is a connection whose server refuses one. |
 | `connectionTimeZone` | the JVM's zone | MySQL: the zone the server's times are taken to be in, as Connector/J's; its older name `serverTimezone` is read as well. |
 | `loadDataLocal` | `false` | MySQL: allow `LOAD DATA LOCAL INFILE` (the server then reads a file of this machine). |
 | `sendTimeAsDatetime` | `true` | SQL Server: a `java.sql.Time` goes as a date and time on 1970-01-01, as with mssql-jdbc. |
 | `commitOutcome` | `ask` | Oracle: `ask` asks a Transaction Guard service (`COMMIT_OUTCOME = TRUE`) what became of a COMMIT whose answer was lost, so `commit()` returns or says rolled back (`40000`) instead of `08007`; needs `EXECUTE` on `DBMS_APP_CONT`, and without it reports `08007` as before. `off` only reports. Anything else is refused. |
 | `oracle.jdbc.J2EE13Compliant` | the system property of that name, else `false` | Oracle: as ojdbc's - `true` makes a `FLOAT` column (`float(n)`, `real`, `double precision`) a `Double` to `getObject` and `Types.FLOAT` in the metadata. Anything but `true` or `false` is refused. |
 | `varcharParameters` | `auto` | SQL Server: string parameters as `varchar` where the column is one; `off` sends `nvarchar` always. |
+
+## Always Encrypted (SQL Server)
+
+| Option | Default | What it does |
+|---|---|---|
+| `columnEncryptionSetting` | `Disabled` | `Enabled` reads Always Encrypted columns as their plain values. The login asks for column encryption and is refused (`08001`) by a server that does not take it. Without it the columns read as their ciphertext, as with mssql-jdbc. |
+| `columnMasterKey-provider`, `columnMasterKey-path`, ... | - | The column master key: an RSA private key (PEM or DER, PKCS#8 or PKCS#1) from any secret provider, its settings named with the `columnMasterKey-` prefix, for example `columnMasterKey-provider=file&columnMasterKey-path=/etc/keys/cmk.pem`. Read into native memory and kept there; a column encryption key is taken only if its wrapping is signed by this key. |
+
+## Fast Application Notification (Oracle RAC)
+
+Options of `OracleFan.subscribe(options, pool::drain)`, not of the URL.
+
+| Option | Default | What it does |
+|---|---|---|
+| `onsNodes` | - | The cluster's ONS daemons, `host:port` separated by commas (the `remoteport` of `ons.config`, usually 6200). Each is followed on its own and dialled again when it drops. |
+| `onsTlsPin` | - | `sha256/<base64>` of the key of the ONS certificate, which the nodes share. Required unless `onsTls=off`: the certificate names no host, so its key is what is checked, before anything is sent. |
+| `onsTls` | `verify` | `off` subscribes in the clear (weakened: a forged event can close pooled connections, nothing more), for a cluster with `allowunsecuresubscriber`. |
 
 ## JVM options
 

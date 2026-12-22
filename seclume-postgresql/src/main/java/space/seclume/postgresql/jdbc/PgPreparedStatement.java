@@ -214,6 +214,22 @@ class PgPreparedStatement extends PgStatement
         return Math.max(updateCountValue(), 0);
     }
 
+    /** One query into the block - see {@link space.seclume.Pipeline#query}. */
+    PgDeferredQuery deferred() throws SQLException {
+        checkOpen();
+        PgSession session = connection.session();
+        prepare();
+        if (parameters.count() < expectedParameters) {
+            throw new SQLException("the statement has " + expectedParameters
+                    + " parameters but only " + parameters.count() + " were set");
+        }
+        connection.sessionState().note(originalSql);
+        PgDeferredQuery later = new PgDeferredQuery(this, connection, session, originalSql);
+        keepDeferred(later);
+        session.pipelineQuery(name, parameters, sql, later);
+        return later;
+    }
+
     /** One execution into the block, without waiting for its count. */
     private long buffered(PgSession session) throws SQLException {
         prepare();
@@ -262,7 +278,10 @@ class PgPreparedStatement extends PgStatement
             name = connection.newStatementName();
             described = null;
             prepared = false;
-            if (!connection.getAutoCommit()) {
+            // With autosave the savepoint before it takes the failure back,
+            // and the statement runs again in the same transaction.
+            if (!connection.getAutoCommit() && (session.autosave() == PgSession.Autosave.NEVER
+                    || !session.rollBackToAutosave())) {
                 throw e;
             }
             prepare();
@@ -312,7 +331,11 @@ class PgPreparedStatement extends PgStatement
                 closeResult();
                 List<Object[]> rows = batch;
                 batch = null;
-                return executeRewritten(shape, rows);
+                try {
+                    return executeRewritten(shape, rows);
+                } catch (SQLException failed) {
+                    throw connection.afterFailure(failed);
+                }
             }
         }
         prepare();

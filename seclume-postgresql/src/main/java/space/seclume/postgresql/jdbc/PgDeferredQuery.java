@@ -1,0 +1,127 @@
+package space.seclume.postgresql.jdbc;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+
+import space.seclume.Pipeline;
+import space.seclume.postgresql.PgSession;
+import space.seclume.postgresql.Row;
+
+/**
+ * A query buffered in a pipeline block - see {@link Pipeline#query}: its
+ * rows are copied into a block of their own as the group's answers are read,
+ * and the result set is there once they have been.
+ */
+final class PgDeferredQuery implements PgSession.RowHandler, Pipeline.Deferred {
+
+    private final PgPreparedStatement statement;
+    private final PgConnection connection;
+    private final PgSession session;
+    private final String sql;
+    private ResultBlock block;
+    private long rows;
+    private SQLException failure;
+    private boolean done;
+    private ResultSet result;
+
+    PgDeferredQuery(PgPreparedStatement statement, PgConnection connection, PgSession session,
+            String sql) {
+        this.statement = statement;
+        this.connection = connection;
+        this.session = session;
+        this.sql = sql;
+    }
+
+    /** Closed with its statement: the result and the block go together. */
+    private boolean discarded;
+
+    /**
+     * Once for the statement's description and once for the portal's - the
+     * second, with the formats the rows come in, is the one that counts.
+     */
+    @Override
+    public void described() {
+        if (discarded) {
+            return;                      // closed before the group went: nobody frees a block now
+        }
+        if (block == null) {
+            block = new ResultBlock(session.fields());
+        } else {
+            block.reset(session.fields());
+        }
+    }
+
+    /** Called by the statement as it closes. */
+    void discard() {
+        discarded = true;
+        if (result != null) {
+            ((PgResultSet) result).discard();
+        }
+        if (block != null) {
+            block.close();
+        }
+    }
+
+    @Override
+    public void row(Row row) throws SQLException {
+        if (failure != null || discarded) {
+            return;
+        }
+        if (block == null) {
+            throw new SQLException("the server sent a row for a result it never described",
+                    "08P01");
+        }
+        block.appendCopy(row);
+        rows++;
+        space.seclume.internal.jdbc.ResultLimit limit = session.resultLimit();
+        if (limit.isSet()) {
+            limit.check(block.bytes(), rows, sql);
+        }
+    }
+
+    @Override
+    public void completed(String commandTag) {
+        done = true;
+    }
+
+    @Override
+    public void failed(SQLException why) {
+        if (failure == null) {
+            failure = why;
+        }
+        done = true;
+    }
+
+    @Override
+    public ResultSet get() throws SQLException {
+        if (discarded) {
+            throw new SQLException("the statement of this query is closed, and its result "
+                    + "with it", "HY010");
+        }
+        if (result != null) {
+            return result;
+        }
+        if (!done) {
+            try {
+                connection.flushPipeline();
+            } catch (SQLException sent) {
+                if (!done || failure == null) {
+                    throw sent;
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+        if (!done) {
+            throw new SQLException("the pipeline block ended before this query was sent",
+                    "HY010");
+        }
+        if (block == null) {
+            throw new SQLException("the statement returned no result set - query() is for "
+                    + "statements that do", "07000");
+        }
+        result = new PgResultSet(block, statement, true);
+        return result;
+    }
+}

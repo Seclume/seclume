@@ -156,8 +156,10 @@ final class OraPreparedStatement extends OraStatement implements ParameterSetter
         }
         space.seclume.internal.jdbc.InLists.Bound list = space.seclume.internal.jdbc.InLists.of(
                 value, space.seclume.internal.jdbc.InLists.Dialect.ORACLE);
+        Object bound = list == null ? value : list.payload();
+        space.seclume.oracle.net.TtcBinds.check(bound);
         lists = space.seclume.internal.jdbc.InLists.note(lists, index, list);
-        parameters.set(index, list == null ? value : list.payload());
+        parameters.set(index, bound);
     }
 
     @Override

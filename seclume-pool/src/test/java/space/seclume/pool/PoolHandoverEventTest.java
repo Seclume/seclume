@@ -109,8 +109,12 @@ class PoolHandoverEventTest {
                     case "toString" -> "stand-in";
                     default -> {
                         Class<?> type = method.getReturnType();
-                        yield type == boolean.class ? false : type == int.class ? 0
-                                : type == long.class ? 0L : null;
+                        // Each one boxed on its own: as one conditional, 0 and 0L
+                        // made it numeric, and the null of any other type was
+                        // unboxed - a NullPointerException instead of null.
+                        yield type == boolean.class ? (Object) false
+                                : type == int.class ? (Object) 0
+                                : type == long.class ? (Object) 0L : null;
                     }
                 });
     }

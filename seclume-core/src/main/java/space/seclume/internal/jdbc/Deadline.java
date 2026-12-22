@@ -73,15 +73,41 @@ public final class Deadline implements AutoCloseable {
     /** Closes the connection when the cancellation did not end it; null without. */
     private volatile ScheduledFuture<?> killer;
     private final AtomicBoolean expired;
+    /** Whether the request's deadline, not the query timeout, set the time. */
+    private final boolean request;
 
     private Deadline() {
         this.timer = null;
         this.expired = null;
+        this.request = false;
     }
 
-    private Deadline(ScheduledFuture<?> timer, AtomicBoolean expired) {
+    private Deadline(ScheduledFuture<?> timer, AtomicBoolean expired, boolean request) {
         this.timer = timer;
         this.expired = expired;
+        this.request = request;
+    }
+
+    /**
+     * A statement's clock: the query timeout, or the time left of the
+     * request's deadline when that is shorter - see
+     * {@link space.seclume.RequestDeadline}.
+     *
+     * @throws java.sql.SQLTimeoutException when the request's deadline has
+     *         passed already: the statement is not sent
+     */
+    public static Deadline forStatement(int seconds, Stop stop, Stop kill)
+            throws java.sql.SQLTimeoutException {
+        if (!space.seclume.RequestDeadline.isSet()) {
+            return of(seconds, stop, kill);
+        }
+        long limit = seconds > 0 ? TimeUnit.SECONDS.toNanos(seconds) : Long.MAX_VALUE;
+        long left = space.seclume.RequestDeadline.nanosLeft(System.nanoTime(), limit);
+        if (left <= 0) { // mutation-equivalent: exactly 0 ns left is an instant no test can hit
+            throw new java.sql.SQLTimeoutException("the request's deadline had passed; the "
+                    + "statement was not sent", "HYT00");
+        }
+        return start(left, stop, kill, left < limit);
     }
 
     /**
@@ -106,6 +132,11 @@ public final class Deadline implements AutoCloseable {
         if (seconds <= 0) {
             return NONE;
         }
+        return start(TimeUnit.SECONDS.toNanos(seconds), stop, kill, false);
+    }
+
+    private static Deadline start(long nanos, Stop stop, Stop kill, boolean request) {
+        long seconds = Math.max(1, TimeUnit.NANOSECONDS.toSeconds(nanos));
         AtomicBoolean expired = new AtomicBoolean();
         ScheduledFuture<?> timer = Scheduler.SERVICE.schedule(() -> {
             // The flag first: the statement may come back between the
@@ -124,8 +155,8 @@ public final class Deadline implements AutoCloseable {
                     // running; the kill after the grace is what is left.
                 }
             });
-        }, seconds, TimeUnit.SECONDS);
-        Deadline deadline = new Deadline(timer, expired);
+        }, nanos, TimeUnit.NANOSECONDS);
+        Deadline deadline = new Deadline(timer, expired, request);
         if (kill != null) {
             long grace = Long.getLong("seclume.queryTimeoutGraceSeconds",
                     Math.max(2, Math.min(30, seconds)));
@@ -146,7 +177,7 @@ public final class Deadline implements AutoCloseable {
                         // closing is all there is left to try
                     }
                 }
-            }), seconds + grace, TimeUnit.SECONDS);
+            }), nanos + TimeUnit.SECONDS.toNanos(grace), TimeUnit.NANOSECONDS);
         }
         return deadline;
     }
@@ -173,8 +204,9 @@ public final class Deadline implements AutoCloseable {
         if (!expired()) {
             return failure;
         }
-        java.sql.SQLTimeoutException timeout = new java.sql.SQLTimeoutException(
-                "the statement did not finish within the query timeout and was cancelled",
+        java.sql.SQLTimeoutException timeout = new java.sql.SQLTimeoutException(request
+                ? "the statement did not finish within the request's deadline and was cancelled"
+                : "the statement did not finish within the query timeout and was cancelled",
                 failure.getSQLState(), failure.getErrorCode());
         timeout.initCause(failure);
         return timeout;
@@ -198,8 +230,9 @@ public final class Deadline implements AutoCloseable {
      */
     public void check() throws java.sql.SQLTimeoutException {
         if (expired()) {
-            throw new java.sql.SQLTimeoutException(
-                    "the statement did not finish within the query timeout and was cancelled",
+            throw new java.sql.SQLTimeoutException(request
+                    ? "the statement did not finish within the request's deadline and was cancelled"
+                    : "the statement did not finish within the query timeout and was cancelled",
                     "57014");
         }
     }

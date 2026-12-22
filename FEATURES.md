@@ -47,7 +47,37 @@ providers each have a page of their own: [TLS.md](TLS.md),
   where the same id may be someone else's session of the same user. Point the URL at one
   server, or turn query timeouts off, behind such a balancer.
 
+- **One bulk insert for all four: `Bulk.insert(connection, table, columns, rows)`.** It takes
+  each database's fastest way and answers how many rows went in and by which one:
+
+  | Database | Path |
+  |---|---|
+  | PostgreSQL | `COPY ... FROM STDIN` in CSV, the rows encoded as they are read |
+  | MySQL | `LOAD DATA LOCAL` from the rows with `loadDataLocal=true`, batched inserts without |
+  | SQL Server | the bulk-load protocol, constraints checked and triggers fired |
+  | Oracle | array DML, 1000 rows a batch |
+
+  The rows are read once, so a stream will do. The table and the columns must be identifiers,
+  plain or quoted, and anything else is refused (`42602`). A value the fast path cannot carry
+  fails the load, and nothing of it is kept. **On MySQL that closes the connection**, because a
+  LOCAL stream cannot be broken off half way any other way. LOCAL also turns a duplicate key or
+  a value that does not fit into a warning, where an insert would refuse it. So the load runs
+  behind a savepoint, or in a transaction of its own in auto-commit. A load with any such
+  warning is rolled back to that savepoint and reported (`23000` or `22000`). In auto-commit
+  the batched inserts commit batch by batch; open a transaction where that matters.
+
 ## Oracle only
+
+- **Fast Application Notification (RAC).** `OracleFan.subscribe(options, pool::drain)` subscribes to the
+  cluster's Oracle Notification Service on every node named in `onsNodes`. When an event says a service
+  stopped on an instance, an instance or a database went down, or a node failed, the pool drains the
+  connections it concerns: the free ones close at once, the lent ones when they come back, never under
+  their borrower. Each connection knows its instance, service and host from the login's answer, without
+  a round trip (`OraConnection.instance()`). The ONS is reached over TLS with the key of its certificate
+  pinned (`onsTlsPin`): the cluster's certificate names no host, so its key is what is checked, before
+  anything is sent. `onsTls=off` subscribes in the clear instead, on purpose only. ONS messages are
+  network input: read within limits, refused when malformed, fuzzed (`OnsFuzzTest`). `LocalOracleFanTest`,
+  `OracleFanTest`, `FanEventTest`.
 
 - **Anonymous PL/SQL blocks through `prepareCall`.** `begin ? := f(?); end;` and
   `declare ... begin ... end;` take `?` parameters as ojdbc does: inputs are set and outputs registered and
@@ -179,6 +209,25 @@ providers each have a page of their own: [TLS.md](TLS.md),
   bulk-load protocol (`INSERT BULK`): 100 000 rows in about half a second. Unlike `bcp`,
   constraints are checked and triggers fire.
 
+- **`json` and `vector(n)` (SQL Server 2025).** Every login asks for both in their own types.
+  A `json` column reports its type as `json` and reads as text. A `vector(n)` column reports
+  `vector` with `n` as its precision. `getObject` gives a `float[]`, every bit as stored,
+  and `getString` gives the JSON array (`[1.5,2.0,-3.0]`). A `float[]` parameter goes out
+  as a `vector(n)`, not as text the server rounds. A server that did not acknowledge vectors
+  (2022 and earlier, or a session taken over from elsewhere) is sent no `float[]`: binding one
+  is refused with `0A000`. Bind the text form instead.
+
+- **Always Encrypted, read.** With `columnEncryptionSetting=Enabled` and the column master key
+  from a secret provider (`columnMasterKey-provider=file&columnMasterKey-path=...`), encrypted
+  columns read as their plain values and report their real types, deterministic and randomized,
+  every type Always Encrypted takes but the large-value types it refuses. The master key is read into
+  native memory and stays there. A column encryption key is unwrapped there with RSA-OAEP only
+  if its wrapping is signed by that key; a value's MAC is checked, in constant time, before
+  anything is decrypted. The cell keys never reach the heap; the plain values do, as every value
+  a query reads does. Writing to encrypted columns (parameters) and secure enclaves are not
+  there yet: a statement that would need them is refused by the server. Shown against SQL Server
+  2022 with the values written by mssql-jdbc (`AlwaysEncryptedTest`).
+
 - **Table-valued parameters.** `setObject(i, TableValue.of("dbo.order_lines", rows))` sends a
   whole table as one parameter, for a statement or a procedure's `readonly` argument.
 
@@ -230,6 +279,16 @@ providers each have a page of their own: [TLS.md](TLS.md),
 - **`COPY` for bulk import and export.** `PgConnection.copyIn(sql, inputStream)` and
   `copyOut(sql, outputStream)` stream the data in both directions without holding it whole:
   100 000 CSV rows in under 200 ms. A failure on either side leaves the session usable.
+- **Logical replication (change data capture).** A connection opened with
+  `replication=database` streams a slot's changes:
+  `PgConnection.startLogicalReplication(slot, from, options)` returns a `PgReplicationStream`.
+  `read()` hands on each message of the slot's output plugin as it came: `pgoutput`'s binary
+  messages, or `test_decoding`'s or `wal2json`'s text. `acknowledge(lsn)` tells the server
+  that everything up to that position is safe, so the slot moves on. Keepalives are answered
+  while `read()` waits, and the server hears the client's position every ten seconds. The slot
+  name and option names must be identifiers, and option values are sent quoted. The connection
+  belongs to the stream until the stream is closed. Physical replication (`replication=true`)
+  is refused. `LocalLogicalReplicationTest`, against PostgreSQL 16 with `wal_level=logical`.
 - **Behind PgBouncer or RDS Proxy.** Prepared statements work behind PgBouncer 1.21 and
   later in transaction mode. With `proxyMode=transaction`, read-only and the isolation level
   travel in each transaction's own `BEGIN` instead of being set on the shared server
@@ -266,6 +325,13 @@ providers each have a page of their own: [TLS.md](TLS.md),
   unknown". Anything that really needs an answer flushes them first: a query, a commit, or a
   requested count. The block only works inside a transaction, so a failure cannot leave half a
   unit of work behind.
+  Reads can share the round trip too: `unit.query(preparedStatement)` answers with a
+  `Pipeline.Deferred`. On PostgreSQL the query is written into the group like a write, and its
+  rows come back with the group's other answers. Three lookups and a write cost one round trip,
+  and `get()` sends the group if it has not gone yet. A failure before the query is the query's
+  answer too, and it names the statement that failed. The result holds all its rows until its
+  statement is closed. On MySQL, SQL Server and Oracle the query runs at once, after what is
+  buffered.
 - **`Retry`**: runs a transaction again when the server says it has to be, and not otherwise.
   The classification is the point and it is public:
   - retried: SQLState class 40 and `SQLTransientException`;
@@ -313,6 +379,22 @@ set by a system property:
 The login budget's base is one setting with two meanings: for the drivers it is the connect
 timeout; for an HTTPS secret fetch (`timeout-millis`), LDAP and mail it is the read timeout,
 which for them also bounds every read after the login.
+
+### A deadline for the whole request
+
+`RequestDeadline.call(Duration.ofMillis(300), () -> ...)` (or `run`) bounds everything inside
+it to the time the request has left:
+
+- a borrow from seclume's pool waits at most that long, and a request already past its
+  deadline is handed no connection;
+- every statement of the four drivers runs with a query timeout of at most that long. When it
+  runs out the statement is cancelled through the protocol's own cancellation, and the caller
+  gets a `SQLTimeoutException` that names the request's deadline. A statement started after
+  the deadline is not sent (`HYT00`).
+
+Nested deadlines keep the earlier one. It is a `ScopedValue`: it holds on the calling thread
+and in what it forks with structured concurrency, not in work handed to an ordinary executor.
+A new connection's connect and login keep their own timeouts.
 
 ## Secrets in columns, not only in the login
 
@@ -558,6 +640,27 @@ the generator's state twice and draw the same keys twice. `seclume-crac/proof/ru
 restores one image twice and compares the bytes drawn (27.11.2026: different with seclume
 registered; in a container the pid changes, so OpenSSL also reseeds on its own there).
 
+### Drain: the connections an instance takes with it
+
+`SeclumePool.drain(which)` retires the connections a predicate picks: the free ones at once, the
+lent ones when they come back, so no borrower sees a connection close under it. New connections
+are not affected; they go where the address sends them. Oracle's Fast Application Notification
+uses it (see Oracle only); anything else that learns a server is going away can too. `DrainTest`.
+
+### Lanes: one tenant cannot take the whole pool
+
+A pool shared by tenants, or by a service's web requests and its nightly export, is only as
+available as its busiest user lets it be. One slow report can hold every connection while
+everybody else waits. `PoolSettings.setLanes(Map.of("report", 3))` gives that lane at most
+three connections at once. A borrow beyond that waits, within the connection timeout, for one of
+its own lane to come back, even while the pool has others free. The borrower names its lane
+with `PoolLane.run("report", ...)`, or `setLane(supplier)` names it, the request's tenant for
+instance. `setOtherLaneLimit(n)` gives every lane that is not listed a limit of its own. In
+Spring: `seclume.datasources.<name>.pool.lanes.report=3` and `...pool.other-lane-limit=2`.
+
+A wait in a lane is recorded as the JFR event `space.seclume.PoolLaneWait`, with the lane's
+name, so a slow request can be told apart from a lane that is full. `lanesInUse()` says what
+each lane has borrowed. Without lanes configured, a borrow costs what it did before.
 ## Several servers, and which one to take
 
 A comma-separated host list fails over while connecting. With `targetServerType`, it also

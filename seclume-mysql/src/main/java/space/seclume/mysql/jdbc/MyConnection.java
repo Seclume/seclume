@@ -42,7 +42,7 @@ import space.seclume.mysql.MySession;
 public final class MyConnection implements Connection, space.seclume.internal.jdbc.Fronted,
         space.seclume.internal.jdbc.BranchGuarded, RoundTrips, Pipelined, Secured, space.seclume.Flight,
         space.seclume.SessionReset, space.seclume.ServerCapacity, space.seclume.ServerIdleLimit,
-        space.seclume.internal.jdbc.DeferredSessionContext,
+        space.seclume.internal.jdbc.DeferredSessionContext, space.seclume.Bulk.Loading,
         space.seclume.OpenStatements {
 
     /**
@@ -268,6 +268,23 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         }
         connection.rewriteBatchedInserts(Boolean.parseBoolean(
                 facts.option("rewriteBatchedInserts")));
+        // The server session has them already; kept for its resets. The SET
+        // statement as the giving connection built it - and checked again,
+        // since it reaches the wire.
+        String variables = facts.option("sessionVariables");
+        if (variables != null) {
+            try {
+                // Read as the setting is, not by how it begins: only what
+                // comes out the same is a SET statement of pairs, and no more.
+                if (!variables.startsWith("SET ")
+                        || !variables.equals(SessionVariables.statement(variables.substring(4)))) {
+                    throw new IllegalArgumentException("sessionVariables that are no SET statement");
+                }
+                session.sessionVariables(variables, false);
+            } catch (SQLException refused) {
+                throw new IllegalArgumentException(refused.getMessage(), refused);
+            }
+        }
         return connection;
     }
 
@@ -284,6 +301,9 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         }
         options.put("zeroDateTimeBehavior", zeroDates.name());
         options.put("rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts));
+        if (session.sessionVariables() != null) {
+            options.put("sessionVariables", session.sessionVariables());
+        }
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
                 0, savepointCounter, options);
     }
@@ -1021,6 +1041,78 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         throw new SQLException("not a wrapper for " + iface.getName());
     }
 
+    /**
+     * {@link space.seclume.Bulk#insert}: {@code LOAD DATA LOCAL} from the rows,
+     * when this connection may ({@code loadDataLocal=true}); null otherwise,
+     * which leaves them to batched inserts.
+     *
+     * <p>With LOCAL the server cannot stop the stream, so it does as with
+     * IGNORE: a duplicate key is skipped and a value that does not fit is
+     * converted, each with a warning. An insert would have refused them, and
+     * so does this: the load runs behind a savepoint - in a transaction of its
+     * own in auto-commit - and a load with warnings, or with fewer rows than
+     * were sent, is rolled back to it and reported.
+     */
+    @Override
+    public space.seclume.Bulk.Loaded bulkLoad(String table, String[] columns,
+            java.util.Iterator<Object[]> rows) throws SQLException {
+        checkOpen();
+        space.seclume.Bulk.identifiers(table, columns);
+        if (!session.loadsLocalData()) {
+            return null;
+        }
+        boolean own = getAutoCommit();
+        if (own) {
+            setAutoCommit(false);
+        } else {
+            session.execute("savepoint seclume_bulk");
+        }
+        boolean kept = false;
+        try {
+            space.seclume.internal.jdbc.BulkText text = new space.seclume.internal.jdbc.BulkText(
+                    rows, columns.length,
+                    space.seclume.internal.jdbc.BulkText.Dialect.MYSQL_LOAD_DATA);
+            long loaded;
+            try {
+                loaded = session.loadData("load data local infile 'seclume-bulk' into table "
+                        + table + " character set utf8mb4 fields terminated by ',' optionally "
+                        + "enclosed by '\"' escaped by '' lines terminated by 0x0a ("
+                        + String.join(", ", columns) + ")", text);
+            } catch (SQLException failed) {
+                throw text.explain(failed);
+            }
+            int warnings = session.warnings();
+            if (warnings > 0 || loaded != text.rows()) {
+                throw new SQLException("LOAD DATA took " + loaded + " of " + text.rows()
+                        + " rows with " + warnings + " warnings - a duplicate key or a value "
+                        + "that does not fit, which an insert would have refused; nothing of "
+                        + "the load was kept", loaded != text.rows() ? "23000" : "22000");
+            }
+            if (own) {
+                commit();
+            } else {
+                session.execute("release savepoint seclume_bulk");
+            }
+            kept = true;
+            return new space.seclume.Bulk.Loaded(loaded, "LOAD DATA LOCAL");
+        } finally {
+            if (!kept && !isClosed()) {
+                try {
+                    if (own) {
+                        rollback();
+                    } else {
+                        session.execute("rollback to savepoint seclume_bulk");
+                    }
+                } catch (SQLException undo) {
+                    // the load's own failure is the one to report
+                }
+            }
+            if (own && !isClosed()) {
+                setAutoCommit(true);
+            }
+        }
+    }
+
     @Override
     public boolean isWrapperFor(Class<?> iface) {
         return iface.isInstance(this) || iface.isInstance(session);
@@ -1106,6 +1198,21 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
 
     MyResultSet.ZeroDates zeroDates() {
         return zeroDates;
+    }
+
+    /**
+     * Sets the {@code sessionVariables} on the new session, which keeps the
+     * statement for every reset. A server that refuses them ends the
+     * connection: one without them is not what was configured.
+     */
+    MyConnection sessionVariables(String setStatement) throws SQLException {
+        try {
+            session.sessionVariables(setStatement, true);
+        } catch (SQLException refused) {
+            session.close();
+            throw refused;
+        }
+        return this;
     }
 
     MyConnection rewriteBatchedInserts(boolean on) {

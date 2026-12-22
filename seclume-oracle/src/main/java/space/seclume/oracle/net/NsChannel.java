@@ -288,6 +288,19 @@ public final class NsChannel implements AutoCloseable {
         return ttcFieldVersion;
     }
 
+    /** The instance the login answer named; read from any thread. */
+    private volatile space.seclume.oracle.OracleInstance instance;
+
+    /** The instance the login answer named, or null. */
+    public space.seclume.oracle.OracleInstance instance() {
+        return instance;
+    }
+
+    /** Taken from the login's answer. */
+    public void instance(space.seclume.oracle.OracleInstance named) {
+        instance = named;
+    }
+
     /** Takes the server's field version; ours is never raised by it. */
     public void serverFieldVersion(int server) {
         ttcFieldVersion = Math.min(TtcDataTypes.FIELD_VERSION, server);
@@ -900,11 +913,58 @@ public final class NsChannel implements AutoCloseable {
     }
 
     /**
-     * Reads the next packet.
+     * Reads the next packet, past any in-band notification that the session
+     * is ending - see {@link #sessionEnding()}.
      *
      * @return the packet type; the buffer then stands at the content
      */
     public int nextPacket() throws IOException {
+        while (true) {
+            int type = readPacket();
+            if (type != NsPacket.TYPE_CONTROL || !sessionEndingNotice()) {
+                return type;
+            }
+        }
+    }
+
+    /** The control command of an in-band notification. */
+    static final int CONTROL_INBAND_NOTIFICATION = 8;
+    /** TNS-12572: the session is to end - its service stopped or is draining. */
+    static final int SESSION_SHUTDOWN = 12572;
+    /** TNS-12573: the same, as a message from the server. */
+    static final int INBAND_MESSAGE = 12573;
+
+    private volatile boolean sessionEnding;
+
+    /**
+     * Whether the server said, in band, that this session is to end: its
+     * service was stopped or is draining for maintenance. The call it arrived
+     * in is answered as ever; the session should not be lent again.
+     */
+    public boolean sessionEnding() {
+        return sessionEnding;
+    }
+
+    /**
+     * Takes the control packet just read if it is the notice that the
+     * session is ending: a command, four bytes of flags, the error number,
+     * four more bytes. Anything else is left to the caller, which refuses
+     * it as before.
+     */
+    private boolean sessionEndingNotice() throws IOException {
+        int at = in.position();
+        if (in.limit() - at < 10 || readBigEndian(at, 2) != CONTROL_INBAND_NOTIFICATION) {
+            return false;
+        }
+        int error = readBigEndian(at + 6, 4);
+        if (error != SESSION_SHUTDOWN && error != INBAND_MESSAGE) {
+            return false;
+        }
+        sessionEnding = true;
+        return true;
+    }
+
+    private int readPacket() throws IOException {
         // Whatever the socket already delivered beyond the last packet stays.
         // Two markers arrive in one go, and a client that throws the second one
         // away waits for a packet it has already read - which looks like a hung

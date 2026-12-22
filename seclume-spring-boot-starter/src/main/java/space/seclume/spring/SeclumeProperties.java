@@ -275,6 +275,9 @@ public class SeclumeProperties {
         private Duration validationTimeout;
         private Duration validationBypassWindow;
         private Duration leakDetectionThreshold;
+        /** Connections each lane may borrow at once - see {@code PoolLane}. */
+        private java.util.Map<String, Integer> lanes = new java.util.LinkedHashMap<>();
+        private Integer otherLaneLimit;
         private Boolean warmup;
         private Integer statementCacheSize;
         /**
@@ -403,6 +406,22 @@ public class SeclumeProperties {
 
         public void setLeakDetectionThreshold(Duration leakDetectionThreshold) {
             this.leakDetectionThreshold = leakDetectionThreshold;
+        }
+
+        public java.util.Map<String, Integer> getLanes() {
+            return lanes;
+        }
+
+        public void setLanes(java.util.Map<String, Integer> lanes) {
+            this.lanes = lanes;
+        }
+
+        public Integer getOtherLaneLimit() {
+            return otherLaneLimit;
+        }
+
+        public void setOtherLaneLimit(Integer otherLaneLimit) {
+            this.otherLaneLimit = otherLaneLimit;
         }
 
         public Boolean getWarmup() {

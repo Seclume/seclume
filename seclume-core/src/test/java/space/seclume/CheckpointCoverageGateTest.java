@@ -38,6 +38,9 @@ class CheckpointCoverageGateTest {
             Map.entry("RecordProtection.java", "per direction of a TLS connection; closed with "
                     + "it, and an open connection refuses the checkpoint (LiveTls)"),
             Map.entry("DiffieHellman.java", "per handshake; closed when the handshake ends"),
+            Map.entry("ColumnEncryption.java", "its cell keys are per session and closed with "
+                    + "it, and as open secret scopes they refuse the checkpoint while held; the "
+                    + "master key is a reloadable key, which registers itself"),
             Map.entry("CngAesGcm.java", "its key object is in memory the caller gives - "
                     + "RecordProtection's, per direction of a TLS connection; a scope of its "
                     + "own only where none is given, closed with the cipher"),

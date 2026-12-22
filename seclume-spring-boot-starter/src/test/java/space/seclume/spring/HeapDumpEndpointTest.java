@@ -290,9 +290,8 @@ class HeapDumpEndpointTest {
         Path temporary = directory.resolve("tmp");
         Files.createDirectories(temporary);
         Process killed = child(temporary, KilledWhileRedacting.class);
-        try {
-            java.io.BufferedReader out = new java.io.BufferedReader(new java.io.InputStreamReader(
-                    killed.getInputStream(), StandardCharsets.UTF_8));
+        try (java.io.BufferedReader out = new java.io.BufferedReader(new java.io.InputStreamReader(
+                killed.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             StringBuilder said = new StringBuilder();
             while ((line = out.readLine()) != null && !line.equals("REDACTING")) {

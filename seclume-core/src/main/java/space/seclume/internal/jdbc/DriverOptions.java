@@ -68,6 +68,10 @@ public final class DriverOptions {
         add(PG, "requireAuth", "the login methods the server may ask for");
         add(PG, "require_auth", "requireAuth under libpq's name");
         add(PG, "currentSchema", "the search path to start with, as pgjdbc's");
+        add(PG, "options", "startup settings, -c name=value, as pgjdbc's");
+        add(PG, "replication", "database for a logical replication connection");
+        add(PG, "autosave", "what a failed statement in a transaction takes back",
+                "never", "always", "conservative");
         add(PG, "stringtype", "unspecified, as seclume always sends a string parameter");
         add(PG, "statementCacheSize", "prepared statements kept per connection; 0 for none");
         add(PG, "proxyMode", "transaction behind a transaction pooler", "none", "transaction");
@@ -90,9 +94,16 @@ public final class DriverOptions {
         add(MY, "serverTimezone", "connectionTimeZone under its older name");
         add(MY, "zeroDateTimeBehavior", "what a getter makes of 0000-00-00",
                 "EXCEPTION", "CONVERT_TO_NULL", "ROUND");
+        add(MY, "sessionVariables", "name=value pairs set at the login and after every reset");
 
         add(MS, "trustServerCertificate", "accept any certificate", "true", "false");
+        add(MS, "applicationIntent", "a read-only login, routed to a secondary",
+                "ReadOnly", "ReadWrite");
+        add(MS, "multiSubnetFailover", "dial every address of the host at once",
+                "true", "false");
         add(MS, "tds", "8.0 starts with TLS", "7.4", "8.0");
+        add(MS, "columnEncryptionSetting", "decrypt Always Encrypted columns with the "
+                + "column master key from the columnMasterKey- provider", "Enabled", "Disabled");
         add(Set.of(Db.SQLSERVER, Db.ORACLE), "authentication",
                 "how to log in, where not by password");
         add(MS, "authenticationScheme", "the scheme of integratedSecurity");

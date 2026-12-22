@@ -362,6 +362,7 @@ public final class TdsParameters {
                     ? "nvarchar(max)" : "nvarchar(" + MAX_NVARCHAR_CHARS + ")";
             case byte[] bytes -> bytes.length > MAX_VARBINARY_BYTES
                     ? "varbinary(max)" : "varbinary(" + MAX_VARBINARY_BYTES + ")";
+            case float[] vector -> "vector(" + vector.length + ")";
             case java.sql.Date _ -> "date";
             case LocalDate _ -> "date";
             case java.sql.Time _ -> "time(" + TIME_SCALE + ")";
@@ -413,6 +414,7 @@ public final class TdsParameters {
                     putNative(out, nativeValue);
             case String text -> putText(out, text);
             case byte[] bytes -> putBinary(out, bytes);
+            case float[] vector -> putVector(out, vector);
             case java.sql.Date date -> putDate(out, date.toLocalDate());
             case LocalDate date -> putDate(out, date);
             case java.sql.Time time -> putTime(out, time.toLocalTime());
@@ -580,6 +582,22 @@ public final class TdsParameters {
             out.putIntLe(0);
             return;
         }
+        out.putShortLe((short) bytes.length);
+        for (byte b : bytes) {
+            out.putByte(b);
+        }
+    }
+
+    /**
+     * A vector(n): the type, its largest length and element type (float32),
+     * then the value's two-byte length and bytes - the layout SQL Server 2025
+     * describes its own vector columns in.
+     */
+    private static void putVector(WireBuffer out, float[] vector) {
+        byte[] bytes = TdsVector.bytes(vector);
+        out.putByte((byte) TdsTypes.VECTOR);
+        out.putShortLe((short) bytes.length);
+        out.putByte((byte) TdsVector.FLOAT32);
         out.putShortLe((short) bytes.length);
         for (byte b : bytes) {
             out.putByte(b);

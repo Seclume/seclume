@@ -160,6 +160,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     private final CopyOnWriteArrayList<PoolEntry> entries = new CopyOnWriteArrayList<>();
     /** This many connections may exist; every <b>connection</b> holds one. */
     private final Semaphore permits;
+    /** The lanes - see {@link PoolLane}; null without any, and then they cost nothing. */
+    private final PoolLanes lanes;
     private final int capacity;
     // A replacement may outlive its entry, and retirement releases the slot
     // before closing the driver connection. Neither touches the borrow fast path.
@@ -230,6 +232,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         this.keepaliveNanos = settings.getKeepaliveTime().toNanos();
         this.capacity = settings.getMaximumPoolSize();
         this.permits = new Semaphore(capacity);
+        this.lanes = PoolLanes.of(settings);
         // More slots than connections, on purpose: threads pick their slot by
         // a hash, and eight threads in sixteen slots collide far more often
         // than the numbers suggest. With room to spare each thread mostly
@@ -311,7 +314,49 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         // deadline. Three of them per borrow were a quarter of the whole
         // operation - on Windows every one is a call into the kernel.
         long now = System.nanoTime();
-        PoolEntry entry = takeUsable(now, now + settings.getConnectionTimeout().toNanos());
+        long wait = settings.getConnectionTimeout().toNanos();
+        // A request deadline - see RequestDeadline - bounds the wait to the
+        // time it has left, and a request past it is given nothing.
+        long left = space.seclume.RequestDeadline.nanosLeft(now, wait);
+        if (left <= 0) { // mutation-equivalent: a deadline with exactly 0 ns left is an instant no test can hit
+            timeouts.increment();
+            throw new SQLTransientConnectionException(settings.getName()
+                    + " - the request's deadline had passed; no connection was handed out",
+                    "08003");
+        }
+        boolean byRequest = left < wait;
+        PoolLanes.Lane lane = lanes == null ? null : lanes.current();
+        if (lane == null) {
+            return borrow(now, left, byRequest, null);
+        }
+        long waited = lanes.enter(lane, left);
+        long from = waited == 0 ? now : System.nanoTime(); // mutation-equivalent: where nothing was waited, the clock read again says the same; PoolLaneTest shows the wait counted
+        return borrow(from, Math.max(1, left - waited), byRequest, lane);
+    }
+
+    private Connection borrow(long now, long left, boolean byRequest, PoolLanes.Lane lane)
+            throws SQLException {
+        PoolEntry entry;
+        try {
+            entry = take(now, left, byRequest);
+        } catch (SQLException | RuntimeException | Error e) {
+            if (lane != null) {
+                lane.free.release();
+            }
+            throw e;
+        }
+        if (lane != null) { // mutation-equivalent: without a lane it would write null over null - the volatile write is what is saved
+            // From here the place is the entry's, and goes back with it - from
+            // lend() too, which gives back a connection it cannot lend. Given
+            // back here as well, each such borrow made the lane one wider.
+            entry.lane(lane);
+        }
+        return lend(entry, now);
+    }
+
+    /** A usable connection: a free one, or one opened or waited for. */
+    private PoolEntry take(long now, long left, boolean byRequest) throws SQLException {
+        PoolEntry entry = takeUsable(now, now + left);
         if (entry == null) {
             // Only here: a borrow that found a free connection waited for
             // nothing, and an event saying so on every call would drown the
@@ -319,13 +364,26 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             PoolEvents.Wait waiting = PoolEvents.beginWait();
             boolean timedOut = true;
             try {
-                entry = openOrWait(now + settings.getConnectionTimeout().toNanos());
+                entry = openOrWait(now + left, byRequest);
                 timedOut = false;
             } finally {
                 PoolEvents.endWait(waiting, settings.getName(), borrowed.sum(), timedOut);
             }
         }
-        return lend(entry, now);
+        return entry;
+    }
+
+    /** Gives the place of the entry's borrower back to its lane, if it has one. */
+    private static void leaveLane(PoolEntry entry) {
+        PoolLanes.Lane lane = entry.takeLane();
+        if (lane != null) {
+            lane.free.release();
+        }
+    }
+
+    /** What each lane has borrowed now - see {@link PoolLane}; empty without lanes. */
+    public java.util.Map<String, Integer> lanesInUse() {
+        return lanes == null ? java.util.Map.of() : lanes.inUse();
     }
 
     /**
@@ -348,6 +406,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         var context = space.seclume.BorrowContext.named();
         if (context == null ? settings.getSessionContext() != null : !context.isEmpty()) {
             return null;
+        }
+        if (lanes != null && lanes.current() != null) {
+            return null;                    // a lane may have to wait: an ordinary borrow
         }
         long now = System.nanoTime();
         // Every free connection is looked at, not only the first: the first
@@ -531,7 +592,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      * connection. The short maximum park is a safety net against a wakeup that
      * arrives just before the parking - not the normal way out.
      */
-    private PoolEntry openOrWait(long deadline) throws SQLException {
+    private PoolEntry openOrWait(long deadline, boolean byRequest) throws SQLException {
         Waiter self = new Waiter(Thread.currentThread());
         waiters.add(self);
         waiting.incrementAndGet();
@@ -582,7 +643,11 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                                 + " - the server refused a new one: " + refused.getMessage(),
                                 "08003", refused);
                     }
-                    throw new SQLTransientConnectionException(timedOut(), "08003");
+                    throw new SQLTransientConnectionException(byRequest
+                            ? settings.getName() + " - no connection available within the "
+                                    + "request's deadline (" + activeCount() + " of "
+                                    + settings.getMaximumPoolSize() + " in use)"
+                            : timedOut(), "08003");
                 }
                 if (Thread.interrupted()) {
                     Thread.currentThread().interrupt();
@@ -1317,6 +1382,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
 
     /** Returns a connection - the route out of {@link PooledConnection}. */
     void release(PoolEntry entry, boolean broken) {
+        leaveLane(entry);
         if (entry.state() == PoolEntry.State.CLOSED) {
             // Closed under its borrower - a rotation's grace, a shutdown past
             // its drain - which left the statement cache to this thread: see
@@ -1398,6 +1464,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
         PoolEntry entry = handle.entry();
         Connection connection = handle.giveUp();
+        leaveLane(entry);
         entry.set(PoolEntry.State.CLOSED);
         entry.closeStatements();
         if (entries.remove(entry)) {
@@ -1956,6 +2023,60 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
         return closed;
     }
+
+    /**
+     * Retires the connections {@code which} picks: an instance of a cluster is
+     * going away - Oracle's FAN says a service stopped on it, a node is to be
+     * maintained - and its sessions with it. The free ones are closed at once,
+     * the lent ones when they come back, so no borrower sees a connection close
+     * under it. New connections are not affected: they go where the address
+     * sends them, which is no longer the instance that left.
+     *
+     * <p>{@code which} is asked about the driver's connection, lent or not,
+     * from the calling thread: it may look only at what the connection already
+     * knows (its instance, its host), never send anything on it.
+     *
+     * @return how many connections were closed at once
+     */
+    public int drain(java.util.function.Predicate<Connection> which) {
+        java.util.Objects.requireNonNull(which, "which");
+        int closed = 0;
+        for (int logical = 0; logical <= slotMask; logical++) {
+            int i = indexOf(logical);
+            PoolEntry entry = free.get(i);
+            if (entry != null && matches(which, entry) && free.compareAndSet(i, entry, null)) {
+                retire(entry);
+                closed++;
+            }
+        }
+        for (PoolEntry entry : List.copyOf(entries)) {
+            if (matches(which, entry)) {
+                // Parked after the sweep above, or lent: closed where it is
+                // next found unlent, never lent again.
+                entry.retireUnlent();
+            }
+        }
+        drained.add(closed);
+        return closed;
+    }
+
+    private static boolean matches(java.util.function.Predicate<Connection> which,
+            PoolEntry entry) {
+        try {
+            return which.test(entry.connection());
+        } catch (RuntimeException failure) {
+            // A predicate that cannot tell keeps the connection: a drain is
+            // advice, and the connection is checked as ever when it is lent.
+            return false;
+        }
+    }
+
+    /** How many free connections drains have closed at once - for metrics and tests. */
+    public long drained() {
+        return drained.sum();
+    }
+
+    private final LongAdder drained = new LongAdder();
 
     /**
      * {@link #rotateSecret(boolean)}, and after {@code grace} the connections

@@ -47,7 +47,7 @@ import space.seclume.sqlserver.tds.TdsSession;
 public final class TdsConnection implements Connection, space.seclume.internal.jdbc.Fronted,
         space.seclume.internal.jdbc.BranchGuarded, RoundTrips, Pipelined, Secured, space.seclume.Flight,
         space.seclume.SessionReset, space.seclume.ServerCapacity, space.seclume.ServerIdleLimit,
-        space.seclume.SessionContext,
+        space.seclume.SessionContext, space.seclume.Bulk.Loading,
         space.seclume.OpenStatements {
 
     /**
@@ -1086,6 +1086,25 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
             return iface.cast(session);
         }
         throw new SQLException("not a wrapper for " + iface.getName());
+    }
+
+    /**
+     * {@link space.seclume.Bulk#insert}: {@link #bulkInsert}, the column names
+     * taken out of their quotes, which it puts back as brackets.
+     */
+    @Override
+    public space.seclume.Bulk.Loaded bulkLoad(String table, String[] columns,
+            java.util.Iterator<Object[]> rows) throws SQLException {
+        space.seclume.Bulk.identifiers(table, columns);
+        String[] names = new String[columns.length];
+        for (int i = 0; i < columns.length; i++) {
+            String column = columns[i];
+            char first = column.charAt(0);
+            names[i] = first == '[' || first == '"' || first == '`'
+                    ? column.substring(1, column.length() - 1) : column;
+        }
+        return new space.seclume.Bulk.Loaded(bulkInsert(table, names, () -> rows),
+                "INSERT BULK");
     }
 
     @Override

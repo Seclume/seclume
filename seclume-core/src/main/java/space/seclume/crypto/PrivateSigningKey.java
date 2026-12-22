@@ -103,6 +103,23 @@ public interface PrivateSigningKey extends AutoCloseable {
     int sign(String digest, boolean pss, MemorySegment message, long length,
              MemorySegment signature);
 
+    /**
+     * RSA-OAEP decryption with this key, where it lives: {@code length}
+     * bytes of {@code ciphertext} into {@code plaintext} - a secret segment of
+     * the caller's, as long as the modulus. {@code digest} names the OAEP and
+     * MGF1 hash ({@code SHA1}, {@code SHA256}). For a key that wraps others,
+     * such as SQL Server's column master key: the unwrapped key is never a
+     * Java array.
+     *
+     * @return how many bytes of {@code plaintext} were written
+     * @throws IllegalStateException when the key is not RSA, or the
+     *         ciphertext does not decrypt under it
+     */
+    default int decryptOaep(String digest, MemorySegment ciphertext, int length,
+                            MemorySegment plaintext) {
+        throw new IllegalStateException("this key cannot decrypt");
+    }
+
     @Override
     void close();
 }

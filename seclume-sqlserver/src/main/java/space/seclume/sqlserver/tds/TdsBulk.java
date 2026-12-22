@@ -98,7 +98,7 @@ public final class TdsBulk {
             int scale = 0;
             boolean large = false;
             for (Object[] row : sample) {
-                Object value = c < row.length ? row[c] : null;
+                Object value = row != null && c < row.length ? row[c] : null;
                 if (value == null) {
                     continue;
                 }
@@ -167,6 +167,9 @@ public final class TdsBulk {
      * message.
      */
     public static void check(List<Column> columns, Object[] row, long number) throws SQLException {
+        if (row == null) {
+            throw new SQLException("row " + number + " is null", "22023");
+        }
         if (row.length != columns.size()) {
             throw new SQLException("row " + number + " has " + row.length + " values for "
                     + columns.size() + " columns", "22023");

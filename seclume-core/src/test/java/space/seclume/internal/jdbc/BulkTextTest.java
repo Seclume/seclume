@@ -1,0 +1,149 @@
+package space.seclume.internal.jdbc;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+import space.seclume.Bulk;
+
+class BulkTextTest {
+
+    private static String text(BulkText.Dialect dialect, Object[]... rows) throws IOException {
+        BulkText stream = new BulkText(List.of(rows).iterator(), rows[0].length, dialect);
+        return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void postgresqlCsvKeepsNullAndEmptyApart() throws IOException {
+        assertEquals(",\"\",\"a \"\"b\"\",\nc\",t,\\x00ff,\"10:00:00\",\"2026-12-22 10:00:00\"\n",
+                text(BulkText.Dialect.POSTGRESQL_CSV, new Object[] {null, "", "a \"b\",\nc",
+                    true, new byte[] {0, -1}, LocalTime.of(10, 0),
+                    LocalDateTime.of(2026, 12, 22, 10, 0)}));
+    }
+
+    @Test
+    void mysqlHasNoEscapeCharacterAtAll() throws IOException {
+        assertEquals("NULL,\"NULL\",\"back\\\\slash \"\"q\"\"\",1,2.5\n",
+                text(BulkText.Dialect.MYSQL_LOAD_DATA, new Object[] {null, "NULL",
+                    "back\\\\slash \"q\"", true, 2.5}));
+    }
+
+    @Test
+    void everyNumberIsWrittenAsItIs() throws IOException {
+        Object[] numbers = {(byte) 1, (short) 2, 3, 4L, 5.5f, 6.5d,
+            new java.math.BigInteger("7"), new java.math.BigDecimal("1E+2")};
+        for (BulkText.Dialect dialect : BulkText.Dialect.values()) {
+            assertEquals("1,2,3,4,5.5,6.5,7,100\n", text(dialect, numbers));
+        }
+        assertEquals("NaN,-Infinity\n", text(BulkText.Dialect.POSTGRESQL_CSV, new Object[] {
+            Double.NaN, Float.NEGATIVE_INFINITY}));
+    }
+
+    /** Read a few bytes at a time, as a driver with a small buffer would; the rows are counted. */
+    @Test
+    void smallReadsGetEveryByteOnce() throws IOException {
+        try (BulkText stream = new BulkText(List.of(new Object[] {"abcdefgh", 1},
+                new Object[] {"i", 2}).iterator(), 2, BulkText.Dialect.POSTGRESQL_CSV)) {
+            StringBuilder all = new StringBuilder();
+            byte[] few = new byte[7];
+            for (int n; (n = stream.read(few, 2, 5)) >= 0; ) {
+                all.append(new String(few, 2, n, StandardCharsets.US_ASCII));
+            }
+            assertEquals("\"abcdefgh\",1\n\"i\",2\n", all.toString());
+            assertEquals(2, stream.rows());
+        }
+    }
+
+    /** The refusal says which column, and what the load takes instead. */
+    @Test
+    void aRefusalNamesTheColumnAndTheLoad() {
+        for (BulkText.Dialect dialect : BulkText.Dialect.values()) {
+            BulkText stream = new BulkText(List.<Object[]>of(new Object[] {1, new Object()})
+                    .iterator(), 2, dialect);
+            assertThrows(IOException.class, stream::readAllBytes);
+            String told = stream.explain(new SQLException("the load failed")).getMessage();
+            assertTrue(told.startsWith("column 2: a java.lang.Object is not loaded by "
+                    + (dialect == BulkText.Dialect.MYSQL_LOAD_DATA ? "LOAD DATA" : "COPY")), told);
+        }
+    }
+
+    @Test
+    void whatADialectCannotCarryEndsTheStream() {
+        for (Object refused : List.of(new Object(), new byte[] {1}, Double.NaN,
+                Float.POSITIVE_INFINITY,
+                java.time.Instant.EPOCH)) {
+            BulkText stream = new BulkText(List.<Object[]>of(new Object[] {refused}).iterator(), 1,
+                    BulkText.Dialect.MYSQL_LOAD_DATA);
+            IOException ended = assertThrows(IOException.class, stream::readAllBytes);
+            SQLException told = stream.explain(new SQLException("the load failed"));
+            assertEquals("22005", told.getSQLState(), String.valueOf(refused));
+            assertTrue(ended.getCause() instanceof SQLException);
+        }
+        BulkText csv = new BulkText(List.<Object[]>of(new Object[] {new Object()}).iterator(), 1,
+                BulkText.Dialect.POSTGRESQL_CSV);
+        assertThrows(IOException.class, csv::readAllBytes);
+    }
+
+    /**
+     * The caller's rows break off: the stream fails as one that cannot be read - the driver
+     * ends the load in the protocol - and the caller gets the exception it threw.
+     */
+    @Test
+    void rowsThatBreakOffEndTheStreamAndComeBackAsTheyWere() {
+        IllegalStateException broke = new IllegalStateException("the source is gone");
+        for (BulkText.Dialect dialect : BulkText.Dialect.values()) {
+            for (boolean inHasNext : new boolean[] {true, false}) {
+                BulkText stream = new BulkText(new java.util.Iterator<>() {
+                    @Override
+                    public boolean hasNext() {
+                        if (inHasNext) {
+                            throw broke;
+                        }
+                        return true;
+                    }
+
+                    @Override
+                    public Object[] next() {
+                        throw broke;
+                    }
+                }, 1, dialect);
+                assertThrows(IOException.class, stream::readAllBytes);
+                SQLException load = new SQLException("the load failed");
+                assertSame(broke, assertThrows(IllegalStateException.class,
+                        () -> stream.explain(load)));
+                assertTrue(List.of(broke.getSuppressed()).contains(load));
+            }
+        }
+    }
+
+    @Test
+    void aRowOfTheWrongWidthIsRefused() {
+        BulkText stream = new BulkText(List.<Object[]>of(new Object[] {1, 2}).iterator(), 3,
+                BulkText.Dialect.POSTGRESQL_CSV);
+        assertThrows(IOException.class, stream::readAllBytes);
+        assertEquals("22023", stream.explain(new SQLException()).getSQLState());
+    }
+
+    @Test
+    void namesAreIdentifiersOrRefused() throws SQLException {
+        Bulk.identifiers("s.t", new String[] {"a", "\"b c\"", "`d`", "[e]", "f$"});
+        for (String table : new String[] {"t;", "t (a)", "t--", "\"t\"\"\"", "1t", "", "a.b.c.d"}) {
+            assertEquals("42602", assertThrows(SQLException.class,
+                    () -> Bulk.identifiers(table, new String[] {"a"})).getSQLState(), table);
+        }
+        assertEquals("42602", assertThrows(SQLException.class,
+                () -> Bulk.identifiers("t", new String[] {"a) values (1"})).getSQLState());
+        assertEquals("42602", assertThrows(SQLException.class,
+                () -> Bulk.identifiers("t", new String[0])).getSQLState());
+    }
+}

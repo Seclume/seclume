@@ -106,6 +106,27 @@ class LocalHandOverStateTest {
         second.setFetchSize(50);
         ResultSet rowsB = second.executeQuery();
         assertTrue(rowsB.next());                        // left open as well
+        try {
+            handOverWithAStaleCursor(connection);
+        } finally {
+            // Closed only now, whatever became of them: the session went over to
+            // another connection with their handles.
+            closeQuietly(rowsA);
+            closeQuietly(rowsB);
+            closeQuietly(first);
+            closeQuietly(second);
+        }
+    }
+
+    private static void closeQuietly(AutoCloseable open) {
+        try {
+            open.close();
+        } catch (Exception detached) {
+            // the session they belonged to is another connection's now
+        }
+    }
+
+    private void handOverWithAStaleCursor(Connection connection) throws Exception {
         TdsSession session = connection.unwrap(TdsSession.class);
         assertEquals(2, session.cursorsOpen());
         int gone = session.snapshot().cursors()[0];

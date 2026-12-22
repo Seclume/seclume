@@ -285,6 +285,70 @@ Everything merged since the last release, in full - each pull request adds its e
   literal or comment left alone. Before, such a block went through as a plain query, and registering an output
   was refused. A block with a q-quoted literal is refused, because a `?` inside it could be numbered.
   `LocalAnonymousBlockTest`.
+- **MySQL: `sessionVariables`**, as Connector/J's option: `name=value` pairs set at the login and again behind
+  every session reset, which takes session variables back to the server's defaults - in the same write as the
+  reset, so a pooled borrow costs no extra round trip. A quoted value may hold commas
+  (`sql_mode='STRICT_TRANS_TABLES,NO_ZERO_DATE'`). A value is a quoted string, a number or a word; anything that
+  would put SQL of its own into the statement is refused when connecting, and a variable the server refuses ends
+  the connection. `LocalSessionVariablesTest`, `SessionVariablesTest`.
+- **PostgreSQL: `options`**, as pgjdbc's: `-c name=value` settings sent in the startup message, which the server
+  makes the session's own defaults - a pool's reset keeps them. The values the driver reads the session by
+  (ISO date output, UTF-8, the time zone, every float digit) still win over the same names. A setting the
+  server refuses fails the login. `LocalStartupOptionsTest`.
+- **PostgreSQL: `autosave`**, as pgjdbc's: `always` or `conservative` set a savepoint ahead of each statement in a
+  transaction, in the same write as the statement - it costs no round trip. `always` takes a failed statement back
+  to it and the transaction goes on; `conservative` does so only for a plan the server no longer runs because a
+  table changed under it, and runs the statement again. A batch or a pipeline group is taken back as a whole. An
+  unknown mode is refused when connecting. `LocalAutosaveTest`.
+- **SQL Server: `applicationIntent=ReadOnly` and `multiSubnetFailover=true`**, as mssql-jdbc's. The login carries
+  the read-only flag, and a login the server routes - an availability group's listener sending a read-only login
+  to a secondary, Azure SQL's gateway - is followed once to the server it names, with every setting and the
+  certificate checked against that server's name; a second routing is refused. Before, a routing answer failed
+  the login as malformed. `multiSubnetFailover` dials every address of the host name at once and runs TLS and the
+  login on the first to answer. `LocalApplicationIntentTest`, `IntentAndRoutingTest`.
+- **SQL Server 2025: `json` and `vector(n)` in their own types.** Every login asks for both. A `json` column says
+  it is `json` and reads as text; a `vector(n)` column reads as a `float[]` through `getObject`, every bit as
+  stored, and as its JSON array through `getString`; a `float[]` parameter goes out as a `vector(n)`. Before, both
+  came as `nvarchar` text and a vector's elements were rounded to the server's text. A server that did not
+  acknowledge vectors is sent no `float[]` (`0A000`). `getObject(i, type)` now also gives a column's value when
+  it already is of the class asked for. `LocalJsonVectorTest`, `TdsVectorTest`.
+- **Oracle Fast Application Notification.** `OracleFan.subscribe(options, pool::drain)` follows a RAC cluster's
+  ONS (`onsNodes`) over TLS with the ONS certificate's key pinned (`onsTlsPin`; `onsTls=off` for the clear) and
+  drains the connections of a service, instance, database or node that went down. `SeclumePool.drain(which)`
+  closes the free ones at once and the lent ones on their return; `OraConnection.instance()` names a
+  connection's instance, service and host from the login answer. `LocalOracleFanTest` (Oracle RAC 23ai),
+  `OracleFanTest`, `DrainTest`, `OnsFuzzTest`.
+- **Oracle: a session whose service was stopped reads on.** Oracle 23ai tells such a session in band (TNS-12572,
+  in a control packet ahead of the next answer) that it is to end; the answer was refused as "expected a DATA
+  packet, got CONTROL". It is now read past the notice, and the connection reports `isValid() == false` so that
+  a pool does not lend it again. `InbandNotificationTest`, `LocalOracleFanTest`.
+- **SQL Server Always Encrypted, read.** `columnEncryptionSetting=Enabled` with the column master key from a secret
+  provider (`columnMasterKey-provider=...`) reads encrypted columns as their plain values and real types. The
+  master key and the column keys stay in native memory; a column key is used only if its wrapping is signed by the
+  master key, and a value only after its MAC. The RSA keys of the key backends (OpenSSL, CNG) can now decrypt
+  RSA-OAEP. `AlwaysEncryptedTest`, `ColumnEncryptionTest`, `OaepDecryptTest`.
+- **PostgreSQL logical replication.** `replication=database` opens a replication connection, and
+  `PgConnection.startLogicalReplication(slot, from, options)` streams the slot's changes as its output plugin sends
+  them (`pgoutput`, `test_decoding`, `wal2json`), with `acknowledge(lsn)` moving the slot. `LocalLogicalReplicationTest`.
+- **Reads in a pipeline block: `Pipeline.query(statement)`.** On PostgreSQL a query is buffered like a write and its
+  rows come back with the group, so several lookups and writes cost one round trip; `Deferred.get()` sends the
+  group if needed. Elsewhere the query runs at once, after what is buffered. `PipelineTest`.
+- **Pool lanes.** `PoolSettings.setLanes(...)` limits how many connections a lane - a tenant, a kind of caller - may
+  borrow at once; a borrow beyond that waits for one of its own lane, not of everybody's. Named with `PoolLane` or
+  a supplier; a wait is recorded as the JFR event `space.seclume.PoolLaneWait`. `PoolLaneTest`.
+- **One bulk insert for all four: `Bulk.insert(connection, table, columns, rows)`.** COPY on PostgreSQL, `LOAD DATA
+  LOCAL` on MySQL (with `loadDataLocal=true`), the bulk-load protocol on SQL Server, array DML on Oracle. Table and
+  columns must be identifiers. On MySQL the load runs behind a savepoint and is rolled back if LOCAL turned a
+  duplicate key or a value that does not fit into a warning. `LocalBulkTest` (all four databases), `BulkTextTest`.
+- **Oracle refuses a value no bind can carry when it is bound** (`HY004`), not while the call is being written.
+- **SQL Server's bulk load** ends the load cleanly when the caller's rows fail or a row is null, instead of leaving
+  the session in the middle of a message.
+- **A deadline for the whole request: `RequestDeadline`.** Inside `RequestDeadline.call(budget, ...)` a borrow from
+  the pool waits at most the time left, and every statement of the four drivers runs with a query timeout of at
+  most the time left - cancelled through the protocol when it runs out, reported as a `SQLTimeoutException` that
+  names the request's deadline. A request past its deadline gets no connection and sends no statement. Nested
+  deadlines keep the earlier one. `RequestDeadlineTest`, `RequestDeadlineWaitTest`, `LocalRequestDeadlineTest`
+  (all four databases).
 
 ## Transactions
 

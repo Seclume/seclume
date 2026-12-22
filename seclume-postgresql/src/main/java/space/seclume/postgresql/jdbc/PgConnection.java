@@ -43,7 +43,7 @@ public final class PgConnection
         implements Connection, space.seclume.internal.jdbc.Fronted,
         space.seclume.internal.jdbc.BranchGuarded, RoundTrips, Pipelined, Secured, space.seclume.Flight,
         space.seclume.SessionReset, space.seclume.ServerCapacity, space.seclume.ServerIdleLimit,
-        space.seclume.internal.jdbc.DeferredSessionContext,
+        space.seclume.internal.jdbc.DeferredSessionContext, space.seclume.Bulk.Loading,
         space.seclume.OpenStatements {
 
     /**
@@ -318,6 +318,10 @@ public final class PgConnection
         connection.transactionPooler("transaction".equals(facts.option("proxyMode")));
         connection.rewriteBatchedInserts(Boolean.parseBoolean(
                 facts.option("rewriteBatchedInserts")));
+        String autosave = facts.option("autosave");
+        if (autosave != null) {
+            session.autosave(PgSession.Autosave.valueOf(autosave));
+        }
         // The giver's idle plans are on this backend still; its cache did not
         // come along, so they are closed with the first statement.
         String idle = facts.option("idlePlans");
@@ -347,7 +351,26 @@ public final class PgConnection
                         "proxyMode", transactionPooler ? "transaction" : "none",
                         "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts),
                         "statementCacheSize", Integer.toString(statementCacheSize),
+                        "autosave", session.autosave().name(),
                         "idlePlans", idle.toString()));
+    }
+
+    /**
+     * After a failed statement in a transaction: with {@code autosave=always}
+     * the statement alone is taken back, and the transaction goes on - as
+     * with pgjdbc. Otherwise the transaction stays aborted.
+     *
+     * @return {@code failure}, to throw
+     */
+    SQLException afterFailure(SQLException failure) {
+        if (session.autosave() == PgSession.Autosave.ALWAYS && !autoCommitNow()) {
+            try {
+                session.rollBackToAutosave();
+            } catch (SQLException notTakenBack) {
+                failure.addSuppressed(notTakenBack);
+            }
+        }
+        return failure;
     }
 
     PgConnection(PgSession session, String url, int statementCacheSize) {
@@ -1230,6 +1253,14 @@ public final class PgConnection
 
     @Override
     public long[] endPipeline() throws SQLException {
+        try {
+            return endPipelineNow();
+        } catch (SQLException failed) {
+            throw afterFailure(failed);
+        }
+    }
+
+    private long[] endPipelineNow() throws SQLException {
         checkOpen();
         return session.endPipeline();
     }
@@ -1242,7 +1273,46 @@ public final class PgConnection
     @Override
     public void flushPipeline() throws SQLException {
         checkOpen();
-        session.flushPipeline();
+        try {
+            session.flushPipeline();
+        } catch (SQLException failed) {
+            throw afterFailure(failed);
+        }
+    }
+
+    /**
+     * Streams the changes of a logical replication slot - see
+     * {@link space.seclume.postgresql.PgReplicationStream}. Only on a
+     * connection opened with {@code replication=database}; the connection is
+     * the stream's until it is closed.
+     *
+     * @param slot    the slot, made beforehand with {@code pg_create_logical_replication_slot}
+     * @param from    where to start, {@code PgReplicationStream.lsn("0/0")} for where the
+     *                slot stands
+     * @param options the output plugin's options, {@code proto_version} and
+     *                {@code publication_names} for {@code pgoutput}
+     */
+    public space.seclume.postgresql.PgReplicationStream startLogicalReplication(String slot,
+            long from, java.util.Map<String, String> options) throws SQLException {
+        checkOpen();
+        return space.seclume.postgresql.PgReplicationStream.start(session, slot, from, options);
+    }
+
+    /**
+     * A query into the pipeline block, its rows read with the group's other
+     * answers - see {@link space.seclume.Pipeline#query}. A statement of
+     * another connection, or one outside a block, runs at once.
+     */
+    @Override
+    public space.seclume.Pipeline.Deferred deferQuery(java.sql.PreparedStatement statement)
+            throws SQLException {
+        checkOpen();
+        PgPreparedStatement pg = statement.isWrapperFor(PgPreparedStatement.class)
+                ? statement.unwrap(PgPreparedStatement.class) : null;
+        if (pg == null || pg.connection != this || !session.isPipelining()) {
+            return Pipelined.super.deferQuery(statement);
+        }
+        return pg.deferred();
     }
 
     @Override
@@ -1260,6 +1330,25 @@ public final class PgConnection
             return iface.cast(session);
         }
         throw new SQLException("not a wrapper for " + iface.getName());
+    }
+
+    /**
+     * {@link space.seclume.Bulk#insert}: {@code COPY ... FROM STDIN} in CSV,
+     * the rows encoded as the server reads them.
+     */
+    @Override
+    public space.seclume.Bulk.Loaded bulkLoad(String table, String[] columns,
+            java.util.Iterator<Object[]> rows) throws SQLException {
+        checkOpen();
+        space.seclume.Bulk.identifiers(table, columns);
+        space.seclume.internal.jdbc.BulkText text = new space.seclume.internal.jdbc.BulkText(
+                rows, columns.length, space.seclume.internal.jdbc.BulkText.Dialect.POSTGRESQL_CSV);
+        try {
+            return new space.seclume.Bulk.Loaded(session.copyIn("copy " + table + " ("
+                    + String.join(", ", columns) + ") from stdin (format csv)", text), "COPY");
+        } catch (SQLException failed) {
+            throw text.explain(failed);
+        }
     }
 
     @Override

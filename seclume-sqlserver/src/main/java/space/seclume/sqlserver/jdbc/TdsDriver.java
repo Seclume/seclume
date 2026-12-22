@@ -94,6 +94,12 @@ public final class TdsDriver implements Driver {
                     "accept any TLS certificate - for a test server with a self-signed "
                     + "one. It makes encryption worthless against a man in the middle, "
                     + "which is why the name says so", false),
+            info("applicationIntent", "ReadOnly or ReadWrite (the default), as mssql-jdbc's: a "
+                    + "read-only login, which an availability group's listener routes to a "
+                    + "readable secondary", false),
+            info("multiSubnetFailover", "dial every address of the host name at once and take "
+                    + "the first to answer, as mssql-jdbc's - for a listener across subnets",
+                    false),
             info("allowCleartextOverUnverifiedTls",
                     "send a SQL login's password even under trustServerCertificate=true - off "
                     + "by default: LOGIN7 only scrambles it, and that TLS ends at whoever "
