@@ -106,6 +106,24 @@ class InjectionTest {
         assertEquals("redact-dumps", annotation(after, Injection.INJECTED));
     }
 
+    /** A volume named twice is mounted once: two mounts at one path make the pod invalid. */
+    @Test
+    void aSecretVolumeNamedTwiceIsMountedOnce() {
+        Map<String, Object> pod = pod("""
+                {"metadata":{"name":"p","annotations":{"seclume.space/redact-dumps":"true",
+                  "seclume.space/secret-volumes":"db, db,db "}},
+                 "spec":{"containers":[{"name":"app","image":"app",
+                   "securityContext":{"runAsUser":1000}}],
+                   "volumes":[{"name":"db","secret":{"secretName":"db"}}]}}""");
+        Map<String, Object> after = applied(pod, Injection.mutate(pod, SETTINGS));
+        Map<String, Object> sidecar = container(after, Injection.SIDECAR);
+        List<Object> command = Json.asArray(sidecar.get("command"));
+        assertEquals(1, command.stream().filter("--secret-dir"::equals).count(), command.toString());
+        String mounts = Json.write(sidecar.get("volumeMounts"));
+        assertEquals(mounts.indexOf("/seclume/secrets/db"), mounts.lastIndexOf("/seclume/secrets/db"),
+                mounts);
+    }
+
     @Test
     void theJvmOptionsOfThePodAreNeitherReplacedNorRepeated() {
         Map<String, Object> pod = pod("""

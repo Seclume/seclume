@@ -27,6 +27,13 @@ final class HttpWire implements AutoCloseable {
     private final TlsLayer tls;
     private final ByteBuffer incoming = ByteBuffer.allocateDirect(16 * 1024).flip();
     private boolean open = true;
+    /**
+     * The TLS layer said the server closed: its close_notify was read. The
+     * socket may still be open, but nothing more comes on it - a wire that
+     * goes back to the pool now fails the next request, and a POST is not
+     * sent again.
+     */
+    private boolean ended;
     private long idleSince;
 
     private HttpWire(HttpSettings.Endpoint settings, SocketTransport transport, TlsLayer tls) {
@@ -145,6 +152,9 @@ final class HttpWire implements AutoCloseable {
         incoming.clear();
         int n = tls.read(incoming);
         incoming.flip();
+        if (n < 0) {
+            ended = true;
+        }
         return n >= 0;
     }
 
@@ -162,7 +172,7 @@ final class HttpWire implements AutoCloseable {
     }
 
     boolean isOpen() {
-        return open && transport.isOpen();
+        return open && !ended && transport.isOpen();
     }
 
     @Override

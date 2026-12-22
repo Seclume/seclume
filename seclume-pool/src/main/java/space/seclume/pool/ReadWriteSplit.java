@@ -535,12 +535,26 @@ public final class ReadWriteSplit implements DataSource {
                 toThePrimary = true;
                 toPrimary.increment();
             }
-            target.setAutoCommit(autoCommit);
-            if (isolation != null) {
-                target.setTransactionIsolation(isolation);
+            // Kept only once it has the caller's settings: one that failed half
+            // way stayed, and the next call ran on it as it was - in
+            // autoCommit, where a rollback undoes nothing.
+            Connection chosen = target;
+            try {
+                chosen.setAutoCommit(autoCommit);
+                if (isolation != null) {
+                    chosen.setTransactionIsolation(isolation);
+                }
+                chosen.setReadOnly(readOnly);
+            } catch (SQLException | RuntimeException e) {
+                target = null;
+                try {
+                    chosen.close();
+                } catch (SQLException | RuntimeException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
+                throw e;
             }
-            target.setReadOnly(readOnly);
-            return target;
+            return chosen;
         }
 
         // The interface's default methods: left out they compile, and do

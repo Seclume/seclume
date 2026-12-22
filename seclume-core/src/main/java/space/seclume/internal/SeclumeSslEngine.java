@@ -413,8 +413,16 @@ public final class SeclumeSslEngine extends SSLEngine {
         return outboundClosed && pipe.pendingOut() == 0;
     }
 
+    /**
+     * Ends both directions and frees the keys. Before the peer's close_notify
+     * on a connection that began, it then throws, as the {@code SSLEngine}
+     * contract says: an end the peer did not announce may be data cut off on
+     * the way - a truncation - and a client that relies on this method to
+     * tell the two apart must hear of it.
+     */
     @Override
-    public synchronized void closeInbound() {
+    public synchronized void closeInbound() throws SSLException {
+        boolean announced = inboundDone;
         inboundDone = true;
         // release() ends both directions - it frees the keys after the
         // close_notify - so the outbound side is closed too. Left open, a
@@ -422,6 +430,10 @@ public final class SeclumeSslEngine extends SSLEngine {
         // failed, where it should say CLOSED.
         outboundClosed = true;
         release();
+        if (!announced && started) {
+            throw new SSLException("the inbound side closed before the peer's close_notify - "
+                    + "what came last may have been cut off on the way");
+        }
     }
 
     @Override

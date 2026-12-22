@@ -64,7 +64,8 @@ public final class DiffieHellman implements AutoCloseable {
 
     /** {@code generator^exponent mod prime}, big-endian, {@link #length()} bytes - public. */
     public void publicValue(MemorySegment out, long offset) {
-        try (Arena call = Arena.ofConfined()) {
+        // Secret memory for the working values: they are powers of the exponent.
+        try (Arena call = space.seclume.internal.SecretMemoryArena.ofConfined()) {
             MemorySegment result = call.allocate(words * 4L);
             BigWords.modPowSecret(generator, exponent.segment(), 0, exponent.length(), prime,
                     words, result, call);
@@ -84,7 +85,8 @@ public final class DiffieHellman implements AutoCloseable {
             throw new IllegalArgumentException("the peer's public value has " + peerLength
                     + " bytes, the group " + length);
         }
-        try (Arena call = Arena.ofConfined()) {
+        // Secret memory: the working values end as the shared secret.
+        try (Arena call = space.seclume.internal.SecretMemoryArena.ofConfined()) {
             MemorySegment value = call.allocate(words * 4L);
             BigWords.fromBytes(peer, offset, peerLength, value, words);
             MemorySegment limit = call.allocate(words * 4L);

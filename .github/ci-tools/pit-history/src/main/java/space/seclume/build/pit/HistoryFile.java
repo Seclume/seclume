@@ -68,11 +68,38 @@ final class HistoryFile {
         return results;
     }
 
-    static void write(PrintWriter out, Map<String, Result> results) {
+    /**
+     * Writes the results; one whose test names the format cannot hold (a tab,
+     * a line break, the list separator - a display name may have them) is left
+     * out, and its mutant runs again next time. Thrown half way, it cut the
+     * file short and the run's close() with it.
+     *
+     * @return how many results were left out
+     */
+    static int write(PrintWriter out, Map<String, Result> results) {
         out.println(HEADER);
-        new TreeMap<>(results).forEach((key, r) -> out.println(key + '\t' + r.status() + '\t' + r.testsRun()
-                + '\t' + join(r.killing()) + '\t' + join(r.succeeding())));
+        int left = 0;
+        for (Map.Entry<String, Result> entry : new TreeMap<>(results).entrySet()) {
+            Result r = entry.getValue();
+            if (!holdable(r.killing()) || !holdable(r.succeeding())) {
+                left++;
+                continue;
+            }
+            out.println(entry.getKey() + '\t' + r.status() + '\t' + r.testsRun()
+                    + '\t' + join(r.killing()) + '\t' + join(r.succeeding()));
+        }
         out.flush();
+        return left;
+    }
+
+    private static boolean holdable(List<String> tests) {
+        for (String t : tests) {
+            if (t.indexOf('\t') >= 0 || t.indexOf('\n') >= 0 || t.indexOf('\r') >= 0
+                    || t.indexOf(LIST) >= 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static List<String> list(String field) {
@@ -80,11 +107,6 @@ final class HistoryFile {
     }
 
     private static String join(List<String> tests) {
-        for (String t : tests) {
-            if (t.indexOf('\t') >= 0 || t.indexOf('\n') >= 0 || t.indexOf(LIST) >= 0) {
-                throw new IllegalArgumentException("a test name the history cannot hold: " + t);
-            }
-        }
         return String.join(String.valueOf(LIST), tests);
     }
 }

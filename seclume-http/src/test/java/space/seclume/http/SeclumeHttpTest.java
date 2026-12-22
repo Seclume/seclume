@@ -165,6 +165,22 @@ class SeclumeHttpTest {
         }
     }
 
+    /**
+     * A body that ended with the server's close_notify leaves a wire nothing
+     * more comes on. It went back to the pool, and the next request - a POST,
+     * which is not sent twice - failed on it.
+     */
+    @Test
+    void aConnectionTheServerClosedIsNotPooled() throws Exception {
+        try (FakeHttpsServer server = new FakeHttpsServer(pki.serverContext());
+             SeclumeHttp http = SeclumeHttp.of(url(server, "", ""))) {
+            assertEquals("hello", text(http.send("GET", "/chunked-then-close", Map.of(), null)));
+            assertEquals("POST /after once", text(http.send("POST", "/after", Map.of(),
+                    "once".getBytes(StandardCharsets.UTF_8))));
+            assertEquals(2, server.connections.get(), "the closed connection was taken again");
+        }
+    }
+
     @Test
     void anUnreadBodyClosesItsConnection() throws Exception {
         try (FakeHttpsServer server = new FakeHttpsServer(pki.serverContext());

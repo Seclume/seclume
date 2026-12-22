@@ -328,6 +328,31 @@ class AdmissionServerTest {
         assertNull(response.get("patch"));
     }
 
+    /**
+     * The warnings quote what the pod's author wrote - an annotation's names -
+     * and go to the log with the pod's name: a line break in either forged a
+     * log line of its own. They are escaped, in the log and in the answer.
+     */
+    @Test
+    void whatThePodsAuthorWroteIsEscapedInTheWarnings() {
+        String answer = AdmissionServer.review("""
+                {"apiVersion":"admission.k8s.io/v1","request":{"uid":"u2","namespace":"shop",
+                 "kind":{"kind":"Pod"},"object":{"metadata":{"name":"p\\nFORGED","annotations":
+                 {"seclume.space/redact-dumps":"true",
+                  "seclume.space/containers":"app\\nINFO forged line"}},
+                 "spec":{"securityContext":{"runAsUser":1000},
+                  "containers":[{"name":"app","image":"app"}]}}}}""", Injection.Settings.of("img"));
+        Map<String, Object> response = Json.asObject(Json.asObject(Json.parse(answer))
+                .get("response"));
+        List<Object> warnings = Json.asArray(response.get("warnings"));
+        assertFalse(warnings.isEmpty(), answer);
+        for (Object warning : warnings) {
+            assertFalse(String.valueOf(warning).contains("\n"), String.valueOf(warning));
+        }
+        assertTrue(warnings.stream().anyMatch(w -> String.valueOf(w).contains("\\x0a")),
+                warnings.toString());
+    }
+
     @Test
     void aReviewWithoutAUidIsNoReview() {
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,

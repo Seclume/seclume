@@ -586,7 +586,8 @@ public final class EncryptedColumn {
         }
         try {
             return decrypt(ciphertext, context, target);
-        } catch (FieldEncryptionException e) {
+        } catch (IllegalStateException | FieldEncryptionException e) {
+            // A closed ring too, as the write path reports it.
             throw new SQLException(e.getMessage(), "22000", e);
         }
     }
@@ -599,7 +600,8 @@ public final class EncryptedColumn {
         }
         try {
             return plaintextLength(ciphertext);
-        } catch (FieldEncryptionException e) {
+        } catch (IllegalStateException | FieldEncryptionException e) {
+            // A closed ring too, as the write path reports it.
             throw new SQLException(e.getMessage(), "22000", e);
         }
     }
@@ -623,7 +625,8 @@ public final class EncryptedColumn {
             } finally {
                 plain.fill((byte) 0);
             }
-        } catch (FieldEncryptionException e) {
+        } catch (IllegalStateException | FieldEncryptionException e) {
+            // A closed ring too, as the write path reports it.
             throw new SQLException(e.getMessage(), "22000", e);
         }
     }

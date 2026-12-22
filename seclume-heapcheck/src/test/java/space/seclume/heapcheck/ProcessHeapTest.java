@@ -1,5 +1,6 @@
 package space.seclume.heapcheck;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -157,6 +158,36 @@ class ProcessHeapTest {
         }
     }
 
+    @Test
+    void aPathGoesToJcmdAsOneArgument() throws IOException {
+        assertEquals("'/a b/x.hprof'", ProcessHeap.quoted("/a b/x.hprof"));
+        assertEquals("\"/it's/x.hprof\"", ProcessHeap.quoted("/it's/x.hprof"));
+        assertThrows(IOException.class, () -> ProcessHeap.quoted("/'\"/x.hprof"));
+    }
+
+    /**
+     * jcmd echoes the path - and split it at a space: a folder named for a
+     * failure is no failure, and a space no second argument. The
+     * dump is judged by the JVM's own word that it was created.
+     */
+    @Test
+    void aPathThatSaysFailedIsNoFailure(@TempDir Path directory) throws Exception {
+        String canary = "zlFailedPath" + Long.toHexString(System.nanoTime());
+        Process target = start(canary);
+        try {
+            // a space too: jcmd split the path there
+            Path folder = Files.createDirectories(directory.resolve("failed Exception"));
+            Path dump = folder.resolve("dump.hprof");
+            ProcessHeap.dump(Long.toString(target.pid()), dump);
+            assertIsTheDumpOf(dump, canary);
+            IOException refused = assertThrows(IOException.class,
+                    () -> ProcessHeap.dump(Long.toString(target.pid()), dump));
+            assertTrue(refused.getMessage().contains("jcmd"), refused.getMessage());
+        } finally {
+            target.destroyForcibly();
+        }
+    }
+
     /**
      * An agent that runs already is not used either: its address is the
      * process's to say. The dump goes through the attach mechanism.
@@ -184,7 +215,95 @@ class ProcessHeapTest {
     @Test
     void aProcessOfThisFileSystemIsNotInAnother() {
         assertFalse(HeapCheck.otherFileSystem(Long.toString(ProcessHandle.current().pid())));
-        assertFalse(HeapCheck.otherFileSystem("999999999"), "unknown is not another");
+        assertEquals(HeapCheck.FileSystemSight.SAME,
+                HeapCheck.fileSystemOf(Long.toString(ProcessHandle.current().pid())));
+    }
+
+    /**
+     * A mount namespace that cannot be read is not taken for this one: the
+     * dump would stay in the process's file system. Where there are no mount
+     * namespaces, every process sees this one.
+     */
+    @Test
+    void aFileSystemThatCannotBeToldIsNotTakenForThisOne() {
+        assertEquals(HeapCheck.FileSystemSight.SAME, HeapCheck.fileSystemOf("999999999"),
+                "no such process: the attach says so, not this");
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                Files.exists(Path.of("/proc/self/ns/mnt"), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        && !"root".equals(System.getProperty("user.name")),
+                "Linux, not as root: init's mount namespace cannot be read");
+        // init's namespace cannot be read; whether it is this one, its mount table says
+        boolean same;
+        try {
+            same = HeapCheck.sameMounts(Files.readString(Path.of("/proc/self/mountinfo")),
+                    Files.readString(Path.of("/proc/1/mountinfo")));
+        } catch (IOException unreadable) {
+            same = false;
+        }
+        assertEquals(same ? HeapCheck.FileSystemSight.SAME : HeapCheck.FileSystemSight.UNKNOWN,
+                HeapCheck.fileSystemOf("1"));
+        assertEquals(!same, HeapCheck.otherFileSystem("1"));
+    }
+
+    @Test
+    void mountTablesAreTheSameNamespaceOnlyWhenEqual() {
+        String table = "22 1 0:21 / / rw,relatime - overlay overlay rw\n"
+                + "23 22 0:5 / /proc rw - proc proc rw\n";
+        assertTrue(HeapCheck.sameMounts(table, table));
+        assertFalse(HeapCheck.sameMounts(table, table.replace("22 1 ", "41 1 ")),
+                "a copy of every mount under ids of its own is another namespace");
+        assertFalse(HeapCheck.sameMounts("", ""));
+        assertFalse(HeapCheck.sameMounts(table, ""));
+    }
+
+    /**
+     * A process seclume closed - dumpable 0, as every application with a
+     * secret in it is - keeps its namespace from its own user. It is in this
+     * file system all the same, and heapcheck checks it.
+     */
+    @Test
+    void aClosedProcessInThisFileSystemIsCheckedHere() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                Files.exists(Path.of("/proc/self/ns/mnt"), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        && !"root".equals(System.getProperty("user.name")),
+                "Linux, not as root: root reads every namespace");
+        Process target = startClosed();
+        try {
+            String pid = Long.toString(target.pid());
+            assertThrows(IOException.class,
+                    () -> Files.readSymbolicLink(Path.of("/proc", pid, "ns", "mnt")),
+                    "the child did not close itself - the test proves nothing");
+            assertEquals(HeapCheck.FileSystemSight.SAME, HeapCheck.fileSystemOf(pid));
+        } finally {
+            target.destroyForcibly();
+        }
+    }
+
+    /** A process that closes itself as seclume does, then waits. */
+    public static final class ClosedTarget {
+        public static void main(String[] arguments) throws InterruptedException {
+            space.seclume.internal.ProcessHardening.apply();
+            System.out.println("ready " + space.seclume.internal.ProcessHardening.closed());
+            System.out.flush();
+            Thread.sleep(TimeUnit.MINUTES.toMillis(3));
+        }
+    }
+
+    private static Process startClosed() throws IOException {
+        Process process = new ProcessBuilder(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
+                ClosedTarget.class.getName()).redirectErrorStream(true).start();
+        try (BufferedReader output = new BufferedReader(new InputStreamReader(
+                process.getInputStream(), StandardCharsets.UTF_8))) {
+            for (String line = output.readLine(); line != null; line = output.readLine()) {
+                if (line.startsWith("ready")) {
+                    return process;
+                }
+            }
+        }
+        process.destroyForcibly();
+        throw new IOException("the closed target never got ready");
     }
 
     /**

@@ -1518,6 +1518,28 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
     }
 
+    private final java.util.concurrent.atomic.AtomicBoolean toldNoReset =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * A used connection went back over a driver with no session reset of its
+     * own, and no {@code resetSql} is set. Said once: what the borrower left
+     * in the session goes to the next one - a transaction begun in SQL with
+     * autoCommit on (rolled back only when the pool turned autoCommit off),
+     * a role, a setting, a temporary table. seclume's own drivers reset; a
+     * foreign driver needs the SQL.
+     */
+    void noSessionReset() {
+        if (toldNoReset.compareAndSet(false, true)) {
+            Logger.getLogger(SeclumePool.class.getName()).warning(settings.getName()
+                    + " - the driver behind this pool has no session reset of its own and no "
+                    + "resetSql is set: what a borrower leaves in the session - a transaction "
+                    + "begun in SQL while autoCommit is on, a role, a setting, a temporary "
+                    + "table - goes to the next borrower. Set resetSql to the database's reset, "
+                    + "for example ROLLBACK; DISCARD ALL on PostgreSQL");
+        }
+    }
+
     // ---- housekeeping ----------------------------------------------------
 
     /**
@@ -1531,7 +1553,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     private void housekeeping() {
         while (!closed) {
             try {
-                Thread.sleep(Math.max(250, settings.getValidationTimeout().toMillis()));
+                Thread.sleep(housekeepingTick(settings.getValidationTimeout().toMillis(),
+                        keepaliveNanos, settings.getIdleTimeout().toNanos()));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -1553,6 +1576,24 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                         .warning(settings.getName() + " - housekeeping failed: " + e);
             }
         }
+    }
+
+    /**
+     * How long housekeeping sleeps between rounds: at most the validation
+     * timeout, as always, and at most a quarter of the keepalive and of the
+     * idle timeout - paced by the validation timeout alone, a keepalive of 30 s
+     * under a validation timeout of 60 s went out a minute late, after the
+     * server had dropped the session. Never below 250 ms.
+     */
+    static long housekeepingTick(long validationMillis, long keepaliveNanos, long idleTimeoutNanos) {
+        long tick = validationMillis;
+        if (keepaliveNanos > 0) {
+            tick = Math.min(tick, keepaliveNanos / 4_000_000L);
+        }
+        if (idleTimeoutNanos > 0) {
+            tick = Math.min(tick, idleTimeoutNanos / 4_000_000L);
+        }
+        return Math.max(250, tick);
     }
 
     /**

@@ -19,7 +19,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLServerSocket;
 
 /**
  * An OAuth 2.0 token endpoint for the tests (the JDK's TLS 1.3): the client
@@ -41,6 +40,11 @@ final class FakeTokenServer implements AutoCloseable {
     /** When set, only this much of a response head is written, and the connection closed. */
     String rawHead;
     String tokenType = "Bearer";
+    /**
+     * When set, the answer goes without a length, and then the TCP connection
+     * is closed under TLS - no close_notify: what came may have been cut off.
+     */
+    volatile boolean cutWithoutCloseNotify;
 
     /** For private_key_jwt: the key that checks the client assertion, and the audience. */
     java.security.PublicKey assertionKey;
@@ -53,13 +57,15 @@ final class FakeTokenServer implements AutoCloseable {
     final List<String> clientAuths = new CopyOnWriteArrayList<>();
     final AtomicInteger issued = new AtomicInteger();
 
-    private final SSLServerSocket listener;
+    // TLS is layered over each accepted socket, so that a test can close the
+    // TCP connection under it without TLS saying goodbye
+    private final java.net.ServerSocket listener;
+    private final SSLContext tls;
     private Thread acceptor;
 
     FakeTokenServer(SSLContext tls) throws IOException {
-        listener = (SSLServerSocket) tls.getServerSocketFactory()
-                .createServerSocket(0, 50, InetAddress.getLoopbackAddress());
-        listener.setEnabledProtocols(new String[] {"TLSv1.3"});
+        this.tls = tls;
+        listener = new java.net.ServerSocket(0, 50, InetAddress.getLoopbackAddress());
     }
 
     synchronized int port() {
@@ -74,8 +80,12 @@ final class FakeTokenServer implements AutoCloseable {
     private void accept() {
         while (!listener.isClosed()) {
             try {
-                Socket socket = listener.accept();
-                Thread session = new Thread(() -> serve(socket), "fake-token-session");
+                Socket plain = listener.accept();
+                javax.net.ssl.SSLSocket socket = (javax.net.ssl.SSLSocket) tls.getSocketFactory()
+                        .createSocket(plain, null, plain.getPort(), true);
+                socket.setUseClientMode(false);
+                socket.setEnabledProtocols(new String[] {"TLSv1.3"});
+                Thread session = new Thread(() -> serve(plain, socket), "fake-token-session");
                 session.setDaemon(true);
                 session.start();
             } catch (IOException closed) {
@@ -84,7 +94,8 @@ final class FakeTokenServer implements AutoCloseable {
         }
     }
 
-    private void serve(Socket socket) {
+    private void serve(Socket plain, Socket socket) {
+        this.plain.set(plain);
         try (socket; InputStream in = new BufferedInputStream(socket.getInputStream())) {
             OutputStream out = socket.getOutputStream();
             String requestLine = readLine(in);
@@ -177,7 +188,18 @@ final class FakeTokenServer implements AutoCloseable {
         }
     }
 
+    private final ThreadLocal<Socket> plain = new ThreadLocal<>();
+
     private void answer(OutputStream out, int status, String json) throws IOException {
+        if (cutWithoutCloseNotify) {
+            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+            out.write(("HTTP/1.1 " + status + " OK\r\nContent-Type: application/json\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            out.write(bytes);
+            out.flush();
+            plain.get().close();
+            throw new IOException("the connection is cut here, as asked");
+        }
         if (rawHead != null) {
             out.write(rawHead.getBytes(StandardCharsets.US_ASCII));
             out.flush();

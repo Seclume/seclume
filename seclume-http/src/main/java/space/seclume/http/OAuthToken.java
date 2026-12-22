@@ -383,7 +383,12 @@ final class OAuthToken implements BearerSource {
                 }
                 at += n;
             }
-            wire.readLine(MAX_LINE);                    // the CRLF after the chunk
+            // The CRLF after the chunk, and nothing else: a chunk longer than its
+            // size line is a malformed answer, not one to take part of.
+            String after = wire.readLine(MAX_LINE);
+            if (after == null || !after.isEmpty()) {
+                throw new IOException("the token endpoint sent a malformed chunk");
+            }
         }
     }
 

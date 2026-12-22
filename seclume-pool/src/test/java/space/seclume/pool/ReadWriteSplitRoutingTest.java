@@ -54,6 +54,8 @@ class ReadWriteSplitRoutingTest {
         final List<String> calls = new ArrayList<>();
         int opened;
         int closed;
+        /** Thrown once by the next setAutoCommit - a transient failure. */
+        SQLException failSetAutoCommit;
 
         Server(String name) {
             this.name = name;
@@ -139,6 +141,11 @@ class ReadWriteSplitRoutingTest {
                             case "getAutoCommit":
                                 return autoCommit[0];
                             case "setAutoCommit":
+                                if (failSetAutoCommit != null) {
+                                    SQLException failure = failSetAutoCommit;
+                                    failSetAutoCommit = null;
+                                    throw failure;
+                                }
                                 autoCommit[0] = (Boolean) Objects.requireNonNull(arguments)[0];
                                 break;
                             default:
@@ -253,6 +260,29 @@ class ReadWriteSplitRoutingTest {
         assertTrue(connection.isClosed());
         SQLException closed = assertThrows(SQLException.class, connection::createStatement);
         assertEquals("08003", closed.getSQLState());
+    }
+
+    /**
+     * A connection that failed to take the caller's settings is not kept: the
+     * next statement ran on it as it was - in autoCommit, where a rollback
+     * undoes nothing.
+     */
+    @Test
+    void aConnectionThatFailedItsSettingsIsNotKept() throws Exception {
+        try (Connection connection = split.getConnection()) {
+            connection.setAutoCommit(false);
+            primary.failSetAutoCommit = new SQLException("the link dropped", "08006");
+            SQLException failed = assertThrows(SQLException.class, connection::createStatement);
+            assertEquals("08006", failed.getSQLState());
+            assertEquals(1, primary.closed, "the half-set connection was kept");
+            try (Statement statement = connection.createStatement()) {
+                assertNotNull(statement);
+            }
+            assertEquals(2, primary.opened);
+            assertFalse(connection.getAutoCommit());
+            assertTrue(primary.calls.stream().filter("setAutoCommit[false]"::equals).count() >= 1,
+                    primary.calls.toString());
+        }
     }
 
     @Test
