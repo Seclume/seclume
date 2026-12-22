@@ -215,6 +215,29 @@ class OAuthClientCredentialsTest {
         }
     }
 
+    /**
+     * An answer without a length is read up to the end of the connection - the
+     * end TLS announces with close_notify. A TCP close without it is a cut,
+     * and an answer that may have been cut is no answer.
+     */
+    @Test
+    void anAnswerCutOffWithoutCloseNotifyIsRefused() throws Exception {
+        try (FakeTokenServer tokens = new FakeTokenServer(pki.serverContext());
+             FakeHttpsServer api = api(tokens);
+             SeclumeHttp http = SeclumeHttp.of(url(api, tokens, ""))) {
+            tokens.cutWithoutCloseNotify = true;
+            // The whole JSON came - only TLS can tell that it was not cut.
+            IOException e = assertThrows(IOException.class,
+                    () -> http.send("GET", "/", Map.of(), null));
+            StringBuilder chain = new StringBuilder();
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                chain.append(t.getMessage()).append(" / ");
+            }
+            assertTrue(chain.toString().contains("connection ended"), chain.toString());
+            assertTrue(api.received.isEmpty(), "a token from a cut-off answer was used");
+        }
+    }
+
     @Test
     void onlyBearerTokensAreSent() throws Exception {
         try (FakeTokenServer tokens = new FakeTokenServer(pki.serverContext());
