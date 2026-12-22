@@ -107,7 +107,7 @@ class LocalHandOverStateTest {
         ResultSet rowsB = second.executeQuery();
         assertTrue(rowsB.next());                        // left open as well
         try {
-            handOverWithAStaleCursor(connection, first, second);
+            handOverWithAStaleCursor(connection);
         } finally {
             // Closed only now, whatever became of them: the session went over to
             // another connection with their handles.
@@ -126,8 +126,7 @@ class LocalHandOverStateTest {
         }
     }
 
-    private void handOverWithAStaleCursor(Connection connection, PreparedStatement first,
-                                          PreparedStatement second) throws Exception {
+    private void handOverWithAStaleCursor(Connection connection) throws Exception {
         TdsSession session = connection.unwrap(TdsSession.class);
         assertEquals(2, session.cursorsOpen());
         int gone = session.snapshot().cursors()[0];

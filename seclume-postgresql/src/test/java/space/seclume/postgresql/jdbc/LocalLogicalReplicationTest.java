@@ -101,7 +101,7 @@ class LocalLogicalReplicationTest {
             s.execute("insert into repl_t values (1, 'it''s one')");
             s.execute("update repl_t set note = 'two' where id = 1");
         }
-        long acknowledged;
+        long acknowledged = 0;
         try (Connection replication = DriverManager.getConnection(url + "&replication=database");
              PgReplicationStream changes = replication.unwrap(PgConnection.class)
                      .startLogicalReplication(SLOT, PgReplicationStream.lsn("0/0"),
@@ -109,21 +109,19 @@ class LocalLogicalReplicationTest {
             // The slot sees the whole database, and other tests write to it
             // meanwhile: this table's changes are picked out, in their order.
             List<String> mine = new ArrayList<>();
-            PgReplicationStream.Change last = null;
             while (mine.size() < 2) {
                 PgReplicationStream.Change change = changes.read();
                 assertNotNull(change, "the stream ended early");
                 String text = new String(change.data(), StandardCharsets.UTF_8);
                 if (text.startsWith("table public.repl_t:")) {
                     mine.add(text);
-                    last = change;
+                    acknowledged = change.lsn();
                 }
             }
             assertEquals("table public.repl_t: INSERT: id[integer]:1 note[text]:'it''s one'",
                     mine.get(0));
             assertTrue(mine.get(1).contains("UPDATE") && mine.get(1).contains("'two'"),
                     mine.get(1));
-            acknowledged = last.lsn();
             changes.acknowledge(acknowledged);
             assertThrows(SQLException.class, () -> replication.createStatement()
                     .executeQuery("select 1"), "the connection is the stream's");

@@ -60,6 +60,7 @@ import space.seclume.tck.fuzz.HostileTransport;
 @Timeout(1200)
 class AlwaysEncryptedFuzzTest {
 
+    private static final SecureRandom RANDOM = new SecureRandom();
     private static final byte[] ROOT = new byte[32];
     private static final KeyPair MASTER;
     private static final ColumnEncryption ENCRYPTION;
@@ -75,7 +76,7 @@ class AlwaysEncryptedFuzzTest {
             MASTER = rsa.generateKeyPair();
             Path pem = Files.createTempFile("cmk", ".pem");
             pem.toFile().deleteOnExit();
-            Files.writeString(pem, "-----BEGIN PRIVATE KEY-----\n"
+            Files.writeString(pem, "-----BEGIN PRIVATE KEY-----\n" // gitleaks:allow - the header only, the key is made above
                     + Base64.getMimeEncoder().encodeToString(MASTER.getPrivate().getEncoded())
                     + "\n-----END PRIVATE KEY-----\n");
             ENCRYPTION = ColumnEncryption.of(Map.of(ColumnEncryption.SETTING, "Enabled",
@@ -289,7 +290,7 @@ class AlwaysEncryptedFuzzTest {
     private static byte[] encrypt(byte[] plain) {
         try {
             byte[] iv = new byte[16];
-            new SecureRandom().nextBytes(iv);
+            RANDOM.nextBytes(iv);
             Cipher aes = Cipher.getInstance("AES/CBC/PKCS5Padding");
             aes.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(derived("encryption"), "AES"),
                     new IvParameterSpec(iv));

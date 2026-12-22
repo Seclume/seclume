@@ -128,13 +128,15 @@ public final class Bulk {
                 for (int i = 0; i < row.length; i++) {
                     insert.setObject(i + 1, row[i]);
                 }
-                insert.addBatch();
+                insert.addBatch(); // nosemgrep - table and columns are checked to be identifiers: identifiers()
                 if (++pending == BATCH) {
+                    // nosemgrep - table and columns are checked to be identifiers: identifiers()
                     loaded += sum(insert.executeLargeBatch(), pending);
                     pending = 0;
                 }
             }
             if (pending > 0) {
+                // nosemgrep - table and columns are checked to be identifiers: identifiers()
                 loaded += sum(insert.executeLargeBatch(), pending);
             }
         }

@@ -10,6 +10,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.CallableStatement;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -101,9 +102,13 @@ class LocalOracleFanTest {
     private void service(String verb, String name) throws SQLException {
         try (SeclumePool admin = pool(serviceB);
              Connection connection = admin.getConnection();
-             Statement statement = connection.createStatement()) {
-            statement.execute("begin dbms_service." + verb + "_service('" + name
-                    + "', dbms_service.all_instances); end;");
+             CallableStatement statement = connection.prepareCall(switch (verb) {
+                 case "start" -> "begin dbms_service.start_service(?, dbms_service.all_instances); end;";
+                 case "stop" -> "begin dbms_service.stop_service(?, dbms_service.all_instances); end;";
+                 default -> throw new IllegalArgumentException(verb);
+             })) {
+            statement.setString(1, name);
+            statement.execute();
         }
     }
 

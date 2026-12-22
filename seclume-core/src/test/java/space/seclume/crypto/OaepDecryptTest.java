@@ -48,11 +48,13 @@ class OaepDecryptTest {
         return cipher.doFinal(key);
     }
 
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
+
     @Test
     void sha1AndSha256WrappedKeysUnwrap() throws Exception {
         Assumptions.assumeTrue(PrivateSigningKey.available(), "no OpenSSL 3 or CNG here");
         byte[] cek = new byte[32];
-        new java.security.SecureRandom().nextBytes(cek);
+        RANDOM.nextBytes(cek);
         try (Arena arena = Arena.ofConfined(); PrivateSigningKey key = backend(pair, arena)) {
             for (String[] hash : new String[][] {{"SHA-1", "SHA1"}, {"SHA-256", "SHA256"}}) {
                 byte[] wrapped = wrap(hash[0], cek);

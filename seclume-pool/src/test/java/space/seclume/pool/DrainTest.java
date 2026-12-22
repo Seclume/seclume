@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 
 import org.junit.jupiter.api.Test;
@@ -45,7 +46,9 @@ class DrainTest {
             assertFalse(third.closed.get(), "one not picked was closed");
             assertFalse(first.closed.get(), "closed under its borrower");
             assertFalse(a.isClosed());
-            a.createStatement().close();
+            try (Statement statement = a.createStatement()) {
+                assertFalse(statement.isClosed(), "the borrower's work was disturbed");
+            }
             a.close();
             assertTrue(first.closed.get(), "lent again after the drain");
             assertEquals(1, pool.drained());

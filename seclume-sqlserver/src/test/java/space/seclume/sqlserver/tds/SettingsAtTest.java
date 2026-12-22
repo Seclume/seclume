@@ -61,7 +61,7 @@ class SettingsAtTest {
             rsa.initialize(2048);
             java.nio.file.Path pem = java.nio.file.Files.createTempFile("cmk", ".pem");
             pem.toFile().deleteOnExit();
-            java.nio.file.Files.writeString(pem, "-----BEGIN PRIVATE KEY-----\n"
+            java.nio.file.Files.writeString(pem, "-----BEGIN PRIVATE KEY-----\n" // gitleaks:allow - the header only, the key is made above
                     + java.util.Base64.getMimeEncoder().encodeToString(
                             rsa.generateKeyPair().getPrivate().getEncoded())
                     + "\n-----END PRIVATE KEY-----\n");

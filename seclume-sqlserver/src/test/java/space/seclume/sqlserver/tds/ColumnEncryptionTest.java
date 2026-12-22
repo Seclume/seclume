@@ -42,10 +42,12 @@ class ColumnEncryptionTest {
                 .getBytes(StandardCharsets.UTF_16LE));
     }
 
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
+
     /** What mssql-jdbc writes for {@code plain}. */
     private static byte[] encrypt(byte[] plain) throws Exception {
         byte[] iv = new byte[16];
-        new java.security.SecureRandom().nextBytes(iv);
+        RANDOM.nextBytes(iv);
         Cipher aes = Cipher.getInstance("AES/CBC/PKCS5Padding");
         aes.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(derived("encryption"), "AES"),
                 new IvParameterSpec(iv));
@@ -83,7 +85,7 @@ class ColumnEncryptionTest {
     void whatTheJdkEncryptsAsSqlServerSpecifiesComesBack() throws Exception {
         for (int length : new int[] {0, 1, 15, 16, 17, 100}) {
             byte[] plain = new byte[length];
-            new java.util.Random(length).nextBytes(plain);
+            RANDOM.nextBytes(plain);
             assertArrayEquals(plain, decrypt(encrypt(plain)), length + " bytes");
         }
     }
