@@ -461,6 +461,12 @@ public class SeclumeAutoConfiguration {
             if (pool.getLeakDetectionThreshold() != null) {
                 settings.setLeakDetectionThreshold(pool.getLeakDetectionThreshold());
             }
+            if (pool.getLanes() != null && !pool.getLanes().isEmpty()) {
+                settings.setLanes(pool.getLanes());
+            }
+            if (pool.getOtherLaneLimit() != null) {
+                settings.setOtherLaneLimit(pool.getOtherLaneLimit());
+            }
             if (pool.getWarmup() != null) {
                 settings.setWarmup(pool.getWarmup());
             }

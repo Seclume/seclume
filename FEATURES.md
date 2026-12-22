@@ -601,6 +601,20 @@ the generator's state twice and draw the same keys twice. `seclume-crac/proof/ru
 restores one image twice and compares the bytes drawn (27.11.2026: different with seclume
 registered; in a container the pid changes, so OpenSSL also reseeds on its own there).
 
+### Lanes: one tenant cannot take the whole pool
+
+A pool shared by tenants, or by a service's web requests and its nightly export, is only as
+available as its busiest user lets it be. One slow report can hold every connection while
+everybody else waits. `PoolSettings.setLanes(Map.of("report", 3))` gives that lane at most
+three connections at once. A borrow beyond that waits, within the connection timeout, for one of
+its own lane to come back, even while the pool has others free. The borrower names its lane
+with `PoolLane.run("report", ...)`, or `setLane(supplier)` names it, the request's tenant for
+instance. `setOtherLaneLimit(n)` gives every lane that is not listed a limit of its own. In
+Spring: `seclume.datasources.<name>.pool.lanes.report=3` and `...pool.other-lane-limit=2`.
+
+A wait in a lane is recorded as the JFR event `space.seclume.PoolLaneWait`, with the lane's
+name, so a slow request can be told apart from a lane that is full. `lanesInUse()` says what
+each lane has borrowed. Without lanes configured, a borrow costs what it did before.
 ## Several servers, and which one to take
 
 A comma-separated host list fails over while connecting. With `targetServerType`, it also

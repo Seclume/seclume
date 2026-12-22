@@ -58,6 +58,9 @@ public final class PoolSettings {
      * in total. Zero puts the old behaviour back.
      */
     private Duration credentialSpread = Duration.ofMinutes(1);
+    private java.util.Map<String, Integer> lanes = java.util.Map.of();
+    private int otherLaneLimit;
+    private Supplier<String> lane;
 
     /**
      * Where the pool learns when the current credential stops working.
@@ -87,6 +90,52 @@ public final class PoolSettings {
 
     /** Defaults; frameworks fill in from here through the setters. */
     public PoolSettings() {
+    }
+
+    /**
+     * The lanes and how many connections each may have borrowed at once - see
+     * {@link PoolLane}. A borrow in a lane that has its share in use waits for
+     * one of its own to come back, within the connection timeout, even while
+     * the pool has others free. A lane not listed here is not limited, unless
+     * {@link #setOtherLaneLimit} says otherwise. Each limit is 1 to
+     * {@code maximumPoolSize}; the limits need not add up to it.
+     */
+    public void setLanes(java.util.Map<String, Integer> lanes) {
+        this.lanes = java.util.Map.copyOf(lanes);
+    }
+
+    public java.util.Map<String, Integer> getLanes() {
+        return lanes;
+    }
+
+    /**
+     * The limit of each lane {@link #setLanes} does not list - a tenant that
+     * is not named still gets a lane of its own, of this size. 0, the
+     * default: such lanes are not limited.
+     */
+    public void setOtherLaneLimit(int otherLaneLimit) {
+        if (otherLaneLimit < 0) {
+            throw new IllegalArgumentException("otherLaneLimit is 0 or more, not "
+                    + otherLaneLimit);
+        }
+        this.otherLaneLimit = otherLaneLimit;
+    }
+
+    public int getOtherLaneLimit() {
+        return otherLaneLimit;
+    }
+
+    /**
+     * The lane of a borrow that names none with {@link PoolLane} - the tenant
+     * of the current request, say; null for none. A supplier that throws
+     * refuses the borrow.
+     */
+    public void setLane(Supplier<String> lane) {
+        this.lane = lane;
+    }
+
+    public Supplier<String> getLane() {
+        return lane;
     }
 
     public String getName() {

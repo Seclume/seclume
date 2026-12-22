@@ -160,6 +160,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     private final CopyOnWriteArrayList<PoolEntry> entries = new CopyOnWriteArrayList<>();
     /** This many connections may exist; every <b>connection</b> holds one. */
     private final Semaphore permits;
+    /** The lanes - see {@link PoolLane}; null without any, and then they cost nothing. */
+    private final PoolLanes lanes;
     private final int capacity;
     // A replacement may outlive its entry, and retirement releases the slot
     // before closing the driver connection. Neither touches the borrow fast path.
@@ -230,6 +232,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         this.keepaliveNanos = settings.getKeepaliveTime().toNanos();
         this.capacity = settings.getMaximumPoolSize();
         this.permits = new Semaphore(capacity);
+        this.lanes = PoolLanes.of(settings);
         // More slots than connections, on purpose: threads pick their slot by
         // a hash, and eight threads in sixteen slots collide far more often
         // than the numbers suggest. With room to spare each thread mostly
@@ -322,6 +325,22 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                     "08003");
         }
         boolean byRequest = left < wait;
+        PoolLanes.Lane lane = lanes == null ? null : lanes.current();
+        if (lane == null) {
+            return borrow(now, left, byRequest, null);
+        }
+        long waited = lanes.enter(lane, left);
+        try {
+            return borrow(waited == 0 ? now : System.nanoTime(), Math.max(1, left - waited),
+                    byRequest, lane);
+        } catch (SQLException | RuntimeException | Error e) {
+            lane.free.release();
+            throw e;
+        }
+    }
+
+    private Connection borrow(long now, long left, boolean byRequest, PoolLanes.Lane lane)
+            throws SQLException {
         PoolEntry entry = takeUsable(now, now + left);
         if (entry == null) {
             // Only here: a borrow that found a free connection waited for
@@ -336,7 +355,23 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 PoolEvents.endWait(waiting, settings.getName(), borrowed.sum(), timedOut);
             }
         }
-        return lend(entry, now);
+        // Before lending: the lane's place goes back with the connection,
+        // whichever way it comes back.
+        if (lane == null) {
+            return lend(entry, now);
+        }
+        entry.lane(lane);
+        try {
+            return lend(entry, now);
+        } catch (SQLException | RuntimeException | Error e) {
+            entry.takeLane();
+            throw e;
+        }
+    }
+
+    /** What each lane has borrowed now - see {@link PoolLane}; empty without lanes. */
+    public java.util.Map<String, Integer> lanesInUse() {
+        return lanes == null ? java.util.Map.of() : lanes.inUse();
     }
 
     /**
@@ -359,6 +394,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         var context = space.seclume.BorrowContext.named();
         if (context == null ? settings.getSessionContext() != null : !context.isEmpty()) {
             return null;
+        }
+        if (lanes != null && lanes.current() != null) {
+            return null;                    // a lane may have to wait: an ordinary borrow
         }
         long now = System.nanoTime();
         // Every free connection is looked at, not only the first: the first
@@ -1332,6 +1370,10 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
 
     /** Returns a connection - the route out of {@link PooledConnection}. */
     void release(PoolEntry entry, boolean broken) {
+        PoolLanes.Lane lane = entry.takeLane();
+        if (lane != null) {
+            lane.free.release();
+        }
         if (entry.state() == PoolEntry.State.CLOSED) {
             // Closed under its borrower - a rotation's grace, a shutdown past
             // its drain - which left the statement cache to this thread: see

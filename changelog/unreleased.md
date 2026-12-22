@@ -265,6 +265,9 @@ Everything merged since the last release, in full - each pull request adds its e
   came as `nvarchar` text and a vector's elements were rounded to the server's text. A server that did not
   acknowledge vectors is sent no `float[]` (`0A000`). `getObject(i, type)` now also gives a column's value when
   it already is of the class asked for. `LocalJsonVectorTest`, `TdsVectorTest`.
+- **Pool lanes.** `PoolSettings.setLanes(...)` limits how many connections a lane - a tenant, a kind of caller - may
+  borrow at once; a borrow beyond that waits for one of its own lane, not of everybody's. Named with `PoolLane` or
+  a supplier; a wait is recorded as the JFR event `space.seclume.PoolLaneWait`. `PoolLaneTest`.
 - **One bulk insert for all four: `Bulk.insert(connection, table, columns, rows)`.** COPY on PostgreSQL, `LOAD DATA
   LOCAL` on MySQL (with `loadDataLocal=true`), the bulk-load protocol on SQL Server, array DML on Oracle. Table and
   columns must be identifiers. On MySQL the load runs behind a savepoint and is rolled back if LOCAL turned a

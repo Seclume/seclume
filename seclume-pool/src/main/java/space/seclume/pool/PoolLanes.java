@@ -1,0 +1,146 @@
+package space.seclume.pool;
+
+import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+
+/** The pool's lanes - see {@link PoolSettings#setLanes}. Null in a pool without any. */
+final class PoolLanes {
+
+    /** Lanes that are not configured, each of {@code otherLimit}, at most this many. */
+    static final int MOST_OTHER_LANES = 4096;
+
+    /** One lane: its name, its limit, and the connections it may still borrow. */
+    static final class Lane {
+        final String name;
+        final int limit;
+        final Semaphore free;
+
+        Lane(String name, int limit) {
+            this.name = name;
+            this.limit = limit;
+            this.free = new Semaphore(limit);
+        }
+
+        int inUse() {
+            return limit - free.availablePermits();
+        }
+    }
+
+    private final String pool;
+    private final Map<String, Lane> configured;
+    private final int otherLimit;
+    private final Map<String, Lane> others = new ConcurrentHashMap<>();
+    private final Supplier<String> supplier;
+
+    private PoolLanes(String pool, Map<String, Lane> configured, int otherLimit,
+            Supplier<String> supplier) {
+        this.pool = pool;
+        this.configured = configured;
+        this.otherLimit = otherLimit;
+        this.supplier = supplier;
+    }
+
+    /** The lanes of these settings, or null when there are none. */
+    static PoolLanes of(PoolSettings settings) {
+        Map<String, Integer> limits = settings.getLanes();
+        int other = settings.getOtherLaneLimit();
+        if (limits.isEmpty() && other == 0) {
+            return null;
+        }
+        int most = settings.getMaximumPoolSize();
+        Map<String, Lane> lanes = new java.util.HashMap<>();
+        for (Map.Entry<String, Integer> limit : limits.entrySet()) {
+            lanes.put(limit.getKey(), new Lane(limit.getKey(), check(limit.getKey(),
+                    limit.getValue(), most)));
+        }
+        if (other != 0) {
+            check("for the other lanes", other, most);
+        }
+        return new PoolLanes(settings.getName(), Map.copyOf(lanes), other, settings.getLane());
+    }
+
+    private static int check(String lane, Integer limit, int most) {
+        if (limit == null || limit < 1 || limit > most) {
+            throw new IllegalArgumentException("a lane's limit is 1 to maximumPoolSize ("
+                    + most + "), not " + limit + " - lane " + lane);
+        }
+        return limit;
+    }
+
+    /** The lane of this borrow, or null when it is counted against none. */
+    Lane current() throws SQLException {
+        String name = PoolLane.current();
+        if (name == null && supplier != null) {
+            try {
+                name = supplier.get();
+            } catch (RuntimeException failed) {
+                throw new SQLException(pool + " - the lane supplier failed; no connection was "
+                        + "handed out", "08004", failed);
+            }
+        }
+        if (name == null) {
+            return null;
+        }
+        Lane lane = configured.get(name);
+        if (lane != null || otherLimit == 0) {
+            return lane;
+        }
+        lane = others.get(name);
+        if (lane != null) {
+            return lane;
+        }
+        if (others.size() >= MOST_OTHER_LANES) {
+            // Refused rather than let through: a lane that is not counted is
+            // the bulkhead gone for exactly the caller nobody planned for.
+            throw new SQLTransientConnectionException(pool + " - more than "
+                    + MOST_OTHER_LANES + " lanes; no connection was handed out", "08004");
+        }
+        return others.computeIfAbsent(name, n -> new Lane(n, otherLimit));
+    }
+
+    /**
+     * Takes a place in the lane, waiting at most {@code nanos}.
+     *
+     * @return the nanoseconds the wait took
+     */
+    long enter(Lane lane, long nanos) throws SQLException {
+        if (lane.free.tryAcquire()) {
+            return 0;
+        }
+        long began = System.nanoTime();
+        PoolEvents.LaneWait waiting = PoolEvents.beginLaneWait();
+        boolean entered = false;
+        try {
+            entered = lane.free.tryAcquire(Math.max(0, nanos), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SQLTransientConnectionException(pool + " - interrupted while waiting "
+                    + "in lane " + lane.name, "08003", e);
+        } finally {
+            PoolEvents.endLaneWait(waiting, pool, lane.name, lane.inUse(), !entered);
+        }
+        if (!entered) {
+            throw new SQLTransientConnectionException(pool + " - lane " + lane.name
+                    + " had all its " + lane.limit + " connections in use for the whole wait",
+                    "08003");
+        }
+        return System.nanoTime() - began;
+    }
+
+    /** What each lane has borrowed now. */
+    Map<String, Integer> inUse() {
+        Map<String, Integer> now = new java.util.TreeMap<>();
+        for (Lane lane : configured.values()) {
+            now.put(lane.name, lane.inUse());
+        }
+        for (Lane lane : others.values()) {
+            now.put(lane.name, lane.inUse());
+        }
+        return now;
+    }
+}

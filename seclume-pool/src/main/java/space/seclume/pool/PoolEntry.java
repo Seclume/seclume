@@ -71,6 +71,25 @@ final class PoolEntry {
     /** Set by a rotation: this one is not handed out again. */
     private volatile boolean retiring;
 
+    /** The lane the borrower is counted against, until it gives the connection back. */
+    private volatile PoolLanes.Lane lane;
+
+    void lane(PoolLanes.Lane lane) {
+        this.lane = lane;
+    }
+
+    /** The lane, once: the second call answers null. A read, without lanes. */
+    PoolLanes.Lane takeLane() {
+        if (lane == null) {
+            return null;
+        }
+        synchronized (this) {
+            PoolLanes.Lane was = lane;
+            lane = null;
+            return was;
+        }
+    }
+
     /**
      * The state the connection was in when it was opened.
      *

@@ -60,6 +60,61 @@ final class PoolEvents {
         public boolean timedOut;
     }
 
+    /**
+     * Time spent waiting in a lane - see {@link PoolLane}: the pool may have
+     * free connections, and this borrow's lane had all of its share in use.
+     */
+    @Name("space.seclume.PoolLaneWait")
+    @Label("Pool Lane Wait")
+    @Category({"seclume", "Pool"})
+    @Description("Waiting for a connection of the borrow's own lane to come back")
+    @StackTrace(false)
+    static final class LaneWait extends Event {
+
+        /** Public and explicit because the Flight Recorder instantiates it. */
+        LaneWait() {
+        }
+
+        @Label("Pool")
+        public String pool;
+
+        @Label("Lane")
+        public String lane;
+
+        @Label("In Use")
+        @Description("Connections the lane had borrowed when the wait ended")
+        public long inUse;
+
+        @Label("Timed Out")
+        @Description("Whether the wait ended in a timeout rather than a place in the lane")
+        public boolean timedOut;
+    }
+
+    static LaneWait beginLaneWait() {
+        LaneWait event = new LaneWait();
+        if (!event.isEnabled()) {
+            return null;
+        }
+        event.begin();
+        return event;
+    }
+
+    static void endLaneWait(LaneWait event, String pool, String lane, long inUse,
+            boolean timedOut) {
+        if (event == null) {
+            return;
+        }
+        event.end();
+        if (!event.shouldCommit()) {
+            return;
+        }
+        event.pool = pool;
+        event.lane = lane;
+        event.inUse = inUse;
+        event.timedOut = timedOut;
+        event.commit();
+    }
+
     /** A handle, or {@code null} when nobody is recording. */
     static Wait beginWait() {
         Wait event = new Wait();
