@@ -66,7 +66,8 @@ class DelegationIsCompleteTest {
      * <p>Counting rather than reading: a delegating method that forgot
      * {@code open()} would be a method that works on a closed handle. The two
      * that deliberately do not call it are {@code close} and {@code isClosed},
-     * which have to work afterwards.
+     * which have to work afterwards. {@code delegate}, the pool's own way to
+     * the statement, calls it too and overrides nothing.
      */
     @Test
     void everyDelegatingMethodGoesThroughTheGuard() throws Exception {
@@ -74,8 +75,8 @@ class DelegationIsCompleteTest {
                 "src/main/java/space/seclume/pool/CachedPreparedStatement.java"));
         int overrides = source.split("@Override", -1).length - 1;
         int guarded = source.split("open\\(\\)[.;,]", -1).length - 1;
-        assertEquals(overrides - 2, guarded,
-                "every overridden method but close and isClosed has to go through open(): "
+        assertEquals(overrides - 2 + 1, guarded,
+                "every overridden method but close and isClosed, and delegate, has to go through open(): "
                 + overrides + " overrides, " + guarded + " guarded");
     }
 

@@ -99,6 +99,84 @@ class PoolWithPostgresTest {
     }
 
     /**
+     * Pipelined reads through the pool: the group costs one round trip, as on the driver's
+     * own connection, and the connection is lent again afterwards. With the statement cache
+     * and without it - the two hand out different statements.
+     */
+    @Test
+    void pipelinedQueriesThroughThePoolAreOneRoundTrip() throws Exception {
+        for (int cached : new int[] {0, 8}) {
+            PoolSettings settings = settings(1);
+            settings.setStatementCacheSize(cached);
+            try (SeclumePool pool = new SeclumePool(dataSource(), settings)) {
+                space.seclume.Pipeline.Deferred kept = null;
+                for (int borrow = 0; borrow < 3; borrow++) {
+                    try (Connection connection = pool.getConnection()) {
+                        connection.setAutoCommit(false);
+                        try (PreparedStatement query = connection.prepareStatement("select ?::int + 1")) {
+                            query.setInt(1, 0);
+                            query.executeQuery().close();            // described from here on
+                            long before = space.seclume.RoundTrips.of(connection);
+                            space.seclume.Pipeline.Deferred one;
+                            space.seclume.Pipeline.Deferred two;
+                            try (space.seclume.Pipeline unit = space.seclume.Pipeline.open(connection)) {
+                                query.setInt(1, 10);
+                                one = unit.query(query);
+                                query.setInt(1, 20);
+                                two = unit.query(query);
+                                assertEquals(0, space.seclume.RoundTrips.of(connection) - before,
+                                        "a query went out alone, cache " + cached);
+                            }
+                            assertEquals(1, space.seclume.RoundTrips.of(connection) - before,
+                                    "cache " + cached);
+                            try (ResultSet first = one.get(); ResultSet second = two.get()) {
+                                assertTrue(first.next() && second.next());
+                                assertEquals(11, first.getInt(1));
+                                assertEquals(21, second.getInt(1));
+                                assertSame(query, first.getStatement());
+                            }
+                            kept = two;
+                        }
+                        assertThrows(SQLException.class, kept::get, "its statement is closed");
+                        connection.commit();
+                    }
+                    assertEquals("08003", assertThrows(SQLException.class, kept::get).getSQLState());
+                }
+                assertEquals(1, pool.statistics().created(), "the connection was not lent again");
+            }
+        }
+    }
+
+    /** A statement closed before its group is sent: the query runs, nobody gets its rows. */
+    @Test
+    void aStatementClosedInsideTheBlockTakesItsQueryAlong() throws Exception {
+        for (int cached : new int[] {0, 8}) {
+            PoolSettings settings = settings(1);
+            settings.setStatementCacheSize(cached);
+            try (SeclumePool pool = new SeclumePool(dataSource(), settings);
+                 Connection connection = pool.getConnection()) {
+                connection.setAutoCommit(false);
+                space.seclume.Pipeline.Deferred gone;
+                space.seclume.Pipeline.Deferred stays;
+                try (PreparedStatement other = connection.prepareStatement("select 2")) {
+                    try (space.seclume.Pipeline unit = space.seclume.Pipeline.open(connection)) {
+                        try (PreparedStatement query = connection.prepareStatement("select 1")) {
+                            gone = unit.query(query);
+                        }
+                        stays = unit.query(other);
+                    }
+                    assertThrows(SQLException.class, gone::get);
+                    try (ResultSet rows = stays.get()) {
+                        assertTrue(rows.next());
+                        assertEquals(2, rows.getInt(1));
+                    }
+                }
+                connection.commit();
+            }
+        }
+    }
+
+    /**
      * The server kills the session while it lies in the pool - and the
      * application sees nothing of it.
      *

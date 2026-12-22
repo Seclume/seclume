@@ -475,6 +475,16 @@ class PgStatement implements Statement, PgSession.RowHandler {
         deferred.add(query);
     }
 
+    /** Ends the pipelined queries of this statement, sent or not, and frees their rows. */
+    private void dropDeferred() {
+        if (deferred != null) {
+            for (PgDeferredQuery query : deferred) {
+                query.discard();
+            }
+            deferred = null;
+        }
+    }
+
     /** Frees the later results that are waiting or being filled. */
     private void dropMoreResults() {
         if (laterBlock != null) {
@@ -623,6 +633,12 @@ class PgStatement implements Statement, PgSession.RowHandler {
 
     @Override
     public boolean getMoreResults(int current) throws SQLException {
+        if (current == CLOSE_ALL_RESULTS) {
+            // The pipelined queries' results too: a pool gives a kept statement
+            // back with this call, and they belong to the borrower that ran them.
+            checkOpen();
+            dropDeferred();
+        }
         return getMoreResults();
     }
 
@@ -1080,12 +1096,7 @@ class PgStatement implements Statement, PgSession.RowHandler {
             closed = true;
             closeResult();
             dropMoreResults();
-            if (deferred != null) {
-                for (PgDeferredQuery query : deferred) {
-                    query.discard();
-                }
-                deferred = null;
-            }
+            dropDeferred();
             if (reusable != null) {
                 // Not freed: the connection keeps it for the next statement.
                 // See PgConnection#takeSpareBlock for what that is worth.

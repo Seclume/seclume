@@ -41,6 +41,9 @@ final class PgDeferredQuery implements PgSession.RowHandler, Pipeline.Deferred {
      */
     @Override
     public void described() {
+        if (discarded) {
+            return;                      // closed before the group went: nobody frees a block now
+        }
         if (block == null) {
             block = new ResultBlock(session.fields());
         } else {
@@ -61,7 +64,7 @@ final class PgDeferredQuery implements PgSession.RowHandler, Pipeline.Deferred {
 
     @Override
     public void row(Row row) throws SQLException {
-        if (failure != null) {
+        if (failure != null || discarded) {
             return;
         }
         if (block == null) {
