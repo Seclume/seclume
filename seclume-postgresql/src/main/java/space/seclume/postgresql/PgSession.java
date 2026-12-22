@@ -50,7 +50,27 @@ public final class PgSession implements AutoCloseable {
                            space.seclume.tls.ClientIdentity identity,
                            boolean directTls, RequireAuth requireAuth,
                            boolean allowLegacyHashOverUnverifiedTls,
-                           String currentSchema) {
+                           String currentSchema, String options) {
+
+        /** Without pgjdbc's {@code options}: no startup settings beyond seclume's own. */
+        public Settings(String host, int port, String database, String user,
+                        SecretProvider secret, String applicationName,
+                        int connectTimeoutMillis, HostList hosts, ResultLimit resultLimit,
+                        TlsMode tls, space.seclume.internal.jdbc.TlsStack tlsStack,
+                        space.seclume.tls.ClientIdentity identity, boolean directTls,
+                        RequireAuth requireAuth, boolean allowLegacyHashOverUnverifiedTls,
+                        String currentSchema) {
+            this(host, port, database, user, secret, applicationName, connectTimeoutMillis,
+                    hosts, resultLimit, tls, tlsStack, identity, directTls, requireAuth,
+                    allowLegacyHashOverUnverifiedTls, currentSchema, null);
+        }
+
+        /** The same settings with pgjdbc's {@code options}: startup settings, {@code -c name=value}. */
+        public Settings withOptions(String startupOptions) {
+            return new Settings(host, port, database, user, secret, applicationName,
+                    connectTimeoutMillis, hosts, resultLimit, tls, tlsStack, identity, directTls,
+                    requireAuth, allowLegacyHashOverUnverifiedTls, currentSchema, startupOptions);
+        }
 
         /**
          * Without {@code currentSchema}: the search path is the server's - the
@@ -72,7 +92,7 @@ public final class PgSession implements AutoCloseable {
          * talks to a server it knows has no certificate to check, and says so.
          */
         public Settings withTls(TlsMode mode) {
-            return new Settings(host, port, database, user, secret, applicationName, connectTimeoutMillis, hosts, resultLimit, mode, tlsStack, identity, directTls, requireAuth, allowLegacyHashOverUnverifiedTls, currentSchema);
+            return new Settings(host, port, database, user, secret, applicationName, connectTimeoutMillis, hosts, resultLimit, mode, tlsStack, identity, directTls, requireAuth, allowLegacyHashOverUnverifiedTls, currentSchema, options);
         }
 
         public Settings {
@@ -109,7 +129,7 @@ public final class PgSession implements AutoCloseable {
         public Settings allowingLegacyHash() {
             return new Settings(host, port, database, user, secret, applicationName,
                     connectTimeoutMillis, hosts, resultLimit, tls, tlsStack, identity,
-                    directTls, requireAuth, true, currentSchema);
+                    directTls, requireAuth, true, currentSchema, options);
         }
 
         /** Whatever login method the server asks for - what a URL without requireAuth means. */
@@ -199,7 +219,7 @@ public final class PgSession implements AutoCloseable {
             return new Settings(server.host(), server.port(), database, user, secret,
                     applicationName, connectTimeoutMillis, hosts, resultLimit, tls, tlsStack,
                     identity, directTls, requireAuth, allowLegacyHashOverUnverifiedTls,
-                    currentSchema);
+                    currentSchema, options);
         }
 
     }
@@ -231,8 +251,58 @@ public final class PgSession implements AutoCloseable {
     private boolean pipelining;
     /** How many executions are waiting for their Sync. */
     private int pipelineGroup;
-    /** A BEGIN at the head of the extended block has its own Parse and command tag. */
-    private boolean openingBlock;
+    /**
+     * The commands at the head of the extended block - a BEGIN, an autosave
+     * savepoint - whose answers are not the statement's: each has its own
+     * Parse and command tag.
+     */
+    private int openingCommands;
+    /** Whether the first of {@link #openingCommands} is a BEGIN. */
+    private boolean openingBegin;
+
+    /** pgjdbc's {@code autosave}: what a failed statement in a transaction takes back. */
+    public enum Autosave {
+        /** Nothing: the transaction is aborted, as the server leaves it. */
+        NEVER,
+        /** The failed statement alone: the transaction goes on without it. */
+        ALWAYS,
+        /**
+         * Only a statement whose plan the server no longer runs - a table
+         * changed under it - which is then parsed and run again.
+         */
+        CONSERVATIVE
+    }
+
+    /** The savepoint autosave sets; one name, as pgjdbc's, so it stacks no names. */
+    public static final String AUTOSAVE_SAVEPOINT = "seclume_autosave";
+
+    private Autosave autosave = Autosave.NEVER;
+
+    /** Whether the statement now running had an autosave savepoint set before it. */
+    private boolean saved;
+
+    public void autosave(Autosave mode) {
+        this.autosave = mode;
+    }
+
+    public Autosave autosave() {
+        return autosave;
+    }
+
+    /**
+     * Takes the transaction back to the savepoint set before the statement
+     * that just failed, when there is one and the transaction is aborted.
+     *
+     * @return whether it was taken back - the transaction goes on
+     */
+    public boolean rollBackToAutosave() throws SQLException {
+        if (!saved || transactionStatus != 'E') {
+            return false;
+        }
+        saved = false;
+        simpleQuery("ROLLBACK TO SAVEPOINT " + AUTOSAVE_SAVEPOINT, null);
+        return transactionStatus == 'T';
+    }
     private static final PgParameters NO_PARAMETERS = new PgParameters(0);
     private long[] pipelineCounts = new long[0]; // seclume-allow: update counts, not a secret
     private int pipelineCount;
@@ -662,6 +732,14 @@ public final class PgSession implements AutoCloseable {
                 // still the session's default after a pool's RESET ALL.
                 out.putCString("search_path").putCString(
                         startupValue("currentSchema", settings.currentSchema()));
+            }
+            if (settings.options() != null && !settings.options().isBlank()) {
+                // pgjdbc's options: -c name=value settings, applied by the
+                // server as the session's own defaults - a pool's RESET ALL
+                // keeps them. Sent before seclume's own values below, which
+                // the server applies after the options and which so stay as
+                // the driver reads the session.
+                out.putCString("options").putCString(startupValue("options", settings.options()));
             }
             // The JVM's zone, as pgjdbc sends it: ::date, date_trunc and
             // timestamptz text then agree with the vendor driver.
@@ -1168,6 +1246,19 @@ public final class PgSession implements AutoCloseable {
      * injection.
      */
     public void simpleQuery(String sql, RowHandler handler) throws SQLException {
+        simpleQuery(sql, handler, false);
+    }
+
+    /**
+     * An application's statement in the simple protocol: in a transaction,
+     * autosave sets its savepoint first, in the same write.
+     */
+    public void statementQuery(String sql, RowHandler handler) throws SQLException {
+        simpleQuery(sql, handler, true);
+    }
+
+    private void simpleQuery(String sql, RowHandler handler, boolean application)
+            throws SQLException {
         noNul(sql);
         // Anything that really needs an answer sends the block first - that
         // is the promise of the pipeline: it saves round trips nobody waited
@@ -1176,10 +1267,27 @@ public final class PgSession implements AutoCloseable {
 
         try {
             beforeStatement();
+            boolean save = application && autosave != Autosave.NEVER && transactionStatus == 'T';
+            if (save) {
+                command(PgProtocol.QUERY).putCString("SAVEPOINT " + AUTOSAVE_SAVEPOINT);
+                channel.end();
+            }
             WireBuffer out = command(PgProtocol.QUERY);
             out.putCString(sql);
             channel.end();
             channel.flush();
+            saved = false;
+            if (save) {
+                // Its own answer, ahead of the statement's. Failed, there is
+                // no savepoint - and the statement behind it ran in an
+                // aborted transaction, which its own answer says.
+                try {
+                    runUntilReady(null);
+                    saved = true;
+                } catch (SQLException notSet) {
+                    // the statement's answer below carries the state
+                }
+            }
             // The columns are this statement's to describe, and a statement
             // without rows sends no RowDescription to overwrite the last
             // one. Left standing, the "select 1" a pool validates with made
@@ -1912,36 +2020,58 @@ public final class PgSession implements AutoCloseable {
         }
     }
 
-    /** BEGIN can share the caller's Sync. A failure skips everything up to that Sync. */
+    /**
+     * BEGIN can share the caller's Sync, and so can the savepoint autosave
+     * sets in a transaction. A failure skips everything up to that Sync.
+     */
     private void startExtended() throws SQLException {
         if (pending.size() != 1 || !hasPendingBegin()) {
             beforeStatement();
-            return;
+        } else {
+            writePendingCloses();
         }
-        writePendingCloses();
+        boolean begin = pending.remove("BEGIN");
+        boolean save = autosave != Autosave.NEVER && (begin || transactionStatus == 'T');
+        if (begin) {
+            writeOpening(beginStatement);
+        }
+        if (save) {
+            writeOpening("SAVEPOINT " + AUTOSAVE_SAVEPOINT);
+        }
+        openingCommands = (begin ? 1 : 0) + (save ? 1 : 0);
+        openingBegin = begin;
+        saved = save;
+    }
+
+    private void writeOpening(String sql) throws SQLException {
         WireBuffer out = command(PgProtocol.PARSE);
         out.putCString("");
-        out.putCString(beginStatement);
+        out.putCString(sql);
         out.putShort((short) 0);
         channel.end();
         writeBindAndExecute("", NO_PARAMETERS);
-        pending.clear();
-        openingBlock = true;
     }
 
-    /** Keep BEGIN's answers out of the plan queue and the per-row update counts. */
+    /** Keep BEGIN's and the savepoint's answers out of the plan queue and the update counts. */
     private byte nextExecutionMessage() throws IOException {
         byte tag = channel.nextMessage();
-        while (openingBlock) {
+        while (openingCommands > 0) {
             switch (tag) {
                 case PgProtocol.PARSE_COMPLETE, PgProtocol.BIND_COMPLETE -> channel.endMessage();
                 case PgProtocol.COMMAND_COMPLETE -> {
-                    openingBlock = false;
+                    openingCommands--;
+                    openingBegin = false;
                     channel.endMessage();
                 }
                 case PgProtocol.ERROR_RESPONSE, PgProtocol.READY_FOR_QUERY -> {
-                    openingBlock = false;
-                    pending.add("BEGIN");
+                    // The opening itself failed: a BEGIN not run is owed
+                    // again; a savepoint not set is no savepoint.
+                    if (openingBegin) {
+                        pending.add("BEGIN");
+                    }
+                    openingCommands = 0;
+                    openingBegin = false;
+                    saved = false;
                     return tag;
                 }
                 default -> {

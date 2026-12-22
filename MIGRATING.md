@@ -232,6 +232,8 @@ the vendor's own switch to go back:
 | MySQL `Instant` and `OffsetDateTime` written | The wall clock of the JVM's time zone. | `connectionTimeZone=UTC`, or any zone id. `SERVER` is refused, not guessed. |
 | PostgreSQL `DateStyle` changed away from ISO | The session is refused; it starts with `DateStyle=ISO`. | None, as with pgjdbc. |
 | PostgreSQL `currentSchema` | Sets the search path, as a startup value: a pool's reset keeps it. | Leave it out. |
+| PostgreSQL `autosave` | `never`, `always` and `conservative`, as pgjdbc's: a savepoint ahead of each statement in a transaction, sent with it. | A batch or a pipeline group is taken back as a whole. The savepoint is not released after each statement, as pgjdbc's default `cleanupSavepoints=false`. |
+| PostgreSQL `options` | `-c name=value` settings sent in the startup message, as pgjdbc sends them: the session's defaults, kept by a pool's reset. | The driver's own `DateStyle` (ISO output), `client_encoding`, `TimeZone` and `extra_float_digits` win over the same names here, as with pgjdbc. |
 | SQL Server `java.sql.Time` into a `datetime` | Sent as a date and time on 1970-01-01. | `sendTimeAsDatetime=false`: a `time`, 1900-01-01. |
 | Oracle `getDate` on a `DATE` | Keeps the time of day in the milliseconds. | `-Doracle.jdbc.DateZeroTime=true`: midnight. |
 

@@ -318,6 +318,10 @@ public final class PgConnection
         connection.transactionPooler("transaction".equals(facts.option("proxyMode")));
         connection.rewriteBatchedInserts(Boolean.parseBoolean(
                 facts.option("rewriteBatchedInserts")));
+        String autosave = facts.option("autosave");
+        if (autosave != null) {
+            session.autosave(PgSession.Autosave.valueOf(autosave));
+        }
         // The giver's idle plans are on this backend still; its cache did not
         // come along, so they are closed with the first statement.
         String idle = facts.option("idlePlans");
@@ -347,7 +351,26 @@ public final class PgConnection
                         "proxyMode", transactionPooler ? "transaction" : "none",
                         "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts),
                         "statementCacheSize", Integer.toString(statementCacheSize),
+                        "autosave", session.autosave().name(),
                         "idlePlans", idle.toString()));
+    }
+
+    /**
+     * After a failed statement in a transaction: with {@code autosave=always}
+     * the statement alone is taken back, and the transaction goes on - as
+     * with pgjdbc. Otherwise the transaction stays aborted.
+     *
+     * @return {@code failure}, to throw
+     */
+    SQLException afterFailure(SQLException failure) {
+        if (session.autosave() == PgSession.Autosave.ALWAYS && !autoCommitNow()) {
+            try {
+                session.rollBackToAutosave();
+            } catch (SQLException notTakenBack) {
+                failure.addSuppressed(notTakenBack);
+            }
+        }
+        return failure;
     }
 
     PgConnection(PgSession session, String url, int statementCacheSize) {
@@ -1230,6 +1253,14 @@ public final class PgConnection
 
     @Override
     public long[] endPipeline() throws SQLException {
+        try {
+            return endPipelineNow();
+        } catch (SQLException failed) {
+            throw afterFailure(failed);
+        }
+    }
+
+    private long[] endPipelineNow() throws SQLException {
         checkOpen();
         return session.endPipeline();
     }

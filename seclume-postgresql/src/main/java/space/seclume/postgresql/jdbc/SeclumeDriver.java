@@ -54,6 +54,7 @@ public final class SeclumeDriver implements Driver {
     private Connection open(String url, Properties properties) throws SQLException {
         PgSession.Settings settings = SeclumeUrl.settings(url, properties);
         boolean pooler = SeclumeUrl.transactionPooler(url, properties);
+        PgSession.Autosave autosave = SeclumeUrl.autosaveMode(SeclumeUrl.autosave(url, properties));
         PgConnection connection = new PgConnection(space.seclume.internal.TrustChoice.using(
                 space.seclume.internal.TrustChoice.of(url, properties),
                 () -> space.seclume.internal.Transports.using(
@@ -62,6 +63,7 @@ public final class SeclumeDriver implements Driver {
                 SeclumeUrl.statementCacheSize(url, properties));
         connection.transactionPooler(pooler);
         connection.rewriteBatchedInserts(SeclumeUrl.rewriteBatchedInserts(url, properties));
+        connection.session().autosave(autosave);
         return connection;
     }
 
@@ -85,6 +87,11 @@ public final class SeclumeDriver implements Driver {
             info("applicationName", "shown in pg_stat_activity", false),
             info("connectTimeout", "milliseconds to wait for the socket", false),
             info("currentSchema", "the search path to start with, as pgjdbc's", false),
+            info("autosave", "never (the default), always or conservative, as pgjdbc's: what a "
+                    + "failed statement in a transaction takes back - itself, or only a plan the "
+                    + "server no longer runs, which then runs again", false),
+            info("options", "startup settings, -c name=value, as pgjdbc's: the session's own "
+                    + "defaults, kept by a pool's RESET ALL", false),
             info("stringtype", "unspecified, as seclume always sends a string parameter: its "
                     + "type is left to the server; varchar is refused", false));
     }

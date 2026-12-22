@@ -244,6 +244,15 @@ Everything merged since the last release, in full - each pull request adds its e
   (`sql_mode='STRICT_TRANS_TABLES,NO_ZERO_DATE'`). A value is a quoted string, a number or a word; anything that
   would put SQL of its own into the statement is refused when connecting, and a variable the server refuses ends
   the connection. `LocalSessionVariablesTest`, `SessionVariablesTest`.
+- **PostgreSQL: `options`**, as pgjdbc's: `-c name=value` settings sent in the startup message, which the server
+  makes the session's own defaults - a pool's reset keeps them. The values the driver reads the session by
+  (ISO date output, UTF-8, the time zone, every float digit) still win over the same names. A setting the
+  server refuses fails the login. `LocalStartupOptionsTest`.
+- **PostgreSQL: `autosave`**, as pgjdbc's: `always` or `conservative` set a savepoint ahead of each statement in a
+  transaction, in the same write as the statement - it costs no round trip. `always` takes a failed statement back
+  to it and the transaction goes on; `conservative` does so only for a plan the server no longer runs because a
+  table changed under it, and runs the statement again. A batch or a pipeline group is taken back as a whole. An
+  unknown mode is refused when connecting. `LocalAutosaveTest`.
 
 ## Transactions
 

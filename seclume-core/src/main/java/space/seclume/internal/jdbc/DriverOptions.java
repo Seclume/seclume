@@ -68,6 +68,9 @@ public final class DriverOptions {
         add(PG, "requireAuth", "the login methods the server may ask for");
         add(PG, "require_auth", "requireAuth under libpq's name");
         add(PG, "currentSchema", "the search path to start with, as pgjdbc's");
+        add(PG, "options", "startup settings, -c name=value, as pgjdbc's");
+        add(PG, "autosave", "what a failed statement in a transaction takes back",
+                "never", "always", "conservative");
         add(PG, "stringtype", "unspecified, as seclume always sends a string parameter");
         add(PG, "statementCacheSize", "prepared statements kept per connection; 0 for none");
         add(PG, "proxyMode", "transaction behind a transaction pooler", "none", "transaction");

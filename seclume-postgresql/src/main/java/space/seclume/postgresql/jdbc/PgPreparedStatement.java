@@ -262,7 +262,10 @@ class PgPreparedStatement extends PgStatement
             name = connection.newStatementName();
             described = null;
             prepared = false;
-            if (!connection.getAutoCommit()) {
+            // With autosave the savepoint before it takes the failure back,
+            // and the statement runs again in the same transaction.
+            if (!connection.getAutoCommit() && (session.autosave() == PgSession.Autosave.NEVER
+                    || !session.rollBackToAutosave())) {
                 throw e;
             }
             prepare();
@@ -312,7 +315,11 @@ class PgPreparedStatement extends PgStatement
                 closeResult();
                 List<Object[]> rows = batch;
                 batch = null;
-                return executeRewritten(shape, rows);
+                try {
+                    return executeRewritten(shape, rows);
+                } catch (SQLException failed) {
+                    throw connection.afterFailure(failed);
+                }
             }
         }
         prepare();

@@ -176,7 +176,7 @@ class PgStatement implements Statement, PgSession.RowHandler {
     final SQLException inDoubt(SQLException failure, String sql) {
         return connection.autoCommitNow()
                 ? space.seclume.TransactionResolutionUnknownException.duringAutoCommit(failure, sql)
-                : failure;
+                : connection.afterFailure(failure);
     }
 
     /** One execution, for {@link #underDeadline}. */
@@ -199,7 +199,7 @@ class PgStatement implements Statement, PgSession.RowHandler {
             return;
         }
         decideStreaming(false);
-        collect(session, handler -> session.simpleQuery(sql, handler));
+        collect(session, handler -> session.statementQuery(sql, handler));
     }
 
     /**
