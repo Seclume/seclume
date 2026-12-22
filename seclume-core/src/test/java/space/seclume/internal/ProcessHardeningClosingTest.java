@@ -88,6 +88,20 @@ class ProcessHardeningClosingTest {
         assertTrue(fine.closed(ProcessHardening.Mode.REQUIRED));
     }
 
+    /** Why it was not closed is kept for the diagnostics, and only where closing was tried and failed. */
+    @Test
+    void whyItWasNotClosedIsKept() {
+        ProcessHardening.Closing closing = new ProcessHardening.Closing();
+        assertNull(closing.refused(ProcessHardening.Mode.CLOSE), "a reason before it was tried");
+        apply(closing, ProcessHardening.Mode.CLOSE, "prctl said no");
+        assertEquals("prctl said no", closing.refused(ProcessHardening.Mode.CLOSE));
+        assertNull(closing.refused(ProcessHardening.Mode.OPEN), "left open is not refused");
+        ProcessHardening.Closing fine = new ProcessHardening.Closing();
+        apply(fine, ProcessHardening.Mode.CLOSE, null);
+        assertNull(fine.refused(ProcessHardening.Mode.CLOSE), "closed, and a reason why not");
+        assertNull(ProcessHardening.closeRefused(), "this JVM's closing did not fail");
+    }
+
     /** What is said, per mode. */
     @Test
     void whatIsSaid() {

@@ -1,5 +1,6 @@
 package space.seclume.oracle.net;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -9,6 +10,13 @@ import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.HexFormat;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -49,6 +57,88 @@ class NativeEncryptionTest {
             assertEquals(length, opened);
             assertEquals(-1, packet.asSlice(0, length).mismatch(data.asSlice(0, length)));
         }
+    }
+
+    /**
+     * The checksum keys, made a second time with the JDK's own AES: from the
+     * first five bytes of the shared secret and 0xff under the server's IV,
+     * byte 5 set to 90 for what the client sends and to 180 for what it
+     * receives. Two ends of this class agree with each other whatever they
+     * derive; the server does not.
+     */
+    @Test
+    void theChecksumKeysAreTheOnesTheServerDerives() throws Exception {
+        try (Arena arena = Arena.ofConfined(); SecretScope shared = secret(64)) {
+            byte[] iv = HexFormat.of().parseHex("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf");
+            try (NativeEncryption client = new NativeEncryption(0, NativeEncryption.SHA256, shared,
+                    MemorySegment.ofArray(iv))) {
+                byte[] first = new byte[16];
+                MemorySegment.copy(shared.segment(), ValueLayout.JAVA_BYTE, 0, first, 0, 5);
+                first[5] = (byte) 0xff;
+                byte[] seed = cbc(first, iv).update(new byte[32]);
+                checkBothDirections(client, arena, seed);
+
+                // After a reset the chain carries on from the last seed.
+                client.reset();
+                seed = cbc(Arrays.copyOf(seed, 16), Arrays.copyOfRange(seed, 16, 32)).update(seed);
+                byte[] sent = cbc(directionKey(seed, 90), Arrays.copyOfRange(seed, 16, 32))
+                        .update(sentBlock);
+                assertArrayEquals(packet(sent), sealed(client, arena), "after a reset");
+            }
+        }
+    }
+
+    private static final byte[] DATA = {1, 2, 3, 4, 5, 6, 7};
+
+    /** The keystream block of the last packet sent: the next one is made over it. */
+    private byte[] sentBlock = new byte[32];
+
+    /** Two packets each way, so that the keystream's chaining shows as well. */
+    private void checkBothDirections(NativeEncryption client, Arena arena, byte[] seed)
+            throws Exception {
+        byte[] iv = Arrays.copyOfRange(seed, 16, 32);
+        Cipher sending = cbc(directionKey(seed, 90), iv);
+        Cipher receiving = cbc(directionKey(seed, 180), iv);
+        byte[] receivedBlock = new byte[32];
+        for (int i = 1; i <= 2; i++) {
+            sentBlock = sending.update(sentBlock);
+            assertArrayEquals(packet(sentBlock), sealed(client, arena), "packet " + i + " sent");
+            receivedBlock = receiving.update(receivedBlock);
+            MemorySegment received = arena.allocate(DATA.length + 33);
+            received.copyFrom(MemorySegment.ofArray(packet(receivedBlock)));
+            assertEquals(DATA.length, client.open(received, 0, (int) received.byteSize()),
+                    "packet " + i + " received");
+        }
+    }
+
+    private static byte[] sealed(NativeEncryption client, Arena arena) {
+        MemorySegment data = arena.allocate(DATA.length);
+        data.copyFrom(MemorySegment.ofArray(DATA));
+        MemorySegment out = arena.allocate(DATA.length + client.overhead());
+        int length = client.seal(data, 0, DATA.length, out, 0);
+        return out.asSlice(0, length).toArray(ValueLayout.JAVA_BYTE);
+    }
+
+    /** The data, SHA-256 over it and the keystream block, the folding key. */
+    private static byte[] packet(byte[] block) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        digest.update(DATA);
+        byte[] checksum = digest.digest(block);
+        byte[] packet = Arrays.copyOf(DATA, DATA.length + checksum.length + 1);
+        System.arraycopy(checksum, 0, packet, DATA.length, checksum.length);
+        return packet;
+    }
+
+    private static byte[] directionKey(byte[] seed, int direction) {
+        byte[] key = Arrays.copyOf(seed, 16);
+        key[5] = (byte) direction;
+        return key;
+    }
+
+    private static Cipher cbc(byte[] key, byte[] iv) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new IvParameterSpec(iv));
+        return cipher;
     }
 
     @Test
