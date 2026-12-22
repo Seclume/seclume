@@ -234,6 +234,8 @@ the vendor's own switch to go back:
 | PostgreSQL `currentSchema` | Sets the search path, as a startup value: a pool's reset keeps it. | Leave it out. |
 | PostgreSQL `autosave` | `never`, `always` and `conservative`, as pgjdbc's: a savepoint ahead of each statement in a transaction, sent with it. | A batch or a pipeline group is taken back as a whole. The savepoint is not released after each statement, as pgjdbc's default `cleanupSavepoints=false`. |
 | PostgreSQL `options` | `-c name=value` settings sent in the startup message, as pgjdbc sends them: the session's defaults, kept by a pool's reset. | The driver's own `DateStyle` (ISO output), `client_encoding`, `TimeZone` and `extra_float_digits` win over the same names here, as with pgjdbc. |
+| mssql-jdbc `applicationIntent=ReadOnly` | The read-only flag in the login; a routing answer is followed to the server it names. | A routing is followed once; a server that routes again is refused. |
+| mssql-jdbc `multiSubnetFailover=true` | Every address of the host name dialled at once, the first to answer taken. | Up to 64 addresses. The connect timeout is the one set; it is not divided between addresses. |
 | SQL Server `java.sql.Time` into a `datetime` | Sent as a date and time on 1970-01-01. | `sendTimeAsDatetime=false`: a `time`, 1900-01-01. |
 | Oracle `getDate` on a `DATE` | Keeps the time of day in the milliseconds. | `-Doracle.jdbc.DateZeroTime=true`: midnight. |
 

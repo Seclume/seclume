@@ -75,6 +75,9 @@ class SettingsAtTest {
         if (type == ResultLimit.class) {
             return ResultLimit.of(1024, 10);
         }
+        if (type == TdsSession.Settings.Intent.class) {
+            return new TdsSession.Settings.Intent(true, true);
+        }
         if (type.isInterface()) {
             return Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
                     (self, method, args) -> switch (method.getName()) {

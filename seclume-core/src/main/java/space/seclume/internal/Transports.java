@@ -68,6 +68,14 @@ public final class Transports {
     }
 
     /**
+     * The transport {@link #using} chose on this thread, or null - for a
+     * connect that dials from other threads, which have to be handed it.
+     */
+    public static String chosen() {
+        return CHOSEN.get();
+    }
+
+    /**
      * The transport a URL or its properties name: {@code transport=...}, the
      * properties winning as they do for every other option.
      *

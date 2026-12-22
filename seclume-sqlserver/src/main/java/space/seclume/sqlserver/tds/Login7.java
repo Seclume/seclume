@@ -31,7 +31,14 @@ public final class Login7 {
     /** Connection settings. The password is not in here, only its source. */
     public record Settings(String host, String database, String user, SecretProvider secret,
                            String applicationName, String clientHostName,
-                           byte[] sessionRecovery) {
+                           byte[] sessionRecovery, boolean readOnlyIntent) {
+
+        /** Without read-only intent. */
+        public Settings(String host, String database, String user, SecretProvider secret,
+                        String applicationName, String clientHostName, byte[] sessionRecovery) {
+            this(host, database, user, secret, applicationName, clientHostName, sessionRecovery,
+                    false);
+        }
 
         public Settings(String host, String database, String user, SecretProvider secret) {
             this(host, database, user, secret, "seclume", "seclume");
@@ -75,6 +82,8 @@ public final class Login7 {
     /** OptionFlags2: ODBC behaviour, and fIntSecurity for an integrated login. */
     private static final int OPTION_FLAGS2 = 0x03;
     private static final int INTEGRATED_SECURITY = 0x80;
+    /** TypeFlags' fReadOnlyIntent. */
+    static final int READ_ONLY_INTENT = 0x20;
 
     private Login7() {
     }
@@ -143,7 +152,8 @@ public final class Login7 {
         out.putIntLe(0);                              // connection id
         out.putByte((byte) 0xe0);                     // OptionFlags1: little-endian, ASCII
         out.putByte((byte) (OPTION_FLAGS2 | (integrated ? INTEGRATED_SECURITY : 0)));
-        out.putByte((byte) 0x00);                     // TypeFlags
+        // TypeFlags: fReadOnlyIntent for applicationIntent=ReadOnly.
+        out.putByte((byte) (settings.readOnlyIntent() ? READ_ONLY_INTENT : 0x00));
         out.putByte((byte) (features ? FEXTENSION : 0x00)); // OptionFlags3: features follow?
         out.putIntLe(0);                              // time zone
         out.putIntLe(0);                              // LCID

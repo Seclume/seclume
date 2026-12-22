@@ -50,6 +50,8 @@ is named among the weakened settings at start-up and in `/actuator/seclume`.
 | `tlsPin` | - | `sha256/<base64>` of the server's public key: trusted by its key, whatever signed it. `seclume-verify --print-pin` prints it. Checked even with `trustServerCertificate`. |
 | `tlsNegotiation` | `postgres` | PostgreSQL 17+: `direct` starts TLS without the protocol's request first (one round trip less). libpq's `sslnegotiation` is accepted. |
 | `trustServerCertificate` | `false` | SQL Server: `true` accepts any certificate (weakened), as mssql-jdbc's option. A SQL login then also needs `allowCleartextOverUnverifiedTls=true` (since 0.17.0); `tlsPin` keeps the check instead. |
+| `applicationIntent` | `ReadWrite` | SQL Server: `ReadOnly` says the login only reads, as mssql-jdbc's option - an availability group's listener routes it to a readable secondary. A login the server routes is followed once, with every setting, the certificate checked against the routed server's name; a second routing is refused. |
+| `multiSubnetFailover` | `false` | SQL Server: `true` dials every address of the host name at once and takes the first to answer, as mssql-jdbc's option - for a listener across subnets. TLS and the login run on that one connection only. |
 | `tds` | `7.4` | SQL Server: `7.4` puts TLS inside the login packets, as every SQL Server since 2016 speaks it; `8.0` (also `strict`) starts with TLS, as SQL Server 2022 offers - the only route to a client certificate. |
 | `nativeEncryption` | `accepted` | Oracle: Native Network Encryption on a listener without TCPS - `off`, `accepted` (if the server asks), `requested`, `required`. Encryption requires a checksum but does not authenticate the server. Use TCPS for server authentication. |
 

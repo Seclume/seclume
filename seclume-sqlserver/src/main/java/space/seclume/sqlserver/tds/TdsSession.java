@@ -138,7 +138,45 @@ public final class TdsSession implements AutoCloseable {
                            TdsVersion tdsVersion,
                            space.seclume.internal.jdbc.TlsStack tlsStack,
                            space.seclume.tls.ClientIdentity identity,
-                           boolean allowCleartextOverUnverifiedTls) {
+                           boolean allowCleartextOverUnverifiedTls, Intent intent) {
+
+        /**
+         * mssql-jdbc's {@code applicationIntent=ReadOnly} and
+         * {@code multiSubnetFailover=true}.
+         *
+         * @param readOnly the login says it only reads - an availability
+         *                 group's listener routes it to a readable secondary
+         * @param multiSubnet every address of the host name is dialled at
+         *                    once and the first to answer is taken - an
+         *                    availability group whose listener spans subnets
+         */
+        public record Intent(boolean readOnly, boolean multiSubnet) {
+            public static final Intent DEFAULT = new Intent(false, false);
+        }
+
+        public Settings {
+            intent = intent == null ? Intent.DEFAULT : intent;
+        }
+
+        public Settings(String host, int port, String database, String user,
+                        SecretProvider secret, String applicationName,
+                        int connectTimeoutMillis, boolean trustServerCertificate,
+                        HostList hosts, ResultLimit resultLimit,
+                        TdsVersion tdsVersion,
+                        space.seclume.internal.jdbc.TlsStack tlsStack,
+                        space.seclume.tls.ClientIdentity identity,
+                        boolean allowCleartextOverUnverifiedTls) {
+            this(host, port, database, user, secret, applicationName, connectTimeoutMillis,
+                    trustServerCertificate, hosts, resultLimit, tdsVersion, tlsStack, identity,
+                    allowCleartextOverUnverifiedTls, Intent.DEFAULT);
+        }
+
+        /** The same settings with {@code intent}. */
+        public Settings withIntent(Intent intent) {
+            return new Settings(host, port, database, user, secret, applicationName,
+                    connectTimeoutMillis, trustServerCertificate, hosts, resultLimit, tdsVersion,
+                    tlsStack, identity, allowCleartextOverUnverifiedTls, intent);
+        }
 
         /**
          * The process-wide default of {@code allowCleartextOverUnverifiedTls}:
@@ -171,7 +209,7 @@ public final class TdsSession implements AutoCloseable {
         public Settings allowingCleartext() {
             return new Settings(host, port, database, user, secret, applicationName,
                     connectTimeoutMillis, trustServerCertificate, hosts, resultLimit, tdsVersion,
-                    tlsStack, identity, true);
+                    tlsStack, identity, true, intent);
         }
 
         /**
@@ -224,7 +262,8 @@ public final class TdsSession implements AutoCloseable {
         Settings at(HostList.Host server) {
             return new Settings(server.host(), server.port(), database, user, secret,
                     applicationName, connectTimeoutMillis, trustServerCertificate, hosts,
-                    resultLimit, tdsVersion, tlsStack, identity, allowCleartextOverUnverifiedTls);
+                    resultLimit, tdsVersion, tlsStack, identity, allowCleartextOverUnverifiedTls,
+                    intent);
         }
 
     }
@@ -799,12 +838,63 @@ public final class TdsSession implements AutoCloseable {
         }
     }
 
+    /**
+     * The login was routed - see {@link LoginResponse#routing()}. Thrown
+     * through the login's own handling, which closes the connection.
+     */
+    static final class Routed extends SQLException {
+        private static final long serialVersionUID = 1L;
+        private final transient LoginResponse.Routing to;
+
+        Routed(LoginResponse.Routing to) {
+            super("the server routed the login to another server", "08001");
+            this.to = to;
+        }
+    }
+
+    /**
+     * Logs in, and follows the server's routing once: an availability group's
+     * listener sends a read-only login to a secondary, Azure SQL's gateway to
+     * the database's node. The routed server is dialled with every setting of
+     * this one - its certificate checked against its own name - and a second
+     * routing is refused: a server that routes on and on is not followed
+     * round in circles.
+     */
     private static TdsSession connectAndLogIn(Settings settings, byte[] recoveryData)
+            throws SQLException {
+        return followingRouting(settings, at -> connectAndLogInOnce(at, recoveryData));
+    }
+
+    /** One connect and login, for {@link #followingRouting}. */
+    @FunctionalInterface
+    interface Login {
+        TdsSession to(Settings settings) throws SQLException;
+    }
+
+    static TdsSession followingRouting(Settings settings, Login login) throws SQLException {
+        try {
+            return login.to(settings);
+        } catch (Routed routed) {
+            Settings there = settings.at(new HostList.Host(routed.to.host(), routed.to.port()));
+            try {
+                return login.to(there);
+            } catch (Routed again) {
+                throw new SQLNonTransientConnectionException("the server "
+                        + space.seclume.internal.ServerText.printable(routed.to.host())
+                        + " routed the login on once more; a routing is followed once", "08001");
+            }
+        }
+    }
+
+    private static TdsSession connectAndLogInOnce(Settings settings, byte[] recoveryData)
             throws SQLException {
         TdsChannel channel;
         try {
-            channel = TdsChannel.connect(settings.host(), settings.port(),
-                    settings.connectTimeoutMillis());
+            channel = settings.intent().multiSubnet()
+                    ? MultiSubnet.connect(settings.host(), settings.port(),
+                            settings.connectTimeoutMillis())
+                    : TdsChannel.connect(settings.host(), settings.port(),
+                            settings.connectTimeoutMillis());
             // Before the login, because a login that fails is exactly when
             // somebody wants to know what the server said. See
             // space.seclume.Flight.
@@ -876,7 +966,8 @@ public final class TdsSession implements AutoCloseable {
             // The URL's user, or a dynamic secret's own (Vault's database engine).
             Login7.Settings login = new Login7.Settings(settings.host(), settings.database(),
                     space.seclume.secret.DynamicUser.loginUser(settings.user(), settings.secret()),
-                    settings.secret(), settings.applicationName(), "seclume", recoveryData);
+                    settings.secret(), settings.applicationName(), "seclume", recoveryData,
+                    settings.intent().readOnly());
             LoginResponse response;
             if (Kerberos.is(settings.secret())) {
                 response = integrated(channel, login, preLogin,
@@ -888,6 +979,10 @@ public final class TdsSession implements AutoCloseable {
             }
             if (response.failure() != null) {
                 throw response.failure();
+            }
+            if (response.routing() != null) {
+                // Not a session to use: the server sends the login elsewhere.
+                throw new Routed(response.routing());
             }
             if (!response.isLoggedIn()) {
                 throw new SQLNonTransientConnectionException(

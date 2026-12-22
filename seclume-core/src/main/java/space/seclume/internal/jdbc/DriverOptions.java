@@ -96,6 +96,10 @@ public final class DriverOptions {
         add(MY, "sessionVariables", "name=value pairs set at the login and after every reset");
 
         add(MS, "trustServerCertificate", "accept any certificate", "true", "false");
+        add(MS, "applicationIntent", "a read-only login, routed to a secondary",
+                "ReadOnly", "ReadWrite");
+        add(MS, "multiSubnetFailover", "dial every address of the host at once",
+                "true", "false");
         add(MS, "tds", "8.0 starts with TLS", "7.4", "8.0");
         add(Set.of(Db.SQLSERVER, Db.ORACLE), "authentication",
                 "how to log in, where not by password");

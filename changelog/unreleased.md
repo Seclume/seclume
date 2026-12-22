@@ -253,6 +253,12 @@ Everything merged since the last release, in full - each pull request adds its e
   to it and the transaction goes on; `conservative` does so only for a plan the server no longer runs because a
   table changed under it, and runs the statement again. A batch or a pipeline group is taken back as a whole. An
   unknown mode is refused when connecting. `LocalAutosaveTest`.
+- **SQL Server: `applicationIntent=ReadOnly` and `multiSubnetFailover=true`**, as mssql-jdbc's. The login carries
+  the read-only flag, and a login the server routes - an availability group's listener sending a read-only login
+  to a secondary, Azure SQL's gateway - is followed once to the server it names, with every setting and the
+  certificate checked against that server's name; a second routing is refused. Before, a routing answer failed
+  the login as malformed. `multiSubnetFailover` dials every address of the host name at once and runs TLS and the
+  login on the first to answer. `LocalApplicationIntentTest`, `IntentAndRoutingTest`.
 
 ## Transactions
 
