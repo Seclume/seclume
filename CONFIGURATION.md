@@ -94,6 +94,7 @@ switch it as the vendor's option does ([MIGRATING.md](MIGRATING.md) lists every 
 | `useAffectedRows` | `false` | MySQL: an `UPDATE` counts the rows changed instead of the rows matched. |
 | `tinyInt1isBit` | `true` | MySQL: `TINYINT(1)` reads as a boolean. |
 | `zeroDateTimeBehavior` | `EXCEPTION` | MySQL: `CONVERT_TO_NULL` or `ROUND` for `0000-00-00`. |
+| `sessionVariables` | none | MySQL: `name=value` pairs, separated by commas or semicolons, set at the login and again after every session reset, as Connector/J's option - `sql_mode='STRICT_TRANS_TABLES,NO_ZERO_DATE'`, `@tenant='t-1'`. A value is a quoted string, a number or a word; anything else is refused when connecting, and so is a connection whose server refuses one. |
 | `connectionTimeZone` | the JVM's zone | MySQL: the zone the server's times are taken to be in, as Connector/J's; its older name `serverTimezone` is read as well. |
 | `loadDataLocal` | `false` | MySQL: allow `LOAD DATA LOCAL INFILE` (the server then reads a file of this machine). |
 | `sendTimeAsDatetime` | `true` | SQL Server: a `java.sql.Time` goes as a date and time on 1970-01-01, as with mssql-jdbc. |

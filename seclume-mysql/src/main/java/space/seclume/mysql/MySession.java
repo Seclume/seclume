@@ -2525,6 +2525,10 @@ public final class MySession implements AutoCloseable {
                 rolesOwed = false;
                 readOkOrError("putting the login's roles back");
             }
+            if (variablesOwed) {
+                variablesOwed = false;
+                readOkOrError("setting the sessionVariables again");
+            }
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             reprepared.clear();
             throw brokenConnection(e);
@@ -2571,6 +2575,7 @@ public final class MySession implements AutoCloseable {
             command(COM_RESET_CONNECTION);
             channel.end();
             rolesOwed = putRolesBack();
+            variablesOwed = putVariablesBack();
             for (String sql : usedSinceReset) {
                 if (plans.containsKey(sql)) {
                     channel.beginCommand(COM_STMT_PREPARE).putText(sql);
@@ -2592,6 +2597,51 @@ public final class MySession implements AutoCloseable {
 
     /** A SET ROLE sent behind the last deferred reset, its answer not read yet. */
     private boolean rolesOwed;
+
+    /** The sessionVariables' SET sent behind the last deferred reset, its answer not read yet. */
+    private boolean variablesOwed;
+
+    /** The SET statement of the connection's sessionVariables; null when it has none. */
+    private String sessionVariables;
+
+    /**
+     * The connection's {@code sessionVariables}: set now when {@code sendNow}
+     * (a new login), and again behind every reset, which takes them back to
+     * the server's defaults - a pooled connection kept them for its first
+     * borrower only. A resumed session has them already and only keeps the
+     * statement for its resets.
+     */
+    public void sessionVariables(String setStatement, boolean sendNow) throws SQLException {
+        if (setStatement == null) {
+            return;
+        }
+        if (sendNow) {
+            try {
+                command(COM_QUERY).putText(setStatement);
+                channel.end();
+                channel.flush();
+                readOkOrError("setting the sessionVariables");
+            } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+                throw brokenConnection(e);
+            }
+        }
+        this.sessionVariables = setStatement;
+    }
+
+    /** The statement {@link #sessionVariables} keeps; null when there is none. */
+    public String sessionVariables() {
+        return sessionVariables;
+    }
+
+    /** @return whether the sessionVariables' SET was written, whose answer is owed */
+    private boolean putVariablesBack() {
+        if (sessionVariables == null) {
+            return false;
+        }
+        channel.beginCommand(COM_QUERY).putText(sessionVariables);
+        channel.end();
+        return true;
+    }
 
     /**
      * The roles the login activated, once {@link #loginRoleKnown}: on MariaDB
@@ -2667,10 +2717,12 @@ public final class MySession implements AutoCloseable {
                     + "back - the connection is closed", "08006");
         }
         boolean roles;
+        boolean variables;
         try {
             command(COM_RESET_CONNECTION);
             channel.end();
             roles = putRolesBack();
+            variables = putVariablesBack();
             channel.flush();
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
@@ -2687,10 +2739,13 @@ public final class MySession implements AutoCloseable {
             if (roles) {
                 readOkOrError("putting the login's roles back");
             }
+            if (variables) {
+                readOkOrError("setting the sessionVariables again");
+            }
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
         } catch (SQLException refused) {
-            // Two answers were owed. Thrown after the first, the second would
+            // Two or three answers were owed. Thrown after the first, the second would
             // be read by the next command as its own; and whichever was
             // refused, the last borrower's state or roles may still be there.
             // As settleReset does: the session ends.

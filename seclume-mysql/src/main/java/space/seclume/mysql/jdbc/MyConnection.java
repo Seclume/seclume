@@ -268,6 +268,20 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         }
         connection.rewriteBatchedInserts(Boolean.parseBoolean(
                 facts.option("rewriteBatchedInserts")));
+        // The server session has them already; kept for its resets. The SET
+        // statement as the giving connection built it - and checked again,
+        // since it reaches the wire.
+        String variables = facts.option("sessionVariables");
+        if (variables != null) {
+            if (!variables.startsWith("SET @")) {
+                throw new IllegalArgumentException("sessionVariables that are no SET statement");
+            }
+            try {
+                session.sessionVariables(variables, false);
+            } catch (SQLException unreachable) {
+                throw new IllegalArgumentException(unreachable.getMessage(), unreachable);
+            }
+        }
         return connection;
     }
 
@@ -284,6 +298,9 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         }
         options.put("zeroDateTimeBehavior", zeroDates.name());
         options.put("rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts));
+        if (session.sessionVariables() != null) {
+            options.put("sessionVariables", session.sessionVariables());
+        }
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
                 0, savepointCounter, options);
     }
@@ -1106,6 +1123,21 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
 
     MyResultSet.ZeroDates zeroDates() {
         return zeroDates;
+    }
+
+    /**
+     * Sets the {@code sessionVariables} on the new session, which keeps the
+     * statement for every reset. A server that refuses them ends the
+     * connection: one without them is not what was configured.
+     */
+    MyConnection sessionVariables(String setStatement) throws SQLException {
+        try {
+            session.sessionVariables(setStatement, true);
+        } catch (SQLException refused) {
+            session.close();
+            throw refused;
+        }
+        return this;
     }
 
     MyConnection rewriteBatchedInserts(boolean on) {

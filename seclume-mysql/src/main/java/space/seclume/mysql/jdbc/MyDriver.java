@@ -55,6 +55,8 @@ public final class MyDriver implements Driver {
         java.time.ZoneId zone = MyUrl.zone(MyUrl.connectionTimeZone(url, properties));
         MyResultSet.ZeroDates zeroDates = MyUrl.zeroDates(
                 MyUrl.zeroDateTimeBehavior(url, properties));
+        // Refused before a connection is opened for it.
+        String variables = SessionVariables.statement(MyUrl.sessionVariables(url, properties));
         return new MyConnection(space.seclume.internal.TrustChoice.using(
                 space.seclume.internal.TrustChoice.of(url, properties),
                 () -> space.seclume.internal.Transports.using(
@@ -63,7 +65,8 @@ public final class MyDriver implements Driver {
                                 () -> MySession.open(settings)))), url)
                 .rewriteBatchedInserts(MyUrl.rewriteBatchedInserts(url, properties))
                 .timeZone(zone)
-                .zeroDates(zeroDates);
+                .zeroDates(zeroDates)
+                .sessionVariables(variables);
     }
 
     @Override
@@ -107,7 +110,10 @@ public final class MyDriver implements Driver {
                     + "connectionTimeZone wins when both are given", false),
             info("zeroDateTimeBehavior", "what a date getter makes of 0000-00-00: EXCEPTION "
                     + "(the default), CONVERT_TO_NULL or ROUND (0001-01-01), as in Connector/J",
-                    false));
+                    false),
+            info("sessionVariables", "name=value pairs, separated by commas or semicolons, set "
+                    + "at the login and again after every session reset, as in Connector/J; a "
+                    + "value is a quoted string, a number or a word", false));
     }
 
     private static DriverPropertyInfo info(String name, String description, boolean required) {

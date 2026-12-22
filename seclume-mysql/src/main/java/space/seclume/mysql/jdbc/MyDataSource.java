@@ -243,6 +243,17 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
         this.rewriteBatchedInserts = rewriteBatchedInserts;
     }
 
+    /** Connector/J's {@code sessionVariables}: set at the login and after every reset. */
+    private String sessionVariables;
+
+    public void setSessionVariables(String sessionVariables) {
+        this.sessionVariables = sessionVariables;
+    }
+
+    public String getSessionVariables() {
+        return sessionVariables;
+    }
+
     /** Connector/J's {@code connectionTimeZone}; the JVM's zone when not set. */
     private String connectionTimeZone;
 
@@ -303,6 +314,7 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
         MySession.Settings settings = MyUrl.settings(url, properties);
         this.loadDataLocal = MyUrl.loadDataLocal(url, properties);
         this.rewriteBatchedInserts = MyUrl.rewriteBatchedInserts(url, properties);
+        this.sessionVariables = MyUrl.sessionVariables(url, properties);
         // serverTimezone folded in already: connectionTimeZone, or its older name.
         this.connectionTimeZone = MyUrl.connectionTimeZone(url, properties);
         this.zeroDateTimeBehavior = MyUrl.zeroDateTimeBehavior(url, properties);
@@ -376,6 +388,8 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
         java.time.ZoneId zone = MyUrl.zone(connectionTimeZone != null ? connectionTimeZone
                 : serverTimezone);
         MyResultSet.ZeroDates zeroDates = MyUrl.zeroDates(zeroDateTimeBehavior);
+        // Refused before a connection is opened for it.
+        String variables = SessionVariables.statement(sessionVariables);
         MySession.Settings settings = new MySession.Settings(host, port, database, user,
                 provider, applicationName, connectTimeoutMillis, allowPublicKeyRetrieval,
                 hosts != null ? hosts : HostList.of(host, port),
@@ -390,7 +404,8 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
                 MyUrl.PREFIX + "//" + host + ":" + port + "/" + database)
                 .rewriteBatchedInserts(rewriteBatchedInserts)
                 .timeZone(zone)
-                .zeroDates(zeroDates);
+                .zeroDates(zeroDates)
+                .sessionVariables(variables);
     }
 
     /**

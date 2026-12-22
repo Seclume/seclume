@@ -55,6 +55,15 @@ final class MyUrl {
         }
     }
 
+    /** Connector/J's {@code sessionVariables}, as given; null when it is not. */
+    static String sessionVariables(String url, java.util.Properties properties) {
+        try {
+            return parsed(url, properties).option("sessionVariables", null);
+        } catch (RuntimeException e) {
+            return null;                      // reported by settings() already
+        }
+    }
+
     /**
      * {@code rewriteBatchedInserts=true}: a batch of {@code INSERT ... VALUES (?, ...)}
      * goes as multi-row inserts - see MyPreparedStatement#executeLargeBatch.

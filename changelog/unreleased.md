@@ -238,6 +238,12 @@ Everything merged since the last release, in full - each pull request adds its e
   literal or comment left alone. Before, such a block went through as a plain query, and registering an output
   was refused. A block with a q-quoted literal is refused, because a `?` inside it could be numbered.
   `LocalAnonymousBlockTest`.
+- **MySQL: `sessionVariables`**, as Connector/J's option: `name=value` pairs set at the login and again behind
+  every session reset, which takes session variables back to the server's defaults - in the same write as the
+  reset, so a pooled borrow costs no extra round trip. A quoted value may hold commas
+  (`sql_mode='STRICT_TRANS_TABLES,NO_ZERO_DATE'`). A value is a quoted string, a number or a word; anything that
+  would put SQL of its own into the statement is refused when connecting, and a variable the server refuses ends
+  the connection. `LocalSessionVariablesTest`, `SessionVariablesTest`.
 
 ## Transactions
 

@@ -90,6 +90,7 @@ public final class DriverOptions {
         add(MY, "serverTimezone", "connectionTimeZone under its older name");
         add(MY, "zeroDateTimeBehavior", "what a getter makes of 0000-00-00",
                 "EXCEPTION", "CONVERT_TO_NULL", "ROUND");
+        add(MY, "sessionVariables", "name=value pairs set at the login and after every reset");
 
         add(MS, "trustServerCertificate", "accept any certificate", "true", "false");
         add(MS, "tds", "8.0 starts with TLS", "7.4", "8.0");
