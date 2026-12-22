@@ -118,6 +118,36 @@ class LocalBulkTest {
         }
     }
 
+    /**
+     * Rows that break off half way: the load is dropped, the caller gets its own exception,
+     * and the connection goes on.
+     */
+    @Test
+    void rowsThatBreakOffKeepNothing() throws SQLException {
+        IllegalStateException broke = new IllegalStateException("the source is gone");
+        java.util.Iterator<Object[]> good = rows(5).iterator();
+        Iterable<Object[]> rows = () -> new java.util.Iterator<>() {
+            @Override
+            public boolean hasNext() {
+                return true;
+            }
+
+            @Override
+            public Object[] next() {
+                if (good.hasNext()) {
+                    return good.next();
+                }
+                throw broke;
+            }
+        };
+        try (Connection c = DriverManager.getConnection(url)) {
+            assertEquals(broke, assertThrows(IllegalStateException.class,
+                    () -> Bulk.insert(c, "bulk_t", COLUMNS, rows)));
+            assertEquals(0, count(c), "nothing of the load was kept");
+            assertEquals(3, Bulk.insert(c, "bulk_t", COLUMNS, rows(3)).rows());
+        }
+    }
+
     @Test
     void aDuplicateKeyKeepsNothing() throws SQLException {
         List<Object[]> rows = rows(10);

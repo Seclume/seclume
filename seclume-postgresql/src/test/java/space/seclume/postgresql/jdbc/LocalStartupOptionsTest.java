@@ -99,9 +99,14 @@ class LocalStartupOptionsTest {
 
     @Test
     void oneTheServerRefusesIsAFailedLogin() {
-        SQLException refused = assertThrows(SQLException.class,
-                () -> DriverManager.getConnection(url("-c no_such.thing=1 -c work_mem=bogus"))
-                        .close());
+        SQLException refused = null;
+        // PostgreSQL on Windows closes the socket right behind its answer, and
+        // the reset sometimes overtakes it: asked again then, a few times.
+        for (int i = 0; i < 5 && (refused == null || "08001".equals(refused.getSQLState())); i++) {
+            refused = assertThrows(SQLException.class,
+                    () -> DriverManager.getConnection(url("-c no_such.thing=1 -c work_mem=bogus"))
+                            .close());
+        }
         assertEquals("22023", refused.getSQLState(), refused.getMessage());
     }
 

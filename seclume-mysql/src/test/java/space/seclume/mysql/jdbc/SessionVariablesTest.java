@@ -27,6 +27,16 @@ class SessionVariablesTest {
         assertEquals("SET @@SESSION.autocommit = ON", SessionVariables.statement("autocommit=ON,"));
     }
 
+    /** The statement read as the setting is itself again - what a handed-over connection checks. */
+    @Test
+    void theStatementReadBackIsTheSame() throws SQLException {
+        for (String pairs : new String[] {"sql_mode='A,B',wait_timeout=600", "@tenant=\"it's\"",
+            "a='x''y'; b=READ-COMMITTED"}) {
+            String set = SessionVariables.statement(pairs);
+            assertEquals(set, SessionVariables.statement(set.substring("SET ".length())));
+        }
+    }
+
     /** What would put SQL of its own into the statement is refused, not passed on. */
     @Test
     void whatReadsAsSqlIsRefused() {

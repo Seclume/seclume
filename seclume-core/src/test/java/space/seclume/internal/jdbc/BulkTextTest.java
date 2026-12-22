@@ -1,6 +1,7 @@
 package space.seclume.internal.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -51,6 +52,38 @@ class BulkTextTest {
         BulkText csv = new BulkText(List.<Object[]>of(new Object[] {new Object()}).iterator(), 1,
                 BulkText.Dialect.POSTGRESQL_CSV);
         assertThrows(IOException.class, csv::readAllBytes);
+    }
+
+    /**
+     * The caller's rows break off: the stream fails as one that cannot be read - the driver
+     * ends the load in the protocol - and the caller gets the exception it threw.
+     */
+    @Test
+    void rowsThatBreakOffEndTheStreamAndComeBackAsTheyWere() {
+        IllegalStateException broke = new IllegalStateException("the source is gone");
+        for (BulkText.Dialect dialect : BulkText.Dialect.values()) {
+            for (boolean inHasNext : new boolean[] {true, false}) {
+                BulkText stream = new BulkText(new java.util.Iterator<>() {
+                    @Override
+                    public boolean hasNext() {
+                        if (inHasNext) {
+                            throw broke;
+                        }
+                        return true;
+                    }
+
+                    @Override
+                    public Object[] next() {
+                        throw broke;
+                    }
+                }, 1, dialect);
+                assertThrows(IOException.class, stream::readAllBytes);
+                SQLException load = new SQLException("the load failed");
+                assertSame(broke, assertThrows(IllegalStateException.class,
+                        () -> stream.explain(load)));
+                assertTrue(List.of(broke.getSuppressed()).contains(load));
+            }
+        }
     }
 
     @Test

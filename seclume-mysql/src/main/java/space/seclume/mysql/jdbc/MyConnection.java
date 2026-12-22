@@ -273,13 +273,16 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         // since it reaches the wire.
         String variables = facts.option("sessionVariables");
         if (variables != null) {
-            if (!variables.startsWith("SET @")) {
-                throw new IllegalArgumentException("sessionVariables that are no SET statement");
-            }
             try {
+                // Read as the setting is, not by how it begins: only what
+                // comes out the same is a SET statement of pairs, and no more.
+                if (!variables.startsWith("SET ")
+                        || !variables.equals(SessionVariables.statement(variables.substring(4)))) {
+                    throw new IllegalArgumentException("sessionVariables that are no SET statement");
+                }
                 session.sessionVariables(variables, false);
-            } catch (SQLException unreachable) {
-                throw new IllegalArgumentException(unreachable.getMessage(), unreachable);
+            } catch (SQLException refused) {
+                throw new IllegalArgumentException(refused.getMessage(), refused);
             }
         }
         return connection;

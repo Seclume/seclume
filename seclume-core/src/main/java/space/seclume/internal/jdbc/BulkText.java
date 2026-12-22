@@ -38,6 +38,8 @@ public final class BulkText extends InputStream {
     private long count;
     /** The value refused, once one was: it ended the stream. */
     private SQLException refused;
+    /** What the caller's own rows threw, if they broke off: it ended the stream too. */
+    private RuntimeException broke;
 
     public BulkText(Iterator<Object[]> rows, int width, Dialect dialect) {
         this.rows = rows;
@@ -53,8 +55,14 @@ public final class BulkText extends InputStream {
     /**
      * {@code failure} as the caller should see it: the refused value's own
      * exception, when one ended the stream, with the load's as its cause.
+     *
+     * @throws RuntimeException what the caller's rows threw, when they broke off
      */
     public SQLException explain(SQLException failure) {
+        if (broke != null) {
+            broke.addSuppressed(failure);
+            throw broke;
+        }
         if (refused == null) {
             return failure;
         }
@@ -87,14 +95,19 @@ public final class BulkText extends InputStream {
 
     private boolean fill() throws IOException {
         while (at >= line.length) {
-            if (!rows.hasNext()) {
-                return false;
-            }
             try {
+                if (!rows.hasNext()) {
+                    return false;
+                }
                 line = encode(space.seclume.Bulk.row(rows.next(), width));
             } catch (SQLException bad) {
                 refused = bad;
                 throw new IOException(bad.getMessage(), bad);
+            } catch (RuntimeException failed) {
+                // Past the driver it would leave the load open on the wire, and
+                // the next statement would go into it as data.
+                broke = failed;
+                throw new IOException("the rows to load broke off", failed);
             }
             at = 0;
             count++;
