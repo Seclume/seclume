@@ -138,6 +138,49 @@ class ResetSqlTest {
         }
     }
 
+    /**
+     * Without resetSql, a foreign driver's used connection goes back as it
+     * was - a transaction begun in SQL with autoCommit on included. That is
+     * said, once per pool.
+     */
+    @Test
+    void withoutAResetItIsSaidOnce() throws SQLException {
+        Source source = new Source();
+        PoolSettings settings = settings();
+        settings.setResetSql(null);
+        List<String> warnings = new CopyOnWriteArrayList<>();
+        Logger logger = Logger.getLogger(SeclumePool.class.getName());
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                if (record.getMessage().contains("no session reset")) {
+                    warnings.add(record.getMessage());
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.addHandler(handler);
+        try (SeclumePool pool = new SeclumePool(source, settings)) {
+            for (int i = 0; i < 3; i++) {
+                try (Connection used = pool.getConnection();
+                     Statement statement = used.createStatement()) {
+                    statement.execute("BEGIN");
+                }
+            }
+        } finally {
+            logger.removeHandler(handler);
+        }
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains("resetSql"), warnings.get(0));
+    }
+
     @Test
     void aResetThatFailsClosesTheConnection() throws SQLException {
         Source source = new Source();
