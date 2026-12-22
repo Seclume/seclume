@@ -54,6 +54,25 @@ class SettingsAtTest {
         }
     }
 
+    /** Column encryption with a master key made for the test. */
+    private static ColumnEncryption columnEncryption() {
+        try {
+            java.security.KeyPairGenerator rsa = java.security.KeyPairGenerator.getInstance("RSA");
+            rsa.initialize(2048);
+            java.nio.file.Path pem = java.nio.file.Files.createTempFile("cmk", ".pem");
+            pem.toFile().deleteOnExit();
+            java.nio.file.Files.writeString(pem, "-----BEGIN PRIVATE KEY-----\n"
+                    + java.util.Base64.getMimeEncoder().encodeToString(
+                            rsa.generateKeyPair().getPrivate().getEncoded())
+                    + "\n-----END PRIVATE KEY-----\n");
+            return ColumnEncryption.of(java.util.Map.of(ColumnEncryption.SETTING, "Enabled",
+                    ColumnEncryption.KEY_PREFIX + "provider", "file",
+                    ColumnEncryption.KEY_PREFIX + "path", pem.toString()));
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+
     private static Object notTheDefault(RecordComponent component, Object fallback) {
         Class<?> type = component.getType();
         if (type == boolean.class) {
@@ -77,6 +96,9 @@ class SettingsAtTest {
         }
         if (type == TdsSession.Settings.Intent.class) {
             return new TdsSession.Settings.Intent(true, true);
+        }
+        if (type == ColumnEncryption.class) {
+            return columnEncryption();
         }
         if (type.isInterface()) {
             return Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},

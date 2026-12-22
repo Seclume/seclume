@@ -206,6 +206,17 @@ providers each have a page of their own: [TLS.md](TLS.md),
   (2022 and earlier, or a session taken over from elsewhere) is sent no `float[]`: binding one
   is refused with `0A000`. Bind the text form instead.
 
+- **Always Encrypted, read.** With `columnEncryptionSetting=Enabled` and the column master key
+  from a secret provider (`columnMasterKey-provider=file&columnMasterKey-path=...`), encrypted
+  columns read as their plain values and report their real types, deterministic and randomized,
+  every type Always Encrypted takes but the large-value types it refuses. The master key is read into
+  native memory and stays there. A column encryption key is unwrapped there with RSA-OAEP only
+  if its wrapping is signed by that key; a value's MAC is checked, in constant time, before
+  anything is decrypted. The cell keys never reach the heap; the plain values do, as every value
+  a query reads does. Writing to encrypted columns (parameters) and secure enclaves are not
+  there yet: a statement that would need them is refused by the server. Shown against SQL Server
+  2022 with the values written by mssql-jdbc (`AlwaysEncryptedTest`).
+
 - **Table-valued parameters.** `setObject(i, TableValue.of("dbo.order_lines", rows))` sends a
   whole table as one parameter, for a statement or a procedure's `readonly` argument.
 

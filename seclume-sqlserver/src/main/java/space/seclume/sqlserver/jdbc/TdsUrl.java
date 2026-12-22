@@ -201,7 +201,9 @@ final class TdsUrl {
                             TdsSession.Settings.cleartextByDefault()),
                     new TdsSession.Settings.Intent(
                             readOnlyIntent(parsed.option("applicationIntent", null)),
-                            parsed.flag("multiSubnetFailover", false)));
+                            parsed.flag("multiSubnetFailover", false)))
+                    .withColumnEncryption(space.seclume.sqlserver.tds.ColumnEncryption.of(
+                            parsed.options()));
         } catch (IllegalArgumentException e) {
             throw new SQLException(e.getMessage(), "08001", e);
         }

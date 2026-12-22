@@ -265,6 +265,11 @@ Everything merged since the last release, in full - each pull request adds its e
   came as `nvarchar` text and a vector's elements were rounded to the server's text. A server that did not
   acknowledge vectors is sent no `float[]` (`0A000`). `getObject(i, type)` now also gives a column's value when
   it already is of the class asked for. `LocalJsonVectorTest`, `TdsVectorTest`.
+- **SQL Server Always Encrypted, read.** `columnEncryptionSetting=Enabled` with the column master key from a secret
+  provider (`columnMasterKey-provider=...`) reads encrypted columns as their plain values and real types. The
+  master key and the column keys stay in native memory; a column key is used only if its wrapping is signed by the
+  master key, and a value only after its MAC. The RSA keys of the key backends (OpenSSL, CNG) can now decrypt
+  RSA-OAEP. `AlwaysEncryptedTest`, `ColumnEncryptionTest`, `OaepDecryptTest`.
 - **PostgreSQL logical replication.** `replication=database` opens a replication connection, and
   `PgConnection.startLogicalReplication(slot, from, options)` streams the slot's changes as its output plugin sends
   them (`pgoutput`, `test_decoding`, `wal2json`), with `acknowledge(lsn)` moving the slot. `LocalLogicalReplicationTest`.

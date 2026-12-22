@@ -128,6 +128,12 @@ final class ReloadableSigningKey implements PrivateSigningKey {
     }
 
     @Override
+    public int decryptOaep(String digest, MemorySegment ciphertext, int length,
+                           MemorySegment plaintext) {
+        return withKey(k -> k.decryptOaep(digest, ciphertext, length, plaintext));
+    }
+
+    @Override
     public void close() {
         lock.writeLock().lock();
         try {

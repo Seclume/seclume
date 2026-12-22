@@ -102,6 +102,8 @@ public final class DriverOptions {
         add(MS, "multiSubnetFailover", "dial every address of the host at once",
                 "true", "false");
         add(MS, "tds", "8.0 starts with TLS", "7.4", "8.0");
+        add(MS, "columnEncryptionSetting", "decrypt Always Encrypted columns with the "
+                + "column master key from the columnMasterKey- provider", "Enabled", "Disabled");
         add(Set.of(Db.SQLSERVER, Db.ORACLE), "authentication",
                 "how to log in, where not by password");
         add(MS, "authenticationScheme", "the scheme of integratedSecurity");

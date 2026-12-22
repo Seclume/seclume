@@ -109,6 +109,15 @@ public final class TokenStream {
 
     private List<TdsColumn> columns = List.of();
     private TdsRow row;
+    /** The session's Always Encrypted keys; null where it is off. */
+    private ColumnEncryption.Session columnKeys;
+    /** The current result's rows rebuilt in the clear; null when nothing in it is encrypted. */
+    private DecryptedRows decrypted;
+
+    /** Reads COLMETADATA as a session with Always Encrypted on sends it. */
+    public void columnEncryption(ColumnEncryption.Session keys) {
+        this.columnKeys = keys;
+    }
     private long updateCount = -1;
     /** Whether the server said it stopped because it was asked to. */
     private boolean attention;
@@ -226,9 +235,14 @@ public final class TokenStream {
             p++;
             switch (token) {
                 case Tds.TOKEN_COLMETADATA -> {
-                    ColumnMetadata.Parsed parsed = ColumnMetadata.read(in, p);
+                    ColumnMetadata.Parsed parsed = ColumnMetadata.read(in, p, columnKeys != null);
                     columns = parsed.columns();
                     row = columns.isEmpty() ? null : new TdsRow(in, columns);
+                    decrypted = null;
+                    if (parsed.encrypted() != null) {
+                        decrypted = new DecryptedRows(columns, parsed.encrypted(), columnKeys);
+                        columns = decrypted.columns();
+                    }
                     p = parsed.end();
                     if (handler != null && refused == null && !columns.isEmpty()) {
                         handler.nextResult(columns);
@@ -252,7 +266,7 @@ public final class TokenStream {
                         // has to be read, or the next call would start in the
                         // middle of this one.
                         try {
-                            handler.row(row);
+                            handler.row(decrypted == null ? row : decrypted.decrypt(row));
                         } catch (SQLException e) {
                             refused = e;
                         }

@@ -138,7 +138,29 @@ public final class TdsSession implements AutoCloseable {
                            TdsVersion tdsVersion,
                            space.seclume.internal.jdbc.TlsStack tlsStack,
                            space.seclume.tls.ClientIdentity identity,
-                           boolean allowCleartextOverUnverifiedTls, Intent intent) {
+                           boolean allowCleartextOverUnverifiedTls, Intent intent,
+                           ColumnEncryption columnEncryption) {
+
+        /** Without Always Encrypted - every caller from before it was here. */
+        public Settings(String host, int port, String database, String user,
+                        SecretProvider secret, String applicationName,
+                        int connectTimeoutMillis, boolean trustServerCertificate,
+                        HostList hosts, ResultLimit resultLimit,
+                        TdsVersion tdsVersion,
+                        space.seclume.internal.jdbc.TlsStack tlsStack,
+                        space.seclume.tls.ClientIdentity identity,
+                        boolean allowCleartextOverUnverifiedTls, Intent intent) {
+            this(host, port, database, user, secret, applicationName, connectTimeoutMillis,
+                    trustServerCertificate, hosts, resultLimit, tdsVersion, tlsStack, identity,
+                    allowCleartextOverUnverifiedTls, intent, null);
+        }
+
+        /** The same settings with Always Encrypted as {@code encryption} says - null for off. */
+        public Settings withColumnEncryption(ColumnEncryption encryption) {
+            return new Settings(host, port, database, user, secret, applicationName,
+                    connectTimeoutMillis, trustServerCertificate, hosts, resultLimit, tdsVersion,
+                    tlsStack, identity, allowCleartextOverUnverifiedTls, intent, encryption);
+        }
 
         /**
          * mssql-jdbc's {@code applicationIntent=ReadOnly} and
@@ -175,7 +197,7 @@ public final class TdsSession implements AutoCloseable {
         public Settings withIntent(Intent intent) {
             return new Settings(host, port, database, user, secret, applicationName,
                     connectTimeoutMillis, trustServerCertificate, hosts, resultLimit, tdsVersion,
-                    tlsStack, identity, allowCleartextOverUnverifiedTls, intent);
+                    tlsStack, identity, allowCleartextOverUnverifiedTls, intent, columnEncryption);
         }
 
         /**
@@ -209,7 +231,7 @@ public final class TdsSession implements AutoCloseable {
         public Settings allowingCleartext() {
             return new Settings(host, port, database, user, secret, applicationName,
                     connectTimeoutMillis, trustServerCertificate, hosts, resultLimit, tdsVersion,
-                    tlsStack, identity, true, intent);
+                    tlsStack, identity, true, intent, columnEncryption);
         }
 
         /**
@@ -263,7 +285,7 @@ public final class TdsSession implements AutoCloseable {
             return new Settings(server.host(), server.port(), database, user, secret,
                     applicationName, connectTimeoutMillis, trustServerCertificate, hosts,
                     resultLimit, tdsVersion, tlsStack, identity, allowCleartextOverUnverifiedTls,
-                    intent);
+                    intent, columnEncryption);
         }
 
     }
@@ -546,6 +568,12 @@ public final class TdsSession implements AutoCloseable {
      * stays joined - the descriptor goes along as for any transaction.
      */
     public Detached detach(boolean branchGoesAlong) throws SQLException {
+        if (columnKeys != null) {
+            // Its results carry a table of keys that a session resumed
+            // elsewhere would not know to read.
+            throw new SQLException("a session with Always Encrypted on cannot be handed over",
+                    "0A000");
+        }
         drainPending();                      // a paused answer is read in first
         if (!channel.isIdle()) {
             throw new SQLException("this session has work in flight - a stream can only be "
@@ -979,7 +1007,7 @@ public final class TdsSession implements AutoCloseable {
             Login7.Settings login = new Login7.Settings(settings.host(), settings.database(),
                     space.seclume.secret.DynamicUser.loginUser(settings.user(), settings.secret()),
                     settings.secret(), settings.applicationName(), "seclume", recoveryData,
-                    settings.intent().readOnly());
+                    settings.intent().readOnly(), settings.columnEncryption() != null);
             LoginResponse response;
             if (Kerberos.is(settings.secret())) {
                 response = integrated(channel, login, preLogin,
@@ -1004,6 +1032,15 @@ public final class TdsSession implements AutoCloseable {
                 channel.packetSize(response.packetSize());
             }
             TdsSession session = new TdsSession(channel, response);
+            if (settings.columnEncryption() != null) {
+                if (response.columnEncryption() < ColumnEncryption.VERSION) {
+                    session.close();
+                    throw new SQLNonTransientConnectionException("columnEncryptionSetting="
+                            + "Enabled, and the server did not take Always Encrypted up - it "
+                            + "would send the encrypted columns as they are", "08001");
+                }
+                session.columnKeys = settings.columnEncryption().open();
+            }
             byte[] acknowledged = response.recoveryAcknowledged();
             if (acknowledged != null) {
                 try {
@@ -2063,6 +2100,7 @@ public final class TdsSession implements AutoCloseable {
     private TokenStream readAnswer(TokenStream.RowHandler handler, int expectedCounts)
             throws IOException, SQLException {
         TokenStream tokens = new TokenStream();
+        tokens.columnEncryption(columnKeys);
         tokens.sensitive(sensitive);
         sensitive = java.util.List.of();
         if (expectedCounts > 0) {
@@ -2350,8 +2388,14 @@ public final class TdsSession implements AutoCloseable {
         return channel.isOpen();
     }
 
+    /** The column encryption keys this session unwrapped; null without Always Encrypted. */
+    private ColumnEncryption.Session columnKeys;
+
     @Override
     public void close() {
         channel.close();
+        if (columnKeys != null) {
+            columnKeys.close();
+        }
     }
 }

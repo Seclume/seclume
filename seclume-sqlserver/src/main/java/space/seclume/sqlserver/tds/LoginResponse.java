@@ -177,6 +177,12 @@ public final class LoginResponse {
     }
 
     private boolean vectors;
+    private int columnEncryption;
+
+    /** The Always Encrypted version the server took up; 0 for none. */
+    public int columnEncryption() {
+        return columnEncryption;
+    }
 
     /** Whether the server takes and sends vector(n) natively - VECTORSUPPORT acknowledged. */
     public boolean vectors() {
@@ -220,6 +226,9 @@ public final class LoginResponse {
             if (dataLength < 0 || (long) p + 4 + dataLength > limit) {
                 throw new IOException("a FEATUREEXTACK entry of " + dataLength
                         + " bytes runs past the end of the login answer");
+            }
+            if (feature == ColumnEncryption.FEATURE && dataLength >= 1) {
+                columnEncryption = in.getByte(p + 4) & 0xff;
             }
             if (feature == Login7.FEATURE_VECTOR && dataLength >= 1) {
                 vectors = (in.getByte(p + 4) & 0xff) >= 1;

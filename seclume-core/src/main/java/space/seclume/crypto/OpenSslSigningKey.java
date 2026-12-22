@@ -183,6 +183,53 @@ public final class OpenSslSigningKey implements PrivateSigningKey {
         }
     }
 
+    @Override
+    public int decryptOaep(String digest, MemorySegment ciphertext, int length,
+                           MemorySegment plaintext) {
+        use.readLock().lock();
+        try {
+            checkOpen();
+            if (!is("RSA")) {
+                throw new IllegalStateException("OAEP needs an RSA key, and this one is not");
+            }
+            String hash = oaepDigest(digest);
+            MemorySegment context = Native.pointer(Native.PKEY_CTX_NEW, NULL, key, NULL);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment params = arena.allocate(4L * PARAM_SIZE, 8);
+                utf8(arena, params, 0, "pad-mode", "oaep");
+                utf8(arena, params, 1, "digest", hash);
+                utf8(arena, params, 2, "mgf1-digest", hash);
+                Native.ok(Native.DECRYPT_INIT, context, params);
+                MemorySegment written = arena.allocate(JAVA_LONG);
+                written.set(JAVA_LONG, 0, plaintext.byteSize());
+                if ((int) Native.invoke(Native.DECRYPT, context, plaintext, written, ciphertext,
+                        (long) length) != 1) {
+                    throw new IllegalStateException("the key does not decrypt this ciphertext");
+                }
+                long size = written.get(JAVA_LONG, 0);
+                if (size < 0 || size > plaintext.byteSize()) {
+                    throw new IllegalStateException("unexpected OpenSSL plaintext length");
+                }
+                return (int) size;
+            } finally {
+                Native.invoke(Native.PKEY_CTX_FREE, context);
+            }
+        } finally {
+            use.readLock().unlock();
+        }
+    }
+
+    /** The OAEP hashes both backends take, by their OpenSSL names. */
+    static String oaepDigest(String digest) {
+        return switch (digest == null ? "" : digest.toUpperCase(java.util.Locale.ROOT)
+                .replace("-", "")) {
+            case "SHA1" -> "SHA1";
+            case "SHA256" -> "SHA256";
+            default -> throw new IllegalArgumentException("OAEP with SHA1 or SHA256, not "
+                    + digest);
+        };
+    }
+
     /**
      * What OpenSSL says it wrote, held to what it was given room for: a length
      * outside 1 to {@code capacity} would hand the caller bytes nobody signed.
@@ -325,6 +372,13 @@ public final class OpenSslSigningKey implements PrivateSigningKey {
                 JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
         static final MethodHandle KEY_FREE = bind("EVP_PKEY_free", null, ADDRESS);
         static final MethodHandle PUBLIC_KEY = bind("i2d_PUBKEY", JAVA_INT, ADDRESS, ADDRESS);
+        static final MethodHandle PKEY_CTX_NEW = bind("EVP_PKEY_CTX_new_from_pkey",
+                ADDRESS, ADDRESS, ADDRESS, ADDRESS);
+        static final MethodHandle PKEY_CTX_FREE = bind("EVP_PKEY_CTX_free", null, ADDRESS);
+        static final MethodHandle DECRYPT_INIT = bind("EVP_PKEY_decrypt_init_ex",
+                JAVA_INT, ADDRESS, ADDRESS);
+        static final MethodHandle DECRYPT = bind("EVP_PKEY_decrypt",
+                JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
 
         private static MethodHandle bind(String name, ValueLayout result,
                                          ValueLayout... arguments) {

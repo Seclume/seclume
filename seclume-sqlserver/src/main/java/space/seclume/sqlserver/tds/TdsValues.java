@@ -281,7 +281,7 @@ public final class TdsValues {
                     yield null;
                 }
                 yield fields(DAYS_1900 + (int) unsigned(in, at, 4) - DAYS_1970,
-                        unsigned(in, at + 4, 4) * 10L / 3L, 1000, 3);
+                        datetimeMillis(unsigned(in, at + 4, 4)), 1000, 3);
             }
             default -> null;
         };
@@ -540,9 +540,18 @@ public final class TdsValues {
         }
         int days = (int) unsigned(in, at, 4);
         long ticks = unsigned(in, at + 4, 4);
-        // Three-hundredths of a second, so 10/3 milliseconds each.
-        long millis = ticks * 10L / 3L;
+        long millis = datetimeMillis(ticks);
         return date(DAYS_1900 + days) + " " + time(millis, 3);
+    }
+
+    /**
+     * A {@code datetime}'s three-hundredths of a second as milliseconds,
+     * rounded as SQL Server and mssql-jdbc round them: 299 ticks are 996.67
+     * milliseconds and read {@code .997} - the value that was written - not
+     * {@code .996}.
+     */
+    static long datetimeMillis(long ticks) {
+        return (ticks * 10L + 1) / 3L;
     }
 
     /** Three bytes of days since 0001-01-01, least significant first. */

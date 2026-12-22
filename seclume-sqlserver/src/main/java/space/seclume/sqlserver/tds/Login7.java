@@ -31,7 +31,16 @@ public final class Login7 {
     /** Connection settings. The password is not in here, only its source. */
     public record Settings(String host, String database, String user, SecretProvider secret,
                            String applicationName, String clientHostName,
-                           byte[] sessionRecovery, boolean readOnlyIntent) {
+                           byte[] sessionRecovery, boolean readOnlyIntent,
+                           boolean columnEncryption) {
+
+        /** Without Always Encrypted. */
+        public Settings(String host, String database, String user, SecretProvider secret,
+                        String applicationName, String clientHostName,
+                        byte[] sessionRecovery, boolean readOnlyIntent) {
+            this(host, database, user, secret, applicationName, clientHostName, sessionRecovery,
+                    readOnlyIntent, false);
+        }
 
         /** Without read-only intent. */
         public Settings(String host, String database, String user, SecretProvider secret,
@@ -249,6 +258,11 @@ public final class Login7 {
             out.putByte((byte) FEATURE_VECTOR);
             out.putIntLe(1);
             out.putByte((byte) 1);
+            if (settings.columnEncryption()) {
+                out.putByte((byte) ColumnEncryption.FEATURE);
+                out.putIntLe(1);
+                out.putByte((byte) ColumnEncryption.VERSION);
+            }
             out.putByte((byte) FEATURE_TERMINATOR);
         }
 

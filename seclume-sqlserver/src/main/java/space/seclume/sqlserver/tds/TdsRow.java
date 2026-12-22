@@ -314,6 +314,11 @@ public final class TdsRow {
         cells[index * 2 + 1] = length;
     }
 
+    /** A cell written by hand - for a row rebuilt from another, see DecryptedRows. */
+    void cell(int index, int at, int length) {
+        set(index, at, length);
+    }
+
     // ---- reading the values ----------------------------------------------
 
     public int columnCount() {

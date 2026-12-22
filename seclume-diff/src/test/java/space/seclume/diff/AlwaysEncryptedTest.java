@@ -1,0 +1,409 @@
+package space.seclume.diff;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.FileInputStream;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Properties;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.microsoft.sqlserver.jdbc.SQLServerColumnEncryptionJavaKeyStoreProvider;
+
+import space.seclume.tck.TestHosts;
+
+/**
+ * Always Encrypted, read: mssql-jdbc encrypts and writes, seclume decrypts and
+ * reads - every type Always Encrypted has, deterministic and randomized - and
+ * the two drivers read the same values. The master key is an RSA key in a
+ * PKCS#12 file for mssql-jdbc and the same key as PEM for seclume.
+ */
+class AlwaysEncryptedTest {
+
+    private static final String ALIAS = "seclume-cmk";
+    private static final String DATABASE = "seclume_ae";
+
+    @TempDir
+    static Path dir;
+
+    private static String host;
+    private static int port;
+    private static Path secret;
+    private static Path keyStore;
+    private static Path pem;
+    private static Path otherPem;
+    private static final char[] STORE_PASSWORD = "seclume-test-store".toCharArray();
+
+    @BeforeAll
+    static void createKeysAndRows() throws Exception {
+        port = Integer.getInteger("seclume.mssql.port", 1433);
+        secret = TypeCatalogTest.locate(".local-mssql-password");
+        host = System.getProperty("seclume.mssql.host", TestHosts.database());
+        TypeCatalogTest.reachable(host, port, secret);
+
+        keyStore = dir.resolve("cmk.p12");
+        pem = dir.resolve("cmk.pem");
+        otherPem = dir.resolve("other.pem");
+        keytool(keyStore, ALIAS);
+        Path other = dir.resolve("other.p12");
+        keytool(other, "other");
+        writePem(keyStore, ALIAS, pem);
+        writePem(other, "other", otherPem);
+
+        try (Connection c = DriverManager.getConnection(vendorUrl("master"), vendorProps());
+             Statement s = c.createStatement()) {
+            s.execute("if db_id('" + DATABASE + "') is null create database " + DATABASE);
+        }
+        try (Connection c = DriverManager.getConnection(vendorUrl(DATABASE), vendorProps());
+             Statement s = c.createStatement()) {
+            s.execute("drop table if exists ae_t");
+            s.execute("if exists (select 1 from sys.column_encryption_keys where name = 'CEK_SECLUME') "
+                    + "drop column encryption key CEK_SECLUME");
+            s.execute("if exists (select 1 from sys.column_master_keys where name = 'CMK_SECLUME') "
+                    + "drop column master key CMK_SECLUME");
+            s.execute("create column master key CMK_SECLUME with (KEY_STORE_PROVIDER_NAME = "
+                    + "'MSSQL_JAVA_KEYSTORE', KEY_PATH = '" + ALIAS + "')");
+            byte[] cek = new byte[32];
+            new java.security.SecureRandom().nextBytes(cek);
+            byte[] wrapped = new SQLServerColumnEncryptionJavaKeyStoreProvider(
+                    keyStore.toString(), STORE_PASSWORD).encryptColumnEncryptionKey(ALIAS,
+                    "RSA_OAEP", cek);
+            s.execute("create column encryption key CEK_SECLUME with values (COLUMN_MASTER_KEY = "
+                    + "CMK_SECLUME, ALGORITHM = 'RSA_OAEP', ENCRYPTED_VALUE = 0x"
+                    + HexFormat.of().formatHex(wrapped) + ")");
+            String det = " encrypted with (column_encryption_key = CEK_SECLUME, encryption_type = "
+                    + "Deterministic, algorithm = 'AEAD_AES_256_CBC_HMAC_SHA_256')";
+            String rnd = det.replace("Deterministic", "Randomized");
+            s.execute("create table ae_t (id int primary key, "
+                    + "i int" + det + ", bi bigint" + rnd + ", si smallint" + rnd
+                    + ", ti tinyint" + rnd + ", b bit" + rnd + ", f float" + rnd
+                    + ", r real" + rnd + ", d decimal(18,4)" + rnd + ", n numeric(38,10)" + rnd
+                    + ", m money" + rnd + ", sm smallmoney" + rnd
+                    + ", nv nvarchar(50) collate Latin1_General_BIN2" + det
+                    + ", v varchar(50) collate Latin1_General_BIN2" + rnd
+                    + ", c char(10) collate Latin1_General_BIN2" + rnd
+                    + ", nm nvarchar(max) collate Latin1_General_BIN2" + rnd
+                    + ", vb varbinary(100)" + rnd + ", bn binary(4)" + rnd
+                    + ", dt date" + rnd + ", tm time(7)" + rnd + ", t3 time(3)" + rnd
+                    + ", d2 datetime2(3)" + rnd + ", d7 datetime2(7)" + rnd
+                    + ", dto datetimeoffset(7)" + rnd
+                    + ", dtm datetime" + rnd + ", sdt smalldatetime" + rnd
+                    + ", g uniqueidentifier" + rnd
+                    + ", plain nvarchar(20))");
+            // A run before this one left its key's description in the plan cache.
+            s.execute("alter database scoped configuration clear procedure_cache");
+        }
+        try (Connection c = DriverManager.getConnection(vendorUrl(DATABASE) + aeVendor(),
+                vendorProps());
+             PreparedStatement p = c.prepareStatement("insert into ae_t values (?,?,?,?,?,?,?,?,"
+                     + "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+            Object[][] rows = {
+                {1, 42, 9_000_000_000L, (short) -7, (short) 200, true, 3.25d, 1.5f,
+                    new BigDecimal("12345.6789"), new BigDecimal("-1234567890.0123456789"),
+                    new BigDecimal("922337203685.4775"), new BigDecimal("-214748.3648"),
+                    "Grüße 😀", "plain text", "padded", "x".repeat(3000),
+                    new byte[] {1, 2, 3}, new byte[] {9, 8, 7, 6},
+                    java.sql.Date.valueOf("2026-12-22"), java.sql.Time.valueOf("13:14:15"),
+                    java.sql.Time.valueOf("01:02:03"),
+                    java.sql.Timestamp.valueOf("2026-12-22 13:14:15.123"),
+                    java.sql.Timestamp.valueOf("1999-01-02 03:04:05.1234567"),
+                    "2026-12-22 13:14:15.1234567 +05:30",
+                    java.sql.Timestamp.valueOf("2026-12-22 13:14:15.997"),
+                    java.sql.Timestamp.valueOf("2026-12-22 13:14:00"),
+                    "6F9619FF-8B86-D011-B42D-00C04FC964FF", "in the clear"},
+                {2, -1, Long.MIN_VALUE, Short.MAX_VALUE, (short) 0, false, -0.5d, 0f,
+                    BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.ONE,
+                    "", "", "", "", new byte[0], new byte[4],
+                    java.sql.Date.valueOf("0001-01-01"), java.sql.Time.valueOf("00:00:00"),
+                    java.sql.Time.valueOf("23:59:59"),
+                    java.sql.Timestamp.valueOf("9999-12-31 23:59:59.997"),
+                    java.sql.Timestamp.valueOf("0001-01-01 00:00:00"),
+                    "0001-01-01 00:00:00.0000000 -14:00",
+                    java.sql.Timestamp.valueOf("1753-01-01 00:00:00"),
+                    java.sql.Timestamp.valueOf("1900-01-01 00:00:00"),
+                    "00000000-0000-0000-0000-000000000000", null},
+                {3, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                    null, null, null, null, null, null, null, null, null, null, null, null, null,
+                    null},
+            };
+            int[] types = {java.sql.Types.INTEGER, java.sql.Types.INTEGER, java.sql.Types.BIGINT,
+                java.sql.Types.SMALLINT, java.sql.Types.TINYINT, java.sql.Types.BIT,
+                java.sql.Types.DOUBLE, java.sql.Types.REAL, java.sql.Types.DECIMAL,
+                java.sql.Types.NUMERIC, java.sql.Types.DECIMAL, java.sql.Types.DECIMAL,
+                java.sql.Types.NVARCHAR, java.sql.Types.VARCHAR, java.sql.Types.CHAR,
+                java.sql.Types.NVARCHAR, java.sql.Types.VARBINARY, java.sql.Types.BINARY,
+                java.sql.Types.DATE, java.sql.Types.TIME, java.sql.Types.TIME,
+                java.sql.Types.TIMESTAMP, java.sql.Types.TIMESTAMP,
+                microsoft.sql.Types.DATETIMEOFFSET, microsoft.sql.Types.DATETIME,
+                microsoft.sql.Types.SMALLDATETIME, microsoft.sql.Types.GUID,
+                java.sql.Types.NVARCHAR};
+            for (Object[] row : rows) {
+                for (int i = 0; i < row.length; i++) {
+                    Object value = row[i];
+                    if (value == null && (types[i] == java.sql.Types.INTEGER
+                            || types[i] == java.sql.Types.BIGINT || types[i] == java.sql.Types.SMALLINT
+                            || types[i] == java.sql.Types.TINYINT || types[i] == java.sql.Types.BIT
+                            || types[i] == java.sql.Types.DOUBLE || types[i] == java.sql.Types.REAL)) {
+                        p.setNull(i + 1, types[i]);
+                    } else if (types[i] == microsoft.sql.Types.DATETIMEOFFSET) {
+                        ((com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement) p)
+                                .setDateTimeOffset(i + 1, value == null ? null
+                                        : microsoft.sql.DateTimeOffset.valueOf(
+                                        java.sql.Timestamp.valueOf(((String) value)
+                                                .substring(0, 27)), offsetMinutes((String) value)));
+                    } else if (types[i] == microsoft.sql.Types.DATETIME) {
+                        ((com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement) p)
+                                .setDateTime(i + 1, (java.sql.Timestamp) value);
+                    } else if (types[i] == microsoft.sql.Types.SMALLDATETIME) {
+                        ((com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement) p)
+                                .setSmallDateTime(i + 1, (java.sql.Timestamp) value);
+                    } else if (types[i] == microsoft.sql.Types.GUID) {
+                        ((com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement) p)
+                                .setUniqueIdentifier(i + 1, (String) value);
+                    } else if (types[i] == java.sql.Types.DECIMAL && i == 10) {
+                        ((com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement) p)
+                                .setMoney(i + 1, (BigDecimal) value);
+                    } else if (types[i] == java.sql.Types.DECIMAL && i == 11) {
+                        ((com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement) p)
+                                .setSmallMoney(i + 1, (BigDecimal) value);
+                    } else if (i == 8 || i == 9) {
+                        ((com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement) p)
+                                .setBigDecimal(i + 1, (BigDecimal) value, i == 8 ? 18 : 38,
+                                        i == 8 ? 4 : 10);
+                    } else if (types[i] == java.sql.Types.TIME) {
+                        ((com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement) p)
+                                .setTime(i + 1, (java.sql.Time) value, i == 19 ? 7 : 3);
+                    } else if (types[i] == java.sql.Types.TIMESTAMP) {
+                        ((com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement) p)
+                                .setTimestamp(i + 1, (java.sql.Timestamp) value, i == 21 ? 3 : 7);
+                    } else if (types[i] == java.sql.Types.NVARCHAR) {
+                        p.setNString(i + 1, (String) value);
+                    } else if (types[i] == java.sql.Types.VARCHAR || types[i] == java.sql.Types.CHAR) {
+                        p.setString(i + 1, (String) value);
+                    } else if (types[i] == java.sql.Types.VARBINARY || types[i] == java.sql.Types.BINARY) {
+                        p.setBytes(i + 1, (byte[]) value);
+                    } else if (types[i] == java.sql.Types.DATE) {
+                        p.setDate(i + 1, (java.sql.Date) value);
+                    } else {
+                        p.setObject(i + 1, value, types[i]);
+                    }
+                }
+                p.executeUpdate();
+            }
+        }
+    }
+
+    private static int offsetMinutes(String text) {
+        String offset = text.substring(28);
+        int sign = offset.charAt(0) == '-' ? -1 : 1;
+        return sign * (Integer.parseInt(offset.substring(1, 3)) * 60
+                + Integer.parseInt(offset.substring(4, 6)));
+    }
+
+    @AfterAll
+    static void dropTable() throws Exception {
+        if (host == null) {
+            return;
+        }
+        try (Connection c = DriverManager.getConnection(vendorUrl(DATABASE), vendorProps());
+             Statement s = c.createStatement()) {
+            s.execute("drop table if exists ae_t");
+        }
+    }
+
+    private static void keytool(Path store, String alias) throws Exception {
+        Path tool = Path.of(System.getProperty("java.home"), "bin", "keytool");
+        Process process = new ProcessBuilder(tool.toString(), "-genkeypair", "-alias", alias,
+                "-keyalg", "RSA", "-keysize", "2048", "-sigalg", "SHA256withRSA",
+                "-dname", "CN=" + alias, "-validity", "2", "-storetype", "PKCS12",
+                "-keystore", store.toString(), "-storepass", new String(STORE_PASSWORD))
+                .redirectErrorStream(true).start();
+        String out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, process.waitFor(), out);
+    }
+
+    private static void writePem(Path store, String alias, Path target) throws Exception {
+        KeyStore keys = KeyStore.getInstance("PKCS12");
+        try (FileInputStream in = new FileInputStream(store.toFile())) {
+            keys.load(in, STORE_PASSWORD);
+        }
+        PrivateKey key = (PrivateKey) keys.getKey(alias, STORE_PASSWORD);
+        Files.writeString(target, "-----BEGIN PRIVATE KEY-----\n"
+                + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII))
+                        .encodeToString(key.getEncoded())
+                + "\n-----END PRIVATE KEY-----\n");
+    }
+
+    private static String vendorUrl(String database) {
+        return "jdbc:sqlserver://" + host + ":" + port + ";databaseName=" + database
+                + ";encrypt=true;trustServerCertificate=true";
+    }
+
+    private static String aeVendor() {
+        return ";columnEncryptionSetting=Enabled;sendTimeAsDatetime=false;keyStoreAuthentication=JavaKeyStorePassword"
+                + ";keyStoreLocation=" + keyStore + ";keyStoreSecret=" + new String(STORE_PASSWORD);
+    }
+
+    private static Properties vendorProps() throws Exception {
+        Properties p = new Properties();
+        p.setProperty("user", "sa");
+        p.setProperty("password", Files.readString(secret).trim());
+        return p;
+    }
+
+    private static String ourUrl(Path masterKey) {
+        String url = "jdbc:seclume:sqlserver://" + host + ":" + port + "/" + DATABASE
+                + "?user=sa&trustServerCertificate=true&allowCleartextOverUnverifiedTls=true"
+                + "&provider=file&path=" + TypeCatalogTest.slash(secret);
+        return masterKey == null ? url : url + "&columnEncryptionSetting=Enabled"
+                + "&columnMasterKey-provider=file&columnMasterKey-path="
+                + TypeCatalogTest.slash(masterKey);
+    }
+
+    @Test
+    void seclumeReadsWhatMssqlJdbcEncryptedAsMssqlJdbcReadsIt() throws Exception {
+        List<List<String>> theirs = rows(DriverManager.getConnection(
+                vendorUrl(DATABASE) + aeVendor(), vendorProps()));
+        List<List<String>> ours = rows(DriverManager.getConnection(ourUrl(pem)));
+        assertEquals(3, ours.size());
+        List<String> differences = new ArrayList<>();
+        for (int r = 0; r < theirs.size(); r++) {
+            for (int i = 0; i < theirs.get(r).size(); i++) {
+                String a = theirs.get(r).get(i);
+                String b = ours.get(r).get(i);
+                if (!a.equals(b)) {
+                    differences.add("row " + (r + 1) + ": " + abbreviate(a) + " | ours "
+                            + abbreviate(b));
+                }
+            }
+        }
+        assertEquals(List.of(), differences);
+    }
+
+    @Test
+    void theMetadataIsTheRealTypes() throws Exception {
+        try (Connection ours = DriverManager.getConnection(ourUrl(pem));
+             Connection theirs = DriverManager.getConnection(vendorUrl(DATABASE) + aeVendor(),
+                     vendorProps());
+             ResultSet a = ours.createStatement().executeQuery("select * from ae_t");
+             ResultSet b = theirs.createStatement().executeQuery("select * from ae_t")) {
+            ResultSetMetaData x = a.getMetaData();
+            ResultSetMetaData y = b.getMetaData();
+            for (int i = 1; i <= y.getColumnCount(); i++) {
+                assertEquals(y.getColumnTypeName(i), x.getColumnTypeName(i), y.getColumnName(i));
+                // datetimeoffset: the standard TIMESTAMP_WITH_TIMEZONE here, mssql-jdbc's
+                // own -155 there - as for a column in the clear
+                int expected = y.getColumnType(i) == microsoft.sql.Types.DATETIMEOFFSET
+                        ? java.sql.Types.TIMESTAMP_WITH_TIMEZONE : y.getColumnType(i);
+                assertEquals(expected, x.getColumnType(i), y.getColumnName(i));
+                // a MAX column: no length here, as for a column in the clear
+                int precision = y.getPrecision(i) >= 1_073_741_823 ? 0 : y.getPrecision(i);
+                assertEquals(precision, x.getPrecision(i), y.getColumnName(i));
+                assertEquals(y.getScale(i), x.getScale(i), y.getColumnName(i));
+            }
+        }
+    }
+
+    @Test
+    void withoutTheSettingTheColumnsAreCiphertext() throws Exception {
+        try (Connection c = DriverManager.getConnection(ourUrl(null));
+             ResultSet r = c.createStatement().executeQuery("select nv, i from ae_t where id = 1")) {
+            assertTrue(r.next());
+            byte[] cipher = r.getBytes(1);
+            assertEquals(1, cipher[0], "version byte of AEAD_AES_256_CBC_HMAC_SHA256");
+            assertFalse(new String(cipher, StandardCharsets.UTF_16LE).contains("Grüße"));
+            assertInstanceOf(byte[].class, r.getObject(2));
+        }
+    }
+
+    @Test
+    void anotherMasterKeyIsRefused() throws Exception {
+        try (Connection c = DriverManager.getConnection(ourUrl(otherPem))) {
+            SQLException refused = assertThrows(SQLException.class, () -> {
+                try (ResultSet r = c.createStatement().executeQuery("select i from ae_t")) {
+                    while (r.next()) {
+                        r.getInt(1);
+                    }
+                }
+            });
+            assertEquals("28000", refused.getSQLState(), refused.getMessage());
+            assertTrue(refused.getMessage().contains("not signed")
+                    || refused.getMessage().contains("signed by the configured"),
+                    refused.getMessage());
+            try (ResultSet r = c.createStatement().executeQuery("select plain from ae_t "
+                    + "where id = 1")) {
+                assertTrue(r.next(), "the session reads on after the refusal");
+                assertEquals("in the clear", r.getString(1));
+            }
+        }
+    }
+
+    @Test
+    void enabledWithoutAKeyIsRefusedBeforeTheLogin() {
+        SQLException refused = assertThrows(SQLException.class, () -> DriverManager
+                .getConnection(ourUrl(null) + "&columnEncryptionSetting=Enabled"));
+        assertEquals("08001", refused.getSQLState());
+    }
+
+    @Test
+    void aDeterministicColumnIsTheSameCiphertextForTheSameValue() throws Exception {
+        try (Connection c = DriverManager.getConnection(ourUrl(pem));
+             PreparedStatement p = c.prepareStatement("select count(*) from ae_t a join ae_t b "
+                     + "on a.nv = b.nv where a.id = 1")) {
+            try (ResultSet r = p.executeQuery()) {
+                assertTrue(r.next());
+                assertEquals(1, r.getInt(1), "equality on the ciphertext, in the server");
+            }
+        }
+    }
+
+    private static String abbreviate(String text) {
+        return text.length() > 80 ? text.substring(0, 80) + "...(" + text.length() + ")" : text;
+    }
+
+    private static List<List<String>> rows(Connection connection) throws SQLException {
+        try (Connection c = connection;
+             ResultSet r = c.createStatement().executeQuery("select * from ae_t order by id")) {
+            List<List<String>> rows = new ArrayList<>();
+            int count = r.getMetaData().getColumnCount();
+            while (r.next()) {
+                List<String> row = new ArrayList<>();
+                for (int i = 1; i <= count; i++) {
+                    Object value = r.getObject(i);
+                    // datetime as text: Timestamp.toString there, three digits here
+                    // as for a column in the clear - so the value, not the text
+                    String text = value instanceof byte[] bytes
+                            ? "0x" + HexFormat.of().formatHex(bytes)
+                            : value instanceof java.sql.Timestamp time ? time.toString()
+                            : r.getString(i);
+                    row.add(r.getMetaData().getColumnName(i) + "=" + text);
+                }
+                rows.add(row);
+            }
+            return rows;
+        }
+    }
+}

@@ -40,6 +40,7 @@ public final class CngSigningKey implements PrivateSigningKey {
 
     private static final int BCRYPT_PAD_PKCS1 = 0x2;
     private static final int BCRYPT_PAD_PSS = 0x8;
+    private static final int BCRYPT_PAD_OAEP = 0x4;
     /** {@code BCRYPT_RSAKEY_BLOB}: six ULONGs, then exponent and modulus, big-endian. */
     private static final int RSA_HEADER = 24;
     /** {@code BCRYPT_ECCKEY_BLOB}: magic and the size of one coordinate. */
@@ -53,12 +54,14 @@ public final class CngSigningKey implements PrivateSigningKey {
     private static final MethodHandle EXPORT;
     private static final MethodHandle SIGN;
     private static final MethodHandle FREE;
+    private static final MethodHandle DECRYPT;
     private static final long PROVIDER;
 
     static {
         MethodHandle importKey = null;
         MethodHandle exportKey = null;
         MethodHandle sign = null;
+        MethodHandle decrypt = null;
         MethodHandle free = null;
         long provider = 0;
         if (Platform.isWindows()) {
@@ -81,6 +84,9 @@ public final class CngSigningKey implements PrivateSigningKey {
                 // NCryptSignHash(key, padding, hash, cbHash, signature, cbSignature, *cbResult, flags)
                 sign = linker.downcallHandle(ncrypt.find("NCryptSignHash").orElseThrow(),
                         FunctionDescriptor.of(i, l, a, a, i, a, i, a, i));
+                // NCryptDecrypt(key, in, cbIn, padding, out, cbOut, *cbResult, flags)
+                decrypt = linker.downcallHandle(ncrypt.find("NCryptDecrypt").orElseThrow(),
+                        FunctionDescriptor.of(i, l, a, i, a, a, i, a, i));
                 free = linker.downcallHandle(ncrypt.find("NCryptFreeObject").orElseThrow(),
                         FunctionDescriptor.of(i, l));
                 try (Arena arena = Arena.ofConfined()) {
@@ -96,6 +102,7 @@ public final class CngSigningKey implements PrivateSigningKey {
         IMPORT = importKey;
         EXPORT = exportKey;
         SIGN = sign;
+        DECRYPT = decrypt;
         FREE = free == null ? null : MethodHandles.dropReturn(free);   // a failed free changes nothing
         PROVIDER = provider;
     }
@@ -381,6 +388,44 @@ public final class CngSigningKey implements PrivateSigningKey {
         use.readLock().lock();
         try {
             return signOpen(digest, pss, message, length, signature);
+        } finally {
+            use.readLock().unlock();
+        }
+    }
+
+    @Override
+    public int decryptOaep(String digest, MemorySegment ciphertext, int length,
+                           MemorySegment plaintext) {
+        use.readLock().lock();
+        try {
+            checkOpen();
+            if (kind != Kind.RSA) {
+                throw new IllegalStateException("OAEP needs an RSA key, and this one is not");
+            }
+            String hash = OpenSslSigningKey.oaepDigest(digest);
+            try (Arena arena = Arena.ofConfined()) {
+                // BCRYPT_OAEP_PADDING_INFO { LPCWSTR pszAlgId; PUCHAR pbLabel; ULONG cbLabel; }
+                MemorySegment padding = arena.allocate(24, 8);
+                padding.set(ValueLayout.ADDRESS, 0, wide(arena, hash));
+                MemorySegment written = arena.allocate(ValueLayout.JAVA_INT);
+                int status = (int) DECRYPT.invokeExact(key, ciphertext, length, padding,
+                        plaintext, (int) Math.min(Integer.MAX_VALUE, plaintext.byteSize()),
+                        written, BCRYPT_PAD_OAEP);
+                if (status != 0) {
+                    throw new IllegalStateException("the key does not decrypt this ciphertext "
+                            + "(NCryptDecrypt: SECURITY_STATUS 0x" + Integer.toHexString(status)
+                            + ")");
+                }
+                int size = written.get(ValueLayout.JAVA_INT, 0);
+                if (size < 0 || size > plaintext.byteSize()) {
+                    throw new IllegalStateException("unexpected CNG plaintext length");
+                }
+                return size;
+            }
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new IllegalStateException("NCryptDecrypt failed", t);
         } finally {
             use.readLock().unlock();
         }

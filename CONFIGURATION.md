@@ -107,6 +107,13 @@ switch it as the vendor's option does ([MIGRATING.md](MIGRATING.md) lists every 
 | `oracle.jdbc.J2EE13Compliant` | the system property of that name, else `false` | Oracle: as ojdbc's - `true` makes a `FLOAT` column (`float(n)`, `real`, `double precision`) a `Double` to `getObject` and `Types.FLOAT` in the metadata. Anything but `true` or `false` is refused. |
 | `varcharParameters` | `auto` | SQL Server: string parameters as `varchar` where the column is one; `off` sends `nvarchar` always. |
 
+## Always Encrypted (SQL Server)
+
+| Option | Default | What it does |
+|---|---|---|
+| `columnEncryptionSetting` | `Disabled` | `Enabled` reads Always Encrypted columns as their plain values. The login asks for column encryption and is refused (`08001`) by a server that does not take it. Without it the columns read as their ciphertext, as with mssql-jdbc. |
+| `columnMasterKey-provider`, `columnMasterKey-path`, ... | - | The column master key: an RSA private key (PEM or DER, PKCS#8 or PKCS#1) from any secret provider, its settings named with the `columnMasterKey-` prefix, for example `columnMasterKey-provider=file&columnMasterKey-path=/etc/keys/cmk.pem`. Read into native memory and kept there; a column encryption key is taken only if its wrapping is signed by this key. |
+
 ## JVM options
 
 Set with `-D` at start-up, because a URL - which some applications take from their users -
