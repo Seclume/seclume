@@ -52,15 +52,16 @@ class BulkTextTest {
     /** Read a few bytes at a time, as a driver with a small buffer would; the rows are counted. */
     @Test
     void smallReadsGetEveryByteOnce() throws IOException {
-        BulkText stream = new BulkText(List.of(new Object[] {"abcdefgh", 1}, new Object[] {"i", 2})
-                .iterator(), 2, BulkText.Dialect.POSTGRESQL_CSV);
-        StringBuilder all = new StringBuilder();
-        byte[] few = new byte[7];
-        for (int n; (n = stream.read(few, 2, 5)) >= 0; ) {
-            all.append(new String(few, 2, n, StandardCharsets.US_ASCII));
+        try (BulkText stream = new BulkText(List.of(new Object[] {"abcdefgh", 1},
+                new Object[] {"i", 2}).iterator(), 2, BulkText.Dialect.POSTGRESQL_CSV)) {
+            StringBuilder all = new StringBuilder();
+            byte[] few = new byte[7];
+            for (int n; (n = stream.read(few, 2, 5)) >= 0; ) {
+                all.append(new String(few, 2, n, StandardCharsets.US_ASCII));
+            }
+            assertEquals("\"abcdefgh\",1\n\"i\",2\n", all.toString());
+            assertEquals(2, stream.rows());
         }
-        assertEquals("\"abcdefgh\",1\n\"i\",2\n", all.toString());
-        assertEquals(2, stream.rows());
     }
 
     /** The refusal says which column, and what the load takes instead. */

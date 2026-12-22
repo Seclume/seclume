@@ -78,7 +78,9 @@ class RenewBrokenConnectionTest {
                             space.seclume.Bulk.Loading.class, driver)).bulkLoad("t",
                             new String[] {"id"}, java.util.List.<Object[]>of().iterator());
                 } else {
-                    connection.createStatement().close();
+                    try (Statement work = connection.createStatement()) {
+                        assertNotNull(work);
+                    }
                 }
                 source.handedOut().get(0).broken = true;
                 assertThrows(SQLException.class, connection::createStatement, "bulk " + bulk);
@@ -91,7 +93,9 @@ class RenewBrokenConnectionTest {
              Connection connection = pool.getConnection()) {
             connection.setAutoCommit(false);
             source.handedOut().get(0).broken = true;
-            connection.createStatement().close();
+            try (Statement first = connection.createStatement()) {
+                assertNotNull(first);
+            }
             assertEquals(1, pool.statistics().renewed());
         }
     }

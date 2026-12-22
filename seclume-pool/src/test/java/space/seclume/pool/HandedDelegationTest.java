@@ -116,13 +116,15 @@ class HandedDelegationTest {
         PoolSettings settings = new PoolSettings();
         settings.setMinimumIdle(0);
         settings.setMaximumPoolSize(1);
-        try (var pool = new SeclumePool(new StubDataSource(), settings)) {
-            Connection handle = pool.getConnection();
+        try (var pool = new SeclumePool(new StubDataSource(), settings);
+             Connection handle = pool.getConnection();
+             PreparedStatement foreign = new HandedPreparedStatement(own, handle(false));
+             PreparedStatement plain = new HandedPreparedStatement(own, handle);
+             PreparedStatement cached = CachedPreparedStatement.wrap(new StatementCache(1),
+                     "select 1", own, handle)) {
             var view = (space.seclume.Pipelined) BorrowViews.view((PooledConnection) handle,
                     space.seclume.Pipelined.class, driver);
-            PreparedStatement foreign = new HandedPreparedStatement(own, handle(false));
-            for (PreparedStatement handed : List.of(new HandedPreparedStatement(own, handle),
-                    CachedPreparedStatement.wrap(new StatementCache(1), "select 1", own, handle))) {
+            for (PreparedStatement handed : List.of(plain, cached)) {
                 buffered.clear();
                 asked.set(0);
                 space.seclume.Pipeline.Deferred later = view.deferQuery(handed);

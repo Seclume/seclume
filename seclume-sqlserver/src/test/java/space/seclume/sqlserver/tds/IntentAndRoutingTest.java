@@ -67,10 +67,10 @@ class IntentAndRoutingTest {
         cut[9] = 8;                                 // AlternateServer longer than the value
         assertThrows(RuntimeException.class, () -> answer(cut));
         byte[] past = routing(0, 14330, "replica");
-        past[4] += 10;                              // the value longer than its token
+        past[4] = (byte) (past[4] + 10);         // the value longer than its token
         assertThrows(RuntimeException.class, () -> answer(past));
         byte[] exact = java.util.Arrays.copyOf(cut, cut.length - 2);
-        exact[1] -= 2;                              // no old value: the value ends the token
+        exact[1] = (byte) (exact[1] - 2);         // no old value: the value ends the token
         exact[9] = 7;
         assertDoesNotThrow(() -> assertEquals("replica", answer(exact).routing().host()));
     }
