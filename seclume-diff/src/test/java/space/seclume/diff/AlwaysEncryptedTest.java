@@ -332,6 +332,21 @@ class AlwaysEncryptedTest {
         assertEquals(List.of(), differences);
     }
 
+    /** Through a DataSource - the way a pool and Spring open connections - it is on as well. */
+    @Test
+    void aDataSourceDecryptsAsTheDriverDoes() throws Exception {
+        space.seclume.sqlserver.jdbc.TdsDataSource source =
+                new space.seclume.sqlserver.jdbc.TdsDataSource();
+        source.setUrl(ourUrl(pem));
+        assertEquals(rows(DriverManager.getConnection(ourUrl(pem))), rows(source.getConnection()));
+        try (Connection c = source.getConnection();
+             Statement s = c.createStatement();
+             ResultSet r = s.executeQuery("select i from ae_t where id = 1")) {
+            assertTrue(r.next());
+            assertEquals(42, r.getInt(1));
+        }
+    }
+
     @Test
     void theMetadataIsTheRealTypes() throws Exception {
         try (Connection ours = DriverManager.getConnection(ourUrl(pem));
