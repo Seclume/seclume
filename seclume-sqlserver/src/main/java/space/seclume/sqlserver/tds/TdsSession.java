@@ -1983,8 +1983,20 @@ public final class TdsSession implements AutoCloseable {
             WireBuffer out = beginMessage();
             TdsBulk.writeMetadata(out, columns);
             long number = 0;
-            while (rows.hasNext()) {
-                Object[] row = rows.next();
+            while (true) {
+                Object[] row;
+                try {
+                    if (!rows.hasNext()) {
+                        break;
+                    }
+                    row = rows.next();
+                } catch (RuntimeException failed) {
+                    // The caller's rows broke off: the message is ended and
+                    // dropped as for a refused row, or the session would be
+                    // left in the middle of one.
+                    abandonBulk(out);
+                    throw failed;
+                }
                 number++;
                 try {
                     TdsBulk.check(columns, row, number);

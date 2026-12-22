@@ -1677,6 +1677,11 @@ public final class MySession implements AutoCloseable {
     /** The stream a running loadData sends; null at any other time. */
     private java.io.InputStream localData;
 
+    /** Whether this session offered LOCAL INFILE at its login - see {@link #loadData}. */
+    public boolean loadsLocalData() {
+        return MyCapabilities.has(capabilities, MyCapabilities.LOCAL_FILES);
+    }
+
     /**
      * {@code LOAD DATA LOCAL INFILE '...' INTO TABLE ...}, fed from
      * {@code data}. The file name in the statement is whatever the statement

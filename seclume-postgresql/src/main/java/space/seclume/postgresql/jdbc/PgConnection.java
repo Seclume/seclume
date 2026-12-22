@@ -43,7 +43,7 @@ public final class PgConnection
         implements Connection, space.seclume.internal.jdbc.Fronted,
         space.seclume.internal.jdbc.BranchGuarded, RoundTrips, Pipelined, Secured, space.seclume.Flight,
         space.seclume.SessionReset, space.seclume.ServerCapacity, space.seclume.ServerIdleLimit,
-        space.seclume.internal.jdbc.DeferredSessionContext,
+        space.seclume.internal.jdbc.DeferredSessionContext, space.seclume.Bulk.Loading,
         space.seclume.OpenStatements {
 
     /**
@@ -1291,6 +1291,25 @@ public final class PgConnection
             return iface.cast(session);
         }
         throw new SQLException("not a wrapper for " + iface.getName());
+    }
+
+    /**
+     * {@link space.seclume.Bulk#insert}: {@code COPY ... FROM STDIN} in CSV,
+     * the rows encoded as the server reads them.
+     */
+    @Override
+    public space.seclume.Bulk.Loaded bulkLoad(String table, String[] columns,
+            java.util.Iterator<Object[]> rows) throws SQLException {
+        checkOpen();
+        space.seclume.Bulk.identifiers(table, columns);
+        space.seclume.internal.jdbc.BulkText text = new space.seclume.internal.jdbc.BulkText(
+                rows, columns.length, space.seclume.internal.jdbc.BulkText.Dialect.POSTGRESQL_CSV);
+        try {
+            return new space.seclume.Bulk.Loaded(session.copyIn("copy " + table + " ("
+                    + String.join(", ", columns) + ") from stdin (format csv)", text), "COPY");
+        } catch (SQLException failed) {
+            throw text.explain(failed);
+        }
     }
 
     @Override

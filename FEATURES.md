@@ -47,6 +47,25 @@ providers each have a page of their own: [TLS.md](TLS.md),
   where the same id may be someone else's session of the same user. Point the URL at one
   server, or turn query timeouts off, behind such a balancer.
 
+- **One bulk insert for all four: `Bulk.insert(connection, table, columns, rows)`.** It takes
+  each database's fastest way and answers how many rows went in and by which one:
+
+  | Database | Path |
+  |---|---|
+  | PostgreSQL | `COPY ... FROM STDIN` in CSV, the rows encoded as they are read |
+  | MySQL | `LOAD DATA LOCAL` from the rows with `loadDataLocal=true`, batched inserts without |
+  | SQL Server | the bulk-load protocol, constraints checked and triggers fired |
+  | Oracle | array DML, 1000 rows a batch |
+
+  The rows are read once, so a stream will do. The table and the columns must be identifiers,
+  plain or quoted, and anything else is refused (`42602`). A value the fast path cannot carry
+  fails the load, and nothing of it is kept. **On MySQL that closes the connection**, because a
+  LOCAL stream cannot be broken off half way any other way. LOCAL also turns a duplicate key or
+  a value that does not fit into a warning, where an insert would refuse it. So the load runs
+  behind a savepoint, or in a transaction of its own in auto-commit. A load with any such
+  warning is rolled back to that savepoint and reported (`23000` or `22000`). In auto-commit
+  the batched inserts commit batch by batch; open a transaction where that matters.
+
 ## Oracle only
 
 - **Anonymous PL/SQL blocks through `prepareCall`.** `begin ? := f(?); end;` and

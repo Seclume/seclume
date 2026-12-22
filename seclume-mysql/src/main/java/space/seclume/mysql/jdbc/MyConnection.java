@@ -42,7 +42,7 @@ import space.seclume.mysql.MySession;
 public final class MyConnection implements Connection, space.seclume.internal.jdbc.Fronted,
         space.seclume.internal.jdbc.BranchGuarded, RoundTrips, Pipelined, Secured, space.seclume.Flight,
         space.seclume.SessionReset, space.seclume.ServerCapacity, space.seclume.ServerIdleLimit,
-        space.seclume.internal.jdbc.DeferredSessionContext,
+        space.seclume.internal.jdbc.DeferredSessionContext, space.seclume.Bulk.Loading,
         space.seclume.OpenStatements {
 
     /**
@@ -1036,6 +1036,78 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
             return iface.cast(session);
         }
         throw new SQLException("not a wrapper for " + iface.getName());
+    }
+
+    /**
+     * {@link space.seclume.Bulk#insert}: {@code LOAD DATA LOCAL} from the rows,
+     * when this connection may ({@code loadDataLocal=true}); null otherwise,
+     * which leaves them to batched inserts.
+     *
+     * <p>With LOCAL the server cannot stop the stream, so it does as with
+     * IGNORE: a duplicate key is skipped and a value that does not fit is
+     * converted, each with a warning. An insert would have refused them, and
+     * so does this: the load runs behind a savepoint - in a transaction of its
+     * own in auto-commit - and a load with warnings, or with fewer rows than
+     * were sent, is rolled back to it and reported.
+     */
+    @Override
+    public space.seclume.Bulk.Loaded bulkLoad(String table, String[] columns,
+            java.util.Iterator<Object[]> rows) throws SQLException {
+        checkOpen();
+        space.seclume.Bulk.identifiers(table, columns);
+        if (!session.loadsLocalData()) {
+            return null;
+        }
+        boolean own = getAutoCommit();
+        if (own) {
+            setAutoCommit(false);
+        } else {
+            session.execute("savepoint seclume_bulk");
+        }
+        boolean kept = false;
+        try {
+            space.seclume.internal.jdbc.BulkText text = new space.seclume.internal.jdbc.BulkText(
+                    rows, columns.length,
+                    space.seclume.internal.jdbc.BulkText.Dialect.MYSQL_LOAD_DATA);
+            long loaded;
+            try {
+                loaded = session.loadData("load data local infile 'seclume-bulk' into table "
+                        + table + " character set utf8mb4 fields terminated by ',' optionally "
+                        + "enclosed by '\"' escaped by '' lines terminated by 0x0a ("
+                        + String.join(", ", columns) + ")", text);
+            } catch (SQLException failed) {
+                throw text.explain(failed);
+            }
+            int warnings = session.warnings();
+            if (warnings > 0 || loaded != text.rows()) {
+                throw new SQLException("LOAD DATA took " + loaded + " of " + text.rows()
+                        + " rows with " + warnings + " warnings - a duplicate key or a value "
+                        + "that does not fit, which an insert would have refused; nothing of "
+                        + "the load was kept", loaded != text.rows() ? "23000" : "22000");
+            }
+            if (own) {
+                commit();
+            } else {
+                session.execute("release savepoint seclume_bulk");
+            }
+            kept = true;
+            return new space.seclume.Bulk.Loaded(loaded, "LOAD DATA LOCAL");
+        } finally {
+            if (!kept && !isClosed()) {
+                try {
+                    if (own) {
+                        rollback();
+                    } else {
+                        session.execute("rollback to savepoint seclume_bulk");
+                    }
+                } catch (SQLException undo) {
+                    // the load's own failure is the one to report
+                }
+            }
+            if (own && !isClosed()) {
+                setAutoCommit(true);
+            }
+        }
     }
 
     @Override

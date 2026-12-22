@@ -265,6 +265,13 @@ Everything merged since the last release, in full - each pull request adds its e
   came as `nvarchar` text and a vector's elements were rounded to the server's text. A server that did not
   acknowledge vectors is sent no `float[]` (`0A000`). `getObject(i, type)` now also gives a column's value when
   it already is of the class asked for. `LocalJsonVectorTest`, `TdsVectorTest`.
+- **One bulk insert for all four: `Bulk.insert(connection, table, columns, rows)`.** COPY on PostgreSQL, `LOAD DATA
+  LOCAL` on MySQL (with `loadDataLocal=true`), the bulk-load protocol on SQL Server, array DML on Oracle. Table and
+  columns must be identifiers. On MySQL the load runs behind a savepoint and is rolled back if LOCAL turned a
+  duplicate key or a value that does not fit into a warning. `LocalBulkTest` (all four databases), `BulkTextTest`.
+- **Oracle refuses a value no bind can carry when it is bound** (`HY004`), not while the call is being written.
+- **SQL Server's bulk load** ends the load cleanly when the caller's rows fail or a row is null, instead of leaving
+  the session in the middle of a message.
 - **A deadline for the whole request: `RequestDeadline`.** Inside `RequestDeadline.call(budget, ...)` a borrow from
   the pool waits at most the time left, and every statement of the four drivers runs with a query timeout of at
   most the time left - cancelled through the protocol when it runs out, reported as a `SQLTimeoutException` that

@@ -1,0 +1,177 @@
+package space.seclume.internal.jdbc;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.util.Iterator;
+
+/**
+ * Rows as the text a bulk load reads, encoded as they are read - see
+ * {@link space.seclume.Bulk}. Two dialects:
+ *
+ * <ul>
+ *   <li>{@link Dialect#POSTGRESQL_CSV}: {@code COPY ... (FORMAT csv)} - NULL
+ *       unquoted and empty, every string quoted with {@code "} doubled, so an
+ *       empty string is {@code ""}; booleans {@code t}/{@code f};
+ *       {@code byte[]} as {@code \x} and hex.</li>
+ *   <li>{@link Dialect#MYSQL_LOAD_DATA}: {@code FIELDS TERMINATED BY ','
+ *       OPTIONALLY ENCLOSED BY '"' ESCAPED BY ''} - NULL as the bare word,
+ *       every string quoted with {@code "} doubled; booleans 1/0. No escape
+ *       character at all, so no backslash reaches the statement or the data
+ *       with a meaning; a {@code byte[]} or a non-finite float is refused.</li>
+ * </ul>
+ *
+ * <p>A value of any other type fails the read with an {@link IOException}
+ * whose cause is the {@link SQLException} ({@code 22005}) - which aborts the
+ * COPY or the LOAD DATA, so nothing half-converted is kept.
+ */
+public final class BulkText extends InputStream {
+
+    public enum Dialect { POSTGRESQL_CSV, MYSQL_LOAD_DATA }
+
+    private final Iterator<Object[]> rows;
+    private final int width;
+    private final Dialect dialect;
+    private byte[] line = new byte[0];
+    private int at;
+    private long count;
+    /** The value refused, once one was: it ended the stream. */
+    private SQLException refused;
+
+    public BulkText(Iterator<Object[]> rows, int width, Dialect dialect) {
+        this.rows = rows;
+        this.width = width;
+        this.dialect = dialect;
+    }
+
+    /** The rows read so far. */
+    public long rows() {
+        return count;
+    }
+
+    /**
+     * {@code failure} as the caller should see it: the refused value's own
+     * exception, when one ended the stream, with the load's as its cause.
+     */
+    public SQLException explain(SQLException failure) {
+        if (refused == null) {
+            return failure;
+        }
+        SQLException told = new SQLException(refused.getMessage() + " - nothing of the load "
+                + "was kept", refused.getSQLState(), failure);
+        return told;
+    }
+
+    @Override
+    public int read() throws IOException {
+        if (!fill()) {
+            return -1;
+        }
+        return line[at++] & 0xff;
+    }
+
+    @Override
+    public int read(byte[] into, int offset, int length) throws IOException {
+        if (length == 0) {
+            return 0;
+        }
+        if (!fill()) {
+            return -1;
+        }
+        int n = Math.min(length, line.length - at);
+        System.arraycopy(line, at, into, offset, n);
+        at += n;
+        return n;
+    }
+
+    private boolean fill() throws IOException {
+        while (at >= line.length) {
+            if (!rows.hasNext()) {
+                return false;
+            }
+            try {
+                line = encode(space.seclume.Bulk.row(rows.next(), width));
+            } catch (SQLException bad) {
+                refused = bad;
+                throw new IOException(bad.getMessage(), bad);
+            }
+            at = 0;
+            count++;
+        }
+        return true;
+    }
+
+    private byte[] encode(Object[] row) throws SQLException {
+        StringBuilder text = new StringBuilder(32 * row.length);
+        for (int i = 0; i < row.length; i++) {
+            if (i > 0) {
+                text.append(',');
+            }
+            field(text, row[i], i + 1);
+        }
+        text.append('\n');
+        return text.toString().getBytes(StandardCharsets.UTF_8); // seclume-allow: the caller's bulk rows, encoded for the load, not a secret
+    }
+
+    private void field(StringBuilder text, Object value, int column) throws SQLException {
+        boolean mysql = dialect == Dialect.MYSQL_LOAD_DATA;
+        switch (value) {
+            case null -> text.append(mysql ? "NULL" : "");
+            case String s -> quoted(text, s);
+            case Character c -> quoted(text, c.toString());
+            case Boolean b -> text.append(mysql ? (b ? "1" : "0") : (b ? "t" : "f"));
+            case java.math.BigDecimal d -> text.append(d.toPlainString());
+            case Double d when mysql && !Double.isFinite(d) -> throw refused(value, column);
+            case Float f when mysql && !Float.isFinite(f) -> throw refused(value, column);
+            case Byte _, Short _, Integer _, Long _, Float _, Double _,
+                 java.math.BigInteger _ -> text.append(value); // seclume-allow: a value an application loads, never a secret
+            case byte[] bytes when !mysql -> {
+                text.append("\\x");
+                for (byte b : bytes) {
+                    text.append(Character.forDigit((b >> 4) & 0xf, 16))
+                            .append(Character.forDigit(b & 0xf, 16));
+                }
+            }
+            case java.sql.Timestamp t -> quoted(text, dateTime(t.toLocalDateTime()));
+            case java.sql.Date d -> quoted(text, d.toLocalDate().toString());
+            case java.sql.Time t -> quoted(text, time(t.toLocalTime()));
+            case java.time.LocalDate d -> quoted(text, d.toString());
+            case java.time.LocalTime t -> quoted(text, time(t));
+            case java.time.LocalDateTime t -> quoted(text, dateTime(t));
+            // MySQL's DATETIME has no zone: a moment is refused there rather
+            // than placed in one.
+            case java.time.OffsetDateTime t when !mysql -> quoted(text, t.format(
+                    java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME));
+            case java.time.ZonedDateTime t when !mysql -> quoted(text, t.toOffsetDateTime().format(
+                    java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME));
+            case java.time.OffsetTime t when !mysql -> quoted(text, t.format(
+                    java.time.format.DateTimeFormatter.ISO_OFFSET_TIME));
+            case java.time.Instant t when !mysql -> quoted(text, t.toString());
+            case java.util.UUID u -> quoted(text, u.toString());
+            default -> throw refused(value, column);
+        }
+    }
+
+    /** Seconds always written: {@code LocalTime.toString} leaves them out at :00. */
+    private static String time(java.time.LocalTime time) {
+        return time.format(java.time.format.DateTimeFormatter.ISO_LOCAL_TIME);
+    }
+
+    private static String dateTime(java.time.LocalDateTime at) {
+        return at.toLocalDate() + " " + time(at.toLocalTime());
+    }
+
+    private static void quoted(StringBuilder text, String value) {
+        text.append('"').append(value.replace("\"", "\"\"")).append('"');
+    }
+
+    private SQLException refused(Object value, int column) {
+        return new SQLException("column " + column + ": a " + value.getClass().getName()
+                + " is not loaded by " + (dialect == Dialect.MYSQL_LOAD_DATA
+                ? "LOAD DATA - a string, a finite number, a boolean, a local date or time or a "
+                        + "UUID is"
+                : "COPY - a string, a number, a boolean, a date or time, a UUID or a byte[] is"),
+                "22005");
+    }
+}
