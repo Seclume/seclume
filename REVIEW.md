@@ -40,6 +40,23 @@ A counter-check means the test was run once more with the change taken out, and 
 | **A secret volume named twice is mounted once.** Two mounts at one path made Kubernetes refuse the patched pod after the webhook, where `failurePolicy: Ignore` no longer helps. | `InjectionTest.aSecretVolumeNamedTwiceIsMountedOnce` (red before). |
 | **The pod author's text is escaped** in warnings, in the answer and in the log: annotation values and the pod name, read before the API server validated them. | `AdmissionServerTest.whatThePodsAuthorWroteIsEscapedInTheWarnings` (red before). |
 
+## Heap dumps, heapcheck, process exposure
+
+| Change | Evidence |
+|---|---|
+| **The partial copy of a redaction is its owner's only on Windows.** It took the directory's ACL. | `RedactorTest.thePartialCopyIsItsOwnersOnly`. Counter-check on this machine: a local group had read access to the copy. |
+| **heapcheck: a mount namespace that cannot be read is not taken for this one.** | `ProcessHeapTest.aFileSystemThatCannotBeToldIsNotTakenForThisOne` (as a non-root user on Linux, init's namespace is unreadable). |
+| **heapcheck: recorded secret names escaped; jcmd judged by "Heap dump file created"; a path with a space passed quoted.** The space was found by the new test: jcmd joins its arguments and the JVM splits them again. | `CommandLineTest.aRecordedSecretsNameCannotDriveTheTerminal` (red before), `ProcessHeapTest.aPathThatSaysFailedIsNoFailure` (a folder `failed Exception`), `aPathGoesToJcmdAsOneArgument`. |
+| **Process exposure:** flags by their last occurrence; a debugger dialling out to another machine HIGH; a management config file named, not read (it could hold anything); a process that could not be closed reported. | `ProcessExposureTest` (4 new). The address parser missed `address=` as the first option; found by the test. |
+
+## Field encryption and mutation history
+
+| Change | Evidence |
+|---|---|
+| A read from a closed ring is an `SQLException` (`22000`), as a write is. | `FieldEncryptionTest.aClosedRingIsAnSqlExceptionOnReadAsOnWrite` (red before: `IllegalStateException`). |
+| History: an unholdable test name leaves its result out; a closure without a hash made once; jars from the class path off a URLClassLoader; a hung git ended. | `HistoryFileTest`, `MutantKeysTest` (2 closures counted before), `RunInputsTest`. |
+| HTTP: a token answer cut without close_notify is refused. | `OAuthClientCredentialsTest.anAnswerCutOffWithoutCloseNotifyIsRefused`. Counter-check: with a TCP close taken as the end, the token was used. |
+
 ## CI
 
 | Change | Evidence |
@@ -49,5 +66,9 @@ A counter-check means the test was run once more with the change taken out, and 
 ## Checks before the pull request
 
 - `ForbiddenApiTest`, `ErrorMessageTest`, `CheckpointCoverageGateTest`, `ConfigurationReferenceTest`: green.
-- The modules touched, in full on Windows: seclume-core 4971 tests, seclume-http 142, seclume-pool 587,
-  seclume-admission 30, seclume-oracle 439 - 0 failures, 0 errors.
+- The modules touched, in full on Windows: seclume-core 4978 tests, seclume-http 143, seclume-pool 587,
+  seclume-admission 30, seclume-oracle 439, seclume-heapcheck 71, seclume-heapdump 80 - 0 failures, 0 errors.
+  The mutation-history plugin: 38 tests.
+- On Linux as a non-root user (`maven:3.9-eclipse-temurin-25`): `ProcessHeapTest`, `CommandLineTest`,
+  `RedactorTest`, `ProcessExposureTest`, `FieldEncryptionTest`, `SecretMemoryArenaTest`,
+  `KeyMaterialInSecretMemoryTest` green; only the test that needs root skipped.

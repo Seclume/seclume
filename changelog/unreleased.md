@@ -12,6 +12,14 @@ Everything merged since the last release, in full - each pull request adds its e
 - **`SeclumeSslEngine.closeInbound()` throws before the peer's close_notify**, as the `SSLEngine` contract says.
   The keys are freed first; a client that calls it on a connection the peer ended without close_notify hears of
   the possible truncation. httpcore5 and httpcore-nio never call it.
+- **Process exposure (`/actuator/seclume`, `ProcessExposure.check()`) reads flags as HotSpot does** - the last of a
+  `-XX` flag given twice counts - and reports two more things: `process-not-closed` (MEDIUM) where seclume could not
+  close the process and only warned, and `jmx-config-file` (INFO) where the management agent takes its settings from
+  a file. A JDWP agent that dials out to another machine is HIGH now. With `-XX:+DisableAttachMechanism`,
+  `dynamic-agents` is no longer reported.
+- **On Windows a redacted heap dump is its owner's only**, as it already was elsewhere (mode 0600). Copy it to share it.
+- **heapcheck refuses a process whose mount namespace it cannot read** unless `--in-target`, `--dump-dir` or
+  `--keep-dump` says where the dump goes, as for a process in another container.
 - **The pool warns once when a foreign driver has no session reset and no `resetSql` is set**: what a borrower
   leaves in the session goes to the next one. Set `resetSql`; seclume's own drivers reset on their own.
 - **Seventeen integration modules are now five.** Same classes, same package names; only the artifact to depend
@@ -96,6 +104,16 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Pool: a detached connection's statements name the connection**, not the pool's closed handle.
 - **Pool: housekeeping keeps to the keepalive and idle timeout** when they are shorter than the validation
   timeout; a 30 s keepalive under a 60 s validation timeout went out after the server had dropped the session.
+- **HTTP: a token answer cut off without TLS's close_notify is refused** - shown by a test now; a body without a
+  length is taken as complete only at close_notify.
+- **Heap-dump redaction: the partial copy is its owner's only on Windows** - it took the ACL of the directory the
+  caller chose, readable by whoever may read there, while it held every secret.
+- **heapcheck:** recorded secret names are escaped before they reach the terminal; a dump path with a space
+  (`C:\Users\First Last`) was refused by jcmd and is passed whole; a path with `failed` or `Exception` in it no
+  longer reads as a refused dump.
+- **Field encryption: a read from a closed ring is an `SQLException` (`22000`)**, as a write is.
+- **Mutation history:** a test name with a tab or a line break no longer cuts the history file short; a closure
+  without a hash is made once; the tool jars are found off a URLClassLoader; a hung git is ended.
 - **Admission: a secret volume named twice is mounted once** - two mounts at one path made Kubernetes refuse the
   patched pod; **the pod author's text is escaped** in warnings and in the log.
 - **SQL Server: the login message is written in secret memory.** LOGIN7 carries the password, only obfuscated, and
