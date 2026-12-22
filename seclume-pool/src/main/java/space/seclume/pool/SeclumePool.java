@@ -1974,6 +1974,66 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     }
 
     /**
+     * Retires the connections {@code which} picks: an instance of a cluster is
+     * going away - Oracle's FAN says a service stopped on it, a node is to be
+     * maintained - and its sessions with it. The free ones are closed at once,
+     * the lent ones when they come back, so no borrower sees a connection close
+     * under it. New connections are not affected: they go where the address
+     * sends them, which is no longer the instance that left.
+     *
+     * <p>{@code which} is asked about the driver's connection, lent or not,
+     * from the calling thread: it may look only at what the connection already
+     * knows (its instance, its host), never send anything on it.
+     *
+     * @return how many connections were closed at once
+     */
+    public int drain(java.util.function.Predicate<Connection> which) {
+        java.util.Objects.requireNonNull(which, "which");
+        int closed = 0;
+        for (int logical = 0; logical <= slotMask; logical++) {
+            int i = indexOf(logical);
+            PoolEntry entry = free.get(i);
+            if (entry != null && matches(which, entry) && free.compareAndSet(i, entry, null)) {
+                retire(entry);
+                closed++;
+            }
+        }
+        for (PoolEntry entry : List.copyOf(entries)) {
+            if (matches(which, entry)) {
+                // Parked after the sweep above, or lent: closed where it is
+                // next found unlent, never lent again.
+                entry.retireUnlent();
+            }
+        }
+        if (closed > 0) {
+            drained.add(closed);
+        }
+        return closed;
+    }
+
+    private static boolean matches(java.util.function.Predicate<Connection> which,
+            PoolEntry entry) {
+        Connection connection = entry.connection();
+        if (connection == null) {
+            return false;
+        }
+        try {
+            return which.test(connection);
+        } catch (RuntimeException failure) {
+            // A predicate that cannot tell keeps the connection: a drain is
+            // advice, and the connection is checked as ever when it is lent.
+            return false;
+        }
+    }
+
+    /** How many free connections drains have closed at once - for metrics and tests. */
+    public long drained() {
+        return drained.sum();
+    }
+
+    private final LongAdder drained = new LongAdder();
+
+    /**
      * {@link #rotateSecret(boolean)}, and after {@code grace} the connections
      * still lent out under the old login are closed under their borrowers.
      * Without it a connection held for good - a batch, a leak - kept the old

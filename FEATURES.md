@@ -68,6 +68,17 @@ providers each have a page of their own: [TLS.md](TLS.md),
 
 ## Oracle only
 
+- **Fast Application Notification (RAC).** `OracleFan.subscribe(options, pool::drain)` subscribes to the
+  cluster's Oracle Notification Service on every node named in `onsNodes`. When an event says a service
+  stopped on an instance, an instance or a database went down, or a node failed, the pool drains the
+  connections it concerns: the free ones close at once, the lent ones when they come back, never under
+  their borrower. Each connection knows its instance, service and host from the login's answer, without
+  a round trip (`OraConnection.instance()`). The ONS is reached over TLS with the key of its certificate
+  pinned (`onsTlsPin`): the cluster's certificate names no host, so its key is what is checked, before
+  anything is sent. `onsTls=off` subscribes in the clear instead, on purpose only. ONS messages are
+  network input: read within limits, refused when malformed, fuzzed (`OnsFuzzTest`). `LocalOracleFanTest`,
+  `OracleFanTest`, `FanEventTest`.
+
 - **Anonymous PL/SQL blocks through `prepareCall`.** `begin ? := f(?); end;` and
   `declare ... begin ... end;` take `?` parameters as ojdbc does: inputs are set and outputs registered and
   read as for a `{call}`, including a `REF_CURSOR` the block opens. A `?` inside a literal or a comment is not
@@ -628,6 +639,13 @@ snapshot that keeps the process id - a VM snapshot, Lambda SnapStart - would oth
 the generator's state twice and draw the same keys twice. `seclume-crac/proof/run-random.sh`
 restores one image twice and compares the bytes drawn (27.11.2026: different with seclume
 registered; in a container the pid changes, so OpenSSL also reseeds on its own there).
+
+### Drain: the connections an instance takes with it
+
+`SeclumePool.drain(which)` retires the connections a predicate picks: the free ones at once, the
+lent ones when they come back, so no borrower sees a connection close under it. New connections
+are not affected; they go where the address sends them. Oracle's Fast Application Notification
+uses it (see Oracle only); anything else that learns a server is going away can too. `DrainTest`.
 
 ### Lanes: one tenant cannot take the whole pool
 

@@ -265,6 +265,16 @@ Everything merged since the last release, in full - each pull request adds its e
   came as `nvarchar` text and a vector's elements were rounded to the server's text. A server that did not
   acknowledge vectors is sent no `float[]` (`0A000`). `getObject(i, type)` now also gives a column's value when
   it already is of the class asked for. `LocalJsonVectorTest`, `TdsVectorTest`.
+- **Oracle Fast Application Notification.** `OracleFan.subscribe(options, pool::drain)` follows a RAC cluster's
+  ONS (`onsNodes`) over TLS with the ONS certificate's key pinned (`onsTlsPin`; `onsTls=off` for the clear) and
+  drains the connections of a service, instance, database or node that went down. `SeclumePool.drain(which)`
+  closes the free ones at once and the lent ones on their return; `OraConnection.instance()` names a
+  connection's instance, service and host from the login answer. `LocalOracleFanTest` (Oracle RAC 23ai),
+  `OracleFanTest`, `DrainTest`, `OnsFuzzTest`.
+- **Oracle: a session whose service was stopped reads on.** Oracle 23ai tells such a session in band (TNS-12572,
+  in a control packet ahead of the next answer) that it is to end; the answer was refused as "expected a DATA
+  packet, got CONTROL". It is now read past the notice, and the connection reports `isValid() == false` so that
+  a pool does not lend it again. `InbandNotificationTest`, `LocalOracleFanTest`.
 - **SQL Server Always Encrypted, read.** `columnEncryptionSetting=Enabled` with the column master key from a secret
   provider (`columnMasterKey-provider=...`) reads encrypted columns as their plain values and real types. The
   master key and the column keys stay in native memory; a column key is used only if its wrapping is signed by the

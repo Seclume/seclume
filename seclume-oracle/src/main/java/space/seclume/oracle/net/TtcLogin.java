@@ -521,6 +521,10 @@ public final class TtcLogin {
             }
             if (type == TtcMessage.TYPE_PARAMETER) {
                 if (comboKey == null) {
+                    java.util.List<TtcParameters.Pair> pairs =
+                            TtcAuth.parametersAt(in, at, MOST_ANSWER_PAIRS);
+                    channel.instance(pairs == null ? null
+                            : space.seclume.oracle.OracleInstance.of(pairs));
                     return;
                 }
                 // The same message the login has always taken for the
@@ -536,6 +540,7 @@ public final class TtcLogin {
                             + "so its proof of the password could not be checked");
                 }
                 checkServerProof(pairs, comboKey, keyLength);
+                channel.instance(space.seclume.oracle.OracleInstance.of(pairs));
                 return;
             }
         }

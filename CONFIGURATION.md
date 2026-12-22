@@ -114,6 +114,16 @@ switch it as the vendor's option does ([MIGRATING.md](MIGRATING.md) lists every 
 | `columnEncryptionSetting` | `Disabled` | `Enabled` reads Always Encrypted columns as their plain values. The login asks for column encryption and is refused (`08001`) by a server that does not take it. Without it the columns read as their ciphertext, as with mssql-jdbc. |
 | `columnMasterKey-provider`, `columnMasterKey-path`, ... | - | The column master key: an RSA private key (PEM or DER, PKCS#8 or PKCS#1) from any secret provider, its settings named with the `columnMasterKey-` prefix, for example `columnMasterKey-provider=file&columnMasterKey-path=/etc/keys/cmk.pem`. Read into native memory and kept there; a column encryption key is taken only if its wrapping is signed by this key. |
 
+## Fast Application Notification (Oracle RAC)
+
+Options of `OracleFan.subscribe(options, pool::drain)`, not of the URL.
+
+| Option | Default | What it does |
+|---|---|---|
+| `onsNodes` | - | The cluster's ONS daemons, `host:port` separated by commas (the `remoteport` of `ons.config`, usually 6200). Each is followed on its own and dialled again when it drops. |
+| `onsTlsPin` | - | `sha256/<base64>` of the key of the ONS certificate, which the nodes share. Required unless `onsTls=off`: the certificate names no host, so its key is what is checked, before anything is sent. |
+| `onsTls` | `verify` | `off` subscribes in the clear (weakened: a forged event can close pooled connections, nothing more), for a cluster with `allowunsecuresubscriber`. |
+
 ## JVM options
 
 Set with `-D` at start-up, because a URL - which some applications take from their users -
