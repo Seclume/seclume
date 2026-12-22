@@ -60,10 +60,12 @@ public final class AesGcmSiv {
             MemorySegment in, long inOffset, long length,
             MemorySegment out, long outOffset) {
         checkLengths(aadLength, length);
-        try (Arena arena = Arena.ofConfined()) {
+        // Secret memory: the message keys and the keystream.
+        try (Arena arena = space.seclume.internal.SecretMemoryArena.ofConfined()) {
             MemorySegment keys = deriveKeys(key, keyOffset, keyLength, nonce, nonceOffset, arena);
             MemorySegment tag = arena.allocate(16);
-            try (AesKey encryption = new AesKey(keys, 16, keyLength)) {
+            try (AesKey encryption = new AesKey(keys, 16, keyLength,
+                    arena.allocate(AesKey.roundKeyBytes(keyLength)))) {
                 tag(keys, encryption, nonce, nonceOffset, aad, aadOffset, aadLength,
                         in, inOffset, length, tag, arena);
                 ctr(encryption, tag, in, inOffset, length, out, outOffset, arena);
@@ -87,12 +89,14 @@ public final class AesGcmSiv {
             MemorySegment in, long inOffset, long length,
             MemorySegment out, long outOffset) {
         checkLengths(aadLength, length);
-        try (Arena arena = Arena.ofConfined()) {
+        // Secret memory: the message keys and the keystream.
+        try (Arena arena = space.seclume.internal.SecretMemoryArena.ofConfined()) {
             MemorySegment keys = deriveKeys(key, keyOffset, keyLength, nonce, nonceOffset, arena);
             MemorySegment given = arena.allocate(16);
             MemorySegment.copy(in, inOffset + length, given, 0, TAG);
             MemorySegment expected = arena.allocate(16);
-            try (AesKey encryption = new AesKey(keys, 16, keyLength)) {
+            try (AesKey encryption = new AesKey(keys, 16, keyLength,
+                    arena.allocate(AesKey.roundKeyBytes(keyLength)))) {
                 ctr(encryption, given, in, inOffset, length, out, outOffset, arena);
                 tag(keys, encryption, nonce, nonceOffset, aad, aadOffset, aadLength,
                         out, outOffset, length, expected, arena);
@@ -129,7 +133,8 @@ public final class AesGcmSiv {
         MemorySegment keys = arena.allocate(16 + keyLength);
         MemorySegment blocks = arena.allocate(4 * 16L);
         MemorySegment scratch = arena.allocate(16);
-        try (AesKey generating = new AesKey(key, keyOffset, keyLength)) {
+        try (AesKey generating = new AesKey(key, keyOffset, keyLength,
+                arena.allocate(AesKey.roundKeyBytes(keyLength)))) {
             for (int first = 0; first < count; first += 4) {
                 int take = Math.min(4, count - first);
                 for (int b = 0; b < take; b++) {

@@ -44,7 +44,8 @@ final class NativeEncryption implements AutoCloseable {
     static final int SHA256 = 5;
     static final int SHA384 = 6;
 
-    private final Arena arena = Arena.ofShared();
+    /** Secret memory: the seed and the keystream blocks the checksum keys come from. */
+    private final Arena arena = space.seclume.internal.SecretMemoryArena.ofShared();
     private final String description;
     private final AesKey key;                     // null without encryption
     private final HashAlgorithm checksum;         // null without checksums
@@ -94,11 +95,12 @@ final class NativeEncryption implements AutoCloseable {
             }
             this.sendBlock = arena.allocate(checksum.digestLength());
             this.receiveBlock = arena.allocate(checksum.digestLength());
-            MemorySegment first = arena.allocate(16);
-            MemorySegment.copy(secret, 0, first, 0, 5);
-            first.set(ValueLayout.JAVA_BYTE, 5, (byte) 0xff);
-            this.keyGenerator = new Chain(first, serverIv.asSlice(0, Aes.BLOCK));
-            first.fill((byte) 0);
+            try (Arena once = space.seclume.internal.SecretMemoryArena.ofConfined()) {
+                MemorySegment first = once.allocate(16);
+                MemorySegment.copy(secret, 0, first, 0, 5);
+                first.set(ValueLayout.JAVA_BYTE, 5, (byte) 0xff);
+                this.keyGenerator = new Chain(first, serverIv.asSlice(0, Aes.BLOCK));
+            }
             derive();
         } else {
             this.sendBlock = null;
@@ -130,7 +132,7 @@ final class NativeEncryption implements AutoCloseable {
     private void derive() {
         keyGenerator.encrypt(seed, 0, 32);
         MemorySegment iv = seed.asSlice(16, 16);
-        try (Arena call = Arena.ofConfined()) {
+        try (Arena call = space.seclume.internal.SecretMemoryArena.ofConfined()) {
             MemorySegment next = call.allocate(16);
             MemorySegment.copy(seed, 0, next, 0, 16);
             Chain generator = new Chain(next, iv);
@@ -246,7 +248,9 @@ final class NativeEncryption implements AutoCloseable {
     private static final class Chain implements AutoCloseable {
 
         private final AesKey key;
-        private final Arena arena = Arena.ofShared();      // a pooled connection changes threads
+        // A pooled connection changes threads. Secret memory: the chaining
+        // value is the keystream's last block.
+        private final Arena arena = space.seclume.internal.SecretMemoryArena.ofShared();
         private final MemorySegment iv;
 
         Chain(MemorySegment key, MemorySegment iv) {
