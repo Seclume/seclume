@@ -25,11 +25,16 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.GregorianCalendar;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
+import java.util.TimeZone;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -52,6 +57,7 @@ class AlwaysEncryptedTest {
 
     private static final String ALIAS = "seclume-cmk";
     private static final String DATABASE = "seclume_ae";
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
 
     @TempDir
     static Path dir;
@@ -96,7 +102,7 @@ class AlwaysEncryptedTest {
             s.execute("create column master key CMK_SECLUME with (KEY_STORE_PROVIDER_NAME = "
                     + "'MSSQL_JAVA_KEYSTORE', KEY_PATH = '" + ALIAS + "')");
             byte[] cek = new byte[32];
-            new java.security.SecureRandom().nextBytes(cek);
+            RANDOM.nextBytes(cek);
             columnKey = cek;
             byte[] wrapped = new SQLServerColumnEncryptionJavaKeyStoreProvider(
                     keyStore.toString(), STORE_PASSWORD).encryptColumnEncryptionKey(ALIAS,
@@ -181,9 +187,7 @@ class AlwaysEncryptedTest {
                     } else if (types[i] == microsoft.sql.Types.DATETIMEOFFSET) {
                         ((com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement) p)
                                 .setDateTimeOffset(i + 1, value == null ? null
-                                        : microsoft.sql.DateTimeOffset.valueOf(
-                                        java.sql.Timestamp.valueOf(((String) value)
-                                                .substring(0, 27)), offsetMinutes((String) value)));
+                                        : dateTimeOffset((String) value));
                     } else if (types[i] == microsoft.sql.Types.DATETIME) {
                         ((com.microsoft.sqlserver.jdbc.SQLServerPreparedStatement) p)
                                 .setDateTime(i + 1, (java.sql.Timestamp) value);
@@ -226,12 +230,27 @@ class AlwaysEncryptedTest {
         }
     }
 
-    private static int offsetMinutes(String text) {
-        String offset = text.substring(28);
-        int sign = offset.charAt(0) == '-' ? -1 : 1;
-        return sign * (Integer.parseInt(offset.substring(1, 3)) * 60
-                + Integer.parseInt(offset.substring(4, 6)));
+    /**
+     * The instant and offset {@code text} names, whatever the time zone of this JVM: the driver
+     * reads the instant in UTC, on the Julian calendar before 1582. Taken as local time
+     * instead, year 1 at -14:00 became a value from the year before it, which datetimeoffset
+     * does not have - and which the two drivers write differently.
+     */
+    private static microsoft.sql.DateTimeOffset dateTimeOffset(String text) {
+        OffsetDateTime value = OffsetDateTime.parse(text, DATE_TIME_OFFSET);
+        int minutes = value.getOffset().getTotalSeconds() / 60;
+        GregorianCalendar utc = new GregorianCalendar(TimeZone.getTimeZone("UTC"), Locale.ROOT);
+        utc.clear();
+        utc.set(value.getYear(), value.getMonthValue() - 1, value.getDayOfMonth(),
+                value.getHour(), value.getMinute(), value.getSecond());
+        utc.add(java.util.Calendar.MINUTE, -minutes);
+        java.sql.Timestamp instant = new java.sql.Timestamp(utc.getTimeInMillis());
+        instant.setNanos(value.getNano());
+        return microsoft.sql.DateTimeOffset.valueOf(instant, minutes);
     }
+
+    private static final DateTimeFormatter DATE_TIME_OFFSET =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSSSSSS xxx");
 
     @AfterAll
     static void dropTable() throws Exception {
@@ -261,7 +280,7 @@ class AlwaysEncryptedTest {
             keys.load(in, STORE_PASSWORD);
         }
         PrivateKey key = (PrivateKey) keys.getKey(alias, STORE_PASSWORD);
-        Files.writeString(target, "-----BEGIN PRIVATE KEY-----\n"
+        Files.writeString(target, "-----BEGIN PRIVATE KEY-----\n" // gitleaks:allow - the header only, the key is made above
                 + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII))
                         .encodeToString(key.getEncoded())
                 + "\n-----END PRIVATE KEY-----\n");
@@ -318,8 +337,10 @@ class AlwaysEncryptedTest {
         try (Connection ours = DriverManager.getConnection(ourUrl(pem));
              Connection theirs = DriverManager.getConnection(vendorUrl(DATABASE) + aeVendor(),
                      vendorProps());
-             ResultSet a = ours.createStatement().executeQuery("select * from ae_t");
-             ResultSet b = theirs.createStatement().executeQuery("select * from ae_t")) {
+             Statement ourStatement = ours.createStatement();
+             Statement theirStatement = theirs.createStatement();
+             ResultSet a = ourStatement.executeQuery("select * from ae_t");
+             ResultSet b = theirStatement.executeQuery("select * from ae_t")) {
             ResultSetMetaData x = a.getMetaData();
             ResultSetMetaData y = b.getMetaData();
             for (int i = 1; i <= y.getColumnCount(); i++) {
@@ -340,7 +361,8 @@ class AlwaysEncryptedTest {
     @Test
     void withoutTheSettingTheColumnsAreCiphertext() throws Exception {
         try (Connection c = DriverManager.getConnection(ourUrl(null));
-             ResultSet r = c.createStatement().executeQuery("select nv, i from ae_t where id = 1")) {
+             Statement s = c.createStatement();
+             ResultSet r = s.executeQuery("select nv, i from ae_t where id = 1")) {
             assertTrue(r.next());
             byte[] cipher = r.getBytes(1);
             assertEquals(1, cipher[0], "version byte of AEAD_AES_256_CBC_HMAC_SHA256");
@@ -353,7 +375,8 @@ class AlwaysEncryptedTest {
     void anotherMasterKeyIsRefused() throws Exception {
         try (Connection c = DriverManager.getConnection(ourUrl(otherPem))) {
             SQLException refused = assertThrows(SQLException.class, () -> {
-                try (ResultSet r = c.createStatement().executeQuery("select i from ae_t")) {
+                try (Statement s = c.createStatement();
+                     ResultSet r = s.executeQuery("select i from ae_t")) {
                     while (r.next()) {
                         r.getInt(1);
                     }
@@ -363,8 +386,8 @@ class AlwaysEncryptedTest {
             assertTrue(refused.getMessage().contains("not signed")
                     || refused.getMessage().contains("signed by the configured"),
                     refused.getMessage());
-            try (ResultSet r = c.createStatement().executeQuery("select plain from ae_t "
-                    + "where id = 1")) {
+            try (Statement s = c.createStatement();
+                 ResultSet r = s.executeQuery("select plain from ae_t where id = 1")) {
                 assertTrue(r.next(), "the session reads on after the refusal");
                 assertEquals("in the clear", r.getString(1));
             }
@@ -396,7 +419,8 @@ class AlwaysEncryptedTest {
 
     private static List<List<String>> rows(Connection connection) throws SQLException {
         try (Connection c = connection;
-             ResultSet r = c.createStatement().executeQuery("select * from ae_t order by id")) {
+             Statement s = c.createStatement();
+             ResultSet r = s.executeQuery("select * from ae_t order by id")) {
             List<List<String>> rows = new ArrayList<>();
             int count = r.getMetaData().getColumnCount();
             while (r.next()) {
