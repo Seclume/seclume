@@ -177,12 +177,41 @@ class SeclumeSslEngineTest {
     void afterCloseInboundAWrapSaysClosed() throws Exception {
         Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, trust, null));
         pair.handshake();
-        pair.client.closeInbound();
+        assertThrows(javax.net.ssl.SSLException.class, pair.client::closeInbound,
+                "no close_notify from the peer, and closeInbound said nothing");
         assertTrue(pair.client.isInboundDone());
         ByteBuffer out = ByteBuffer.allocate(pair.client.getSession().getPacketBufferSize());
         SSLEngineResult result = pair.client.wrap(ByteBuffer.wrap(new byte[] {1, 2, 3}), out);
         assertEquals(SSLEngineResult.Status.CLOSED, result.getStatus());
         assertEquals(0, result.bytesConsumed(), "application data went out after the close");
+    }
+
+    /**
+     * After the peer's close_notify, closing the inbound side is the end the
+     * peer announced; a second call says nothing either.
+     */
+    @Test
+    void closeInboundAfterThePeersCloseNotifySaysNothing() throws Exception {
+        Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, trust, null));
+        pair.handshake();
+        pair.server.closeOutbound();
+        ByteBuffer notify = ByteBuffer.allocate(pair.server.getSession().getPacketBufferSize());
+        pair.server.wrap(ByteBuffer.allocate(0), notify);
+        notify.flip();
+        SSLEngineResult atClient = pair.client.unwrap(notify, ByteBuffer.allocate(1 << 15));
+        assertEquals(SSLEngineResult.Status.CLOSED, atClient.getStatus());
+        pair.client.closeInbound();
+        pair.client.closeInbound();
+        assertTrue(pair.client.isInboundDone());
+    }
+
+    /** An engine that never began has nothing that could have been cut off. */
+    @Test
+    void closeInboundBeforeAnyHandshakeSaysNothing() throws Exception {
+        SeclumeSslEngine engine = new SeclumeSslEngine(HOSTNAME, 9093, trust, null);
+        engine.setUseClientMode(true);
+        engine.closeInbound();
+        assertTrue(engine.isInboundDone());
     }
 
     private static int indexOf(ByteBuffer in, byte[] what) {

@@ -142,6 +142,13 @@ final class FakeHttpsServer implements AutoCloseable {
                         + "5\r\nhello\r\n1;ext=1\r\n \r\n5\r\nworld\r\n0\r\nX-Trailer: t\r\n\r\n");
                 return true;
             }
+            case "/chunked-then-close" -> {
+                // The last chunk, then the close_notify without the final CRLF:
+                // the body ends by the server's close, not by its framing.
+                write(out, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                        + "5\r\nhello\r\n0\r\n");
+                return false;
+            }
             case "/close" -> {
                 write(out, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nuntil the end");
                 return false;
