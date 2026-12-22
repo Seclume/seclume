@@ -68,6 +68,19 @@ public final class TdsTypes {
     public static final int NVARCHAR = 0xe7;
     public static final int NCHAR = 0xef;
     public static final int XML = 0xf1;
+    /**
+     * SQL Server 2025's {@code json}, for a login that asked for it
+     * (FeatureExt JSONSUPPORT): no type information, values chunked (PLP),
+     * the text UTF-16 as in an nvarchar.
+     */
+    public static final int JSON = 0xf4;
+    /**
+     * SQL Server 2025's {@code vector(n)}, for a login that asked for it
+     * (FeatureExt VECTORSUPPORT): a two-byte maximum length and an element
+     * type byte; values with a two-byte length, an eight-byte header and the
+     * elements little-endian - see {@link TdsVector}.
+     */
+    public static final int VECTOR = 0xf5;
     /** A CLR type - geography, geometry, hierarchyid - as its serialized bytes. */
     public static final int UDT = 0xf0;
     /** A table-valued parameter (TVP_TYPE_INFO) - sent only, never in a result. */
@@ -127,6 +140,8 @@ public final class TdsTypes {
             case TIMEN -> 8 + (scale > 0 ? scale + 1 : 0);
             case DATETIME2N -> 19 + (scale > 0 ? scale + 1 : 0);
             case DATETIMEOFFSETN -> 26 + (scale > 0 ? scale + 1 : 0);
+            // vector(n): n, the dimension count.
+            case VECTOR -> size >= TdsVector.HEADER ? (size - TdsVector.HEADER) / 4 : 0;
             default -> 0;
         };
     }
@@ -187,7 +202,7 @@ public final class TdsTypes {
      */
     public static boolean hasTwoByteLength(int type) {
         return switch (type) {
-            case BIGVARBINARY, BIGVARCHAR, BIGBINARY, BIGCHAR, NVARCHAR, NCHAR -> true;
+            case BIGVARBINARY, BIGVARCHAR, BIGBINARY, BIGCHAR, NVARCHAR, NCHAR, VECTOR -> true;
             default -> false;
         };
     }
@@ -203,7 +218,8 @@ public final class TdsTypes {
     /** Whether the value is UTF-16 text rather than bytes. */
     public static boolean isUnicodeText(int type) {
         return switch (type) {
-            case NVARCHAR, NCHAR, NTEXT, XML -> true;
+            // json: UTF-16 like nvarchar, measured against SQL Server 2025.
+            case NVARCHAR, NCHAR, NTEXT, XML, JSON -> true;
             default -> false;
         };
     }
@@ -255,6 +271,10 @@ public final class TdsTypes {
             case NTEXT -> Types.LONGNVARCHAR;
             // getSQLXML still reads it; the code is the one mssql-jdbc reports.
             case XML -> Types.LONGNVARCHAR;
+            // Text to every reader that reads it as text, as without the
+            // feature; getObject gives the float[].
+            case JSON -> Types.LONGNVARCHAR;
+            case VECTOR -> Types.OTHER;
             case BINARY, BIGBINARY -> Types.BINARY;
             case VARBINARY, BIGVARBINARY -> Types.VARBINARY;
             case IMAGE -> Types.LONGVARBINARY;
@@ -300,6 +320,8 @@ public final class TdsTypes {
             case TEXT -> "text";
             case NTEXT -> "ntext";
             case XML -> "xml";
+            case JSON -> "json";
+            case VECTOR -> "vector";
             case BINARY, BIGBINARY -> "binary";
             case VARBINARY, BIGVARBINARY -> "varbinary";
             case IMAGE -> "image";
@@ -328,6 +350,7 @@ public final class TdsTypes {
             case DATEN -> "java.sql.Date";
             case TIMEN -> "java.sql.Time";
             case BINARY, BIGBINARY, VARBINARY, BIGVARBINARY, IMAGE, UDT -> "[B";
+            case VECTOR -> "[F";
             default -> "java.lang.String";
         };
     }

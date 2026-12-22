@@ -259,6 +259,12 @@ Everything merged since the last release, in full - each pull request adds its e
   certificate checked against that server's name; a second routing is refused. Before, a routing answer failed
   the login as malformed. `multiSubnetFailover` dials every address of the host name at once and runs TLS and the
   login on the first to answer. `LocalApplicationIntentTest`, `IntentAndRoutingTest`.
+- **SQL Server 2025: `json` and `vector(n)` in their own types.** Every login asks for both. A `json` column says
+  it is `json` and reads as text; a `vector(n)` column reads as a `float[]` through `getObject`, every bit as
+  stored, and as its JSON array through `getString`; a `float[]` parameter goes out as a `vector(n)`. Before, both
+  came as `nvarchar` text and a vector's elements were rounded to the server's text. A server that did not
+  acknowledge vectors is sent no `float[]` (`0A000`). `getObject(i, type)` now also gives a column's value when
+  it already is of the class asked for. `LocalJsonVectorTest`, `TdsVectorTest`.
 
 ## Transactions
 

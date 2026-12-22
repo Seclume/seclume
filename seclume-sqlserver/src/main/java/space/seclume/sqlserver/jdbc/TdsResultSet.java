@@ -222,6 +222,9 @@ public final class TdsResultSet extends ReadOnlyResultSet implements space.seclu
                     java.time.OffsetDateTime.parse(isoOffset(stringAt(column)));
             case TdsTypes.BINARY, TdsTypes.BIGBINARY, TdsTypes.VARBINARY,
                  TdsTypes.BIGVARBINARY, TdsTypes.IMAGE, TdsTypes.UDT -> bytesAt(column);
+            // SQL Server 2025's vector(n): its elements, as float32 travels.
+            case TdsTypes.VECTOR -> space.seclume.sqlserver.tds.TdsVector.read(block.data(),
+                    block.offset(column), block.length(column));
             // What the value holds, not the text of it: SERVERPROPERTY('EngineEdition')
             // is an Integer through mssql-jdbc. The readers below unwrap the
             // variant themselves, so only the choice of class is made here.

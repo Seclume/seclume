@@ -1203,8 +1203,16 @@ public abstract class ReadOnlyResultSet implements ResultSet {
                 yield text == null ? null : java.util.UUID.fromString(text.trim());
             }
             case "java.lang.Object" -> getObject(columnIndex);
-            default -> throw new SQLFeatureNotSupportedException(
-                    "seclume does not convert column " + columnIndex + " to " + type.getName());
+            default -> {
+                // What the column already is - a SQL Server vector's float[]
+                // - asked for by its own class: no conversion, so none to refuse.
+                Object value = getObject(columnIndex);
+                if (value == null || type.isInstance(value)) {
+                    yield value;
+                }
+                throw new SQLFeatureNotSupportedException(
+                        "seclume does not convert column " + columnIndex + " to " + type.getName());
+            }
         };
     }
 

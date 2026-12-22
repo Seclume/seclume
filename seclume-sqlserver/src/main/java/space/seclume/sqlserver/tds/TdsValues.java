@@ -231,6 +231,7 @@ public final class TdsValues {
                 yield date(days) + " " + time(shifted, scale) + " " + offset(offsetMinutes);
             }
             case TdsTypes.GUID -> guid(in, at);
+            case TdsTypes.VECTOR -> TdsVector.text(TdsVector.read(in, at, length));
             // Binary as hex, not as characters. Decoding the bytes of a
             // varbinary through the ASCII path produced whatever those bytes
             // happen to look like as text - for 00 01 02 FF 80 a string of

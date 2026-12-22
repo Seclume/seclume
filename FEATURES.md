@@ -179,6 +179,14 @@ providers each have a page of their own: [TLS.md](TLS.md),
   bulk-load protocol (`INSERT BULK`): 100 000 rows in about half a second. Unlike `bcp`,
   constraints are checked and triggers fire.
 
+- **`json` and `vector(n)` (SQL Server 2025).** Every login asks for both in their own types.
+  A `json` column reports its type as `json` and reads as text. A `vector(n)` column reports
+  `vector` with `n` as its precision. `getObject` gives a `float[]`, every bit as stored,
+  and `getString` gives the JSON array (`[1.5,2.0,-3.0]`). A `float[]` parameter goes out
+  as a `vector(n)`, not as text the server rounds. A server that did not acknowledge vectors
+  (2022 and earlier, or a session taken over from elsewhere) is sent no `float[]`: binding one
+  is refused with `0A000`. Bind the text form instead.
+
 - **Table-valued parameters.** `setObject(i, TableValue.of("dbo.order_lines", rows))` sends a
   whole table as one parameter, for a statement or a procedure's `readonly` argument.
 

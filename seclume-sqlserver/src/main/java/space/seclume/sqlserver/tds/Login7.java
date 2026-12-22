@@ -76,6 +76,13 @@ public final class Login7 {
     /** OptionFlags3: a feature list follows (fExtension). */
     private static final int FEXTENSION = 0x10;
     private static final int FEATURE_FEDAUTH = 0x02;
+    /**
+     * SQL Server 2025's json and vector(n) in their own types, version 1 each
+     * (vector: float32): asked for at every login - a server that does not
+     * know them leaves them unacknowledged, and sends both as text.
+     */
+    static final int FEATURE_JSON = 0x0d;
+    static final int FEATURE_VECTOR = 0x0e;
     private static final int FEATURE_TERMINATOR = 0xff;
     /** bFedAuthLibrary: the client has the token already. */
     private static final int LIBRARY_SECURITY_TOKEN = 0x01;
@@ -122,7 +129,7 @@ public final class Login7 {
         boolean token = AccessToken.is(settings.secret());
         boolean integrated = sspi != null;
         byte[] recovery = settings.sessionRecovery();
-        boolean features = token || recovery != null;
+        boolean features = true;                        // json and vector, at the least
         // The password, only obfuscated, is in this message: written in secret
         // memory, not in the ordinary send buffer.
         WireBuffer out = channel.beginSecret();
@@ -236,6 +243,12 @@ public final class Login7 {
                 out.putIntLe(recovery.length);
                 out.putBytes(MemorySegment.ofArray(recovery), 0, recovery.length);
             }
+            out.putByte((byte) FEATURE_JSON);
+            out.putIntLe(1);
+            out.putByte((byte) 1);
+            out.putByte((byte) FEATURE_VECTOR);
+            out.putIntLe(1);
+            out.putByte((byte) 1);
             out.putByte((byte) FEATURE_TERMINATOR);
         }
 

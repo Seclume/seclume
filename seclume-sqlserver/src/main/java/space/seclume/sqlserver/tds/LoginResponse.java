@@ -176,6 +176,13 @@ public final class LoginResponse {
         routing = new Routing(readUtf16(in, p + 5, chars), port);
     }
 
+    private boolean vectors;
+
+    /** Whether the server takes and sends vector(n) natively - VECTORSUPPORT acknowledged. */
+    public boolean vectors() {
+        return vectors;
+    }
+
     /** An error or a message: number, severity, text. */
     private int readError(WireBuffer in, int at, boolean isError) {
         int tokenLength = readUShort(in, at);
@@ -213,6 +220,9 @@ public final class LoginResponse {
             if (dataLength < 0 || (long) p + 4 + dataLength > limit) {
                 throw new IOException("a FEATUREEXTACK entry of " + dataLength
                         + " bytes runs past the end of the login answer");
+            }
+            if (feature == Login7.FEATURE_VECTOR && dataLength >= 1) {
+                vectors = (in.getByte(p + 4) & 0xff) >= 1;
             }
             if (feature == RecoveryState.FEATURE) {
                 recoveryAcknowledged = bytes(in, p + 4, dataLength);

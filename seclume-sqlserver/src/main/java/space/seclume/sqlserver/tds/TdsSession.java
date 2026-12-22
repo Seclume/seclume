@@ -772,6 +772,17 @@ public final class TdsSession implements AutoCloseable {
         return channel.isIdle();
     }
 
+    /**
+     * Whether this login's server acknowledged vector(n) - only then does a
+     * float[] parameter go out as one. A session taken over from elsewhere
+     * does not know, and so sends none.
+     */
+    private boolean vectors;
+
+    public boolean vectors() {
+        return vectors;
+    }
+
     private TdsSession(TdsChannel channel, String database, String serverName,
                        int serverVersion) {
         this.channel = channel;
@@ -782,6 +793,7 @@ public final class TdsSession implements AutoCloseable {
 
     private TdsSession(TdsChannel channel, LoginResponse login) {
         this.channel = channel;
+        this.vectors = login.vectors();
         this.serverName = login.serverName();
         this.serverVersion = login.serverVersion();
         this.database = login.database();

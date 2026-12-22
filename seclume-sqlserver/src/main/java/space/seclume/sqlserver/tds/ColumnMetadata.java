@@ -103,6 +103,16 @@ public final class ColumnMetadata {
                 p = skipXmlInfo(in, p);
                 size = TdsColumn.MAX_SIZE;
                 plp = true;
+            } else if (type == TdsTypes.JSON) {
+                // Nothing describes it; every value is chunked.
+                size = TdsColumn.MAX_SIZE;
+                plp = true;
+            } else if (type == TdsTypes.VECTOR) {
+                // The largest value in bytes, then the element type.
+                size = ushort(in, p);
+                scale = in.getByte(p + 2) & 0xff;
+                p += 3;
+                TdsVector.bytesPerElement(scale);       // a type this driver cannot read: refused
             } else if (type == TdsTypes.UDT) {
                 // geography, geometry, hierarchyid: a two-byte size and four
                 // names - database, schema, type and the .NET assembly - the
