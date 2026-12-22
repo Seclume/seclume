@@ -25,6 +25,11 @@ final class Tokens {
         return this;
     }
 
+    /** What is written so far, without a buffer or a packet around it. */
+    byte[] bytes() {
+        return bytes.toByteArray();
+    }
+
     Tokens u16(int value) {
         return u8(value).u8(value >>> 8);
     }

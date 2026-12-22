@@ -116,7 +116,7 @@ public final class BulkText extends InputStream {
     }
 
     private byte[] encode(Object[] row) throws SQLException {
-        StringBuilder text = new StringBuilder(32 * row.length);
+        StringBuilder text = new StringBuilder(32 * row.length); // mutation-equivalent: a first capacity, it grows
         for (int i = 0; i < row.length; i++) {
             if (i > 0) {
                 text.append(',');

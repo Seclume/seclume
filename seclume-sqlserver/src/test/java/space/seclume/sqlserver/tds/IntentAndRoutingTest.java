@@ -42,6 +42,15 @@ class IntentAndRoutingTest {
         assertEquals(0, capture(false)[26] & 0xff);
     }
 
+    /** Always Encrypted is asked for in the feature list when it is on, and only then. */
+    @Test
+    void alwaysEncryptedIsAskedForOnlyWhenOn() throws Exception {
+        // the feature, its one byte of data, the version - and the end of the list
+        String asked = "04" + "01000000" + "01" + "ff";
+        assertTrue(java.util.HexFormat.of().formatHex(capture(false, true)).contains(asked));
+        assertTrue(!java.util.HexFormat.of().formatHex(capture(false, false)).contains(asked));
+    }
+
     @Test
     void aRoutingEnvChangeNamesTheServer() throws Exception {
         LoginResponse response = answer(routing(0, 14330, "replica-2.example"));
@@ -116,6 +125,10 @@ class IntentAndRoutingTest {
     // ---- helpers ---------------------------------------------------------------
 
     private static byte[] capture(boolean readOnly) throws Exception {
+        return capture(readOnly, false);
+    }
+
+    private static byte[] capture(boolean readOnly, boolean encryption) throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             CompletableFuture<byte[]> received = CompletableFuture.supplyAsync(() -> {
                 try (Socket s = server.accept(); InputStream in = s.getInputStream()) {
@@ -129,7 +142,8 @@ class IntentAndRoutingTest {
             try (TdsChannel channel = TdsChannel.connect("127.0.0.1", server.getLocalPort(),
                     5000)) {
                 Login7.send(channel, new Login7.Settings("db.example", "master", "alice",
-                        new StaticSecretProvider("not-a-real-password"), "seclume", "seclume", null, readOnly), null, null);
+                        new StaticSecretProvider("not-a-real-password"), "seclume", "seclume", null, readOnly,
+                        encryption), null, null);
             }
             return received.get();
         }

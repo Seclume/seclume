@@ -239,8 +239,10 @@ public final class ProcessExposure {
     static boolean loopback(String host) {
         String bare = host.startsWith("[") && host.endsWith("]")
                 ? host.substring(1, host.length() - 1) : host;
+        // An address of 127.0.0.0/8, not a name that begins like one: 127.example.org
+        // is wherever its owner says.
         return bare.isEmpty() || bare.equals("localhost") || bare.equals("::1")
-                || bare.startsWith("127.");
+                || bare.matches("127(\\.[0-9]{1,3}){1,3}");
     }
 
     /** The soft core-size limit from /proc/self/limits, or null off Linux. */

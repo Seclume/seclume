@@ -140,6 +140,58 @@ class PoolLaneTest {
         }
     }
 
+    /**
+     * The time waited in the lane counts towards the connection timeout: what is left of it is
+     * waited in the pool, here for a server that refuses new connections.
+     */
+    @Test
+    void theWaitInTheLaneIsPartOfTheTimeout() throws Exception {
+        StubDataSource stub = new StubDataSource();
+        java.util.concurrent.atomic.AtomicBoolean refuses =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        javax.sql.DataSource source = (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {javax.sql.DataSource.class},
+                (self, method, args) -> {
+                    if (method.getName().equals("getConnection") && refuses.get()) {
+                        throw new SQLTransientConnectionException("refused", "08001");
+                    }
+                    return method.invoke(stub, args);
+                });
+        PoolSettings settings = settings();
+        settings.setLanes(Map.of("report", 1));
+        settings.setConnectionTimeout(Duration.ofMillis(1500));
+        try (SeclumePool pool = new SeclumePool(source, settings)) {
+            Connection held = PoolLane.call("report", pool::getConnection);
+            refuses.set(true);
+            Thread returns = Thread.ofVirtual().start(() -> {
+                try {
+                    Thread.sleep(700);
+                    pool.detach(held).close();     // the place comes back, the connection does not
+                } catch (InterruptedException | SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            long began = System.nanoTime();
+            assertThrows(SQLTransientConnectionException.class,
+                    () -> PoolLane.call("report", pool::getConnection));
+            long took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began);
+            returns.join();
+            assertTrue(took >= 1300 && took < 2000, "1500 ms in all, not " + took);
+            assertEquals(Map.of("report", 0), pool.lanesInUse());
+        }
+    }
+
+    @Test
+    void aPoolWithoutLanesCountsNone() throws Exception {
+        PoolSettings settings = new PoolSettings();
+        settings.setMaximumPoolSize(1);
+        try (SeclumePool pool = new SeclumePool(new StubDataSource(), settings);
+             Connection one = pool.getConnection()) {
+            assertNotNull(one);
+            assertEquals(Map.of(), pool.lanesInUse());
+        }
+    }
+
     /** A connection handed on is no longer the lane's: its place is free, as the pool's slot is. */
     @Test
     void aDetachedConnectionGivesItsPlaceBack() throws Exception {

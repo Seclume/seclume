@@ -56,6 +56,26 @@ class DrainTest {
         }
     }
 
+    /** Whichever slot a thread parks its connection in, a drain finds it there. */
+    @Test
+    void aFreeConnectionIsFoundInEverySlot() throws Exception {
+        try (SeclumePool pool = new SeclumePool(new StubDataSource(), settings())) {
+            for (int i = 1; i <= 64; i++) {
+                Thread parks = new Thread(() -> {
+                    try {
+                        pool.getConnection().close();
+                    } catch (java.sql.SQLException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+                parks.start();
+                parks.join();
+                assertEquals(1, pool.drain(connection -> true), "thread " + i);
+                assertEquals(i, pool.drained());
+            }
+        }
+    }
+
     @Test
     void aPickedConnectionIsNeverLentAgain() throws Exception {
         StubDataSource source = new StubDataSource();

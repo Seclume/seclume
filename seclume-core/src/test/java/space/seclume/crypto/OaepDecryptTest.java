@@ -68,6 +68,23 @@ class OaepDecryptTest {
         }
     }
 
+    /** Nothing wrapped is nothing unwrapped, not a failure; and a closed key unwraps nothing. */
+    @Test
+    void anEmptyPlaintextIsOneAndAClosedKeyRefuses() throws Exception {
+        Assumptions.assumeTrue(PrivateSigningKey.available(), "no OpenSSL 3 or CNG here");
+        byte[] wrapped = wrap("SHA-1", new byte[0]);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment in = arena.allocate(wrapped.length);
+            MemorySegment.copy(wrapped, 0, in, ValueLayout.JAVA_BYTE, 0, wrapped.length);
+            MemorySegment out = arena.allocate(256);
+            PrivateSigningKey key = backend(pair, arena);
+            assertEquals(0, key.decryptOaep("SHA1", in, wrapped.length, out));
+            key.close();
+            assertThrows(IllegalStateException.class,
+                    () -> key.decryptOaep("SHA1", in, wrapped.length, out));
+        }
+    }
+
     @Test
     void anotherKeyOrAnotherHashIsRefused() throws Exception {
         Assumptions.assumeTrue(PrivateSigningKey.available(), "no OpenSSL 3 or CNG here");

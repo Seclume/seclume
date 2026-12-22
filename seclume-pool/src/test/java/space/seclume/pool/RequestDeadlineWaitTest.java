@@ -1,5 +1,6 @@
 package space.seclume.pool;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -45,6 +46,7 @@ class RequestDeadlineWaitTest {
                     () -> assertThrows(SQLTransientConnectionException.class,
                             pool::getConnection));
             assertTrue(refused.getMessage().contains("had passed"), refused.getMessage());
+            assertEquals(1, pool.statistics().timeouts(), "counted as one nobody got in time");
             try (Connection after = pool.getConnection()) {
                 assertTrue(after.isValid(1), "the pool is as it was");
             }

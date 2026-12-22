@@ -78,6 +78,26 @@ class InbandNotificationTest {
         });
     }
 
+    /** The notice ends with the error number at the least; a shorter packet is none. */
+    @Test
+    void theNoticeMayEndWithItsErrorAndNoSooner() throws Exception {
+        byte[] exact = java.util.Arrays.copyOf(SESSION_SHUTDOWN, SESSION_SHUTDOWN.length - 4);
+        exact[3] = (byte) exact.length;
+        over((channel, server) -> {
+            send(server, exact);
+            send(server, data("rows"));
+            assertEquals(NsPacket.TYPE_DATA, channel.nextPacket());
+            assertTrue(channel.sessionEnding());
+        });
+        byte[] cut = java.util.Arrays.copyOf(SESSION_SHUTDOWN, SESSION_SHUTDOWN.length - 5);
+        cut[3] = (byte) cut.length;
+        over((channel, server) -> {
+            send(server, cut);
+            assertEquals(NsPacket.TYPE_CONTROL, channel.nextPacket());
+            assertFalse(channel.sessionEnding());
+        });
+    }
+
     @Test
     void anotherControlPacketIsStillTheCallersToRefuse() throws Exception {
         byte[] other = SESSION_SHUTDOWN.clone();

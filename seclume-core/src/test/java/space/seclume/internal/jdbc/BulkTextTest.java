@@ -39,6 +39,42 @@ class BulkTextTest {
     }
 
     @Test
+    void everyNumberIsWrittenAsItIs() throws IOException {
+        Object[] numbers = {(byte) 1, (short) 2, 3, 4L, 5.5f, 6.5d,
+            new java.math.BigInteger("7"), new java.math.BigDecimal("1E+2")};
+        for (BulkText.Dialect dialect : BulkText.Dialect.values()) {
+            assertEquals("1,2,3,4,5.5,6.5,7,100\n", text(dialect, numbers));
+        }
+    }
+
+    /** Read a few bytes at a time, as a driver with a small buffer would; the rows are counted. */
+    @Test
+    void smallReadsGetEveryByteOnce() throws IOException {
+        BulkText stream = new BulkText(List.of(new Object[] {"abcdefgh", 1}, new Object[] {"i", 2})
+                .iterator(), 2, BulkText.Dialect.POSTGRESQL_CSV);
+        StringBuilder all = new StringBuilder();
+        byte[] few = new byte[7];
+        for (int n; (n = stream.read(few, 2, 5)) >= 0; ) {
+            all.append(new String(few, 2, n, StandardCharsets.US_ASCII));
+        }
+        assertEquals("\"abcdefgh\",1\n\"i\",2\n", all.toString());
+        assertEquals(2, stream.rows());
+    }
+
+    /** The refusal says which column, and what the load takes instead. */
+    @Test
+    void aRefusalNamesTheColumnAndTheLoad() {
+        for (BulkText.Dialect dialect : BulkText.Dialect.values()) {
+            BulkText stream = new BulkText(List.<Object[]>of(new Object[] {1, new Object()})
+                    .iterator(), 2, dialect);
+            assertThrows(IOException.class, stream::readAllBytes);
+            String told = stream.explain(new SQLException("the load failed")).getMessage();
+            assertTrue(told.startsWith("column 2: a java.lang.Object is not loaded by "
+                    + (dialect == BulkText.Dialect.MYSQL_LOAD_DATA ? "LOAD DATA" : "COPY")), told);
+        }
+    }
+
+    @Test
     void whatADialectCannotCarryEndsTheStream() {
         for (Object refused : List.of(new Object(), new byte[] {1}, Double.NaN,
                 java.time.Instant.EPOCH)) {

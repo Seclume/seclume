@@ -198,7 +198,7 @@ public final class OpenSslSigningKey implements PrivateSigningKey {
                 MemorySegment params = arena.allocate(4L * PARAM_SIZE, 8);
                 utf8(arena, params, 0, "pad-mode", "oaep");
                 utf8(arena, params, 1, "digest", hash);
-                utf8(arena, params, 2, "mgf1-digest", hash);
+                utf8(arena, params, 2, "mgf1-digest", hash); // mutation-equivalent: OpenSSL takes the OAEP digest for MGF1 where none is named
                 Native.ok(Native.DECRYPT_INIT, context, params);
                 MemorySegment written = arena.allocate(JAVA_LONG);
                 written.set(JAVA_LONG, 0, plaintext.byteSize());
@@ -207,7 +207,8 @@ public final class OpenSslSigningKey implements PrivateSigningKey {
                     throw new IllegalStateException("the key does not decrypt this ciphertext");
                 }
                 long size = written.get(JAVA_LONG, 0);
-                if (size < 0 || size > plaintext.byteSize()) {
+                if (size < 0
+                        || size > plaintext.byteSize()) { // mutation-equivalent: OpenSSL refuses a buffer below the modulus, and OAEP's plaintext is at least 42 bytes shorter
                     throw new IllegalStateException("unexpected OpenSSL plaintext length");
                 }
                 return (int) size;

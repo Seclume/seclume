@@ -122,6 +122,12 @@ class ProcessExposureTest {
         assertEquals(ProcessExposure.Severity.HIGH, found(List.of(
                 "-agentlib:jdwp=transport=dt_socket,server=n,address=ide:5005"),
                 Map.of(), true, null).get("debug-agent"));
+        // A name that begins like the loopback's address is another machine all the same.
+        for (String there : List.of("127.example.org:5005", "127.0.0.1.example.org:5005")) {
+            assertEquals(ProcessExposure.Severity.HIGH, found(List.of(
+                    "-agentlib:jdwp=transport=dt_socket,server=n,address=" + there),
+                    Map.of(), true, null).get("debug-agent"), there);
+        }
         for (String here : List.of("localhost:5005", "127.0.0.1:5005", "[::1]:5005", "5005")) {
             assertEquals(ProcessExposure.Severity.MEDIUM, found(List.of(
                     "-agentlib:jdwp=transport=dt_socket,server=n,address=" + here),

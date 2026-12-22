@@ -318,7 +318,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         // A request deadline - see RequestDeadline - bounds the wait to the
         // time it has left, and a request past it is given nothing.
         long left = space.seclume.RequestDeadline.nanosLeft(now, wait);
-        if (left <= 0) {
+        if (left <= 0) { // mutation-equivalent: a deadline with exactly 0 ns left is an instant no test can hit
             timeouts.increment();
             throw new SQLTransientConnectionException(settings.getName()
                     + " - the request's deadline had passed; no connection was handed out",
@@ -330,8 +330,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             return borrow(now, left, byRequest, null);
         }
         long waited = lanes.enter(lane, left);
-        return borrow(waited == 0 ? now : System.nanoTime(), Math.max(1, left - waited),
-                byRequest, lane);
+        long from = waited == 0 ? now : System.nanoTime(); // mutation-equivalent: where nothing was waited, the clock read again says the same; PoolLaneTest shows the wait counted
+        return borrow(from, Math.max(1, left - waited), byRequest, lane);
     }
 
     private Connection borrow(long now, long left, boolean byRequest, PoolLanes.Lane lane)
@@ -345,7 +345,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             }
             throw e;
         }
-        if (lane != null) {
+        if (lane != null) { // mutation-equivalent: without a lane it would write null over null - the volatile write is what is saved
             // From here the place is the entry's, and goes back with it - from
             // lend() too, which gives back a connection it cannot lend. Given
             // back here as well, each such borrow made the lane one wider.
@@ -2056,20 +2056,14 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 entry.retireUnlent();
             }
         }
-        if (closed > 0) {
-            drained.add(closed);
-        }
+        drained.add(closed);
         return closed;
     }
 
     private static boolean matches(java.util.function.Predicate<Connection> which,
             PoolEntry entry) {
-        Connection connection = entry.connection();
-        if (connection == null) {
-            return false;
-        }
         try {
-            return which.test(connection);
+            return which.test(entry.connection());
         } catch (RuntimeException failure) {
             // A predicate that cannot tell keeps the connection: a drain is
             // advice, and the connection is checked as ever when it is lent.
