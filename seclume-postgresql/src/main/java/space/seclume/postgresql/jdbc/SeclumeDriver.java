@@ -92,6 +92,8 @@ public final class SeclumeDriver implements Driver {
                     + "server no longer runs, which then runs again", false),
             info("options", "startup settings, -c name=value, as pgjdbc's: the session's own "
                     + "defaults, kept by a pool's RESET ALL", false),
+            info("replication", "database for a logical replication connection - see "
+                    + "PgReplicationStream; false otherwise", false),
             info("stringtype", "unspecified, as seclume always sends a string parameter: its "
                     + "type is left to the server; varchar is refused", false));
     }

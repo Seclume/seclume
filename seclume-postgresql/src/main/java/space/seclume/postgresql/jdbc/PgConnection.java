@@ -1281,6 +1281,24 @@ public final class PgConnection
     }
 
     /**
+     * Streams the changes of a logical replication slot - see
+     * {@link space.seclume.postgresql.PgReplicationStream}. Only on a
+     * connection opened with {@code replication=database}; the connection is
+     * the stream's until it is closed.
+     *
+     * @param slot    the slot, made beforehand with {@code pg_create_logical_replication_slot}
+     * @param from    where to start, {@code PgReplicationStream.lsn("0/0")} for where the
+     *                slot stands
+     * @param options the output plugin's options, {@code proto_version} and
+     *                {@code publication_names} for {@code pgoutput}
+     */
+    public space.seclume.postgresql.PgReplicationStream startLogicalReplication(String slot,
+            long from, java.util.Map<String, String> options) throws SQLException {
+        checkOpen();
+        return space.seclume.postgresql.PgReplicationStream.start(session, slot, from, options);
+    }
+
+    /**
      * A query into the pipeline block, its rows read with the group's other
      * answers - see {@link space.seclume.Pipeline#query}. A statement of
      * another connection, or one outside a block, runs at once.

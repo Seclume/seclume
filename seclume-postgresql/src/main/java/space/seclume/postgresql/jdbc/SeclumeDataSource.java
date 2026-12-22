@@ -225,6 +225,24 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
     }
 
     /**
+     * pgjdbc's {@code replication}: {@code database} for a logical
+     * replication connection - see {@link space.seclume.postgresql.PgReplicationStream}.
+     */
+    private boolean replication;
+
+    public void setReplication(String replication) throws SQLException {
+        try {
+            this.replication = SeclumeUrl.replication(replication);
+        } catch (IllegalArgumentException e) {
+            throw new SQLException(e.getMessage(), "08001", e);
+        }
+    }
+
+    public String getReplication() {
+        return replication ? "database" : "false";
+    }
+
+    /**
      * pgjdbc's {@code stringtype}: only {@code unspecified}, which is what
      * seclume does anyway - see SeclumeUrl#stringType for why
      * {@code varchar} is refused rather than ignored.
@@ -282,6 +300,7 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
         this.allowLegacyHashOverUnverifiedTls = settings.allowLegacyHashOverUnverifiedTls();
         this.currentSchema = settings.currentSchema();
         this.options = settings.options();
+        this.replication = settings.replication();
         this.database = settings.database();
         this.applicationName = settings.applicationName();
         this.tls = settings.tls();
@@ -342,7 +361,7 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
                 hosts != null ? hosts : HostList.of(host, port),
                 ResultLimit.of(maxResultBytes, maxResultRows), tls, tlsStack,
                 resolvedIdentity(), directTls, requireAuth, allowLegacyHashOverUnverifiedTls,
-                currentSchema, options);
+                currentSchema, options, replication);
         PgSession session = space.seclume.internal.TrustChoice.using(trust,
                 () -> space.seclume.internal.Transports.using(transport,
                         () -> PgSession.open(settings)));

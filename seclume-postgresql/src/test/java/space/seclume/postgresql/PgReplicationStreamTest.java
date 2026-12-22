@@ -1,0 +1,40 @@
+package space.seclume.postgresql;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.sql.SQLException;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+class PgReplicationStreamTest {
+
+    @Test
+    void theCommandQuotesWhatItTakesAndRefusesTheRest() throws SQLException {
+        assertEquals("START_REPLICATION SLOT s1 LOGICAL 16/B374D848 (\"include-xids\" '0', "
+                + "\"publication_names\" 'a''b')", PgReplicationStream.command("s1",
+                        PgReplicationStream.lsn("16/B374D848"),
+                        Map.of("publication_names", "a'b", "include-xids", "0")));
+        assertEquals("START_REPLICATION SLOT s LOGICAL 0/0",
+                PgReplicationStream.command("s", 0, Map.of()));
+        for (String slot : new String[] {"slot; DROP", "Upper", "", "a b", null}) {
+            assertEquals("42602", assertThrows(SQLException.class,
+                    () -> PgReplicationStream.command(slot, 0, Map.of())).getSQLState());
+        }
+        assertEquals("42602", assertThrows(SQLException.class, () -> PgReplicationStream
+                .command("s", 0, Map.of("a\" 'x'); --", "v"))).getSQLState());
+        assertEquals("42602", assertThrows(SQLException.class, () -> PgReplicationStream
+                .command("s", 0, Map.of("a", "nul\0"))).getSQLState());
+    }
+
+    @Test
+    void positionsReadAndWriteAsPostgresqlDoes() {
+        assertEquals(0x16_B374D848L, PgReplicationStream.lsn("16/B374D848"));
+        assertEquals("16/B374D848", PgReplicationStream.lsn(0x16_B374D848L));
+        assertEquals("0/0", PgReplicationStream.lsn(0));
+        for (String bad : new String[] {"", "/1", "1/", "x/1", "123456789/0", "1-2", null}) {
+            assertThrows(IllegalArgumentException.class, () -> PgReplicationStream.lsn(bad), bad);
+        }
+    }
+}

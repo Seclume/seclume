@@ -257,6 +257,16 @@ providers each have a page of their own: [TLS.md](TLS.md),
 - **`COPY` for bulk import and export.** `PgConnection.copyIn(sql, inputStream)` and
   `copyOut(sql, outputStream)` stream the data in both directions without holding it whole:
   100 000 CSV rows in under 200 ms. A failure on either side leaves the session usable.
+- **Logical replication (change data capture).** A connection opened with
+  `replication=database` streams a slot's changes:
+  `PgConnection.startLogicalReplication(slot, from, options)` returns a `PgReplicationStream`.
+  `read()` hands on each message of the slot's output plugin as it came: `pgoutput`'s binary
+  messages, or `test_decoding`'s or `wal2json`'s text. `acknowledge(lsn)` tells the server
+  that everything up to that position is safe, so the slot moves on. Keepalives are answered
+  while `read()` waits, and the server hears the client's position every ten seconds. The slot
+  name and option names must be identifiers, and option values are sent quoted. The connection
+  belongs to the stream until the stream is closed. Physical replication (`replication=true`)
+  is refused. `LocalLogicalReplicationTest`, against PostgreSQL 16 with `wal_level=logical`.
 - **Behind PgBouncer or RDS Proxy.** Prepared statements work behind PgBouncer 1.21 and
   later in transaction mode. With `proxyMode=transaction`, read-only and the isolation level
   travel in each transaction's own `BEGIN` instead of being set on the shared server

@@ -265,6 +265,9 @@ Everything merged since the last release, in full - each pull request adds its e
   came as `nvarchar` text and a vector's elements were rounded to the server's text. A server that did not
   acknowledge vectors is sent no `float[]` (`0A000`). `getObject(i, type)` now also gives a column's value when
   it already is of the class asked for. `LocalJsonVectorTest`, `TdsVectorTest`.
+- **PostgreSQL logical replication.** `replication=database` opens a replication connection, and
+  `PgConnection.startLogicalReplication(slot, from, options)` streams the slot's changes as its output plugin sends
+  them (`pgoutput`, `test_decoding`, `wal2json`), with `acknowledge(lsn)` moving the slot. `LocalLogicalReplicationTest`.
 - **Reads in a pipeline block: `Pipeline.query(statement)`.** On PostgreSQL a query is buffered like a write and its
   rows come back with the group, so several lookups and writes cost one round trip; `Deferred.get()` sends the
   group if needed. Elsewhere the query runs at once, after what is buffered. `PipelineTest`.

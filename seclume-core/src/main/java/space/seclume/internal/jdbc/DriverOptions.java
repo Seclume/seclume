@@ -69,6 +69,7 @@ public final class DriverOptions {
         add(PG, "require_auth", "requireAuth under libpq's name");
         add(PG, "currentSchema", "the search path to start with, as pgjdbc's");
         add(PG, "options", "startup settings, -c name=value, as pgjdbc's");
+        add(PG, "replication", "database for a logical replication connection");
         add(PG, "autosave", "what a failed statement in a transaction takes back",
                 "never", "always", "conservative");
         add(PG, "stringtype", "unspecified, as seclume always sends a string parameter");

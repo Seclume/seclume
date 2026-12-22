@@ -1,0 +1,172 @@
+package space.seclume.postgresql;
+
+import java.sql.SQLException;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * Logical replication: the changes of a slot, as the server decodes them.
+ *
+ * {@snippet :
+ * // jdbc:seclume:postgresql://db/app?replication=database&...
+ * try (PgReplicationStream changes = connection.unwrap(PgConnection.class)
+ *         .startLogicalReplication("orders_slot", PgReplicationStream.lsn("0/0"),
+ *                 Map.of("proto_version", "1", "publication_names", "orders"))) {
+ *     for (PgReplicationStream.Change change; (change = changes.read()) != null; ) {
+ *         handle(change.data());
+ *         changes.acknowledge(change.lsn());   // the server may let go of what is before
+ *     }
+ * }
+ * }
+ *
+ * <p>The slot is made with SQL beforehand
+ * ({@code pg_create_logical_replication_slot}), with the output plugin that
+ * decides what {@link Change#data} holds: {@code pgoutput}'s binary messages,
+ * {@code test_decoding}'s or {@code wal2json}'s text. This stream hands them
+ * on as they come; it decodes none of them.
+ *
+ * <p>The connection is the stream's until it is closed: anything else on it
+ * is refused. Keepalives are answered while {@link #read} waits, and the
+ * server hears every ten seconds at the least where this client stands -
+ * but only from inside {@code read}: a caller that stops reading for longer
+ * than the server's {@code wal_sender_timeout} is cut off.
+ */
+public final class PgReplicationStream implements AutoCloseable {
+
+    /**
+     * One message of the slot's plugin.
+     *
+     * @param lsn the position it starts at - what {@link #acknowledge} takes
+     * @param end where the server's WAL ended when it sent it
+     * @param data the plugin's message, as it sent it
+     */
+    public record Change(long lsn, long end, byte[] data) {
+        public Change {
+            data = data.clone();
+        }
+
+        @Override
+        public byte[] data() {
+            return data.clone();
+        }
+
+        /** The position as PostgreSQL writes it, {@code 16/B374D848}. */
+        public String position() {
+            return PgReplicationStream.lsn(lsn);
+        }
+    }
+
+    private static final Pattern SLOT = Pattern.compile("[a-z0-9_]{1,63}");
+    private static final Pattern OPTION = Pattern.compile("[A-Za-z_][A-Za-z0-9_-]{0,62}");
+
+    private final PgSession session;
+    private boolean closed;
+
+    private PgReplicationStream(PgSession session) {
+        this.session = session;
+    }
+
+    /**
+     * Starts the slot's stream at {@code from} on a replication connection.
+     * For {@code PgConnection.startLogicalReplication}.
+     */
+    public static PgReplicationStream start(PgSession session, String slot, long from,
+            Map<String, String> options) throws SQLException {
+        session.startReplication(command(slot, from, options), from);
+        return new PgReplicationStream(session);
+    }
+
+    /**
+     * The command, with the slot and the option names as identifiers and the
+     * values as quoted strings - refused otherwise ({@code 42602}).
+     */
+    static String command(String slot, long from, Map<String, String> options)
+            throws SQLException {
+        if (slot == null || !SLOT.matcher(slot).matches()) {
+            throw new SQLException("a slot name is lower-case letters, digits and _, not "
+                    + (slot == null ? "null" : "'" + space.seclume.internal.ServerText.printable(slot)
+                    + "'"), "42602");
+        }
+        StringBuilder command = new StringBuilder("START_REPLICATION SLOT ").append(slot)
+                .append(" LOGICAL ").append(lsn(from));
+        if (options != null && !options.isEmpty()) {
+            command.append(" (");
+            boolean first = true;
+            for (Map.Entry<String, String> option : new java.util.TreeMap<>(options).entrySet()) {
+                String name = option.getKey();
+                String value = option.getValue();
+                if (name == null || !OPTION.matcher(name).matches()) {
+                    throw new SQLException("not an option name: '"
+                            + space.seclume.internal.ServerText.printable(String.valueOf(name))
+                            + "'", "42602");
+                }
+                if (value == null || value.indexOf('\0') >= 0) {
+                    throw new SQLException("option " + name + " has no value it can send",
+                            "42602");
+                }
+                command.append(first ? "" : ", ").append('"').append(name).append("\" '")
+                        .append(value.replace("'", "''")).append('\'');
+                first = false;
+            }
+            command.append(')');
+        }
+        return command.toString();
+    }
+
+    /**
+     * The next change, waiting for it; null once the server has ended the
+     * stream.
+     */
+    public Change read() throws SQLException {
+        requireOpen();
+        return session.readReplication();
+    }
+
+    /**
+     * Everything up to {@code lsn} is safe on this side - the server may let
+     * go of the WAL before it, and a stream started again begins after it.
+     */
+    public void acknowledge(long lsn) throws SQLException {
+        requireOpen();
+        session.acknowledgeReplication(lsn);
+    }
+
+    /** Ends the stream; the connection takes statements again. */
+    @Override
+    public void close() throws SQLException {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        if (session.isOpen()) {
+            session.stopReplication();
+        }
+    }
+
+    private void requireOpen() throws SQLException {
+        if (closed) {
+            throw new SQLException("this replication stream is closed", "55000");
+        }
+    }
+
+    /** {@code 16/B374D848} as a number. */
+    public static long lsn(String position) {
+        int slash = position == null ? -1 : position.indexOf('/');
+        if (slash <= 0 || slash == position.length() - 1 || slash > 8
+                || position.length() - slash - 1 > 8) {
+            throw new IllegalArgumentException("not a WAL position: " + position);
+        }
+        try {
+            return (Long.parseLong(position.substring(0, slash), 16) << 32)
+                    | Long.parseLong(position.substring(slash + 1), 16);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("not a WAL position: " + position, e);
+        }
+    }
+
+    /** A number as PostgreSQL writes the position. */
+    public static String lsn(long position) {
+        return Long.toHexString(position >>> 32).toUpperCase(java.util.Locale.ROOT) + "/"
+                + Long.toHexString(position & 0xffff_ffffL).toUpperCase(java.util.Locale.ROOT);
+    }
+}
