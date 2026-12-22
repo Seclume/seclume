@@ -8,6 +8,7 @@ import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import space.seclume.secret.SecretScope;
 
@@ -16,8 +17,9 @@ import space.seclume.secret.SecretScope;
  * secret memory - not in the process's ordinary heap, where root read the
  * password through {@code /proc/<pid>/mem} during the PBKDF2 rounds of a
  * login (once in 40 reads). Each step counts the secret segments it takes
- * and leaves none open.
+ * and leaves none open - counted for the whole process, so alone.
  */
+@Isolated
 class LoginSecretMemoryTest {
 
     private static final byte[] PASSWORD = "a-login-password-0123".getBytes(StandardCharsets.UTF_8);
