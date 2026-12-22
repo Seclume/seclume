@@ -116,9 +116,23 @@ class HandedDelegationTest {
         PoolSettings settings = new PoolSettings();
         settings.setMinimumIdle(0);
         settings.setMaximumPoolSize(1);
-        try (var pool = new SeclumePool(new StubDataSource(), settings);
-             Connection handle = pool.getConnection();
-             PreparedStatement foreign = new HandedPreparedStatement(own, handle(false));
+        try (var pool = new SeclumePool(new StubDataSource(), settings)) {
+            Connection handle = pool.getConnection();
+            space.seclume.Pipeline.Deferred kept = whileBorrowed(own, rows, handle, driver, buffered,
+                    asked);
+            handle.close();
+            asked.set(0);
+            assertEquals("08003", org.junit.jupiter.api.Assertions.assertThrows(
+                    java.sql.SQLException.class, kept::get).getSQLState());
+            assertEquals(0, asked.get(), "reached the driver after the return");
+        }
+    }
+
+    private static space.seclume.Pipeline.Deferred whileBorrowed(PreparedStatement own,
+            java.sql.ResultSet rows, Connection handle, space.seclume.Pipelined driver,
+            List<PreparedStatement> buffered,
+            java.util.concurrent.atomic.AtomicInteger asked) throws Exception {
+        try (PreparedStatement foreign = new HandedPreparedStatement(own, handle(false));
              PreparedStatement plain = new HandedPreparedStatement(own, handle);
              PreparedStatement cached = CachedPreparedStatement.wrap(new StatementCache(1),
                      "select 1", own, handle)) {
@@ -139,11 +153,7 @@ class HandedDelegationTest {
             buffered.clear();
             space.seclume.Pipeline.Deferred kept = view.deferQuery(foreign);
             assertSame(foreign, buffered.get(0), "another borrow's statement is not opened up");
-            handle.close();
-            asked.set(0);
-            assertEquals("08003", org.junit.jupiter.api.Assertions.assertThrows(
-                    java.sql.SQLException.class, kept::get).getSQLState());
-            assertEquals(0, asked.get(), "reached the driver after the return");
+            return kept;
         }
     }
 
