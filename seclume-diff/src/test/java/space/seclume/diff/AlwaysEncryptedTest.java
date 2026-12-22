@@ -13,6 +13,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.PrivateKey;
+import java.security.interfaces.RSAPrivateCrtKey;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -33,6 +38,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.microsoft.sqlserver.jdbc.SQLServerColumnEncryptionJavaKeyStoreProvider;
 
+import space.seclume.tck.ChildJvm;
+import space.seclume.tck.HeapDumpScanner;
 import space.seclume.tck.TestHosts;
 
 /**
@@ -55,6 +62,8 @@ class AlwaysEncryptedTest {
     private static Path keyStore;
     private static Path pem;
     private static Path otherPem;
+    /** The column key in the clear - only this process ever holds it, never a probe. */
+    private static byte[] columnKey;
     private static final char[] STORE_PASSWORD = "seclume-test-store".toCharArray();
 
     @BeforeAll
@@ -88,6 +97,7 @@ class AlwaysEncryptedTest {
                     + "'MSSQL_JAVA_KEYSTORE', KEY_PATH = '" + ALIAS + "')");
             byte[] cek = new byte[32];
             new java.security.SecureRandom().nextBytes(cek);
+            columnKey = cek;
             byte[] wrapped = new SQLServerColumnEncryptionJavaKeyStoreProvider(
                     keyStore.toString(), STORE_PASSWORD).encryptColumnEncryptionKey(ALIAS,
                     "RSA_OAEP", cek);
@@ -405,5 +415,86 @@ class AlwaysEncryptedTest {
             }
             return rows;
         }
+    }
+
+    /**
+     * The promise itself: a process that unwrapped the column key, derived its
+     * cell keys and decrypted every cell holds none of them on its heap, nor any
+     * part of the column master key - in a dump taken with the connection open.
+     */
+    @Test
+    void aProcessThatDecryptedHoldsNoKeyOnItsHeap() throws Exception {
+        Path dump = dir.resolve("seclume.hprof");
+        probe(ourUrl(pem), dump, false);
+        Map<String, List<HeapDumpScanner.Finding>> found = scan(dump);
+        assertTrue(found.isEmpty(), "on the heap: " + found);
+        // The dump is one a search can find things in: the decrypted values are there.
+        assertFalse(HeapDumpScanner.scan(dump, "plain text").isEmpty(),
+                "a decrypted value is not in the dump - the dump proves nothing");
+        Files.delete(dump);
+    }
+
+    /**
+     * The same search in the same kind of dump finds the keys when a driver
+     * keeps them on its heap: mssql-jdbc, reading the same rows.
+     */
+    @Test
+    void theSameSearchFindsTheKeysOnMssqlJdbcsHeap() throws Exception {
+        Path dump = dir.resolve("mssql-jdbc.hprof");
+        probe(vendorUrl(DATABASE) + aeVendor(), dump, true);
+        Map<String, List<HeapDumpScanner.Finding>> found = scan(dump);
+        assertTrue(found.containsKey("column key"), "the search missed mssql-jdbc's column key: "
+                + found.keySet());
+        assertTrue(found.containsKey("master key: private exponent"),
+                "the search missed mssql-jdbc's master key: " + found.keySet());
+        Files.delete(dump);
+    }
+
+    private static void probe(String url, Path dump, boolean vendor) throws Exception {
+        List<String> arguments = new ArrayList<>(List.of(url, dump.toString()));
+        if (vendor) {
+            arguments.add(secret.toString());
+        }
+        ChildJvm.Result result = ChildJvm.run(AlwaysEncryptedHeapProbe.class, arguments, 180);
+        assertEquals(0, result.exitCode(), result.output());
+        assertTrue(result.output().contains("dumped"), result.output());
+    }
+
+    /** Every key there is, by name: the ones found in the dump, and where. */
+    private static Map<String, List<HeapDumpScanner.Finding>> scan(Path dump) throws Exception {
+        KeyStore keys = KeyStore.getInstance("PKCS12");
+        try (FileInputStream in = new FileInputStream(keyStore.toFile())) {
+            keys.load(in, STORE_PASSWORD);
+        }
+        RSAPrivateCrtKey master = (RSAPrivateCrtKey) keys.getKey(ALIAS, STORE_PASSWORD);
+        Map<String, byte[]> secrets = new LinkedHashMap<>();
+        secrets.put("column key", columnKey);
+        secrets.put("cell encryption key", derive("Microsoft SQL Server cell encryption key "));
+        secrets.put("cell MAC key", derive("Microsoft SQL Server cell MAC key "));
+        secrets.put("cell IV key", derive("Microsoft SQL Server cell IV key "));
+        secrets.put("master key: PKCS#8", master.getEncoded());
+        secrets.put("master key: private exponent", unsigned(master.getPrivateExponent()));
+        secrets.put("master key: prime p", unsigned(master.getPrimeP()));
+        secrets.put("master key: prime q", unsigned(master.getPrimeQ()));
+        Map<String, List<HeapDumpScanner.Finding>> found = new LinkedHashMap<>();
+        for (Map.Entry<String, byte[]> key : secrets.entrySet()) {
+            List<HeapDumpScanner.Finding> where = HeapDumpScanner.scanRawBytes(dump, key.getValue());
+            if (!where.isEmpty()) {
+                found.put(key.getKey(), where);
+            }
+        }
+        return found;
+    }
+
+    private static byte[] derive(String label) throws Exception {
+        Mac hmac = Mac.getInstance("HmacSHA256");
+        hmac.init(new SecretKeySpec(columnKey, "HmacSHA256"));
+        return hmac.doFinal((label + "with encryption algorithm:AEAD_AES_256_CBC_HMAC_SHA256 "
+                + "and key length:256").getBytes(StandardCharsets.UTF_16LE));
+    }
+
+    private static byte[] unsigned(java.math.BigInteger value) {
+        byte[] bytes = value.toByteArray();
+        return bytes[0] == 0 ? java.util.Arrays.copyOfRange(bytes, 1, bytes.length) : bytes;
     }
 }
