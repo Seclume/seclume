@@ -118,6 +118,43 @@ class LogbackMaskingTest {
     }
 
     @Test
+    void anAppenderWithoutAnOutputOrAnEncoderIsReported() throws Exception {
+        LoggerContext context = configured(console("A", pattern("%d %msg%n%ex"))
+                + "<appender name=\"L\" class=\"ch.qos.logback.core.read.ListAppender\"/>"
+                + "<appender name=\"E\" class=\"ch.qos.logback.core.ConsoleAppender\">"
+                + "<encoder class=\"ch.qos.logback.core.encoder.EchoEncoder\"/></appender>",
+                "<appender-ref ref=\"A\"/><appender-ref ref=\"L\"/><appender-ref ref=\"E\"/>");
+        try {
+            ch.qos.logback.classic.Logger root = context.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+            ch.qos.logback.core.ConsoleAppender<ch.qos.logback.classic.spi.ILoggingEvent> bare =
+                    new ch.qos.logback.core.ConsoleAppender<>();
+            bare.setName("N");
+            bare.setContext(context);
+            root.addAppender(bare);
+            // The same appender on two loggers is checked once.
+            context.getLogger("seclume.test.twice").addAppender(root.getAppender("L"));
+            List<String> unmasked = LogbackMasking.unmasked(context);
+            assertEquals(3, unmasked.size(), unmasked.toString());
+            String all = String.join("\n", unmasked);
+            assertTrue(all.contains("appender L") && all.contains("ListAppender"), all);
+            assertTrue(all.contains("appender E") && all.contains("EchoEncoder is not masked"), all);
+            assertTrue(all.contains("appender N: its encoder is missing"), all);
+        } finally {
+            context.stop();
+        }
+    }
+
+    @Test
+    void aPatternThatCannotBeReadIsReported() {
+        LoggerContext context = new LoggerContext();
+        ch.qos.logback.classic.PatternLayout layout = new ch.qos.logback.classic.PatternLayout();
+        layout.setContext(context);
+        layout.setPattern("%d %msg%n%ex %(");
+        String problem = LogbackMasking.patternProblem(layout, context);
+        assertTrue(problem != null && problem.contains("could not be read"), String.valueOf(problem));
+    }
+
+    @Test
     void aMessageWithoutSeclumesRuleIsReported() throws Exception {
         String xml = "<configuration>" + console("P", pattern("%msg%n%ex"))
                 + "<root level=\"INFO\"><appender-ref ref=\"P\"/></root></configuration>";

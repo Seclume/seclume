@@ -200,6 +200,70 @@ class AdmissionServerTest {
     }
 
     /**
+     * A body sent without its length, in chunks, is counted as it arrives and
+     * refused once it is larger than any review; a body that is not UTF-8, or
+     * no AdmissionReview, is answered 400 - and none of them stops the next.
+     */
+    @Test
+    void whatIsNotAReviewIsRefusedAndTheNextIsAnswered() throws Exception {
+        assumeTrue(PrivateSigningKey.available(), "OpenSSL 3 on 64-bit Linux or CNG on Windows");
+        AdmissionServer.Limits limits = new AdmissionServer.Limits(4 << 10, 1 << 20, 2,
+                java.time.Duration.ofSeconds(1));
+        try (AdmissionServer server = AdmissionServer.start(
+                new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), serving(),
+                Injection.Settings.of("img"), limits)) {
+            HttpClient client = HttpClient.newBuilder().sslContext(trusting()).build();
+            URI mutate = URI.create("https://127.0.0.1:" + server.port() + "/mutate");
+            byte[] large = " ".repeat(64 << 10).getBytes(StandardCharsets.US_ASCII);
+            HttpRequest chunked = HttpRequest.newBuilder(mutate)
+                    .timeout(java.time.Duration.ofSeconds(30))
+                    .POST(HttpRequest.BodyPublishers.ofInputStream(
+                            () -> new java.io.ByteArrayInputStream(large)))
+                    .build();
+            assertEquals(413, client.send(chunked, HttpResponse.BodyHandlers.ofString())
+                    .statusCode());
+
+            HttpRequest notUtf8 = HttpRequest.newBuilder(mutate)
+                    .timeout(java.time.Duration.ofSeconds(30))
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(new byte[] {'{', '"',
+                            (byte) 0xC3, (byte) 0x28, '"', ':', '1', '}'}))
+                    .build();
+            HttpResponse<String> refused = client.send(notUtf8, HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, refused.statusCode());
+            assertEquals("the request is not UTF-8\n", refused.body());
+
+            HttpRequest notAReview = HttpRequest.newBuilder(mutate)
+                    .timeout(java.time.Duration.ofSeconds(30))
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"kind\":"))
+                    .build();
+            assertEquals(400, client.send(notAReview, HttpResponse.BodyHandlers.ofString())
+                    .statusCode());
+
+            HttpRequest review = HttpRequest.newBuilder(mutate)
+                    .timeout(java.time.Duration.ofSeconds(30))
+                    .POST(HttpRequest.BodyPublishers.ofString(REVIEW))
+                    .build();
+            assertEquals(200, client.send(review, HttpResponse.BodyHandlers.ofString())
+                    .statusCode());
+        }
+    }
+
+    /** Limits of nothing are a mistake, not a webhook that refuses everything. */
+    @Test
+    void limitsMustBePositive() {
+        java.time.Duration second = java.time.Duration.ofSeconds(1);
+        for (Runnable wrong : List.<Runnable>of(
+                () -> new AdmissionServer.Limits(0, 1, 1, second),
+                () -> new AdmissionServer.Limits(1, 0, 1, second),
+                () -> new AdmissionServer.Limits(1, 1, 0, second),
+                () -> new AdmissionServer.Limits(1, 1, 1, second.negated()))) {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    wrong::run);
+        }
+        assertEquals(1, new AdmissionServer.Limits(1, 1, 1, java.time.Duration.ZERO).parses());
+    }
+
+    /**
      * Bodies being read count against one budget, so that many large
      * requests at once - from any pod that can reach the service - are
      * refused instead of running the webhook out of heap; and what they held

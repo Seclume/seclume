@@ -70,6 +70,19 @@ class Log4j2MaskingTest {
     }
 
     @Test
+    void anAppenderWithoutALayoutIsNotOneThatWrites() throws Exception {
+        LoggerContext context = context("nolayout",
+                file("first", "<PatternLayout pattern=\"%d %redact{%m%n%throwable}\"/>")
+                        + "<Null name=\"nothing\"/>");
+        try {
+            assertEquals(List.of(), Log4j2Masking.unmasked(context));
+        } finally {
+            Configurator.shutdown(context);
+        }
+        assertEquals("it has no pattern to check", Log4j2Masking.patternProblem(null));
+    }
+
+    @Test
     void patternsAreReadForWhatStandsOutsideRedact() {
         assertNull(Log4j2Masking.patternProblem("%d %-5level %logger - %redact{%msg%n%throwable}"));
         assertNull(Log4j2Masking.patternProblem("%d %marker %redact{%m}%n%redact{%xEx{short}} 100%%"));

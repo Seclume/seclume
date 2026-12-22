@@ -33,6 +33,20 @@ class JulMaskingTest {
             assertTrue(unmasked.get(0).contains("SimpleFormatter"), unmasked.toString());
             logger.removeHandler(plain);
             assertEquals(List.of(), JulMasking.unmasked(logger));
+
+            java.util.logging.Handler without = new java.util.logging.Handler() {
+                @Override public void publish(java.util.logging.LogRecord record) { }
+                @Override public void flush() { }
+                @Override public void close() { }
+            };
+            logger.addHandler(without);
+            try {
+                List<String> missing = JulMasking.unmasked(logger);
+                assertEquals(1, missing.size(), missing.toString());
+                assertTrue(missing.get(0).contains("is missing"), missing.toString());
+            } finally {
+                logger.removeHandler(without);
+            }
         } finally {
             logger.removeHandler(plain);
             logger.removeHandler(masked);

@@ -172,6 +172,14 @@ class JulRedactionTest {
         String withheld = new RedactingFormatter().format(new LogRecord(Level.INFO, "x"));
         assertTrue(withheld.contains("com.example.Mine"), withheld);
         assertFalse(withheld.contains("x\n"), withheld);
+        RedactingFormatter refusing = new RedactingFormatter();
+        assertEquals("", refusing.getHead(null));
+        assertEquals("", refusing.getTail(null));
+        assertEquals(withheld.strip(), refusing.formatMessage(new LogRecord(Level.INFO, "x")));
+        RedactingFormatter xml = new RedactingFormatter(new java.util.logging.XMLFormatter());
+        assertTrue(xml.getHead(null).contains("<log>"), "the frame of an XML document");
+        assertTrue(xml.getTail(null).contains("</log>"), "the frame of an XML document");
+        assertEquals("y", xml.formatMessage(new LogRecord(Level.INFO, "y")));
 
         LogManager.getLogManager().reset();
         assertInstanceOf(SimpleFormatter.class, new RedactingFormatter().delegate(), "the default");
