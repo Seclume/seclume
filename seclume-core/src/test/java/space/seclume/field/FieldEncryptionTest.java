@@ -51,6 +51,29 @@ class FieldEncryptionTest {
     // ----------------------------------------------------------------- format
 
     /**
+     * A read from a closed ring is an SQLException, as a write is: it went
+     * past a caller's {@code catch (SQLException)} as an IllegalStateException.
+     */
+    @Test
+    void aClosedRingIsAnSqlExceptionOnReadAsOnWrite() {
+        FieldKeys keys = ring(1, KEY);
+        EncryptedColumn column = keys.column("t.c", Mode.RANDOMIZED);
+        byte[] stored = column.encrypt(text("value"));
+        keys.close();
+        java.sql.ResultSet rows = (java.sql.ResultSet) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {java.sql.ResultSet.class},
+                (proxy, method, arguments) -> method.getName().equals("getBytes") ? stored : null);
+        try (SecretScope back = SecretScope.allocate(64)) {
+            java.sql.SQLException read = org.junit.jupiter.api.Assertions.assertThrows(
+                    java.sql.SQLException.class, () -> column.readInto(rows, 1, back.segment()));
+            assertEquals("22000", read.getSQLState());
+        }
+        java.sql.SQLException text = org.junit.jupiter.api.Assertions.assertThrows(
+                java.sql.SQLException.class, () -> column.getString(rows, 1));
+        assertEquals("22000", text.getSQLState());
+    }
+
+    /**
      * The format pinned against an implementation written separately, in
      * Python with {@code cryptography}'s HKDF and AES-GCM-SIV: what one
      * writes, the other reads. A change here breaks every stored value.

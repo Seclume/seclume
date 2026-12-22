@@ -579,13 +579,33 @@ public final class Redactor {
         Files.delete(partial);
     }
 
-    /** Owner only, where the file system has such a thing: the copy holds secrets until it is done. */
-    private static void restrict(Path file) throws IOException {
+    /**
+     * Owner only, where the file system has such a thing: the copy holds
+     * secrets until it is done. On Windows the copy is made next to the
+     * output, in a directory the caller chose - a share, a ticket folder - and
+     * took that directory's ACL, readable by whoever may read there; it is cut
+     * down to its owner before a byte is in it. A file system with neither
+     * (FAT, exFAT) protects the copy no less than the dump beside it.
+     */
+    static void restrict(Path file) throws IOException {
         try {
             Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+            return;
         } catch (UnsupportedOperationException notPosix) {
-            // Windows: the temporary file is in the owner's directory with the owner's ACL.
+            // Windows: by ACL, below
         }
+        java.nio.file.attribute.AclFileAttributeView acl = Files.getFileAttributeView(file,
+                java.nio.file.attribute.AclFileAttributeView.class,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        if (acl == null) {
+            return;
+        }
+        acl.setAcl(List.of(java.nio.file.attribute.AclEntry.newBuilder()
+                .setType(java.nio.file.attribute.AclEntryType.ALLOW)
+                .setPrincipal(acl.getOwner())
+                .setPermissions(java.util.EnumSet.allOf(
+                        java.nio.file.attribute.AclEntryPermission.class))
+                .build()));
     }
 
     private static void write(FileChannel channel, long position, byte[] bytes)

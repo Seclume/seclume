@@ -207,6 +207,11 @@ public final class ProcessHardening {
         boolean closed(Mode mode) {
             return applied && refused == null && mode != Mode.OPEN;
         }
+
+        /** Why closing failed, once it was tried in a mode that closes; null otherwise. */
+        String refused(Mode mode) {
+            return applied && mode != Mode.OPEN ? refused : null;
+        }
     }
 
     /**
@@ -261,6 +266,14 @@ public final class ProcessHardening {
     /** Whether the process was closed - for the diagnostics and the tests. */
     public static boolean closed() {
         return PROCESS.closed(MODE);
+    }
+
+    /**
+     * Why closing the process failed, where it was tried and only warned
+     * about; null where it worked, was not tried yet, or was not asked for.
+     */
+    public static String closeRefused() {
+        return PROCESS.refused(MODE);
     }
 
     /** Whether the process is not dumpable now: Linux's own answer, for tests and diagnostics. */

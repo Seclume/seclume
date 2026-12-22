@@ -222,6 +222,9 @@ final class PooledConnection implements Connection {
             }
             handedOut.clear();
         }
+        // The connection is the caller's now: its statements name it, not
+        // this closed handle, through which nothing works any more.
+        front(null);
         return delegate;
     }
 
@@ -459,6 +462,8 @@ final class PooledConnection implements Connection {
             if (!delegate.getAutoCommit()) {
                 delegate.commit();
             }
+        } else if (is(USED)) {
+            pool.noSessionReset();
         }
     }
 

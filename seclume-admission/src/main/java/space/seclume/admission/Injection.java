@@ -461,8 +461,14 @@ final class Injection {
             List<Object> sidecarMounts = new ArrayList<>(List.of(
                     mountOf(DUMPS_VOLUME, DUMPS, false)));
             if (secretVolumes != null) {
+                // Each name once: a repeated one became a second mount at the
+                // same path, and Kubernetes refused the patched pod - after the
+                // webhook, where failurePolicy Ignore no longer helps.
+                Set<String> named = new LinkedHashSet<>();
                 for (String part : secretVolumes.split(",")) {
-                    String name = part.strip();
+                    named.add(part.strip());
+                }
+                for (String name : named) {
                     if (name.isEmpty()) {
                         continue;
                     }

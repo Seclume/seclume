@@ -48,8 +48,9 @@ final class Repository {
 
     private Optional<String> compute() {
         byte[] listing;
+        Process git = null;
         try {
-            Process git = new ProcessBuilder("git", "-c", "core.quotepath=off", "ls-files", "-z", "--cached")
+            git = new ProcessBuilder("git", "-c", "core.quotepath=off", "ls-files", "-z", "--cached")
                     .directory(root.toFile()).redirectErrorStream(false)
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start();
             try (InputStream in = git.getInputStream()) {
@@ -65,6 +66,12 @@ final class Repository {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return Optional.empty();
+        } finally {
+            // A git that hangs (a lock, a credential prompt) is not left to
+            // the end of the JVM.
+            if (git != null && git.isAlive()) {
+                git.destroyForcibly();
+            }
         }
         String[] paths = new String(listing, StandardCharsets.UTF_8).split("\0");
         Arrays.sort(paths);

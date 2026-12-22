@@ -7,8 +7,10 @@ import java.lang.foreign.MemorySegment;
  * An expanded AES key, entirely off-heap.
  *
  * <p>The round keys can be derived from the key and the other way round -
- * whoever has them has the key. They therefore live in their own {@link Arena}
- * and are zeroed on close. {@link javax.crypto.spec.SecretKeySpec} is ruled out
+ * whoever has them has the key. They therefore live in secret memory of their
+ * own ({@link space.seclume.internal.SecretMemoryArena}), not in the process's
+ * ordinary memory where root reads them through {@code /proc/<pid>/mem}, and
+ * are zeroed on close. {@link javax.crypto.spec.SecretKeySpec} is ruled out
  * for the same reason: it holds the key as a {@code byte[]}.
  */
 public final class AesKey implements AutoCloseable {
@@ -20,7 +22,8 @@ public final class AesKey implements AutoCloseable {
      * on seclume's own TLS stack fail with {@code WrongThreadException} the
      * first time a second thread touched it. Closing a shared arena costs a
      * little more; it happens a few times per connection, not per record.
-     * Null where the round keys were put into memory the caller owns.
+     * Secret memory. Null where the round keys were put into memory the
+     * caller owns.
      */
     private final Arena arena;
     private final MemorySegment roundKeys;
@@ -45,7 +48,7 @@ public final class AesKey implements AutoCloseable {
         this.rounds = words + 6;
         int total = 4 * (rounds + 1);
         if (into == null) {
-            this.arena = Arena.ofShared();
+            this.arena = space.seclume.internal.SecretMemoryArena.ofShared();
             this.roundKeys = arena.allocate(total * 4L);
         } else {
             if (into.byteSize() < total * 4L) {

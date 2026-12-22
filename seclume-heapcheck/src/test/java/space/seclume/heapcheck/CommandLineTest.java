@@ -258,6 +258,30 @@ class CommandLineTest {
     }
 
     /**
+     * The names a recording gives its secrets are the recorded process's, and
+     * reach the terminal: a control character in one is escaped, so that an
+     * escape sequence cannot redraw what the check reports.
+     */
+    @Test
+    void aRecordedSecretsNameCannotDriveTheTerminal(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        String password = "env-" + Long.toHexString(RANDOM.nextLong())
+                + Long.toHexString(RANDOM.nextLong());
+        java.nio.file.Path recording = dir.resolve("app.jfr");
+        ChildJvm.Result recorded = ChildJvm.run(Recorded.class,
+                List.of("-XX:StartFlightRecording:dumponexit=true,filename=" + recording),
+                List.of(), java.util.Map.of("DB_PASSWORD\u001b[2K", password), 120);
+        assertEquals(0, recorded.exitCode(), recorded.output());
+
+        ChildJvm.Result check = ChildJvm.run(HeapCheck.class,
+                List.of("--dump", recording.toString()), 120);
+        assertEquals(1, check.exitCode(), check.output());
+        assertTrue(!check.output().contains("\u001b"), "an escape reached the terminal");
+        assertTrue(check.output().contains("DB_PASSWORD\\x1b[2K (in the recording)"),
+                check.output());
+    }
+
+    /**
      * A Flight Recorder recording is checked and redacted like a heap dump,
      * and needs no secret named: it names its own - here a password in the
      * environment. The output names where it was, never what.

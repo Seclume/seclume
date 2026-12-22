@@ -548,18 +548,23 @@ public final class HeapCheck {
                 } else {
                     writtenAs = Files.createTempFile("seclume-heapcheck-", ".hprof");
                 }
-                if (!options.inTarget() && options.keep() == null && options.dumpDir() == null
-                        && otherFileSystem(options.pid())) {
+                FileSystemSight sight = options.inTarget() || options.keep() != null
+                        || options.dumpDir() != null ? FileSystemSight.SAME
+                        : fileSystemOf(options.pid());
+                if (sight != FileSystemSight.SAME) {
                     // The process writes the dump into its own temporary directory: it
                     // would not be found here, the check would fail - and the dump,
                     // with everything the process holds, would stay there. (With
                     // --dump-dir or --keep-dump the path may be a volume both share.)
+                    // Where that cannot be told, it is not assumed away.
                     Files.deleteIfExists(writtenAs);
-                    System.err.println("process " + options.pid() + " sees another file "
-                            + "system than this check (another container): its dump would "
-                            + "be written there and not be found here. Run with --in-target, "
-                            + "which reads it through /proc/" + options.pid() + "/root and "
-                            + "deletes it there");
+                    System.err.println("process " + options.pid() + (sight == FileSystemSight.OTHER
+                            ? " sees another file system than this check (another container)"
+                            : " may see another file system than this check - its mount "
+                            + "namespace cannot be read here")
+                            + ": its dump would be written there and not be found here. Run "
+                            + "with --in-target, which reads it through /proc/" + options.pid()
+                            + "/root and deletes it there, or with a --dump-dir both share");
                     return 2;
                 }
                 pendingDump = writtenAs;
@@ -657,8 +662,11 @@ public final class HeapCheck {
             boolean recording = !takesDump && Recordings.isRecording(dump);
             List<Secret> recorded = new ArrayList<>();
             if (recording) {
+                // The names are the recorded process's: a recording from elsewhere
+                // may carry escape sequences in them, which redrew the terminal.
                 Recordings.secretSettings(dump).forEach((label, value) -> recorded.add(
-                        new Secret(label + " (in the recording)", value.strip(), null)));
+                        new Secret(space.seclume.internal.ServerText.printable(label)
+                                + " (in the recording)", value.strip(), null)));
             }
             if (secrets.isEmpty() && recorded.isEmpty() && !options.discover()) {
                 // Nothing to look for: "not found" would be true of anything, and
@@ -991,19 +999,57 @@ public final class HeapCheck {
         }
     }
 
+    /** Whether a process sees the file system this check sees. */
+    enum FileSystemSight {
+        SAME, OTHER,
+        /** Linux, and the process's mount namespace cannot be read. */
+        UNKNOWN
+    }
+
     /**
-     * Whether the process sees another file system than this one: Linux, and
-     * its mount namespace differs. False where that cannot be told.
+     * Which file system the process sees: another one on Linux when its mount
+     * namespace differs; the same one where there are no mount namespaces.
+     * When its namespace cannot be read - an LSM that allows the attach and
+     * not this - that is said, not taken for the same.
      */
-    static boolean otherFileSystem(String pid) {
-        try {
-            Path mine = Path.of("/proc/self/ns/mnt");
-            Path its = Path.of("/proc", pid, "ns", "mnt");
-            return Files.exists(mine) && Files.exists(its)
-                    && !Files.readSymbolicLink(mine).equals(Files.readSymbolicLink(its));
-        } catch (IOException | UnsupportedOperationException | SecurityException unknown) {
-            return false;
+    static FileSystemSight fileSystemOf(String pid) {
+        Path mine = Path.of("/proc/self/ns/mnt");
+        if (!Files.exists(mine, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || !Files.isDirectory(Path.of("/proc", pid))) {
+            // No mount namespaces here; or no such process - the attach says so.
+            return FileSystemSight.SAME;
         }
+        try {
+            return Files.readSymbolicLink(mine).equals(
+                    Files.readSymbolicLink(Path.of("/proc", pid, "ns", "mnt")))
+                    ? FileSystemSight.SAME : FileSystemSight.OTHER;
+        } catch (IOException | UnsupportedOperationException | SecurityException unreadable) {
+            // A process that closed itself (dumpable 0, as seclume does) keeps its
+            // namespace from its own user. Its mount table is still readable: the
+            // same table, mount for mount and by the same mount ids, is the same
+            // namespace - the dump is found here.
+            try {
+                return sameMounts(Files.readString(Path.of("/proc/self/mountinfo")), // seclume-allow: the mount table - paths and devices, no secret
+                        Files.readString(Path.of("/proc", pid, "mountinfo"))) // seclume-allow: the same
+                        ? FileSystemSight.SAME : FileSystemSight.UNKNOWN;
+            } catch (IOException | UnsupportedOperationException | SecurityException unknown) {
+                return FileSystemSight.UNKNOWN;
+            }
+        }
+    }
+
+    /**
+     * Two mount tables of one namespace: equal line for line, mount ids
+     * included - another namespace has mounts of its own ids even where it
+     * copied every mount. Empty tables say nothing.
+     */
+    static boolean sameMounts(String mine, String theirs) {
+        return !mine.isBlank() && mine.equals(theirs);
+    }
+
+    /** Whether the process may see another file system: another, or not known. */
+    static boolean otherFileSystem(String pid) {
+        return fileSystemOf(pid) != FileSystemSight.SAME;
     }
 
     /**

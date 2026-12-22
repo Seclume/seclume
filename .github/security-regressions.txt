@@ -12,6 +12,10 @@ seclume-logging:LogbackCoverageTest
 seclume-logging:LogbackRedactionTest
 seclume-spring-boot-starter:LogRedactionTest
 seclume-spring-boot-starter:LogbackMaskingCheckTest
+seclume-logging:JulMaskingTest
+seclume-logging:Log4j2MaskingTest
+seclume-logging:LogOutputsTest
+seclume-spring-boot-starter:RedactionSecretsWiringTest
 
 # pools: sessions, budgets, deadlines, errors
 seclume-pool:SessionContextFailureTest
@@ -26,6 +30,10 @@ seclume-core:DeadlinesTest
 seclume-pool:HandedStatementAfterReturnTest
 seclume-pool:SessionContextErrorTest
 seclume-postgresql:CarriedSettingFailureTest
+seclume-pool:RotationDuringLoginTest
+seclume-pool:RotationDuringReturnTest
+seclume-pool:SessionSettingsOnReturnTest
+seclume-sqlserver:ResetGoesAlongTest
 
 # credentials and placeholders
 seclume-core:VaultSecretProviderTest
@@ -43,6 +51,8 @@ seclume-core:NoTrustIsRefusedTest
 seclume-core:ServerFlightStrictnessTest
 seclume-core:AesGcmCipherTest
 seclume-core:WireBufferTextTest
+seclume-core:WireBufferSecretTest
+seclume-spring-boot-starter:ClientAuthTrustTest
 seclume-spring-boot-starter:SeclumeAssessmentTest
 
 # drivers
@@ -52,6 +62,9 @@ seclume-sqlserver:LoginBudgetMessageTest
 seclume-oracle:LoginBudgetMessageTest
 seclume-mysql:KilledWriteInDoubtTest
 seclume-r2dbc:R2dbcCancelDescribeTest
+seclume-oracle:LoginSecretMemoryTest
+seclume-oracle:SecretArenaTest
+seclume-sqlserver:SecretSendBufferTest
 
 # configuration translated
 seclume-verify:VerifyRegressionTest
@@ -59,3 +72,11 @@ seclume-verify:MigrateEncodingTest
 seclume-core:CheckpointHoldTest
 seclume-core:SessionStateTest
 seclume-heapcheck:RootedFilesTest
+
+# heap dumps: redaction and the watch
+seclume-heapdump:StructureOverlapTest
+seclume-heapdump:RecordedCharsRedactionTest
+seclume-heapdump:ShrunkDumpTest
+seclume-heapcheck:PendingDumpTest
+seclume-heapcheck:PinnedFileTest
+seclume-heapcheck:SecretDirTest

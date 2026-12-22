@@ -87,10 +87,11 @@ final class ProcessHeap {
         if (!java.nio.file.Files.isExecutable(jcmd)) {
             throw new IOException("no jcmd in " + jcmd.getParent() + " - this needs a JDK, not a JRE");
         }
+        String path = quoted(target.toAbsolutePath().toString());
         Path output = java.nio.file.Files.createTempFile("seclume-heapcheck-jcmd", ".txt");
         try {
             Process process = new ProcessBuilder(jcmd.toString(), pid, "GC.heap_dump", "-all",
-                    target.toAbsolutePath().toString())
+                    path)
                     .redirectErrorStream(true)
                     .redirectOutput(output.toFile())
                     .start();
@@ -107,15 +108,34 @@ final class ProcessHeap {
                 throw new IOException("jcmd did not finish within 30 minutes");
             }
             java.util.List<String> said = java.nio.file.Files.readAllLines(output);
-            boolean failed = said.stream().anyMatch(line -> line.contains("Exception")
-                    || line.startsWith("Error") || line.contains("Could not") || line.contains("failed"));
-            if (process.exitValue() != 0 || failed) {
+            // Judged by what the JVM says when it is done, never by words in a
+            // line: jcmd echoes the path, and a folder named failed/ read as a
+            // refused dump. jcmd exits 0 when the command failed as well.
+            boolean created = said.stream().anyMatch(line -> line.startsWith("Heap dump file created"));
+            if (process.exitValue() != 0 || !created) {
                 throw new IOException("jcmd exited " + process.exitValue() + ": "
                         + String.join(" ", said.subList(Math.max(0, said.size() - 3), said.size())));
             }
         } finally {
             java.nio.file.Files.deleteIfExists(output);
         }
+    }
+
+    /**
+     * The path as one argument of the diagnostic command: jcmd joins its
+     * arguments with spaces and the JVM splits them again, so a path with a
+     * space - C:\Users\First Last - became two arguments and the dump was
+     * refused. Quoted, it stays one.
+     */
+    static String quoted(String path) throws IOException {
+        if (path.indexOf('\'') < 0) {
+            return "'" + path + "'";
+        }
+        if (path.indexOf('"') < 0) {
+            return '"' + path + '"';
+        }
+        throw new IOException("a dump path with both kinds of quotes cannot be passed to jcmd: "
+                + space.seclume.internal.ServerText.printable(path));
     }
 
     private static Path jcmdPath() {

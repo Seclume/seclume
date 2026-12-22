@@ -338,6 +338,31 @@ class RedactorTest {
         assertFalse(events.toString().contains(password), "a recording holds the secret");
     }
 
+    /**
+     * The partial copy holds every secret until it is done, in a directory the
+     * caller chose. It is its owner's only: by mode, or on Windows by an ACL
+     * that names the owner alone - the directory's own ACL let whoever may
+     * read there read it.
+     */
+    @Test
+    void thePartialCopyIsItsOwnersOnly(@TempDir Path directory) throws IOException {
+        Path partial = Redactor.partialCopy(directory);
+        Redactor.restrict(partial);
+        java.nio.file.attribute.PosixFileAttributeView posix = Files.getFileAttributeView(partial,
+                java.nio.file.attribute.PosixFileAttributeView.class);
+        if (posix != null) {
+            assertEquals(PosixFilePermissions.fromString("rw-------"),
+                    posix.readAttributes().permissions());
+            return;
+        }
+        java.nio.file.attribute.AclFileAttributeView acl = Files.getFileAttributeView(partial,
+                java.nio.file.attribute.AclFileAttributeView.class);
+        List<java.nio.file.attribute.AclEntry> entries = acl.getAcl();
+        assertEquals(1, entries.size(), entries.toString());
+        assertEquals(acl.getOwner(), entries.get(0).principal());
+        assertEquals(java.nio.file.attribute.AclEntryType.ALLOW, entries.get(0).type());
+    }
+
     @Test
     void aBinarySecretIsZeroed(@TempDir Path directory) throws IOException {
         byte[] key = new byte[32];

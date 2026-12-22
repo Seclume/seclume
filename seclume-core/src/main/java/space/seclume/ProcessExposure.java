@@ -58,7 +58,14 @@ public final class ProcessExposure {
     public static List<Finding> check() {
         List<String> arguments = ManagementFactory.getRuntimeMXBean().getInputArguments();
         return check(arguments, System::getProperty, ObjectInputFilter.Config.getSerialFilter() != null,
-                coreLimit(), space.seclume.internal.ProcessHardening.notDumpableNow());
+                coreLimit(), space.seclume.internal.ProcessHardening.notDumpableNow(),
+                space.seclume.internal.ProcessHardening.closeRefused());
+    }
+
+    /** The rules, on given facts, with the process closed as asked - for the tests. */
+    static List<Finding> check(List<String> arguments, UnaryOperator<String> property,
+                               boolean serialFilter, String coreLimit, boolean notDumpable) {
+        return check(arguments, property, serialFilter, coreLimit, notDumpable, null);
     }
 
     /**
@@ -72,26 +79,42 @@ public final class ProcessExposure {
      *                    where that is not known
      * @param notDumpable whether the process is not dumpable now - what keeps a core dump from
      *                    being written, whatever the setting asked for (Linux; false elsewhere)
+     * @param closeRefused why closing the process failed, where it was tried and only warned
+     *                    about; null otherwise
      */
     static List<Finding> check(List<String> arguments, UnaryOperator<String> property,
-                               boolean serialFilter, String coreLimit, boolean notDumpable) {
+                               boolean serialFilter, String coreLimit, boolean notDumpable,
+                               String closeRefused) {
         List<Finding> found = new ArrayList<>();
         for (String argument : arguments) {
             String lower = argument.toLowerCase(Locale.ROOT);
             if (lower.startsWith("-agentlib:jdwp") || lower.startsWith("-xrunjdwp")
                     || lower.startsWith("-agentpath:") && lower.contains("jdwp")) {
+                // Listening, any local user may drive the JVM; dialling out to
+                // another machine, that machine does.
                 boolean listens = lower.contains("server=y");
-                found.add(new Finding("debug-agent", listens ? Severity.HIGH : Severity.MEDIUM,
+                found.add(new Finding("debug-agent",
+                        listens || !loopback(jdwpHost(lower)) ? Severity.HIGH : Severity.MEDIUM,
                         "a JDWP debug agent is loaded (" + argument + ")",
                         "a debugger reads and changes everything in this JVM, and can call into "
                                 + "seclume for a secret: remove it outside development"));
             }
         }
         String jmxPort = property.apply("com.sun.management.jmxremote.port");
+        String jmxFile = property.apply("com.sun.management.config.file");
+        if (jmxPort == null && jmxFile != null) {
+            // Remote JMX may be set up there. The file is not read: what is in
+            // it is the application's, and could be anything.
+            found.add(new Finding("jmx-config-file", Severity.INFO,
+                    "the management agent takes its settings from " + jmxFile,
+                    "remote JMX set up there can take a heap dump and call any MBean: check "
+                            + "that it requires a login and TLS, or binds to localhost"));
+        }
         if (jmxPort != null) {
             boolean noAuth = "false".equalsIgnoreCase(
-                    property.apply("com.sun.management.jmxremote.authenticate"));
-            boolean noSsl = "false".equalsIgnoreCase(property.apply("com.sun.management.jmxremote.ssl"));
+                    strip(property.apply("com.sun.management.jmxremote.authenticate")));
+            boolean noSsl = "false".equalsIgnoreCase(
+                    strip(property.apply("com.sun.management.jmxremote.ssl")));
             if (noAuth || noSsl) {
                 found.add(new Finding("jmx-remote", noAuth ? Severity.HIGH : Severity.MEDIUM,
                         "remote JMX on port " + jmxPort + (noAuth ? " without authentication" : "")
@@ -100,7 +123,10 @@ public final class ProcessExposure {
                                 + "bind it to localhost"));
             }
         }
-        if (!arguments.contains("-XX:-EnableDynamicAgentLoading")) {
+        // HotSpot takes the last of a flag given twice - JAVA_TOOL_OPTIONS
+        // first, the command line after it.
+        boolean attachOff = flag(arguments, "DisableAttachMechanism", false);
+        if (flag(arguments, "EnableDynamicAgentLoading", true) && !attachOff) {
             found.add(new Finding("dynamic-agents", Severity.MEDIUM,
                     "Java agents may be loaded into the running JVM",
                     "any process of the same user can load code into this one: start with "
@@ -113,15 +139,15 @@ public final class ProcessExposure {
                             + "secrets are used: set -Djdk.serialFilter to the classes you expect "
                             + "(or '!*' if nothing is deserialised)"));
         }
-        for (String routine : List.of("-XX:+HeapDumpBeforeFullGC", "-XX:+HeapDumpAfterFullGC")) {
-            if (arguments.contains(routine)) {
+        for (String routine : List.of("HeapDumpBeforeFullGC", "HeapDumpAfterFullGC")) {
+            if (flag(arguments, routine, false)) {
                 found.add(new Finding("routine-heap-dumps", Severity.MEDIUM,
-                        "heap dumps are written at every full GC (" + routine + ")",
+                        "heap dumps are written at every full GC (-XX:+" + routine + ")",
                         "dumps leave the machine more often than anyone plans: use them only "
                                 + "while investigating, and redact them (seclume-heapcheck --watch)"));
             }
         }
-        if (arguments.contains("-XX:+HeapDumpOnOutOfMemoryError")) {
+        if (flag(arguments, "HeapDumpOnOutOfMemoryError", false)) {
             found.add(new Finding("oom-heap-dumps", Severity.INFO,
                     "a heap dump is written on OutOfMemoryError",
                     "useful; have it redacted where it lands (the starter's "
@@ -145,7 +171,16 @@ public final class ProcessExposure {
                             + "seclume.startsProcesses unset unless the application starts "
                             + "processes"));
         }
-        if (!arguments.contains("-XX:+DisableAttachMechanism")) {
+        if (closeRefused != null) {
+            found.add(new Finding("process-not-closed", Severity.MEDIUM,
+                    "seclume could not close the process to other processes of its user: "
+                            + closeRefused,
+                    "they may read its memory, keys the crypto library holds among it: find "
+                            + "what refused it (a restricted token, a seccomp or LSM policy), or "
+                            + "set -Dseclume.dumpable=false to refuse secrets in a process that "
+                            + "cannot be closed"));
+        }
+        if (!attachOff) {
             found.add(new Finding("attach", Severity.INFO,
                     "processes of the same user can attach (jcmd, jmap, seclume-heapcheck --pid)",
                     "the heap has no seclume secret in it, other data it may; on Linux and macOS "
@@ -166,6 +201,46 @@ public final class ProcessExposure {
 
     private static String strip(String value) {
         return value == null ? null : value.strip();
+    }
+
+    /** A boolean {@code -XX} flag as HotSpot takes it: its last occurrence, else its default. */
+    static boolean flag(List<String> arguments, String name, boolean byDefault) {
+        boolean value = byDefault;
+        for (String argument : arguments) {
+            if (argument.equals("-XX:+" + name)) {
+                value = true;
+            } else if (argument.equals("-XX:-" + name)) {
+                value = false;
+            }
+        }
+        return value;
+    }
+
+    /** The host of a JDWP agent's {@code address=}, "" where it names none (a port alone). */
+    static String jdwpHost(String options) {
+        java.util.regex.Matcher option = JDWP_ADDRESS.matcher(options);
+        if (!option.find()) {
+            return "";
+        }
+        String address = option.group(1);
+        int colon = address.lastIndexOf(':');
+        return colon < 0 ? "" : address.substring(0, colon);
+    }
+
+    /** {@code address=} as the first option ({@code jdwp=address=}) or a later one. */
+    private static final java.util.regex.Pattern JDWP_ADDRESS =
+            java.util.regex.Pattern.compile("[,=:]address=([^,]*)");
+
+    /**
+     * Whether a host is this machine only. No host is: since JDK 9 a JDWP
+     * address of a port alone binds to localhost. {@code *} and every other
+     * name are not.
+     */
+    static boolean loopback(String host) {
+        String bare = host.startsWith("[") && host.endsWith("]")
+                ? host.substring(1, host.length() - 1) : host;
+        return bare.isEmpty() || bare.equals("localhost") || bare.equals("::1")
+                || bare.startsWith("127.");
     }
 
     /** The soft core-size limit from /proc/self/limits, or null off Linux. */

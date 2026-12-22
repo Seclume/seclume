@@ -68,11 +68,21 @@ final class RunInputs {
         return b.done();
     }
 
-    /** The jars PIT and its plugins - this one among them - run from. */
+    /**
+     * The jars PIT and its plugins - this one among them - run from: the URL
+     * class loaders up the chain (Maven's), else the JVM's class path - the
+     * application class loader is no URLClassLoader since JDK 9.
+     */
     static Collection<Path> toolJars(ClassLoader loader) {
+        return toolJars(loader, System.getProperty("java.class.path", ""));
+    }
+
+    static Collection<Path> toolJars(ClassLoader loader, String classPath) {
         List<Path> jars = new ArrayList<>();
+        boolean urlLoaders = false;
         for (ClassLoader l = loader; l != null; l = l.getParent()) {
             if (l instanceof URLClassLoader u) {
+                urlLoaders = true;
                 for (URL url : u.getURLs()) {
                     try {
                         Path p = Path.of(url.toURI());
@@ -82,6 +92,13 @@ final class RunInputs {
                     } catch (URISyntaxException | IllegalArgumentException e) {
                         throw new IllegalStateException("a tool classpath entry that is no file: " + url, e);
                     }
+                }
+            }
+        }
+        if (!urlLoaders) {
+            for (String element : classPath.split(java.io.File.pathSeparator)) {
+                if (!element.isEmpty() && Files.isRegularFile(Path.of(element))) {
+                    jars.add(Path.of(element));
                 }
             }
         }

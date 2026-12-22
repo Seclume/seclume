@@ -4,6 +4,26 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Upgrading
 
+- **Key material takes more secret memory.** AES round keys, Diffie-Hellman working values, AES-GCM-SIV's message
+  keys and Oracle's network encryption keys are now in secret pages (locked pages where there are none). An
+  Oracle connection with native encryption holds about ten small blocks while it is open; the rest is held only
+  for the length of a computation. Within the default memlock limit; a process near its limit sees
+  `seclume.secretmem=required` refuse, or a warning, as for any other secret.
+- **`SeclumeSslEngine.closeInbound()` throws before the peer's close_notify**, as the `SSLEngine` contract says.
+  The keys are freed first; a client that calls it on a connection the peer ended without close_notify hears of
+  the possible truncation. httpcore5 and httpcore-nio never call it.
+- **Process exposure (`/actuator/seclume`, `ProcessExposure.check()`) reads flags as HotSpot does** - the last of a
+  `-XX` flag given twice counts - and reports two more things: `process-not-closed` (MEDIUM) where seclume could not
+  close the process and only warned, and `jmx-config-file` (INFO) where the management agent takes its settings from
+  a file. A JDWP agent that dials out to another machine is HIGH now. With `-XX:+DisableAttachMechanism`,
+  `dynamic-agents` is no longer reported.
+- **On Windows a redacted heap dump is its owner's only**, as it already was elsewhere (mode 0600). Copy it to share it.
+- **heapcheck refuses a process whose mount namespace it cannot read** unless `--in-target`, `--dump-dir` or
+  `--keep-dump` says where the dump goes, as for a process in another container. A process that closed itself
+  (dumpable 0, as seclume does) hides its namespace from its own user; its mount table, still readable, tells
+  whether it is this one, and such a process is checked as before.
+- **The pool warns once when a foreign driver has no session reset and no `resetSql` is set**: what a borrower
+  leaves in the session goes to the next one. Set `resetSql`; seclume's own drivers reset on their own.
 - **Seventeen integration modules are now five.** Same classes, same package names; only the artifact to depend
   on changed. The old artifacts are published once more, for this release, as poms that relocate to the new one,
   so Maven, Gradle and dependency updaters move over on their own; from the next release on they are gone.
@@ -71,6 +91,33 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **AES round keys and the arithmetic on keys in secret memory.** The round keys of every `AesKey` - the Oracle
+  login's keys from the password hash, an encrypted secret file's key, Oracle's native network encryption -
+  were in the process's ordinary memory, readable by root through `/proc/<pid>/mem`; so were the working values
+  of a Diffie-Hellman exponentiation (they end as the shared secret), AES-GCM-SIV's message keys and keystream,
+  and the seed and keystream blocks Oracle's checksum keys come from. Sealing a field value got faster on the
+  way: its round keys no longer take a shared arena of their own.
+- **HTTP: a connection the server closed is not pooled.** A response that ended with the server's close_notify
+  left a connection nothing more comes on; it went back to the pool, and the next request failed on it - a POST,
+  which is not sent twice, for good.
+- **HTTP: the token endpoint's chunk longer than its size line is refused** instead of dropping the excess.
+- **Pool: a read/write split connection whose settings failed half way is dropped.** The next statement ran on
+  it as it was - in autoCommit, where a rollback undoes nothing.
+- **Pool: a detached connection's statements name the connection**, not the pool's closed handle.
+- **Pool: housekeeping keeps to the keepalive and idle timeout** when they are shorter than the validation
+  timeout; a 30 s keepalive under a 60 s validation timeout went out after the server had dropped the session.
+- **HTTP: a token answer cut off without TLS's close_notify is refused** - shown by a test now; a body without a
+  length is taken as complete only at close_notify.
+- **Heap-dump redaction: the partial copy is its owner's only on Windows** - it took the ACL of the directory the
+  caller chose, readable by whoever may read there, while it held every secret.
+- **heapcheck:** recorded secret names are escaped before they reach the terminal; a dump path with a space
+  (`C:\Users\First Last`) was refused by jcmd and is passed whole; a path with `failed` or `Exception` in it no
+  longer reads as a refused dump.
+- **Field encryption: a read from a closed ring is an `SQLException` (`22000`)**, as a write is.
+- **Mutation history:** a test name with a tab or a line break no longer cuts the history file short; a closure
+  without a hash is made once; the tool jars are found off a URLClassLoader; a hung git is ended.
+- **Admission: a secret volume named twice is mounted once** - two mounts at one path made Kubernetes refuse the
+  patched pod; **the pod author's text is escaped** in warnings and in the log.
 - **SQL Server: the login message is written in secret memory.** LOGIN7 carries the password, only obfuscated, and
   was written in the connection's ordinary send buffer, readable by root through `/proc/<pid>/mem` until it was
   zeroed after the send (once in 40 reads in the new crash job).
