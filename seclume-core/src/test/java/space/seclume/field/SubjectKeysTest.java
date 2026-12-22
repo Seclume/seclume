@@ -381,6 +381,84 @@ class SubjectKeysTest {
         }
     }
 
+    /**
+     * Every shred left an entry behind, for good: a service that erases on
+     * request held one per subject it ever shredded. An entry is kept while
+     * a read of the subject's key is under way - that read must still see the
+     * shred - and dropped once none is.
+     */
+    @Test
+    void shreddingKeepsNothingPerSubjectOnceNoReadIsUnderWay() throws Exception {
+        SubjectKeyStore shared = SubjectKeyStore.inMemory();
+        try (FieldKeys master = ring(1, MASTER1)) {
+            try (SubjectKeys subjects = SubjectKeys.of(master, shared, 10)) {
+                for (int i = 0; i < 500; i++) {
+                    subjects.column("s" + i, "c", Mode.RANDOMIZED).encrypt(text("x"));
+                    assertTrue(subjects.shred("s" + i));
+                    subjects.shred("never-" + i);
+                }
+                assertEquals(0, tracked(subjects, "shreds"), "nothing left per shredded subject");
+                assertEquals(0, tracked(subjects, "reading"));
+                assertThrows(FieldEncryptionException.class,
+                        () -> subjects.existingColumn("s7", "c", Mode.RANDOMIZED), "shredded stays shredded");
+            }
+
+            byte[] value;
+            try (SubjectKeys writer = SubjectKeys.of(master, shared)) {
+                value = writer.column("bob", "c", Mode.RANDOMIZED).encrypt(text("B"));
+            }
+            java.util.concurrent.CountDownLatch loading = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch shredded = new java.util.concurrent.CountDownLatch(1);
+            SubjectKeyStore slow = new SubjectKeyStore() {
+                @Override
+                public byte[] load(String subject) {
+                    byte[] wrapped = shared.load(subject);
+                    loading.countDown();
+                    try {
+                        shredded.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return wrapped;
+                }
+
+                @Override
+                public boolean insert(String subject, byte[] wrapped) {
+                    return shared.insert(subject, wrapped);
+                }
+
+                @Override
+                public boolean delete(String subject) {
+                    return shared.delete(subject);
+                }
+            };
+            try (SubjectKeys subjects = SubjectKeys.of(master, slow)) {
+                java.util.concurrent.CompletableFuture<String> reader =
+                        java.util.concurrent.CompletableFuture.supplyAsync(() ->
+                                read(subjects.existingColumn("bob", "c", Mode.RANDOMIZED), value));
+                loading.await();
+                subjects.shred("bob");
+                assertEquals(1, tracked(subjects, "shreds"), "kept while the read is under way");
+                shredded.countDown();
+                java.util.concurrent.ExecutionException failed = assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> reader.get(10, java.util.concurrent.TimeUnit.SECONDS));
+                assertTrue(failed.getCause() instanceof FieldEncryptionException,
+                        String.valueOf(failed.getCause()));
+                assertEquals(0, tracked(subjects, "shreds"), "dropped when the read is done");
+                assertEquals(0, tracked(subjects, "reading"));
+            }
+        }
+    }
+
+    private static int tracked(SubjectKeys subjects, String field) throws ReflectiveOperationException {
+        java.lang.reflect.Field map = SubjectKeys.class.getDeclaredField(field);
+        map.setAccessible(true);
+        synchronized (subjects) {
+            return ((java.util.Map<?, ?>) map.get(subjects)).size();
+        }
+    }
+
     @Test
     void subjectRingsDoNotFloodTheInventory() {
         try (FieldKeys master = ring(1, MASTER1);

@@ -147,6 +147,41 @@ class MemoryLockRegressionTest {
         }
     }
 
+    /**
+     * {@code seclume.mlock.required} is read as the other settings are: without case or
+     * spaces, and a value that is neither true nor false holds the protection - it is
+     * refused at the first secret, and until then nothing is let through unprotected.
+     */
+    @Test
+    void aRequiredThatIsNoneOfTheValuesFailsClosed() {
+        assertTrue(MemoryLock.required(" TRUE ", false), "a templated true read as false");
+        assertTrue(MemoryLock.required("yes", false), "a mistyped value let pages through");
+        assertTrue(MemoryLock.required("1", false), "a mistyped value let pages through");
+        assertFalse(MemoryLock.required(" False ", false));
+        assertFalse(MemoryLock.required(null, false));
+        assertTrue(MemoryLock.required("false", true), "strict holds it whatever it says");
+    }
+
+    /** The same for {@code seclume.mlock}: only false switches it off. */
+    @Test
+    void anMlockThatIsNoneOfTheValuesLeavesItOnAndIsRefused() {
+        assertTrue(MemoryLock.enabled(null));
+        assertTrue(MemoryLock.enabled(" TRUE "));
+        assertTrue(MemoryLock.enabled("yes"), "a mistyped value switched locking off");
+        assertTrue(MemoryLock.enabled(""), "an empty value switched locking off");
+        assertFalse(MemoryLock.enabled(" FALSE "));
+
+        assertEquals(null, MemoryLock.invalid(null, null));
+        assertEquals(null, MemoryLock.invalid(" true ", "FALSE"));
+        String mlock = MemoryLock.invalid("yes", null);
+        assertTrue(mlock != null && mlock.startsWith("seclume.mlock is true or false")
+                && mlock.contains("no secret is made"), String.valueOf(mlock));
+        String required = MemoryLock.invalid("false", "on");
+        assertTrue(required != null && required.startsWith("seclume.mlock.required is true or "
+                + "false") && required.contains("'on'"), String.valueOf(required));
+        assertTrue(MemoryLock.invalid("", null) != null, "an empty value was let through");
+    }
+
     @Test
     void theDefaultStaysAWarningWhenTheOperatingSystemRefuses() {
         MemoryLock.failLockForTests = true;

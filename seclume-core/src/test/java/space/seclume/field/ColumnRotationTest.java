@@ -175,6 +175,72 @@ class ColumnRotationTest {
         }
     }
 
+    /** Row 4's secret under key 5, which the rotation's ring does not hold; row 5's ssn not in the format. */
+    private static Table tableWithForeignAndDamagedValues() {
+        Table table = table(9);
+        try (FieldKeys gone = FieldKeys.builder().key(5, FieldEncryptionTest.provider(KEY2)).primary(5).build()) {
+            table.rows.get(4)[0] = gone.column("zl.secret", Mode.RANDOMIZED).encrypt(text("secret 4"), context(4));
+        }
+        table.rows.get(5)[1][0] = 0x7f;
+        return table;
+    }
+
+    /**
+     * A value whose header the ring cannot take - under a key no longer in
+     * it, or not in the format - was not caught where the value was asked
+     * whether it needs moving, and the batch holding it failed on every run.
+     * It is counted, with its id, like a value whose tag does not fit.
+     */
+    @Test
+    void aValueUnderAKeyTheRingDoesNotHoldIsCountedNotFatal() throws SQLException {
+        Table table = tableWithForeignAndDamagedValues();
+        try (FieldKeys both = ring(2, KEY1, KEY2)) {
+            Progress done = rotation(both, 4, null, null).run(connection(table));
+            assertTrue(done.done());
+            assertEquals(2, done.unreadable());
+            assertEquals(List.of(4, 5), done.unreadableIds());
+            assertEquals(9 + 6 - 2, done.rotated(), "every other value was moved");
+            assertEquals(0x7f, table.rows.get(5)[1][0], "left as it was");
+        }
+    }
+
+    /**
+     * A census met one such value and failed for the whole table - the call
+     * an operator makes before a key goes. It counts them per column, keeps
+     * the ids of their rows, and a key cannot be retired while any is there:
+     * which key such a value was under is not known.
+     */
+    @Test
+    void aCensusCountsWhatDoesNotOpenAndRetiresNoKeyWhileAnyIsThere() throws SQLException {
+        Table table = tableWithForeignAndDamagedValues();
+        try (FieldKeys both = ring(2, KEY1, KEY2)) {
+            ColumnRotation rotation = rotation(both, 4, null, null);
+            ColumnRotation.Census before = rotation.census(connection(table));
+            assertEquals(Map.of(1, 8L), before.keys().get("secret"));
+            assertEquals(Map.of(1, 5L), before.keys().get("ssn"));
+            assertEquals(Map.of("secret", 1L, "ssn", 1L), before.unreadable());
+            assertEquals(List.of(4, 5), before.unreadableIds());
+            assertEquals(13, before.remaining(), "what a rotation can move");
+
+            rotation.run(connection(table));
+            ColumnRotation.Census after = rotation.census(connection(table));
+            assertEquals(0, after.remaining());
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                    () -> after.requireNoneUnder(1));
+            assertTrue(refused.getMessage().contains("2 values"), refused.getMessage());
+            assertFalse(refused.getMessage().contains("secret 4"), refused.getMessage());
+        }
+    }
+
+    /** A census made without the unreadable counts - none - retires a key as before. */
+    @Test
+    void aCensusWithNothingUnreadableRetiresAsBefore() {
+        ColumnRotation.Census census = new ColumnRotation.Census(Map.of("ssn", Map.of(2, 5L)), 2,
+                Map.of("ssn", 0L), List.of());
+        census.requireNoneUnder(1);
+        assertEquals(Map.of(), new ColumnRotation.Census(Map.of(), 2).unreadable());
+    }
+
     /**
      * Of many values that do not open, all are counted and the first
      * IDS_KEPT ids kept - in one batch and over several alike.
@@ -192,6 +258,20 @@ class ColumnRotationTest {
                 assertEquals(Progress.IDS_KEPT + 1, done.unreadable(), "batch " + batch);
                 assertEquals(Progress.IDS_KEPT, done.unreadableIds().size(), "batch " + batch);
             }
+        }
+    }
+
+    /** A census keeps the first IDS_KEPT ids of rows whose values do not open, and counts all. */
+    @Test
+    void aCensusKeepsTheFirstHundredIdsOfUnreadableRows() throws SQLException {
+        Table table = table(120);
+        for (int i = 1; i <= Progress.IDS_KEPT + 1; i++) {
+            table.rows.get(i)[0][0] = 0x7f;
+        }
+        try (FieldKeys both = ring(2, KEY1, KEY2)) {
+            ColumnRotation.Census census = rotation(both, 500, null, null).census(connection(table));
+            assertEquals(Progress.IDS_KEPT + 1, census.unreadable().get("secret"));
+            assertEquals(Progress.IDS_KEPT, census.unreadableIds().size());
         }
     }
 
@@ -405,7 +485,7 @@ class ColumnRotationTest {
 
     private static final Pattern SELECT = Pattern.compile(
             "select id, secret, ssn from zl_patient( where id > \\?)? order by id");
-    private static final Pattern CENSUS = Pattern.compile("select secret, ssn from zl_patient");
+    private static final Pattern CENSUS = Pattern.compile("select id, secret, ssn from zl_patient");
     private static final Pattern UPDATE = Pattern.compile(
             "update zl_patient set (.+) where id = \\?((?: and \\w+ = \\?)+)");
 
@@ -476,8 +556,8 @@ class ColumnRotationTest {
             }
             table.afterSelect.accept(ids);
         } else if (CENSUS.matcher(sql).matches()) {
-            for (byte[][] row : table.rows.values()) {
-                result.add(new Object[] {copy(row[0]), copy(row[1])});
+            for (Map.Entry<Integer, byte[][]> row : table.rows.entrySet()) {
+                result.add(new Object[] {row.getKey(), copy(row.getValue()[0]), copy(row.getValue()[1])});
             }
         } else {
             throw new AssertionError("unexpected SQL: " + sql);

@@ -186,7 +186,12 @@ public final class SeclumeConnectionFactory implements ConnectionFactory {
                     || dialect == Placeholders.Dialect.MYSQL)
                     && jdbc.isWrapperFor(space.seclume.SessionReset.class);
             if (answersLocally) {
-                return Mono.just((Connection) new SeclumeConnection(jdbc, lane, dialect));
+                // Borrowed before anyone asked for it: a subscriber that
+                // cancels before its request - zip with a sibling that failed
+                // at once - would otherwise drop it unclosed, IN_USE for good.
+                // Delivery and discard exclude each other.
+                return Mono.just((Connection) new SeclumeConnection(jdbc, lane, dialect))
+                        .doOnDiscard(Connection.class, late -> Mono.from(late.close()).subscribe());
             }
         } catch (java.sql.SQLException | RuntimeException e) {
             lane.close();

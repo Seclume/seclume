@@ -32,6 +32,8 @@ final class FakePreparedStatement {
     volatile boolean closeOnCompletion;
     volatile boolean closed;
     final AtomicInteger closes = new AtomicInteger();
+    /** The thread that closed it last, or null. */
+    volatile Thread closedBy;
     final AtomicInteger clearParameters = new AtomicInteger();
     final AtomicInteger clearWarnings = new AtomicInteger();
     final AtomicInteger clearBatch = new AtomicInteger();
@@ -43,6 +45,8 @@ final class FakePreparedStatement {
     final Set<String> failingUnchecked = ConcurrentHashMap.newKeySet();
     /** What the last execution left unread, or null. */
     volatile ResultSet resultSet;
+    /** How often it was executed. */
+    final AtomicInteger executions = new AtomicInteger();
     /** The arguments getMoreResults was called with. */
     final List<Object> moreResults = new CopyOnWriteArrayList<>();
 
@@ -104,6 +108,7 @@ final class FakePreparedStatement {
                             yield null;
                         }
                         case "close" -> {
+                            closedBy = Thread.currentThread();
                             closes.incrementAndGet();
                             closed = true;
                             yield null;
@@ -112,15 +117,53 @@ final class FakePreparedStatement {
                         // What a driver says once the result of the last execution
                         // is read: none left - the cache asks before it keeps one.
                         case "getResultSet" -> resultSet;
+                        case "executeQuery" -> {
+                            executions.incrementAndGet();
+                            resultSet = rows((PreparedStatement) self);
+                            yield resultSet;
+                        }
                         case "getMoreResults" -> {
                             moreResults.add(args == null ? "none" : args[0]);
                             yield false;
                         }
+                        case "getConnection" -> null;     // the pool answers with its handle
                         case "hashCode" -> System.identityHashCode(self);
                         case "equals" -> self == args[0];
                         case "toString" -> "FakePreparedStatement";
                         default -> throw new SQLException("the fake statement does not implement " + name);
                     };
+                });
+    }
+
+    /** A type of the driver's own that its results implement - for an unwrap to it. */
+    interface VendorResult {
+    }
+
+    /** A result as a driver hands it out: it names the driver's statement as its own. */
+    private static ResultSet rows(PreparedStatement statement) {
+        boolean[] closed = {false};
+        return (ResultSet) Proxy.newProxyInstance(FakePreparedStatement.class.getClassLoader(),
+                new Class<?>[] {ResultSet.class, VendorResult.class},
+                (self, method, args) -> switch (method.getName()) {
+                    case "getStatement" -> statement;
+                    case "isWrapperFor" -> ((Class<?>) args[0]).isInstance(self);
+                    case "unwrap" -> {
+                        if (!((Class<?>) args[0]).isInstance(self)) {
+                            throw new SQLException("not a wrapper for " + args[0]);
+                        }
+                        yield self;
+                    }
+                    case "next" -> false;
+                    case "close" -> {
+                        closed[0] = true;
+                        yield null;
+                    }
+                    case "isClosed" -> closed[0];
+                    case "hashCode" -> System.identityHashCode(self);
+                    case "equals" -> self == args[0];
+                    case "toString" -> "FakeResultSet";
+                    default -> throw new SQLException("the fake result does not implement "
+                            + method.getName());
                 });
     }
 

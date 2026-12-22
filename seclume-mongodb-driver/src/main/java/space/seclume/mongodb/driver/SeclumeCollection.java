@@ -1131,6 +1131,9 @@ final class SeclumeCollection<T> implements MongoCollection<T> {
                 int end = at;
                 List<BsonDocument> statements = new ArrayList<>();
                 List<BulkWriteInsert> theseInserts = new ArrayList<>();
+                // A statement for many documents cannot be retried: the server would
+                // not know which of them the first attempt changed.
+                boolean retryable = true;
                 while (end < requests.size() && verb(requests.get(end)).equals(verb)) {
                     WriteModel<? extends T> request = requests.get(end);
                     BsonDocument statement = statement((WriteModel<T>) request);
@@ -1138,6 +1141,7 @@ final class SeclumeCollection<T> implements MongoCollection<T> {
                         theseInserts.add(new BulkWriteInsert(end, statement.get("_id")));
                     }
                     statements.add(statement);
+                    retryable &= retryable(request);
                     end++;
                 }
                 BsonDocument command = writeCommand(verb, ordered,
@@ -1149,12 +1153,6 @@ final class SeclumeCollection<T> implements MongoCollection<T> {
                     default -> "deletes";
                 };
                 int errorsBefore = all.errors.size();
-                // A statement for many documents cannot be retried: the server would
-                // not know which of them the first attempt changed.
-                boolean retryable = statements.stream().noneMatch(statement ->
-                        statement.getBoolean("multi", BsonBoolean.FALSE).getValue()
-                                || (statement.containsKey("limit")
-                                        && statement.getNumber("limit").intValue() == 0));
                 Writes.Outcome outcome = Writes.run(topology, s, db(), command, field, statements,
                         ordered, retryable, at, new Writes.Outcome());
                 if (outcome.address != null) {
@@ -1190,6 +1188,15 @@ final class SeclumeCollection<T> implements MongoCollection<T> {
             Writes.throwBulk(all, result);
             return result;
         }
+    }
+
+    /**
+     * Whether a write may be retried - from its kind, as the retryable writes
+     * specification says, never from the fields of a document it carries: an
+     * inserted document may well have its own {@code multi} or {@code limit}.
+     */
+    static boolean retryable(WriteModel<?> request) {
+        return !(request instanceof UpdateManyModel<?> || request instanceof DeleteManyModel<?>);
     }
 
     private static String verb(WriteModel<?> request) {

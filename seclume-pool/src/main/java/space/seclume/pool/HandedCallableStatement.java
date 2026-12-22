@@ -21,6 +21,39 @@ final class HandedCallableStatement implements java.sql.CallableStatement {
         this.handle = handle;
     }
 
+    /**
+     * What the borrower gets of a result: it names this statement, not the driver's - see
+     * {@link HandedResultSet}. The last one is kept so that the same driver result comes
+     * back as the same object.
+     */
+    private HandedResultSet rows(java.sql.ResultSet rows) {
+        HandedResultSet handed = HandedResultSet.of(rows, last, this, handle);
+        last = handed;
+        return handed;
+    }
+
+    private HandedResultSet last;
+
+    /** A cursor out of a procedure is a result like any other: it names this statement. */
+    private Object cursor(Object value) {
+        return value instanceof java.sql.ResultSet cursor ? rows(cursor) : value;
+    }
+
+    /**
+     * The same for a cursor asked for by its type. A vendor type the view does not implement
+     * is the driver's own object, which leads to its statement: see RAW.
+     */
+    private <T> T cursor(T value, java.lang.Class<T> type) {
+        if (value instanceof java.sql.ResultSet cursor) {
+            HandedResultSet view = rows(cursor);
+            if (type.isInstance(view)) {
+                return type.cast(view);
+            }
+            PooledConnection.exposed(handle);
+        }
+        return value;
+    }
+
     /** The driver's statement - for the pool's own bookkeeping. */
     java.sql.CallableStatement delegate() {
         return statement;
@@ -178,13 +211,13 @@ final class HandedCallableStatement implements java.sql.CallableStatement {
     @Override
     public java.sql.ResultSet executeQuery() throws java.sql.SQLException {
         open();
-        return statement.executeQuery();
+        return rows(statement.executeQuery());
     }
 
     @Override
     public java.sql.ResultSet executeQuery(java.lang.String a0) throws java.sql.SQLException {
         open();
-        return statement.executeQuery(a0);
+        return rows(statement.executeQuery(a0));
     }
 
     @Override
@@ -389,7 +422,7 @@ final class HandedCallableStatement implements java.sql.CallableStatement {
     @Override
     public java.sql.ResultSet getGeneratedKeys() throws java.sql.SQLException {
         open();
-        return statement.getGeneratedKeys();
+        return rows(statement.getGeneratedKeys());
     }
 
     @Override
@@ -497,37 +530,37 @@ final class HandedCallableStatement implements java.sql.CallableStatement {
     @Override
     public <T> T getObject(java.lang.String a0, java.lang.Class<T> a1) throws java.sql.SQLException {
         open();
-        return statement.getObject(a0, a1);
+        return cursor(statement.getObject(a0, a1), a1);
     }
 
     @Override
     public java.lang.Object getObject(java.lang.String a0, java.util.Map<java.lang.String, java.lang.Class<?>> a1) throws java.sql.SQLException {
         open();
-        return statement.getObject(a0, a1);
+        return cursor(statement.getObject(a0, a1));
     }
 
     @Override
     public java.lang.Object getObject(java.lang.String a0) throws java.sql.SQLException {
         open();
-        return statement.getObject(a0);
+        return cursor(statement.getObject(a0));
     }
 
     @Override
     public <T> T getObject(int a0, java.lang.Class<T> a1) throws java.sql.SQLException {
         open();
-        return statement.getObject(a0, a1);
+        return cursor(statement.getObject(a0, a1), a1);
     }
 
     @Override
     public java.lang.Object getObject(int a0, java.util.Map<java.lang.String, java.lang.Class<?>> a1) throws java.sql.SQLException {
         open();
-        return statement.getObject(a0, a1);
+        return cursor(statement.getObject(a0, a1));
     }
 
     @Override
     public java.lang.Object getObject(int a0) throws java.sql.SQLException {
         open();
-        return statement.getObject(a0);
+        return cursor(statement.getObject(a0));
     }
 
     @Override
@@ -557,7 +590,7 @@ final class HandedCallableStatement implements java.sql.CallableStatement {
     @Override
     public java.sql.ResultSet getResultSet() throws java.sql.SQLException {
         open();
-        return statement.getResultSet();
+        return rows(statement.getResultSet());
     }
 
     @Override

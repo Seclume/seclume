@@ -88,6 +88,15 @@ public final class ProcessHardening {
     static final String THREAD_DACL = "D:P(A;;0x1FFFFF;;;SY)(A;;0x100800;;;OW)";
     // SYNCHRONIZE alone is common to both object types.
     static final String DEFAULT_DACL = "D:P(A;;0x1FFFFF;;;SY)(A;;0x100000;;;OW)";
+    /**
+     * The token object's own DACL, set where the default DACL is: SYSTEM TOKEN_ALL_ACCESS; the
+     * owner only READ_CONTROL | TOKEN_QUERY_SOURCE | TOKEN_QUERY | TOKEN_DUPLICATE - what the
+     * JDK itself opens its token for (file access checks, privileges on a thread). Without it a
+     * process of the user opens the token through the process (query access, which ending the
+     * process needs) and puts the default DACL back: every thread made after that is open. No
+     * TOKEN_ADJUST_DEFAULT, _PRIVILEGES, _GROUPS, no WRITE_DAC or WRITE_OWNER.
+     */
+    static final String TOKEN_DACL = "D:P(A;;0xF01FF;;;SY)(A;;0x2001A;;;OW)";
 
     /**
      * Windows: {@code true} leaves the token's default DACL as it is - the process can start
@@ -140,10 +149,12 @@ public final class ProcessHardening {
      * Closes the process, once, before the first secret: called by every
      * {@link space.seclume.secret.SecretScope}. Throws where
      * {@code -Dseclume.dumpable=false} asked for it and it cannot be had, or
-     * the setting is none of its values.
+     * a setting is none of its values - this one, {@code seclume.startsProcesses},
+     * {@code seclume.strict}, {@code seclume.mlock} or {@code seclume.mlock.required}.
      */
     public static void apply() {
         Strict.checkSettings(); // mutation-equivalent: strict is off in a test JVM, so there is nothing to refuse; ProcessHardeningTest's child JVMs show the refusal before any secret
+        MemoryLock.check(); // mutation-equivalent: a test JVM's memory-lock settings are valid; ProcessHardeningTest's child JVMs show the refusal before any secret
         if (MODE == null) {
             throw new IllegalStateException("seclume.dumpable is true or false, or not set, not '"
                     + SETTING + "' - no secret is made");
@@ -311,7 +322,10 @@ public final class ProcessHardening {
      * in the middle of AES-NI - and steered it to write and run what it liked, past the process
      * DACL (measured 11.12.2026: every thread of a closed process opened that way). A thread made
      * without a security descriptor of its own, as the JVM makes them, gets the token's default
-     * DACL; so does a process started from here, and its threads.
+     * DACL; so does a process started from here, and its threads. The token object gets a DACL
+     * of its own as well ({@code TOKEN_DACL}): its usual one grants the user every right, and
+     * the process DACL keeps the query access that opens the token - another process of the
+     * user could otherwise put the default back, and every thread made after that is open.
      */
     private static String restrictDacl() throws Throwable {
         Linker linker = Linker.nativeLinker();
@@ -340,8 +354,10 @@ public final class ProcessHardening {
                     FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
 
             if (!STARTS) {
-                String failed = withDacl(arena, parse, daclOf, free, DEFAULT_DACL,
-                        acl -> defaultDacl(linker, advapi, kernel, arena, acl));
+                String failed = withDacl(arena, parse, daclOf, free, TOKEN_DACL,
+                        tokenAcl -> withDacl(arena, parse, daclOf, free, DEFAULT_DACL,
+                                acl -> defaultDacl(linker, advapi, kernel, set, arena, tokenAcl,
+                                        acl)));
                 if (failed != null) {
                     return failed;
                 }
@@ -423,9 +439,16 @@ public final class ProcessHardening {
     /** OpenThread on a thread that has ended since it was listed. */
     private static final int ERROR_INVALID_PARAMETER = 87;
 
-    /** The token's default DACL: what a thread or process made from now on without one gets. */
+    /**
+     * The token's default DACL: what a thread or process made from now on without one gets -
+     * after the token's own DACL, which keeps other processes of the user from setting the
+     * default back. In that order, through one handle opened with both rights: once its own
+     * DACL is set nobody else opens the token to change the default, and the handle keeps what
+     * it was opened with.
+     */
     private static String defaultDacl(Linker linker, SymbolLookup advapi, SymbolLookup kernel,
-                                      Arena arena, MemorySegment dacl) throws Throwable {
+                                      MethodHandle set, Arena arena, MemorySegment tokenDacl,
+                                      MemorySegment dacl) throws Throwable {
         // BOOL OpenProcessToken(HANDLE, DWORD, PHANDLE);
         MethodHandle openToken = linker.downcallHandle(advapi.find("OpenProcessToken")
                         .orElseThrow(),
@@ -438,11 +461,16 @@ public final class ProcessHardening {
                         ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         MethodHandle close = closeHandle(linker, kernel);
         MemorySegment tokenOut = arena.allocate(ValueLayout.ADDRESS);
-        if ((int) openToken.invokeExact(SELF, TOKEN_ADJUST_DEFAULT, tokenOut) == 0) {
-            return "the process token could not be opened to set its default DACL";
+        if ((int) openToken.invokeExact(SELF, TOKEN_ADJUST_DEFAULT | WRITE_DAC, tokenOut) == 0) {
+            return "the process token could not be opened to set its DACL and its default DACL";
         }
         MemorySegment token = tokenOut.get(ValueLayout.ADDRESS, 0);
         try {
+            int error = (int) set.invokeExact(token, SE_KERNEL_OBJECT, PROTECTED_DACL,
+                    MemorySegment.NULL, MemorySegment.NULL, tokenDacl, MemorySegment.NULL);
+            if (error != 0) {
+                return "SetSecurityInfo on the process token failed with error " + error;
+            }
             MemorySegment info = arena.allocate(ValueLayout.ADDRESS);   // TOKEN_DEFAULT_DACL
             info.set(ValueLayout.ADDRESS, 0, dacl);
             if ((int) setToken.invokeExact(token, TOKEN_DEFAULT_DACL, info,

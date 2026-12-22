@@ -51,6 +51,22 @@ spiffe:
   mountPath: /spiffe-workload-api
   socket: spire-agent.sock
 
+# Who may call the webhook. It answers any TLS client, and while it is kept
+# busy its failurePolicy lets pods through unchanged - so admit only the API
+# server. The API server is no pod and its address is the cluster's, so it
+# is named here; see the README. Enabled without `from`, the chart refuses to
+# render.
+networkPolicy:
+  enabled: false
+  from: []
+  #  - ipBlock: {cidr: 10.0.0.0/24}          # the control-plane nodes
+  #  - namespaceSelector:                     # or the API server's tunnel agents
+  #      matchLabels: {kubernetes.io/metadata.name: kube-system}
+  #    podSelector:
+  #      matchLabels: {k8s-app: konnectivity-agent}
+
+# The webhook's heap is three quarters of the memory limit; what it reads at
+# once is sized to that heap.
 resources:
   requests: {cpu: 20m, memory: 96Mi}
   limits: {memory: 256Mi}

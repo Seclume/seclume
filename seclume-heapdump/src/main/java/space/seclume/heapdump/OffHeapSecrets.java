@@ -53,7 +53,8 @@ public interface OffHeapSecrets {
      * A secret that is text, given as UTF-8 in native memory: itself, as
      * UTF-16 in both byte orders - decoded here, in native memory - and as
      * Base64; and as Latin-1 where it is that but not ASCII, the way a
-     * compact {@code String} holds it. Every pattern is allocated by {@code allocator}, which is the
+     * compact {@code String} holds it; and, where it is not ASCII, character
+     * by character as a Flight Recorder string holds it. Every pattern is allocated by {@code allocator}, which is the
      * caller's to wipe. A secret that is not UTF-8 is looked for as bytes.
      */
     static Needle text(String label, MemorySegment utf8, SegmentAllocator allocator) {
@@ -76,6 +77,11 @@ public interface OffHeapSecrets {
         MemorySegment latin1 = Native.latin1(utf8, units, allocator);
         if (latin1 != null) {
             patterns.add(new Pattern("ISO-8859-1", latin1, Redactor.Fill.ASCII));
+        }
+        MemorySegment recorded = Native.recordedChars(be, units, allocator);
+        if (recorded != null) {
+            patterns.add(new Pattern("Flight Recorder characters", recorded,
+                    Redactor.Fill.VARINT_CHARS));
         }
         embedded(utf8, allocator, patterns);
         for (boolean form : new boolean[] {false, true}) {
@@ -217,6 +223,36 @@ public interface OffHeapSecrets {
             MemorySegment out = allocator.allocate(units);
             for (long i = 0; i < units; i++) {
                 out.set(ValueLayout.JAVA_BYTE, i, utf16.get(ValueLayout.JAVA_BYTE, 2 * i + 1));
+            }
+            return out;
+        }
+
+        /**
+         * {@code utf16} ({@code units} long, big-endian) character by character
+         * as a Flight Recorder string holds it, each a LEB128 number - or null
+         * where every character is ASCII (then it is the UTF-8 already).
+         */
+        static MemorySegment recordedChars(MemorySegment utf16, long units,
+                SegmentAllocator allocator) {
+            long length = 0;
+            for (long i = 0; i < units; i++) {
+                int unit = ((utf16.get(ValueLayout.JAVA_BYTE, 2 * i) & 0xff) << 8)
+                        | (utf16.get(ValueLayout.JAVA_BYTE, 2 * i + 1) & 0xff);
+                length += unit < 0x80 ? 1 : unit < 0x4000 ? 2 : 3;
+            }
+            if (length == units) {
+                return null;
+            }
+            MemorySegment out = allocator.allocate(length);
+            long at = 0;
+            for (long i = 0; i < units; i++) {
+                int unit = ((utf16.get(ValueLayout.JAVA_BYTE, 2 * i) & 0xff) << 8)
+                        | (utf16.get(ValueLayout.JAVA_BYTE, 2 * i + 1) & 0xff);
+                while (unit >= 0x80) {
+                    out.set(ValueLayout.JAVA_BYTE, at++, (byte) ((unit & 0x7f) | 0x80));
+                    unit >>>= 7;
+                }
+                out.set(ValueLayout.JAVA_BYTE, at++, (byte) unit);
             }
             return out;
         }

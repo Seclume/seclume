@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
@@ -48,8 +50,39 @@ import space.seclume.keys.SeclumeKeys;
 public final class AdmissionServer implements AutoCloseable {
 
     private static final System.Logger LOG = System.getLogger(AdmissionServer.class.getName());
-    /** Far beyond any pod; a request larger than this is not read. */
-    static final int LARGEST = 4 << 20;
+    /**
+     * Beyond any pod - the API server stores none larger than 1.5 MiB, and a
+     * review of one is tens of KiB; a request larger than this is not read.
+     */
+    static final int LARGEST = 2 << 20;
+
+    /**
+     * What the webhook takes on at once, so that no request - from any pod
+     * that can reach the service, unauthenticated - can run it out of heap
+     * and stop it for every review until it restarts.
+     *
+     * @param largest   the largest request body read
+     * @param buffered  the bytes all bodies being read may hold together
+     * @param parses    how many reviews are read and answered at once; each
+     *                  takes at most {@link Json#MOST_VALUES} values of heap
+     * @param parseWait how long a review waits for its turn before it is
+     *                  refused with 503
+     */
+    record Limits(int largest, int buffered, int parses, Duration parseWait) {
+
+        Limits {
+            if (largest < 1 || buffered < 1 || parses < 1 || parseWait.isNegative()) {
+                throw new IllegalArgumentException("limits must be positive");
+            }
+        }
+
+        /** Sized to a heap of {@code maxMemory} bytes. */
+        static Limits forHeap(long maxMemory) {
+            int buffered = Math.clamp(maxMemory / 8, LARGEST, 32 << 20);
+            int parses = Math.clamp(maxMemory / (48 << 20), 1, 4);
+            return new Limits(LARGEST, buffered, parses, Duration.ofSeconds(2));
+        }
+    }
 
     /** How long a request may take to arrive, head and body, and its answer to leave. */
     static final int SLOWEST_REQUEST_SECONDS = 10;
@@ -80,9 +113,18 @@ public final class AdmissionServer implements AutoCloseable {
     /** Serves on {@code address} with {@code tls} until closed. */
     public static AdmissionServer start(InetSocketAddress address, SSLContext tls,
             Injection.Settings settings) throws IOException {
+        return start(address, tls, settings, Limits.forHeap(Runtime.getRuntime().maxMemory()));
+    }
+
+    /** The same, with {@code limits} of its own. */
+    static AdmissionServer start(InetSocketAddress address, SSLContext tls,
+            Injection.Settings settings, Limits limits) throws IOException {
         HttpsServer server = HttpsServer.create(address, 64);
         server.setHttpsConfigurator(new HttpsConfigurator(tls));
-        server.createContext("/mutate", exchange -> mutate(exchange, settings));
+        Semaphore buffered = new Semaphore(limits.buffered());
+        Semaphore parses = new Semaphore(limits.parses());
+        server.createContext("/mutate",
+                exchange -> mutate(exchange, settings, limits, buffered, parses));
         server.createContext("/healthz", exchange -> answer(exchange, 200, "text/plain", "ok\n"));
         // A virtual thread per exchange: a connection that is slow, or says
         // nothing at all, holds its own and nobody else's. With eight threads,
@@ -108,37 +150,131 @@ public final class AdmissionServer implements AutoCloseable {
         executor.shutdownNow();
     }
 
-    private static void mutate(HttpExchange exchange, Injection.Settings settings)
-            throws IOException {
-        try (exchange) {
+    private static void mutate(HttpExchange exchange, Injection.Settings settings,
+            Limits limits, Semaphore buffered, Semaphore parses) throws IOException {
+        Body body = new Body(buffered);
+        try (exchange; body) {
             if (!"POST".equals(exchange.getRequestMethod())) {
                 answer(exchange, 405, "text/plain", "POST an AdmissionReview\n");
                 return;
             }
-            String body;
-            try (InputStream in = exchange.getRequestBody()) {
-                byte[] read = in.readNBytes(LARGEST + 1);
-                if (read.length > LARGEST) {
-                    answer(exchange, 413, "text/plain", "an AdmissionReview of more than "
-                            + LARGEST + " bytes is not read\n");
-                    return;
-                }
-                body = StandardCharsets.UTF_8.newDecoder()
-                        .onMalformedInput(CodingErrorAction.REPORT)
-                        .onUnmappableCharacter(CodingErrorAction.REPORT)
-                        .decode(ByteBuffer.wrap(read)).toString();
-            } catch (CharacterCodingException e) {
-                answer(exchange, 400, "text/plain", "the request is not UTF-8\n");
+            String declared = exchange.getRequestHeaders().getFirst("Content-Length");
+            if (declared != null && tooLong(declared.strip(), limits.largest())) {
+                answer(exchange, 413, "text/plain", "an AdmissionReview of more than "
+                        + limits.largest() + " bytes is not read\n");
                 return;
             }
+            try (InputStream in = exchange.getRequestBody()) {
+                switch (body.read(in, limits.largest())) {
+                    case TOO_LARGE -> {
+                        answer(exchange, 413, "text/plain", "an AdmissionReview of more than "
+                                + limits.largest() + " bytes is not read\n");
+                        return;
+                    }
+                    case BUSY -> {
+                        answer(exchange, 503, "text/plain", "too much is being read at once\n");
+                        return;
+                    }
+                    case READ -> {
+                        // on
+                    }
+                }
+            }
+            boolean turn;
+            try {
+                turn = parses.tryAcquire(limits.parseWait().toMillis(), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (!turn) {
+                answer(exchange, 503, "text/plain", "too many reviews at once\n");
+                return;
+            }
+            int status = 200;
+            String type = "application/json";
             String answer;
             try {
-                answer = review(body, settings);
+                answer = review(body.text(), settings);
+            } catch (CharacterCodingException e) {
+                status = 400;
+                type = "text/plain";
+                answer = "the request is not UTF-8\n";
             } catch (IllegalArgumentException e) {
-                answer(exchange, 400, "text/plain", e.getMessage() + "\n");
-                return;
+                status = 400;
+                type = "text/plain";
+                answer = e.getMessage() + "\n";
+            } finally {
+                parses.release();
+                body.close();
             }
-            answer(exchange, 200, "application/json", answer);
+            answer(exchange, status, type, answer);
+        }
+    }
+
+    private static boolean tooLong(String declared, int largest) {
+        try {
+            return Long.parseLong(declared) > largest;
+        } catch (NumberFormatException notANumber) {
+            return false;                         // the server itself refuses it
+        }
+    }
+
+    /**
+     * A request body as it is read, its bytes counted against what all
+     * requests may hold together - a slow sender holds only what it sent.
+     */
+    private static final class Body implements AutoCloseable {
+
+        enum Outcome { READ, TOO_LARGE, BUSY }
+
+        private final Semaphore buffered;
+        private byte[] bytes = new byte[0];
+        private int size;
+        private int held;
+
+        Body(Semaphore buffered) {
+            this.buffered = buffered;
+        }
+
+        Outcome read(InputStream in, int largest) throws IOException {
+            byte[] chunk = new byte[8192];
+            while (true) {
+                int n = in.read(chunk);
+                if (n < 0) {
+                    return Outcome.READ;
+                }
+                if (size + n > largest) {
+                    return Outcome.TOO_LARGE;
+                }
+                if (size + n > bytes.length) {
+                    int capacity = (int) Math.min(largest,
+                            Math.max(size + n, Math.max(65_536L, 2L * bytes.length)));
+                    // The new array is held next to the old one while copied.
+                    if (!buffered.tryAcquire(capacity)) {
+                        return Outcome.BUSY;
+                    }
+                    bytes = java.util.Arrays.copyOf(bytes, capacity);
+                    buffered.release(held);
+                    held = capacity;
+                }
+                System.arraycopy(chunk, 0, bytes, size, n);
+                size += n;
+            }
+        }
+
+        String text() throws CharacterCodingException {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes, 0, size)).toString();
+        }
+
+        @Override
+        public void close() {
+            bytes = null;
+            buffered.release(held);
+            held = 0;
         }
     }
 

@@ -440,7 +440,7 @@ jobs:
           names = [c['name'] for c in pod['spec']['containers']]
           assert names == ['app', 'seclume-redact-dumps'], names
           env = {e['name']: e.get('value') for e in pod['spec']['containers'][0]['env']}
-          assert '-XX:HeapDumpPath=/seclume/dumps' in env['JAVA_TOOL_OPTIONS'], env
+          assert '-XX:HeapDumpPath=/seclume/dumps' in env['JDK_JAVA_OPTIONS'], env
           sidecar = pod['spec']['containers'][1]
           assert sidecar['securityContext']['runAsUser'] == 1000, sidecar
           assert '/seclume/secrets/app' in sidecar['command'], sidecar['command']

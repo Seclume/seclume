@@ -19,10 +19,13 @@ final class SeclumeBatch implements Batch {
     private final Connection connection;
     private final Lane lane;
     private final List<String> statements = new ArrayList<>();
+    /** setStatementTimeout's bound, in seconds, for each statement; 0 for none. */
+    private final int queryTimeout;
 
-    SeclumeBatch(Connection connection, Lane lane) {
+    SeclumeBatch(Connection connection, Lane lane, int queryTimeout) {
         this.connection = connection;
         this.lane = lane;
+        this.queryTimeout = queryTimeout;
     }
 
     @Override
@@ -41,15 +44,20 @@ final class SeclumeBatch implements Batch {
         statements.clear();
         return Flux.fromIterable(toRun).concatMap(sql -> lane.call(() -> {
             Statement statement = connection.createStatement();
+            long count;
             try {
+                if (queryTimeout > 0) {
+                    statement.setQueryTimeout(queryTimeout);
+                }
                 if (statement.execute(sql)) {
                     return (Result) SeclumeResult.ofRows(lane, statement, statement.getResultSet());
                 }
-                return SeclumeResult.ofCount(lane, statement, statement.getLargeUpdateCount());
+                count = statement.getLargeUpdateCount();
             } catch (java.sql.SQLException | RuntimeException e) {
                 statement.close();
                 throw e;
             }
+            return SeclumeResult.counted(lane, statement, count);
         }));
     }
 }

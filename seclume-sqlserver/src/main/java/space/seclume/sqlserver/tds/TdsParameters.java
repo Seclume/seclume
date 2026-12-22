@@ -149,15 +149,62 @@ public final class TdsParameters {
             if (i > 0) {
                 text.append(',');
             }
-            text.append("@P").append(i).append(' ');
-            if (asVarchar(i, values[i])) {
-                text.append(((String) values[i]).length() > MAX_VARBINARY_BYTES
-                        ? "varchar(max)" : "varchar(" + MAX_VARBINARY_BYTES + ")");
-            } else {
-                text.append(typeName(values[i]));
-            }
+            text.append("@P").append(i).append(' ').append(typeAt(i));
         }
         return text.toString();
+    }
+
+    /** Each parameter's declared type, as {@link #declaration} writes it. */
+    public String[] types() throws SQLException {
+        String[] types = new String[count]; // seclume-allow: type names, never a secret
+        for (int i = 0; i < count; i++) {
+            types[i] = typeAt(i);
+        }
+        return types;
+    }
+
+    private String typeAt(int i) throws SQLException {
+        if (asVarchar(i, values[i])) {
+            return ((String) values[i]).length() > MAX_VARBINARY_BYTES
+                    ? "varchar(max)" : "varchar(" + MAX_VARBINARY_BYTES + ")";
+        }
+        return typeName(values[i]);
+    }
+
+    /**
+     * Whether these values can go through a statement compiled for
+     * {@code held}: every type the same - or a null where the held type
+     * takes the null this driver writes. A null carries no value to truncate
+     * or misread, so an {@code nvarchar} null goes into any type but a binary
+     * one (the server converts it), and a binary null into a binary type.
+     * Without this a batch whose rows mix nulls and values compiled the
+     * statement again at every change: 2500 rows with a nullable decimal
+     * took 1788 round trips.
+     */
+    public boolean fit(String[] held) throws SQLException {
+        if (held == null || held.length != count) {
+            return false;
+        }
+        for (int i = 0; i < count; i++) {
+            if (typeAt(i).equals(held[i])) {
+                continue;
+            }
+            Object value = values[i];
+            boolean binaryNull = value instanceof TypedNull typed && typed.binary();
+            boolean textNull = value == null || value instanceof TypedNull && !binaryNull;
+            boolean heldBinary = binaryType(held[i]);
+            if (textNull && !heldBinary && !held[i].endsWith(" READONLY")
+                    || binaryNull && heldBinary) {
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean binaryType(String type) {
+        return type.startsWith("varbinary") || type.startsWith("binary")
+                || type.equals("image");
     }
 
     /**
@@ -431,6 +478,15 @@ public final class TdsParameters {
 
     /** What a null of that type is declared as in the RPC's parameter list. */
     public record TypedNull(int sqlType) {
+
+        /** Whether it goes over as a binary null - see putNull. */
+        boolean binary() {
+            return switch (sqlType) {
+                case java.sql.Types.BINARY, java.sql.Types.VARBINARY,
+                     java.sql.Types.LONGVARBINARY, java.sql.Types.BLOB -> true;
+                default -> false;
+            };
+        }
 
         String declaration() {
             return switch (sqlType) {

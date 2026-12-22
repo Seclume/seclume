@@ -1,0 +1,175 @@
+name: Crash
+
+# What is left when things die. The seclume process killed in the middle of
+# logins: its memory (read by the same user and by root), its hs_err file, its
+# core dump and its output must not hold the password - against a positive
+# control that holds it on purpose, so that "not found" means something. And
+# the database server killed under a seclume client, in a query and in logins:
+# a clean SQLException within a minute, no hang, no password in anything the
+# client wrote, a working connection once the server is back. All four
+# databases. See .github/crash/.
+#
+# Weekly, by hand, and on a pull request that touches what a login or a secret
+# goes through: the crypto, secret and login code. A full run takes the four
+# servers' start-up and about ten minutes after it.
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: '17 3 * * 0'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/crash/**'
+      - '.github/scripts/crash_scan.py'
+      - '.github/workflows/crash.yml'
+      - 'seclume-core/src/main/java/space/seclume/crypto/**'
+      - 'seclume-core/src/main/java/space/seclume/internal/**'
+      - 'seclume-core/src/main/java/space/seclume/secret/**'
+      - 'seclume-core/src/main/java/space/seclume/tls/**'
+      # The logins, where a password passes; the rest of a driver is the weekly run's.
+      - 'seclume-postgresql/src/main/java/space/seclume/postgresql/auth/**'
+      - 'seclume-mysql/src/main/java/space/seclume/mysql/auth/**'
+      - 'seclume-sqlserver/src/main/java/space/seclume/sqlserver/auth/**'
+      - 'seclume-oracle/src/main/java/space/seclume/oracle/auth/**'
+
+concurrency:
+  group: crash-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  MAVEN_ARGS: >-
+    --strict-checksums
+    -Daether.artifactResolver.postProcessor.trustedChecksums=true
+    -Daether.artifactResolver.postProcessor.trustedChecksums.checksumAlgorithms=SHA-256
+    -Daether.trustedChecksumsSource.summaryFile=true
+    -Daether.trustedChecksumsSource.summaryFile.basedir=${{ github.workspace }}/.mvn/checksums
+
+jobs:
+  crash:
+    timeout-minutes: 45
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - uses: ./.github/actions/maven-repository
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      # Passwords made for this run, in files only the runner user reads; no
+      # step prints one. Letters and digits, and for SQL Server's policy a
+      # mark of each kind.
+      - name: Passwords for this run
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/pw"
+          for db in pg my ora orasys; do printf 'Cr1%s' "$(openssl rand -hex 16)" > "$RUNNER_TEMP/pw/$db"; done
+          printf 'Cr1!%s' "$(openssl rand -hex 16)" > "$RUNNER_TEMP/pw/mssql"
+          printf 'MSSQL_SA_PASSWORD=%s\n' "$(cat "$RUNNER_TEMP/pw/mssql")" > "$RUNNER_TEMP/pw/mssql.env"
+          chmod 644 "$RUNNER_TEMP/pw/pg" "$RUNNER_TEMP/pw/my" "$RUNNER_TEMP/pw/ora" "$RUNNER_TEMP/pw/orasys"
+          # The Oracle image reads its files as its own user: it may pass through
+          # the folder, not list it; the SQL Server files stay the runner's.
+          chmod 711 "$RUNNER_TEMP/pw"
+
+      - name: The four servers
+        run: |
+          P="$RUNNER_TEMP/pw"
+          .github/scripts/docker-retry.sh run -d --name crash-pg -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=seclume_test -e POSTGRES_DB=seclume_test \
+            -e POSTGRES_PASSWORD_FILE=/pw/pg -v "$P:/pw:ro" \
+            postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+          .github/scripts/docker-retry.sh run -d --name crash-my -p 127.0.0.1:3306:3306 \
+            -e MYSQL_RANDOM_ROOT_PASSWORD=yes -e MYSQL_USER=seclume_test -e MYSQL_DATABASE=seclume_test \
+            -e MYSQL_PASSWORD_FILE=/pw/my -v "$P:/pw:ro" \
+            mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
+          .github/scripts/docker-retry.sh run -d --name crash-mssql -p 127.0.0.1:1433:1433 \
+            -e ACCEPT_EULA=Y --env-file "$P/mssql.env" \
+            mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd
+          .github/scripts/docker-retry.sh run -d --name crash-ora -p 127.0.0.1:1521:1521 \
+            -e ORACLE_PASSWORD_FILE=/pw/orasys -e APP_USER=seclume_test \
+            -e APP_USER_PASSWORD_FILE=/pw/ora -v "$P:/pw:ro" \
+            gvenzl/oracle-free:23-slim@sha256:48a3d9db7fa7c2a2fdbdf5fff7502c93e807349a2d625718fe61668cc3daa844
+
+      # While the servers start.
+      - name: The drivers
+        run: >-
+          .github/scripts/mvnw-retry.sh -B -q
+          -pl seclume-postgresql,seclume-mysql,seclume-sqlserver,seclume-oracle -am
+          -DskipTests -Djacoco.skip=true package
+
+      - name: Wait for the servers
+        run: |
+          wait_log() { for _ in $(seq 1 300); do docker logs "$1" 2>&1 | grep -q "$2" && return 0; sleep 2; done; docker logs --tail 30 "$1"; return 1; }
+          wait_log crash-pg 'database system is ready to accept connections'
+          wait_log crash-my 'ready for connections. Version'
+          wait_log crash-mssql 'SQL Server is now ready for client connections'
+          wait_log crash-ora 'DATABASE IS READY TO USE'
+
+      - name: The server is killed
+        run: |
+          set -euo pipefail
+          P="$RUNNER_TEMP/pw"; rc=0
+          V=$(./mvnw -q -B help:evaluate -Dexpression=project.version -DforceStdout)
+          CP=""
+          for m in core postgresql mysql sqlserver oracle; do CP="$CP${CP:+:}$PWD/seclume-$m/target/seclume-$m-$V.jar"; done
+          echo "CP=$CP" >> "$GITHUB_ENV"
+          bash .github/crash/servers.sh "$CP" postgresql crash-pg \
+            "jdbc:seclume:postgresql://127.0.0.1:5432/seclume_test?user=seclume_test&tls=off&provider=file&path=$P/pg" \
+            "$P/pg" "select pg_sleep(30)" || rc=1
+          bash .github/crash/servers.sh "$CP" mysql crash-my \
+            "jdbc:seclume:mysql://127.0.0.1:3306/seclume_test?user=seclume_test&tls=prefer&allowLegacyHashOverUnverifiedTls=true&allowCleartextOverUnverifiedTls=true&provider=file&path=$P/my" \
+            "$P/my" "select sleep(30)" || rc=1
+          CRASH_JAVA_OPTS=-Dseclume.sqlserver.allowCleartextOverUnverifiedTls=true \
+          bash .github/crash/servers.sh "$CP" sqlserver crash-mssql \
+            "jdbc:seclume:sqlserver://127.0.0.1:1433/master?user=sa&trustServerCertificate=true&provider=file&path=$P/mssql" \
+            "$P/mssql" "waitfor delay '00:00:30'" || rc=1
+          bash .github/crash/servers.sh "$CP" oracle crash-ora \
+            "jdbc:seclume:oracle://127.0.0.1:1521/FREEPDB1?user=seclume_test&tls=off&provider=file&path=$P/ora" \
+            "$P/ora" "begin dbms_session.sleep(30); end;" || rc=1
+          exit $rc
+
+      - name: The seclume process is killed
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          P="$RUNNER_TEMP/pw"; rc=0
+          # The servers were killed and started again above; wait until each answers.
+          for _ in $(seq 1 120); do docker logs crash-ora 2>&1 | tail -n 50 | grep -q 'DATABASE IS READY TO USE\|opened read write' && break; sleep 2; done
+          bash .github/crash/process.sh "$CP" postgresql \
+            "jdbc:seclume:postgresql://127.0.0.1:5432/seclume_test?user=seclume_test&tls=off&provider=file&path=$P/pg" "$P/pg" || rc=1
+          bash .github/crash/process.sh "$CP" mysql \
+            "jdbc:seclume:mysql://127.0.0.1:3306/seclume_test?user=seclume_test&tls=prefer&allowLegacyHashOverUnverifiedTls=true&allowCleartextOverUnverifiedTls=true&provider=file&path=$P/my" "$P/my" || rc=1
+          CRASH_JAVA_OPTS=-Dseclume.sqlserver.allowCleartextOverUnverifiedTls=true \
+          bash .github/crash/process.sh "$CP" sqlserver \
+            "jdbc:seclume:sqlserver://127.0.0.1:1433/master?user=sa&trustServerCertificate=true&provider=file&path=$P/mssql" "$P/mssql" || rc=1
+          bash .github/crash/process.sh "$CP" oracle \
+            "jdbc:seclume:oracle://127.0.0.1:1521/FREEPDB1?user=seclume_test&tls=off&provider=file&path=$P/ora" "$P/ora" || rc=1
+          exit $rc
+
+      # The logs and the scan results; never the core dumps - the control's
+      # holds the password by design.
+      - name: What the runs wrote
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-logs
+          path: |
+            /tmp/crash/**/*.log
+            /tmp/crash/**/scan*.txt
+          retention-days: 7
+
+      - name: Remove the servers and the passwords
+        if: always()
+        run: |
+          docker rm -f crash-pg crash-my crash-mssql crash-ora || true
+          sudo rm -rf /tmp/crash
+          rm -rf "$RUNNER_TEMP/pw"

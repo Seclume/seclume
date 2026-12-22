@@ -61,6 +61,11 @@ class OffHeapSecretsTest {
                 for (byte[] pattern : space.seclume.tck.SecretEncodings.ofText(text).values()) {
                     expected.add(java.util.HexFormat.of().formatHex(pattern));
                 }
+                // And a Flight Recorder string's characters, as the heap-side needle has them.
+                byte[] recorded = Encodings.recordedChars(text);
+                if (recorded != null) {
+                    expected.add(java.util.HexFormat.of().formatHex(recorded));
+                }
                 assertEquals(expected, made, text);
                 assertEquals(needle.patterns().size(), made.size(), "a pattern twice: " + text);
                 assertArrayEquals(text.getBytes(StandardCharsets.UTF_16BE),

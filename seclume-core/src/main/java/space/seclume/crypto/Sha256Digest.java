@@ -26,7 +26,12 @@ final class Sha256Digest extends BlockDigest {
     private static final long STATE_BYTES = W_OFFSET + 64 * 4L;
 
     Sha256Digest() {
-        super(64, 8, STATE_BYTES);
+        this(false);
+    }
+
+    /** With its buffers in secret pages when {@code secret} - see BlockDigest. */
+    Sha256Digest(boolean secret) {
+        super(64, 8, STATE_BYTES, secret);
     }
 
     @Override

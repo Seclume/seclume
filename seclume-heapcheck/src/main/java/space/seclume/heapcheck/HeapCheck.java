@@ -229,8 +229,14 @@ public final class HeapCheck {
                 System.exit(2);
                 return;
             }
-            for (Path dir : secretDirs) {
-                secretFiles.addAll(directory(dir));
+            try {
+                for (Path dir : secretDirs) {
+                    secretFiles.addAll(directory(dir, false));
+                }
+            } catch (IllegalArgumentException unusable) {
+                System.err.println(unusable.getMessage());
+                System.exit(2);
+                return;
             }
             if (secretFiles.isEmpty() && !discover) {
                 System.err.println("nothing to redact: name a secret or --discover");
@@ -248,10 +254,16 @@ public final class HeapCheck {
         }
         Options mapping = new Options(pid, null, List.of(), List.of(), null, false, Set.of(),
                 true, null, null, inTarget);
-        for (Path dir : secretDirs) {
-            for (Path file : directory(mapping.local(dir))) {
-                secretFiles.add(dir.resolve(file.getFileName().toString()));
+        try {
+            for (Path dir : secretDirs) {
+                for (Path file : directory(mapping.local(dir), inTarget)) {
+                    secretFiles.add(dir.resolve(file.getFileName().toString()));
+                }
             }
+        } catch (IllegalArgumentException unusable) {
+            System.err.println(unusable.getMessage());
+            System.exit(2);
+            return;
         }
         // A recording names its own secrets - its environment, properties and arguments.
         if ((pid == null) == (dumpFile == null)
@@ -512,6 +524,9 @@ public final class HeapCheck {
         boolean takesDump = options.dumpFile() == null;
         Path dump = null;
         Path pendingDump = null;
+        PendingDump pending = null;
+        PinnedFile pinned = null;
+        Path named = null;          // the dump's name here; dump is what it is read by
         boolean notShared = false;
         try {
             AuditReport.Target target;
@@ -548,15 +563,42 @@ public final class HeapCheck {
                     return 2;
                 }
                 pendingDump = writtenAs;
+                if (!options.inTarget() && options.keep() == null) {
+                    // What a check that was killed outright left behind.
+                    Path writtenHere = options.local(writtenAs).getParent();
+                    if (writtenHere != null) {
+                        PendingDump.sweep(writtenHere,
+                                Instant.now().minus(PendingDump.ABANDONED));
+                    }
+                }
                 // The JVM insists on writing the dump itself.
                 if (rooted != null) {
+                    RootedFiles in = rooted;
+                    pending = PendingDump.arm(writtenAs.toString(), () -> {
+                        in.delete(writtenAs);
+                        return !in.exists(writtenAs);
+                    });
                     rooted.delete(writtenAs);
                 } else {
                     dump = options.local(writtenAs);
+                    Path here = dump;
+                    if (options.keep() == null) {
+                        pending = PendingDump.arm(here.toString(), () -> {
+                            Files.deleteIfExists(here);
+                            return !Files.exists(here, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                        });
+                    }
                     Files.deleteIfExists(dump);
                 }
                 System.out.println("asking process " + options.pid() + " for a heap dump ...");
-                ProcessHeap.Jvm jvm = ProcessHeap.dump(options.pid(), writtenAs);
+                ProcessHeap.Jvm jvm;
+                try {
+                    jvm = ProcessHeap.dump(options.pid(), writtenAs);
+                } finally {
+                    if (pending != null) {
+                        pending.dumped();
+                    }
+                }
                 target = new AuditReport.Target(options.pid(), jvm, null);
                 if (rooted != null) {
                     dump = rooted.open(writtenAs);
@@ -565,6 +607,9 @@ public final class HeapCheck {
                                 + writtenAs + " in its file system; nothing was checked");
                         return 2;
                     }
+                    // Read by its descriptor from here on: the name can go at once,
+                    // and nothing is left under it if this check is killed.
+                    rooted.delete(writtenAs);
                 }
                 if (options.dumpDir() != null
                         && !Files.exists(dump, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
@@ -584,19 +629,29 @@ public final class HeapCheck {
                 }
                 target = new AuditReport.Target(null, null, dump.toString());
             }
-            // The process could put a link where its dump was written; read
-            // through /proc/<pid>/root it would lead into this file system.
-            // (Opened in the process's root, it is checked already, and read by
-            // its descriptor - a link here that leads to the file itself.)
-            if (rooted == null
-                    && !Files.isRegularFile(dump, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                System.err.println("the heap dump at " + dump + " is not a regular file - a link "
-                        + "or something else was put in its place; nothing was read");
-                return 2;
+            // The process owns its dump and can put a link, a FIFO or another
+            // file in its place at any time: opened once, checked on what was
+            // opened, and every reader reads that. (Opened in the process's
+            // root, it is pinned already - see RootedFiles.)
+            long size;
+            if (rooted == null) {
+                try {
+                    pinned = PinnedFile.of(dump);
+                } catch (PinnedFile.NotARegularFile swapped) {
+                    System.err.println(swapped.getMessage());
+                    return 2;
+                }
+                named = dump;
+                dump = pinned.reader();
+                size = pinned.size();
+                if (takesDump && options.keep() == null && pinned.byDescriptor()) {
+                    // Read by its descriptor from here on: the name can go at once,
+                    // and nothing is left under it if this check is killed.
+                    deleteQuietly(named);
+                }
+            } else {
+                size = Files.size(dump);
             }
-            long size = rooted != null ? Files.size(dump) : Files.readAttributes(dump,
-                    java.nio.file.attribute.BasicFileAttributes.class,
-                    java.nio.file.LinkOption.NOFOLLOW_LINKS).size();
             // A recording holds the environment, the system properties and the
             // command line: what is named secret there is looked for as well.
             boolean recording = !takesDump && Recordings.isRecording(dump);
@@ -645,7 +700,8 @@ public final class HeapCheck {
                 System.out.println("report written to " + file);
             }
             if (options.redact() != null) {
-                return redact(dump, options, secrets, rooted != null && takesDump);
+                return redact(dump, options, secrets, rooted != null && takesDump
+                        || pinned != null && pinned.byDescriptor());
             }
             return report.clean() ? 0 : 1;
         } catch (IOException | RuntimeException e) {
@@ -653,22 +709,31 @@ public final class HeapCheck {
                     : options.dumpFile()) + " - " + e.getMessage());
             return 2;
         } finally {
+            if (pinned != null) {
+                pinned.close();                 // on Windows it cannot be deleted while open
+            }
+            if (named == null) {
+                named = dump;
+            }
             if (rooted != null) {
                 if (takesDump && pendingDump != null) {
                     deleteInRoot(rooted, pendingDump);
                 }
-            } else if (takesDump && options.keep() == null && dump != null) {
-                deleteQuietly(dump);
-                boolean deletedThere = leftInProcess(options.pid(), pendingDump, dump);
+            } else if (takesDump && options.keep() == null && named != null) {
+                deleteQuietly(named);
+                boolean deletedThere = leftInProcess(options.pid(), pendingDump, named);
                 if (notShared && deletedThere) {
                     System.err.println("the dump was deleted in process " + options.pid()
                             + "'s file system");
                 }
-            } else if (takesDump && dump != null) {
+            } else if (takesDump && named != null) {
                 System.out.println();
-                System.out.println("the dump was kept at " + dump
+                System.out.println("the dump was kept at " + named
                         + " - it contains everything the process had in memory, "
                         + "including these secrets. Delete it when you are done.");
+            }
+            if (pending != null) {
+                pending.disarm();
             }
         }
     }
@@ -691,8 +756,8 @@ public final class HeapCheck {
         try {
             Redactor.Report redacted;
             if (pinned) {
-                // RootedFiles holds this descriptor until run() returns. Its /proc link is
-                // the pinned file, even if the target process has replaced the original name.
+                // RootedFiles or PinnedFile holds this descriptor until run() returns. Its
+                // /proc link is the pinned file, even if the process has replaced the name.
                 try (FileChannel source = FileChannel.open(dump)) {
                     redacted = Redactor.redactChannel(source, options.redact(), needles,
                             options.discover(), options.ignore());
@@ -813,9 +878,19 @@ public final class HeapCheck {
             return bytes != null;
         }
 
-        /** Over the raw file, and - in a heap dump, which has a heap - through its objects. */
+        /**
+         * Over the raw file, and - in a heap dump, which has a heap - through its
+         * objects. A file over 2 GB cannot be mapped at once: it is searched raw,
+         * in windows. Every array's content lies in the file as it is, so that
+         * search finds what the pass through the objects would, and more.
+         */
         List<space.seclume.tck.HeapDumpScanner.Finding> scan(Path dump, boolean heap)
                 throws IOException {
+            if (Files.size(dump) > Integer.MAX_VALUE) {
+                return RawSearch.search(dump, binary()
+                        ? space.seclume.tck.SecretEncodings.ofBytes(bytes)
+                        : space.seclume.tck.SecretEncodings.ofText(text));
+            }
             if (!heap) {
                 return binary() ? space.seclume.tck.HeapDumpScanner.scanRawBytes(dump, bytes)
                         : space.seclume.tck.HeapDumpScanner.scanRaw(dump, text);
@@ -858,24 +933,41 @@ public final class HeapCheck {
         }
     }
 
-    /** Every file in a mounted secret - Kubernetes' {@code ..data} links left out. */
-    private static List<Path> directory(Path directory) {
+    /**
+     * Every entry of a mounted secret, Kubernetes' {@code ..data} and other
+     * dot-files left out. Each one is a secret to look for: one that is not a
+     * readable regular file - a directory, a link that leads nowhere - stops
+     * the check, which would otherwise pass without it. Beside the process
+     * ({@code inTarget}) a link is the process's to resolve, inside its root,
+     * when the file is read; here it may lead nowhere, so names are all that is
+     * taken, and reading them says what is wrong.
+     *
+     * @throws IllegalArgumentException saying why the directory cannot be used
+     */
+    static List<Path> directory(Path directory, boolean inTarget) {
+        List<Path> found;
         try (Stream<Path> files = Files.list(directory)) {
-            List<Path> found = files.filter(file -> !file.getFileName().toString()
-                            .startsWith("."))
-                    .filter(Files::isRegularFile)
+            found = files.filter(file -> !file.getFileName().toString().startsWith("."))
                     .sorted()
                     .toList();
-            if (found.isEmpty()) {
-                System.err.println("no secret files in " + directory);
-                System.exit(2);
-            }
-            return found;
         } catch (IOException e) {
-            System.err.println("cannot list " + directory + " - " + e.getMessage());
-            System.exit(2);
-            return List.of();
+            throw new IllegalArgumentException("cannot list " + directory + " - " + e.getMessage());
         }
+        if (found.isEmpty()) {
+            throw new IllegalArgumentException("no secret files in " + directory);
+        }
+        if (!inTarget) {
+            for (Path file : found) {
+                if (!Files.isRegularFile(file) || !Files.isReadable(file)) {
+                    throw new IllegalArgumentException(file + " in --secret-dir " + directory
+                            + " is not a readable file - a directory, a link that leads nowhere "
+                            + "or a file this check may not read - and a check without it could "
+                            + "pass while it is in the heap: name the secrets with --secret-file "
+                            + "instead. Nothing was checked");
+                }
+            }
+        }
+        return found;
     }
 
     private static String sha256(Path file) throws IOException {

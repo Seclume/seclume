@@ -181,10 +181,22 @@ public final class OraDataSource implements DataSource, ExpiringCredentials {
         this.nativeEncryption = settings.nativeEncryption();
         this.legacyVerifier11g = settings.legacyVerifier11g();
         this.j2ee13Compliant = OraUrl.j2ee13Compliant(url, properties);
+        this.commitOutcome = OraUrl.commitOutcome(url, properties);
     }
 
     /** ojdbc's {@code oracle.jdbc.J2EE13Compliant}; the system property when null. */
     private String j2ee13Compliant;
+
+    /** Whether a lost COMMIT is asked about - see {@code commitOutcome} in the URL; on by default. */
+    private boolean commitOutcome = true;
+
+    public void setCommitOutcome(boolean commitOutcome) {
+        this.commitOutcome = commitOutcome;
+    }
+
+    public boolean isCommitOutcome() {
+        return commitOutcome;
+    }
 
     /**
      * {@code true}: a {@code FLOAT} column is a {@code Double} to getObject
@@ -291,11 +303,20 @@ public final class OraDataSource implements DataSource, ExpiringCredentials {
             throw new SQLException(e.getMessage(), "08001", e);
         }
         boolean j2ee13 = OraUrl.j2ee13Compliant(j2ee13Compliant);
-        return new OraConnection(space.seclume.internal.TrustChoice.using(trust,
-                () -> space.seclume.internal.Transports.using(transport,
-                        () -> OracleSession.open(settings))),
-                OraUrl.PREFIX + "//" + host + ":" + port + "/" + service)
-                .j2ee13Compliant(j2ee13);
+        space.seclume.internal.TrustChoice.Choice chosen = trust;
+        String through = transport;
+        OraConnection.SessionOpener opener = () -> space.seclume.internal.TrustChoice.using(chosen,
+                () -> space.seclume.internal.Transports.using(through,
+                        () -> OracleSession.open(settings)));
+        OraConnection connection = new OraConnection(opener.open(),
+                OraUrl.PREFIX + "//" + host + ":" + port + "/" + service);
+        connection.j2ee13Compliant(j2ee13);
+        if (commitOutcome) {
+            // The question about a lost COMMIT goes over a session opened
+            // exactly like this one - see CommitOutcome.
+            connection.outcomeAsker(opener);
+        }
+        return connection;
     }
 
     /**

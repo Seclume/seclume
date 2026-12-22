@@ -11,6 +11,7 @@ space.seclume.spring.SeclumeMongoAutoConfiguration
 space.seclume.spring.SeclumeSearchAutoConfiguration
 space.seclume.spring.SeclumeMessagingAutoConfiguration
 space.seclume.spring.SeclumeRedisAutoConfiguration
+space.seclume.spring.SeclumeRedactionSecretsAutoConfiguration
 space.seclume.spring.SeclumeHeapDumpAutoConfiguration
 space.seclume.spring.SeclumeOomDumpAutoConfiguration
 space.seclume.spring.SeclumeLogRedactionAutoConfiguration

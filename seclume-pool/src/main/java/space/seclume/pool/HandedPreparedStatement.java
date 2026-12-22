@@ -21,6 +21,19 @@ final class HandedPreparedStatement implements java.sql.PreparedStatement {
         this.handle = handle;
     }
 
+    /**
+     * What the borrower gets of a result: it names this statement, not the driver's - see
+     * {@link HandedResultSet}. The last one is kept so that the same driver result comes
+     * back as the same object.
+     */
+    private HandedResultSet rows(java.sql.ResultSet rows) {
+        HandedResultSet handed = HandedResultSet.of(rows, last, this, handle);
+        last = handed;
+        return handed;
+    }
+
+    private HandedResultSet last;
+
     /** The driver's statement - for the pool's own bookkeeping. */
     java.sql.PreparedStatement delegate() {
         return statement;
@@ -178,13 +191,13 @@ final class HandedPreparedStatement implements java.sql.PreparedStatement {
     @Override
     public java.sql.ResultSet executeQuery() throws java.sql.SQLException {
         open();
-        return statement.executeQuery();
+        return rows(statement.executeQuery());
     }
 
     @Override
     public java.sql.ResultSet executeQuery(java.lang.String a0) throws java.sql.SQLException {
         open();
-        return statement.executeQuery(a0);
+        return rows(statement.executeQuery(a0));
     }
 
     @Override
@@ -237,7 +250,7 @@ final class HandedPreparedStatement implements java.sql.PreparedStatement {
     @Override
     public java.sql.ResultSet getGeneratedKeys() throws java.sql.SQLException {
         open();
-        return statement.getGeneratedKeys();
+        return rows(statement.getGeneratedKeys());
     }
 
     @Override
@@ -297,7 +310,7 @@ final class HandedPreparedStatement implements java.sql.PreparedStatement {
     @Override
     public java.sql.ResultSet getResultSet() throws java.sql.SQLException {
         open();
-        return statement.getResultSet();
+        return rows(statement.getResultSet());
     }
 
     @Override

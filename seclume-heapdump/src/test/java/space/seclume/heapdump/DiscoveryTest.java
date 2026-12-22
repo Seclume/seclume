@@ -129,6 +129,52 @@ class DiscoveryTest {
         assertEquals(Set.of("jwt"), detectors(Discovery.scan(odd, Set.of(), Discovery.CHUNK)));
     }
 
+    /**
+     * A UTF-16LE {@code String}'s bytes that end where its array does, before
+     * the next record's tag - a printable byte: read big-endian one byte on,
+     * they are the same text one character longer. That is the same match,
+     * not a second one reaching into the tag.
+     */
+    @Test
+    void utf16LittleEndianBeforeAPrintableByteIsFoundOnce() {
+        String text = "\u041f\u0430\u0440\u043e\u043b\u044c: " + SAMPLES.get("url-password-parameter");
+        byte[] le = text.getBytes(StandardCharsets.UTF_16LE);
+        byte[] data = new byte[200 + le.length];
+        java.util.Arrays.fill(data, (byte) 0xfe);
+        data[99] = 0x08;                                  // a byte[]'s element type
+        System.arraycopy(le, 0, data, 100, le.length);
+        data[100 + le.length] = 0x21;                     // the next sub-record: an instance
+        Discovery.Result result = Discovery.scan(data, Set.of(), Discovery.CHUNK);
+        assertEquals(1, result.found().size(), "the value was found twice");
+        assertEquals(1, result.found().get(0).count(), "the value was counted twice");
+        Discovery.Occurrence at = result.found().get(0).occurrences().get(0);
+        assertEquals("UTF-16LE", at.encoding());
+        assertEquals(100 + le.length, at.valuePosition() + at.valueLength(),
+                "the value does not end where the text does");
+    }
+
+    /**
+     * The other way round: UTF-16BE after a character whose low byte is
+     * printable ({@code ь} is {@code 04 4C}) reads little-endian one byte
+     * earlier as text too. The big-endian match is still taken whole - its
+     * last character is not left behind.
+     */
+    @Test
+    void utf16BigEndianAfterAPrintableByteIsTakenWhole() {
+        String text = "\u041f\u0430\u0440\u043e\u043b\u044c: " + SAMPLES.get("url-password-parameter");
+        byte[] be = text.getBytes(StandardCharsets.UTF_16BE);
+        byte[] data = new byte[200 + be.length];
+        java.util.Arrays.fill(data, (byte) 0xfe);
+        data[99] = 0x05;                                  // a char[]'s element type
+        System.arraycopy(be, 0, data, 100, be.length);
+        data[100 + be.length] = 0x21;
+        Discovery.Result result = Discovery.scan(data, Set.of(), Discovery.CHUNK);
+        assertTrue(result.found().stream().flatMap(f -> f.occurrences().stream())
+                .anyMatch(at -> at.encoding().equals("UTF-16BE")
+                        && at.valuePosition() + at.valueLength() == 100 + be.length),
+                "the value's last character would be left: " + result.found());
+    }
+
     /** The position is the byte offset in the file, and the length is in bytes. */
     @Test
     void thePositionIsWhereTheMatchStartsInTheFile() {

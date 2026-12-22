@@ -52,6 +52,7 @@ public final class TdsDriver implements Driver {
     private Connection open(String url, Properties properties) throws SQLException {
         TdsSession.Settings settings = TdsUrl.settings(url, properties);
         boolean varchar = TdsUrl.varcharParameters(url, properties);
+        boolean rewrite = TdsUrl.rewriteBatchedInserts(url, properties);
         boolean timeAsDatetime = TdsUrl.sendTimeAsDatetime(url, properties);
         space.seclume.internal.TrustChoice.Choice trust =
                 space.seclume.internal.TrustChoice.of(url, properties);
@@ -65,6 +66,7 @@ public final class TdsDriver implements Driver {
                         () -> TdsSession.open(again, data))));
         TdsConnection connection = new TdsConnection(session, url);
         connection.varcharParameters(varchar);
+        connection.rewriteBatchedInserts(rewrite);
         connection.sendTimeAsDatetime(timeAsDatetime);
         return connection;
     }

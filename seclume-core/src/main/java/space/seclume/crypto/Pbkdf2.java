@@ -39,11 +39,37 @@ public final class Pbkdf2 {
             throw new IllegalArgumentException("derived key too long");
         }
         // The operating system's library where there is one - several times
-        // faster, and equally off-heap. See NativePbkdf2.
-        if (NativePbkdf2.derive(algorithm, password, salt, iterations, out)) {
-            return;
+        // faster, and equally off-heap. See NativePbkdf2. Not where secret
+        // pages are in use: OpenSSL keeps a copy of the password in its HMAC
+        // state, in memory of its own that root reads through /proc/<pid>/mem
+        // for as long as the derivation runs - three reads of twenty found it
+        // in the middle of logins (crash job, 21.12.2026). There only its
+        // compression function is used, on state in secret pages: see
+        // TransformPbkdf2.
+        derive(algorithm, password, salt, iterations, out, hashLength, blocks,
+                space.seclume.internal.SecretMemory.inUse());
+    }
+
+    /** Which code derived a result. */
+    enum Way { TRANSFORMS, LIBRARY, JAVA }
+
+    /**
+     * Derives with the code {@code secretPages} allows: OpenSSL's transforms over state in
+     * secret pages where they are in use, never the library's own PBKDF2 there; the
+     * library's elsewhere; this library's Java code where neither can.
+     */
+    static Way derive(HashAlgorithm algorithm, MemorySegment password, MemorySegment salt,
+                      int iterations, MemorySegment out, int hashLength, long blocks,
+                      boolean secretPages) {
+        if (secretPages) {
+            if (TransformPbkdf2.derive(algorithm, password, salt, iterations, out)) {
+                return Way.TRANSFORMS;
+            }
+        } else if (NativePbkdf2.derive(algorithm, password, salt, iterations, out)) {
+            return Way.LIBRARY;
         }
         deriveInJava(algorithm, password, salt, iterations, out, hashLength, blocks);
+        return Way.JAVA;
     }
 
     /** The same in this library's own code - where no native one is there, and for the tests. */
@@ -61,8 +87,8 @@ public final class Pbkdf2 {
 
         try (Arena arena = Arena.ofConfined();
              Hmac hmac = new Hmac(algorithm, password)) {
-            MemorySegment u = arena.allocate(hashLength);
-            MemorySegment t = arena.allocate(hashLength);
+            MemorySegment u = BlockDigest.allocate(arena, hashLength, true);
+            MemorySegment t = BlockDigest.allocate(arena, hashLength, true);
             MemorySegment counter = arena.allocate(4);
             try {
                 for (long block = 1; block <= blocks; block++) {

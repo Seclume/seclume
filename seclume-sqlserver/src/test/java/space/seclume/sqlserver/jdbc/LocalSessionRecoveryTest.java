@@ -98,6 +98,35 @@ class LocalSessionRecoveryTest {
         }
     }
 
+    /**
+     * A batch compiles its statement and holds the handle until the statement
+     * is closed. While it is held the session is not carried over - the
+     * handle would not be there on the new connection - but once it is given
+     * back, the session comes back as before.
+     */
+    @Test
+    void aClosedBatchStatementLeavesTheSessionRecoverable() throws Exception {
+        try (Connection connection = DriverManager.getConnection(url);
+             Connection admin = DriverManager.getConnection(url)) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("USE tempdb");
+            }
+            try (java.sql.PreparedStatement batch = connection.prepareStatement(
+                    "select ?")) {
+                for (int i = 0; i < 3; i++) {
+                    batch.setInt(1, i);
+                    batch.addBatch();
+                }
+                batch.executeBatch();
+            }
+            TdsConnection tds = (TdsConnection) connection;
+            kill(admin, spid(connection));
+            Thread.sleep(1_500);
+            assertEquals("tempdb", ask(connection, "select db_name()"));
+            assertEquals(1, tds.session().recoveries(), "the session was put back once");
+        }
+    }
+
     @Test
     void aTemporaryTableMakesTheSessionUnrecoverable() throws Exception {
         try (Connection connection = DriverManager.getConnection(url);

@@ -91,6 +91,7 @@ public final class SeclumeQueryMetrics implements MeterBinder, AutoCloseable {
         opened.enable("space.seclume.TlsHandshake");
         opened.enable("space.seclume.ProtectionRefused");
         opened.enable("space.seclume.PoolHandover");
+        opened.enable("space.seclume.QueryStorm");
 
         opened.onEvent("space.seclume.Query", event -> query(registry, event));
         opened.onEvent("space.seclume.StatementCache", event -> cache(registry, event));
@@ -104,6 +105,7 @@ public final class SeclumeQueryMetrics implements MeterBinder, AutoCloseable {
         opened.onEvent("space.seclume.TlsHandshake", event -> handshake(registry, event));
         opened.onEvent("space.seclume.ProtectionRefused", event -> refusal(registry, event));
         opened.onEvent("space.seclume.PoolHandover", event -> handover(registry, event));
+        opened.onEvent("space.seclume.QueryStorm", event -> storm(registry, event));
 
         // Not startAsync's own thread pool: the stream outlives this call and
         // has to be closable from close(), which is what the field is for.
@@ -127,6 +129,20 @@ public final class SeclumeQueryMetrics implements MeterBinder, AutoCloseable {
                 .tag("outcome", event.getBoolean("failed") ? "failed" : "ok")
                 .register(registry)
                 .record(event.getDuration().toNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * One statement shape run many times in a moment on one thread - an N+1,
+     * reported by {@link space.seclume.QueryStorms} when something installed
+     * it ({@code seclume.query-storms=true}).
+     */
+    private void storm(MeterRegistry registry, RecordedEvent event) {
+        Counter.builder("seclume.query.storms")
+                .description("statement shapes repeated past the threshold on one thread")
+                .tag("kind", string(event, "kind"))
+                .tag("fingerprint", bounded(string(event, "fingerprint")))
+                .register(registry)
+                .increment();
     }
 
     /** Whether the server had the plan already. */

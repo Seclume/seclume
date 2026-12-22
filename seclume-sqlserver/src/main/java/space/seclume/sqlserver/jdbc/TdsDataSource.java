@@ -200,6 +200,17 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
     /** The trust the URL chose - {@code tlsRootCert}, {@code tlsPin} - or null for the JVM's. */
     private space.seclume.internal.TrustChoice.Choice trust;
 
+    /** Batches of plain inserts as multi-row inserts; off by default. */
+    private boolean rewriteBatchedInserts;
+
+    public void setRewriteBatchedInserts(boolean rewriteBatchedInserts) {
+        this.rewriteBatchedInserts = rewriteBatchedInserts;
+    }
+
+    public boolean isRewriteBatchedInserts() {
+        return rewriteBatchedInserts;
+    }
+
     /** Whether ASCII text may go as varchar - see VarcharParameters; on by default. */
     private boolean varcharParameters = true;
 
@@ -272,6 +283,7 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
         this.allowCleartextOverUnverifiedTls = settings.allowCleartextOverUnverifiedTls();
         this.tdsVersion = settings.tdsVersion();
         this.varcharParameters = TdsUrl.varcharParameters(url, properties);
+        this.rewriteBatchedInserts = TdsUrl.rewriteBatchedInserts(url, properties);
         this.sendTimeAsDatetime = TdsUrl.sendTimeAsDatetime(url, properties);
     }
 
@@ -299,6 +311,7 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
         TdsConnection connection = new TdsConnection(session,
                 TdsUrl.PREFIX + "//" + host + ":" + port + "/" + database);
         connection.varcharParameters(varcharParameters);
+        connection.rewriteBatchedInserts(rewriteBatchedInserts);
         connection.sendTimeAsDatetime(sendTimeAsDatetime);
         return connection;
     }

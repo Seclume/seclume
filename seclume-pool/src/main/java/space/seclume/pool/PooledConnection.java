@@ -90,6 +90,9 @@ final class PooledConnection implements Connection {
      * is therefore closed at the return rather than lent again (review, 15.12.2026).
      */
     private static final int RAW = 1 << 16;
+    private static final int TOUCHED_HOLDABILITY = 1 << 17;
+    private static final int TOUCHED_TYPE_MAP = 1 << 18;
+    private static final int TOUCHED_CLIENT_INFO = 1 << 19;
 
     private boolean is(int bit) {
         return (flags & bit) != 0;
@@ -106,17 +109,45 @@ final class PooledConnection implements Connection {
     // written on the calling thread and read on the calling thread: a borrowed
     // connection belongs to one thread at a time.
     private int isolation;
-    private String catalog;
-    private String schema;
+
     /**
-     * What catalog and schema were when this borrow first changed them -
-     * asked then, once, not on every handout - so that the return puts them
-     * back. A connection is not lent to the next borrower on another
-     * borrower's database or schema: a tenant chosen by {@code setSchema}
-     * stays that tenant's.
+     * Settings few borrowers touch, each with what it was when this borrow
+     * first changed it - asked then, once, not on every handout - so that the
+     * return puts it back and a rebuild sets it again. A connection is not
+     * lent to the next borrower on another borrower's database or schema - a
+     * tenant chosen by {@code setSchema} stays that tenant's - nor with its
+     * client identifier, its cursor holdability or its type map: those live
+     * in the driver's connection object, and no session reset on the server
+     * clears them.
+     *
+     * <p>In an object of their own, made by the first change: as fields they
+     * were paid by every borrow, and most borrows change none of them.
      */
-    private String catalogAtBorrow;
-    private String schemaAtBorrow;
+    private static final class Changed {
+        String catalog;
+        String schema;
+        String catalogAtBorrow;
+        String schemaAtBorrow;
+        int holdability;
+        int holdabilityAtBorrow;
+        Map<String, Class<?>> typeMap;
+        Map<String, Class<?>> typeMapAtBorrow;
+        /** The whole client info as it was, and as the borrower made it since. */
+        Properties clientInfoAtBorrow;
+        Properties clientInfo;
+        /** The borrower's network timeout, for a rebuild. */
+        int networkTimeout;
+        Executor networkExecutor;
+    }
+
+    private Changed changed;
+
+    private Changed changed() {
+        if (changed == null) {
+            changed = new Changed();
+        }
+        return changed;
+    }
     /**
      * Statements handed out during this borrow; a rebuild needs them closed.
      *
@@ -360,22 +391,36 @@ final class PooledConnection implements Connection {
         // MySQL's COM_RESET_CONNECTION keeps the current database, and a
         // foreign driver may have no reset at all.
         if (is(TOUCHED_CATALOG) && !java.util.Objects.equals(delegate.getCatalog(),
-                catalogAtBorrow)) {
-            if (catalogAtBorrow == null) {
+                changed.catalogAtBorrow)) {
+            if (changed.catalogAtBorrow == null) {
                 throw new SQLException("the borrower chose a catalog where there was none, and "
                         + "none cannot be chosen again - the connection is closed rather than "
                         + "lent on that catalog");
             }
-            delegate.setCatalog(catalogAtBorrow);
+            delegate.setCatalog(changed.catalogAtBorrow);
         }
         if (is(TOUCHED_SCHEMA) && !java.util.Objects.equals(delegate.getSchema(),
-                schemaAtBorrow)) {
-            if (schemaAtBorrow == null) {
+                changed.schemaAtBorrow)) {
+            if (changed.schemaAtBorrow == null) {
                 throw new SQLException("the borrower chose a schema where there was none, and "
                         + "none cannot be chosen again - the connection is closed rather than "
                         + "lent on that schema");
             }
-            delegate.setSchema(schemaAtBorrow);
+            delegate.setSchema(changed.schemaAtBorrow);
+        }
+        // These three live in the driver's connection object: no reset on the
+        // server clears them. A cursor held over commits, a client identifier
+        // an audit or a row policy reads, a type map - each would be the next
+        // borrower's.
+        if (is(TOUCHED_HOLDABILITY) && delegate.getHoldability() != changed.holdabilityAtBorrow) {
+            delegate.setHoldability(changed.holdabilityAtBorrow);
+        }
+        if (is(TOUCHED_TYPE_MAP) && !java.util.Objects.equals(delegate.getTypeMap(),
+                changed.typeMapAtBorrow)) {
+            delegate.setTypeMap(changed.typeMapAtBorrow);
+        }
+        if (is(TOUCHED_CLIENT_INFO) && !changed.clientInfoAtBorrow.equals(delegate.getClientInfo())) {
+            delegate.setClientInfo(changed.clientInfoAtBorrow);
         }
         // A timeout one borrower chose for its own work - HikariCP-style
         // around a validation, or a short one for a quick lookup - would
@@ -580,10 +625,24 @@ final class PooledConnection implements Connection {
         // Catalog and schema only when they were set here: asking a fresh
         // connection to go where it already is costs a round trip for nothing.
         if (is(TOUCHED_CATALOG)) {
-            delegate.setCatalog(catalog);
+            delegate.setCatalog(changed.catalog);
         }
         if (is(TOUCHED_SCHEMA)) {
-            delegate.setSchema(schema);
+            delegate.setSchema(changed.schema);
+        }
+        if (is(TOUCHED_HOLDABILITY)) {
+            delegate.setHoldability(changed.holdability);
+        }
+        if (is(TOUCHED_TYPE_MAP)) {
+            delegate.setTypeMap(changed.typeMap);
+        }
+        if (is(TOUCHED_CLIENT_INFO)) {
+            delegate.setClientInfo(changed.clientInfo);
+        }
+        // Gone silently otherwise: a borrower's short timeout, or a long one
+        // for a report, on the old connection only.
+        if (is(TOUCHED_NETWORK_TIMEOUT)) {
+            delegate.setNetworkTimeout(changed.networkExecutor, changed.networkTimeout);
         }
     }
 
@@ -635,10 +694,26 @@ final class PooledConnection implements Connection {
                 handedOut = new ArrayList<>(4);
             }
             if (handedOut.size() >= 64) {
+                // Only what is still open has to be closed at the return: a
+                // request that ran a hundred statements and closed each cost a
+                // new login, and a secret-source call, every time. Asked here,
+                // once per 64 statements, not on each one - a statement knows
+                // locally whether it is closed. One that cannot say is kept.
+                handedOut.removeIf(PooledConnection::isSurelyClosed);
+            }
+            if (handedOut.size() >= 64) {
                 set(TOO_MANY_STATEMENTS, true);
             } else {
                 handedOut.add(statement);
             }
+        }
+    }
+
+    private static boolean isSurelyClosed(Statement statement) {
+        try {
+            return statement.isClosed();
+        } catch (SQLException | RuntimeException cannotSay) {
+            return false;
         }
     }
 
@@ -791,10 +866,10 @@ final class PooledConnection implements Connection {
     @Override
     public void setCatalog(String catalog) throws SQLException {
         if (!is(TOUCHED_CATALOG)) {
-            catalogAtBorrow = call(Connection::getCatalog);
+            changed().catalogAtBorrow = call(Connection::getCatalog);
         }
         run(c -> c.setCatalog(catalog));
-        this.catalog = catalog;
+        changed().catalog = catalog;
         set(TOUCHED_CATALOG, true);
     }
 
@@ -832,12 +907,27 @@ final class PooledConnection implements Connection {
 
     @Override
     public void setTypeMap(Map<String, Class<?>> map) throws SQLException {
+        if (!is(TOUCHED_TYPE_MAP)) {
+            // A copy: the driver may hand out the map it keeps, and change it.
+            Map<String, Class<?>> before = call(Connection::getTypeMap);
+            changed().typeMapAtBorrow = before == null ? null : new java.util.HashMap<>(before);
+            changed.typeMap = changed.typeMapAtBorrow;
+            // Before the change: one that fails half way is put back too.
+            set(TOUCHED_TYPE_MAP, true);
+        }
         run(c -> c.setTypeMap(map));
+        changed.typeMap = map;
     }
 
     @Override
     public void setHoldability(int holdability) throws SQLException {
+        if (!is(TOUCHED_HOLDABILITY)) {
+            changed().holdabilityAtBorrow = call(Connection::getHoldability);
+            changed.holdability = changed.holdabilityAtBorrow;
+            set(TOUCHED_HOLDABILITY, true);
+        }
         run(c -> c.setHoldability(holdability));
+        changed.holdability = holdability;
     }
 
     @Override
@@ -893,16 +983,62 @@ final class PooledConnection implements Connection {
         return !is(CLOSED) && delegate.isValid(timeout);
     }
 
+    /**
+     * Not through {@link #call}: JDBC lets these throw nothing but a
+     * {@link SQLClientInfoException}. A returned handle refuses - the
+     * connection behind it is the next borrower's by then, and a client
+     * identifier set through it labelled their session in the server's audit.
+     */
     @Override
     public void setClientInfo(String name, String value) throws SQLClientInfoException {
-        set(REACHED, true);
+        Properties wanted = clientInfoBeforeChange();
         delegate.setClientInfo(name, value);
+        if (value == null) {
+            wanted.remove(name);
+        } else {
+            wanted.setProperty(name, value);
+        }
     }
 
     @Override
     public void setClientInfo(Properties properties) throws SQLClientInfoException {
-        set(REACHED, true);
+        Properties wanted = clientInfoBeforeChange();
         delegate.setClientInfo(properties);
+        // The whole set replaces what was there, JDBC says.
+        wanted.clear();
+        if (properties != null) {
+            properties.stringPropertyNames().forEach(name ->
+                    wanted.setProperty(name, properties.getProperty(name)));
+        }
+    }
+
+    /** Refuses on a returned handle; notes the client info as it was at the first change. */
+    private Properties clientInfoBeforeChange() throws SQLClientInfoException {
+        if (is(CLOSED)) {
+            throw new SQLClientInfoException(
+                    "this connection was already returned to the pool", "08003", Map.of());
+        }
+        set(USED, true);                                 // reached, too: see REACHED
+        Changed noted = changed();
+        if (!is(TOUCHED_CLIENT_INFO)) {
+            Properties before;
+            try {
+                before = delegate.getClientInfo();
+            } catch (SQLException cannotSay) {
+                throw new SQLClientInfoException("the client info cannot be read, so it could "
+                        + "not be put back for the next borrower - it is not changed",
+                        cannotSay.getSQLState(), Map.of(), cannotSay);
+            }
+            noted.clientInfoAtBorrow = new Properties();
+            if (before != null) {
+                before.stringPropertyNames().forEach(name ->
+                        noted.clientInfoAtBorrow.setProperty(name, before.getProperty(name)));
+            }
+            noted.clientInfo = (Properties) noted.clientInfoAtBorrow.clone();
+            // Before the change: one that fails half way is put back too.
+            set(TOUCHED_CLIENT_INFO, true);
+        }
+        return noted.clientInfo;
     }
 
     @Override
@@ -928,10 +1064,10 @@ final class PooledConnection implements Connection {
     @Override
     public void setSchema(String schema) throws SQLException {
         if (!is(TOUCHED_SCHEMA)) {
-            schemaAtBorrow = call(Connection::getSchema);
+            changed().schemaAtBorrow = call(Connection::getSchema);
         }
         run(c -> c.setSchema(schema));
-        this.schema = schema;
+        changed().schema = schema;
         set(TOUCHED_SCHEMA, true);
     }
 
@@ -946,6 +1082,12 @@ final class PooledConnection implements Connection {
      */
     @Override
     public void abort(Executor executor) throws SQLException {
+        if (is(CLOSED)) {
+            // JDBC: an abort of a closed connection does nothing. The driver's
+            // connection is the next borrower's by now - a late watchdog would
+            // end their session in the middle of their transaction.
+            return;
+        }
         set(BROKEN, true);
         set(REACHED, true);
         delegate.abort(executor);
@@ -959,6 +1101,8 @@ final class PooledConnection implements Connection {
             set(TOUCHED_NETWORK_TIMEOUT, true);
         }
         run(c -> c.setNetworkTimeout(executor, milliseconds));
+        changed().networkTimeout = milliseconds;
+        changed().networkExecutor = executor;
     }
 
     @Override
@@ -966,9 +1110,19 @@ final class PooledConnection implements Connection {
         return call(Connection::getNetworkTimeout);
     }
 
-    /** A vendor statement may expose the physical connection through getConnection(). */
-    static <T> T unwrapStatement(Connection handle, Statement view, Statement driver, Class<T> type)
-            throws SQLException {
+    /** A driver object no view stands in for was handed out through {@code handle}: see RAW. */
+    static void exposed(Connection handle) {
+        if (handle instanceof PooledConnection pooled) {
+            pooled.set(RAW, true);
+        }
+    }
+
+    /**
+     * A vendor statement may expose the physical connection through getConnection(), and a
+     * vendor result set its statement.
+     */
+    static <T> T unwrapStatement(Connection handle, Object view, java.sql.Wrapper driver,
+                                 Class<T> type) throws SQLException {
         if (type.isInstance(view)) {
             return type.cast(view);
         }

@@ -82,7 +82,7 @@ class InjectionTest {
 
         assertEquals(List.of("redact-dumps"), result.injected());
         Map<String, Object> app = container(after, "app");
-        assertEquals(Injection.JVM_OPTIONS, env(app, "JAVA_TOOL_OPTIONS"));
+        assertEquals(Injection.JVM_OPTIONS, env(app, "JDK_JAVA_OPTIONS"));
         assertTrue(Json.write(app.get("volumeMounts")).contains("\"mountPath\":\"/seclume/dumps\""));
         assertEquals(2, volumes(after).size());
         assertTrue(Json.write(volumes(after)).contains("{\"name\":\"seclume-dumps\",\"emptyDir\":{}}"));
@@ -91,6 +91,7 @@ class InjectionTest {
         assertEquals("registry.example/seclume-heapcheck:1", sidecar.get("image"));
         List<Object> command = Json.asArray(sidecar.get("command"));
         assertEquals(List.of("--watch", "/seclume/dumps", "--interval", "10s", "--discover",
+                "--delete-unredactable",
                 "--secret-dir", "/seclume/secrets/db"),
                 command.subList(command.indexOf("--watch"), command.size()));
         String mounts = Json.write(sidecar.get("volumeMounts"));
@@ -109,7 +110,7 @@ class InjectionTest {
     void theJvmOptionsOfThePodAreNeitherReplacedNorRepeated() {
         Map<String, Object> pod = pod("""
                 {"metadata":{"annotations":{"seclume.space/redact-dumps":"true"}},
-                 "spec":{"containers":[
+                 "spec":{"securityContext":{"runAsUser":1000},"containers":[
                    {"name":"a","env":[{"name":"JAVA_TOOL_OPTIONS","value":"-Ddb.password=hunter2-in-env"}]},
                    {"name":"b","env":[{"name":"JAVA_TOOL_OPTIONS","value":"-Dx=1"},
                                       {"name":"JDK_JAVA_OPTIONS","value":"-Dy=2"}]}]}}""");
@@ -139,7 +140,7 @@ class InjectionTest {
         Map<String, Object> pod = pod("""
                 {"metadata":{"annotations":{"seclume.space/redact-dumps":"true",
                   "seclume.space/spiffe":"true"}},
-                 "spec":{"containers":[
+                 "spec":{"securityContext":{"runAsUser":1000},"containers":[
                    {"name":"a","envFrom":[{"configMapRef":{"name":"jvm"}}]},
                    {"name":"b","envFrom":[],"env":[{"name":"X","value":"1"}]},
                    {"name":"c","envFrom":[{"secretRef":{"name":"s"}}],
@@ -159,14 +160,14 @@ class InjectionTest {
 
         // An empty envFrom takes nothing.
         Map<String, Object> b = container(after, "b");
-        assertEquals(Injection.JVM_OPTIONS, env(b, "JAVA_TOOL_OPTIONS"));
+        assertEquals(Injection.JVM_OPTIONS, env(b, "JDK_JAVA_OPTIONS"));
         assertEquals("1", env(b, "X"));
         assertTrue(env(b, "SPIFFE_ENDPOINT_SOCKET").startsWith("unix://"));
 
         // The container's own socket stays, with no warning about it.
         Map<String, Object> c = container(after, "c");
         assertEquals("unix:///mine.sock", env(c, "SPIFFE_ENDPOINT_SOCKET"));
-        assertNull(env(c, "JAVA_TOOL_OPTIONS"));
+        assertNull(env(c, "JDK_JAVA_OPTIONS"));
         assertFalse(result.warnings().stream().anyMatch(w -> w.contains("container c")
                 && w.contains("SPIFFE_ENDPOINT_SOCKET")), result.warnings().toString());
     }
@@ -176,11 +177,12 @@ class InjectionTest {
         Map<String, Object> pod = pod("""
                 {"metadata":{"annotations":{"seclume.space/redact-dumps":"TRUE",
                   "seclume.space/containers":"app, ghost"}},
-                 "spec":{"containers":[{"name":"proxy"},{"name":"app"}]}}""");
+                 "spec":{"containers":[{"name":"proxy"},
+                   {"name":"app","securityContext":{"runAsUser":1000}}]}}""");
         Injection.Result result = Injection.mutate(pod, SETTINGS);
         Map<String, Object> after = applied(pod, result);
         assertNull(container(after, "proxy").get("env"));
-        assertEquals(Injection.JVM_OPTIONS, env(container(after, "app"), "JAVA_TOOL_OPTIONS"));
+        assertEquals(Injection.JVM_OPTIONS, env(container(after, "app"), "JDK_JAVA_OPTIONS"));
         assertTrue(result.warnings().stream().anyMatch(w -> w.contains("ghost")));
     }
 
@@ -189,7 +191,7 @@ class InjectionTest {
         Map<String, Object> pod = pod("""
                 {"metadata":{"annotations":{"seclume.space/redact-dumps":"true",
                   "seclume.space/spiffe":"true"}},
-                 "spec":{"containers":[{"name":"app"}]}}""");
+                 "spec":{"securityContext":{"runAsUser":1000},"containers":[{"name":"app"}]}}""");
         Injection.Result first = Injection.mutate(pod, SETTINGS);
         Map<String, Object> after = applied(pod, first);
         assertEquals(List.of("redact-dumps", "spiffe"), first.injected());
@@ -205,7 +207,8 @@ class InjectionTest {
                 "/spiffe-workload-api", "spire-agent.sock");
         Map<String, Object> pod = pod("""
                 {"metadata":{"annotations":{"seclume.space/redact-dumps":"true"}},
-                 "spec":{"initContainers":[{"name":"migrate"}],"containers":[{"name":"app"}]}}""");
+                 "spec":{"securityContext":{"runAsUser":1000},
+                   "initContainers":[{"name":"migrate"}],"containers":[{"name":"app"}]}}""");
         Map<String, Object> after = applied(pod, Injection.mutate(pod, settings));
         List<Object> init = Json.asArray(Json.asObject(after.get("spec")).get("initContainers"));
         assertEquals(2, init.size());
@@ -250,6 +253,141 @@ class InjectionTest {
                 elsewhere.warnings().toString());
         assertTrue(Injection.mutate(pod, null, host).warnings().stream()
                 .anyMatch(w -> w.contains("--spiffe-namespaces")));
+    }
+
+    /**
+     * HotSpot writes a dump readable by its owner only, so the sidecar must
+     * be the application's user. When the pod does not say which user that
+     * is - the image's {@code USER} decides - the sidecar could not read the
+     * dump, which would stay on the node unredacted: dumps are not turned on.
+     */
+    @Test
+    void dumpsAreNotTurnedOnWhenTheApplicationsUserIsUnknown() {
+        Map<String, Object> pod = pod("""
+                {"metadata":{"annotations":{"seclume.space/redact-dumps":"true"}},
+                 "spec":{"containers":[{"name":"app","image":"app"}]}}""");
+        Injection.Result result = Injection.mutate(pod, SETTINGS);
+        String patch = Json.write(result.patch());
+        assertFalse(patch.contains("HeapDumpOnOutOfMemoryError"), patch);
+        assertFalse(patch.contains(Injection.SIDECAR), patch);
+        assertFalse(patch.contains(Injection.DUMPS_VOLUME), patch);
+        assertEquals(List.of(), result.injected());
+        assertTrue(result.warnings().stream().anyMatch(w -> w.contains("runAsUser")),
+                result.warnings().toString());
+    }
+
+    @Test
+    void theApplicationsUserMayComeFromThePod() {
+        Map<String, Object> pod = pod("""
+                {"metadata":{"annotations":{"seclume.space/redact-dumps":"true"}},
+                 "spec":{"securityContext":{"runAsUser":2000,"runAsGroup":3000},
+                   "containers":[{"name":"a"},
+                     {"name":"b","securityContext":{"runAsUser":2000}}]}}""");
+        Injection.Result result = Injection.mutate(pod, SETTINGS);
+        Map<String, Object> after = applied(pod, result);
+        assertEquals(List.of("redact-dumps"), result.injected());
+        Map<String, Object> context = Json.asObject(container(after, Injection.SIDECAR)
+                .get("securityContext"));
+        assertEquals(new Json.Number("2000"), context.get("runAsUser"));
+        assertEquals(new Json.Number("3000"), context.get("runAsGroup"));
+        assertEquals(Boolean.TRUE, context.get("runAsNonRoot"));
+    }
+
+    @Test
+    void dumpsAreNotTurnedOnForContainersOfDifferentUsers() {
+        Map<String, Object> pod = pod("""
+                {"metadata":{"annotations":{"seclume.space/redact-dumps":"true"}},
+                 "spec":{"securityContext":{"runAsUser":1000},
+                   "containers":[{"name":"a"},
+                     {"name":"b","securityContext":{"runAsUser":1001}}]}}""");
+        Injection.Result result = Injection.mutate(pod, SETTINGS);
+        String patch = Json.write(result.patch());
+        assertFalse(patch.contains("HeapDumpOnOutOfMemoryError"), patch);
+        assertEquals(List.of(), result.injected());
+        assertTrue(result.warnings().stream().anyMatch(w -> w.contains("runAsUser")
+                && w.contains(Injection.CONTAINERS)), result.warnings().toString());
+
+        // Naming one of them is enough.
+        Map<String, Object> one = pod("""
+                {"metadata":{"annotations":{"seclume.space/redact-dumps":"true",
+                  "seclume.space/containers":"b"}},
+                 "spec":{"securityContext":{"runAsUser":1000},
+                   "containers":[{"name":"a"},
+                     {"name":"b","securityContext":{"runAsUser":1001}}]}}""");
+        Map<String, Object> after = applied(one, Injection.mutate(one, SETTINGS));
+        assertEquals(new Json.Number("1001"), Json.asObject(container(after, Injection.SIDECAR)
+                .get("securityContext")).get("runAsUser"));
+    }
+
+    /**
+     * Pod Security {@code restricted} judges the pod after this webhook: a
+     * sidecar without a seccomp profile got a pod refused that was admitted
+     * without the webhook - its application set the profile per container.
+     */
+    @Test
+    void theSidecarHasASeccompProfile() {
+        Map<String, Object> pod = pod("""
+                {"metadata":{"annotations":{"seclume.space/redact-dumps":"true"}},
+                 "spec":{"containers":[{"name":"app","securityContext":{"runAsUser":1000,
+                   "seccompProfile":{"type":"RuntimeDefault"}}}]}}""");
+        Map<String, Object> after = applied(pod, Injection.mutate(pod, SETTINGS));
+        Map<String, Object> context = Json.asObject(container(after, Injection.SIDECAR)
+                .get("securityContext"));
+        assertEquals(Map.of("type", "RuntimeDefault"), context.get("seccompProfile"));
+
+        // A profile of the pod's own - stricter, perhaps - is the sidecar's too.
+        Map<String, Object> own = pod("""
+                {"metadata":{"annotations":{"seclume.space/redact-dumps":"true"}},
+                 "spec":{"securityContext":{"runAsUser":1000,"seccompProfile":
+                   {"type":"Localhost","localhostProfile":"profiles/java.json"}},
+                   "containers":[{"name":"app"}]}}""");
+        Map<String, Object> inherited = applied(own, Injection.mutate(own, SETTINGS));
+        assertNull(Json.asObject(container(inherited, Injection.SIDECAR)
+                .get("securityContext")).get("seccompProfile"));
+
+        // Never weaker than the runtime's default.
+        Map<String, Object> unconfined = pod("""
+                {"metadata":{"annotations":{"seclume.space/redact-dumps":"true"}},
+                 "spec":{"securityContext":{"runAsUser":1000,"seccompProfile":
+                   {"type":"Unconfined"}},"containers":[{"name":"app"}]}}""");
+        Map<String, Object> confined = applied(unconfined, Injection.mutate(unconfined, SETTINGS));
+        assertEquals(Map.of("type", "RuntimeDefault"), Json.asObject(container(confined,
+                Injection.SIDECAR).get("securityContext")).get("seccompProfile"));
+    }
+
+    /**
+     * An image's {@code ENV JAVA_TOOL_OPTIONS} - an agent, the heap's size -
+     * is out of the webhook's sight, and an {@code env} entry of the same
+     * name replaced it: the options go where images rarely set anything.
+     */
+    @Test
+    void theOptionsDoNotReplaceWhatTheImageMaySet() {
+        Map<String, Object> pod = pod("""
+                {"metadata":{"annotations":{"seclume.space/redact-dumps":"true"}},
+                 "spec":{"securityContext":{"runAsUser":1000},"containers":[{"name":"a"},
+                   {"name":"b","env":[{"name":"JDK_JAVA_OPTIONS","value":"-Dmine=1"}]}]}}""");
+        Injection.Result result = Injection.mutate(pod, SETTINGS);
+        Map<String, Object> after = applied(pod, result);
+        Map<String, Object> a = container(after, "a");
+        assertNull(env(a, "JAVA_TOOL_OPTIONS"), Json.write(a));
+        assertEquals(Injection.JVM_OPTIONS, env(a, "JDK_JAVA_OPTIONS"));
+        Map<String, Object> b = container(after, "b");
+        assertNull(env(b, "JAVA_TOOL_OPTIONS"), Json.write(b));
+        assertEquals("-Dmine=1", env(b, "JDK_JAVA_OPTIONS"));
+        assertTrue(result.warnings().stream().anyMatch(w -> w.contains("container b")
+                && w.contains("JDK_JAVA_OPTIONS") && w.contains(Injection.JVM_OPTIONS)),
+                result.warnings().toString());
+    }
+
+    /** A dump the sidecar cannot make clean is deleted, not kept with its secrets. */
+    @Test
+    void aDumpTheSidecarCannotRedactIsDeleted() {
+        Map<String, Object> pod = pod("""
+                {"metadata":{"annotations":{"seclume.space/redact-dumps":"true"}},
+                 "spec":{"containers":[{"name":"app","securityContext":{"runAsUser":1000}}]}}""");
+        Map<String, Object> after = applied(pod, Injection.mutate(pod, SETTINGS));
+        assertTrue(Json.asArray(container(after, Injection.SIDECAR).get("command"))
+                .contains("--delete-unredactable"));
     }
 
     @Test

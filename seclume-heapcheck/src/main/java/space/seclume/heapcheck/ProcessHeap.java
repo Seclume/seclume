@@ -4,12 +4,6 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Properties;
 
-import javax.management.MBeanServerConnection;
-import javax.management.remote.JMXConnector;
-import javax.management.remote.JMXConnectorFactory;
-import javax.management.remote.JMXServiceURL;
-
-import com.sun.management.HotSpotDiagnosticMXBean;
 import com.sun.tools.attach.AttachNotSupportedException;
 import com.sun.tools.attach.VirtualMachine;
 
@@ -18,10 +12,9 @@ import com.sun.tools.attach.VirtualMachine;
  *
  * <p>The attach API joins the target process and the JDK's {@code jcmd} asks
  * it for the dump through the attach mechanism alone - nothing is started in
- * the process. Its management agent is used when it runs already, and started
- * only where there is no {@code jcmd} (a JRE): an agent, once started, stays
- * open in the process until it ends. No agent to
- * install, no tool outside the JDK, nothing that has to be prepared in advance -
+ * the process, and nothing the process names is connected to. A runtime
+ * without {@code jcmd} (a JRE) is refused. No agent to install, no tool outside
+ * the JDK, nothing that has to be prepared in advance -
  * which matters, because the whole point is to examine a process that was not
  * built with this in mind.
  *
@@ -66,82 +59,16 @@ final class ProcessHeap {
                     properties.getProperty("java.version", "?")),
                     properties.getProperty("java.vm.vendor", "?"),
                     space < 0 ? command : command.substring(0, space));
-            // jcmd first: the attach mechanism alone, nothing started in the
-            // process. JMX only through an agent that runs already - starting
-            // one would leave an RMI connector open in the process for the rest
-            // of its life - or, without a JDK's jcmd, by starting it after all.
-            String running = machine.getAgentProperties()
-                    .getProperty("com.sun.management.jmxremote.localConnectorAddress");
-            if (running != null && !localConnector(running)) {
-                // The address is the examined process's to say, and JMX over
-                // RMI or JNDI to an address of its choosing is a door into
-                // this one. Only the local connector's own form is taken.
-                System.err.println("process " + pid + " names a management agent at an address "
-                        + "that is not a local connector - not used");
-                running = null;
-            }
-            IOException jcmdRefused = null;
-            if (running == null && jcmdPresent()) {
-                try {
-                    jcmd(pid, target);
-                    return jvm;
-                } catch (IOException refused) {
-                    jcmdRefused = refused;
-                }
-            }
-            try {
-                String address = running;
-                if (address == null) {
-                    System.err.println("starting the management agent of process " + pid
-                            + " for the dump" + (jcmdRefused == null ? " (no jcmd here)" : "")
-                            + " - it stays open in the process, on the local host, until "
-                            + "the process ends");
-                    address = machine.startLocalManagementAgent();
-                }
-                dumpThroughJmx(address, target);
-            } catch (IOException | RuntimeException refused) {
-                if (jcmdRefused != null || !jcmdPresent()) {
-                    if (jcmdRefused != null) {
-                        refused.addSuppressed(jcmdRefused);
-                    }
-                    throw new IOException("process " + pid + " refused the heap dump"
-                            + (jcmdRefused != null ? " through jcmd (" + jcmdRefused.getMessage()
-                                    + ") and" : "") + " through JMX (" + refused + ")", refused);
-                }
-                // A running agent that refuses - a serialization filter that
-                // rejects what JMX sends over RMI, as Helidon's does.
-                try {
-                    jcmd(pid, target);
-                } catch (IOException alsoRefused) {
-                    alsoRefused.addSuppressed(refused);
-                    throw new IOException("process " + pid + " refused the heap dump through JMX ("
-                            + refused + ") and through jcmd (" + alsoRefused.getMessage() + ")",
-                            alsoRefused);
-                }
-            }
+            // The attach mechanism alone, never JMX: a management agent's
+            // address is the examined process's to say - an endpoint of its
+            // choosing, whose stub and every reply this check would
+            // deserialize - and starting one would leave an RMI connector open
+            // in the process for the rest of its life. Without jcmd (a JRE)
+            // the dump is refused rather than taken another way.
+            jcmd(pid, target);
             return jvm;
         } finally {
             machine.detach();
-        }
-    }
-
-    /**
-     * Whether {@code address} is what a local management agent publishes:
-     * {@code service:jmx:rmi://} to the loopback address, a stub and no
-     * {@code /jndi/} lookup.
-     */
-    static boolean localConnector(String address) {
-        try {
-            JMXServiceURL url = new JMXServiceURL(address);
-            String host = url.getHost();
-            // Literal forms only: a name would be looked up, and the name is
-            // the examined process's choice.
-            boolean loopback = host == null || host.isEmpty()
-                    || java.util.Set.of("127.0.0.1", "localhost", "::1", "[::1]").contains(host);
-            return "rmi".equals(url.getProtocol()) && loopback
-                    && !url.getURLPath().contains("/jndi/");
-        } catch (java.io.IOException | RuntimeException malformed) {
-            return false;
         }
     }
 
@@ -191,25 +118,9 @@ final class ProcessHeap {
         }
     }
 
-    private static void dumpThroughJmx(String address, Path target) throws IOException {
-        try (JMXConnector connector = JMXConnectorFactory.connect(new JMXServiceURL(address))) {
-            MBeanServerConnection beans = connector.getMBeanServerConnection();
-            HotSpotDiagnosticMXBean diagnostic = java.lang.management.ManagementFactory
-                    .newPlatformMXBeanProxy(beans, "com.sun.management:type=HotSpotDiagnostic",
-                            HotSpotDiagnosticMXBean.class);
-            // live = false: whatever is merely waiting to be collected is in the
-            // file too - an attacker gets exactly this file.
-            diagnostic.dumpHeap(target.toAbsolutePath().toString(), false);
-        }
-    }
-
     private static Path jcmdPath() {
         boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT)
                 .startsWith("windows");
         return Path.of(System.getProperty("java.home"), "bin", windows ? "jcmd.exe" : "jcmd");
-    }
-
-    static boolean jcmdPresent() {
-        return java.nio.file.Files.isExecutable(jcmdPath());
     }
 }

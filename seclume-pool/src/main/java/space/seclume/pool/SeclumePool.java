@@ -215,6 +215,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     private final LongAdder prewarmed = new LongAdder();
     /** How often the secret was rotated - see {@link #rotateSecret}. */
     private final java.util.concurrent.atomic.AtomicLong rotation = new java.util.concurrent.atomic.AtomicLong();
+    /** Rotations that closed the idle connections at once - see newEntry. */
+    private final java.util.concurrent.atomic.AtomicLong closingRotations =
+            new java.util.concurrent.atomic.AtomicLong();
 
     private final Thread housekeeper;
     private volatile boolean closed;
@@ -362,7 +365,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                         || candidate.idleNanos(now) > settings.getValidationBypassWindow().toNanos();
                 boolean expired = (!settings.getMaxLifetime().isZero()
                         && candidate.ageNanos(now) > settings.getMaxLifetime().toNanos())
-                        || candidate.credentialExpired(now);
+                        || candidate.credentialExpired(now) || candidate.isRetiringUnlent();
                 if (!answered(candidate) || stale || expired) {
                     if (passedOver == null) {
                         passedOver = new java.util.ArrayList<>(4);
@@ -756,6 +759,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      * {@link PoolSettings#getValidationBypassWindow()}.
      */
     private boolean usable(PoolEntry entry, long now) {
+        if (entry.isRetiringUnlent()) {
+            return false;                        // see rotateSecret: never out again
+        }
         if (!settings.getMaxLifetime().isZero()
                 && entry.ageNanos(now) > settings.getMaxLifetime().toNanos()) {
             return false;
@@ -1040,6 +1046,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     private PoolEntry newEntry() throws SQLException {
         // This is where the call to the secret source happens - every time anew.
         // The rotation it may have read the old secret before.
+        // Read before the rotation count: rotateSecret counts the other way round.
+        long closingGeneration = closingRotations.get();
         long generation = rotation.get();
         long opening = listener != null ? System.nanoTime() : 0;
         Connection connection = source.getConnection();
@@ -1087,6 +1095,12 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             // entries may have missed this one, and the password it used may
             // be the old one. Added first and checked after, as for close().
             entry.retireOnReturn();
+        }
+        if (closingRotations.get() != closingGeneration) {
+            // And one that closed the idle connections at once: this login
+            // is parked after that sweep, and would be lent on the old
+            // password until it came back. It is not lent at all.
+            entry.retireUnlent();
         }
         if (closed) {
             // close() may have run between the check above and the add, and
@@ -1304,6 +1318,10 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     /** Returns a connection - the route out of {@link PooledConnection}. */
     void release(PoolEntry entry, boolean broken) {
         if (entry.state() == PoolEntry.State.CLOSED) {
+            // Closed under its borrower - a rotation's grace, a shutdown past
+            // its drain - which left the statement cache to this thread: see
+            // removeAndClose.
+            entry.closeStatements();
             return;
         }
         // One reading of the clock for the return - it used to be three, and
@@ -1470,6 +1488,15 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     }
 
     private void removeAndClose(PoolEntry entry) {
+        // A connection closed under its borrower - from a rotation's grace or
+        // a shutdown - has its statement cache in the borrower's hands: taken
+        // from and given back to on that thread, without a lock, at this very
+        // moment perhaps. Closed from here it broke there, and a
+        // ConcurrentModificationException here ended the grace's loop over the
+        // other old-login connections. The connection's close ends the
+        // statements on the server; the cache goes when the borrower gives the
+        // connection back (release).
+        boolean lent = entry.state() == PoolEntry.State.IN_USE;
         entry.set(PoolEntry.State.CLOSED);
         if (entries.remove(entry)) {
             // The permit belongs to the connection, so it goes back with it -
@@ -1480,7 +1507,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         retired.increment();
         // The plans belong to this session and die with it; closing them first
         // keeps the driver's own bookkeeping straight.
-        entry.closeStatements();
+        if (!lent) {
+            entry.closeStatements();
+        }
         try {
             entry.connection().close();
         } catch (SQLException | RuntimeException | LinkageError | AssertionError ignored) {
@@ -1599,7 +1628,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             // an idle connection whose password has lapsed is worse than no
             // connection, because it looks usable right up to the moment it
             // is handed to somebody.
-            if (tooOld || idleTooLong || entry.credentialLapsed(now)) {
+            if (tooOld || idleTooLong || entry.credentialLapsed(now) || entry.isRetiringUnlent()) {
                 retire(entry);
                 spare--;
                 continue;
@@ -1860,6 +1889,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      * @return how many connections were retired immediately
      */
     public int rotateSecret(boolean closeIdleNow) {
+        if (closeIdleNow) {
+            closingRotations.incrementAndGet();          // before the count: see newEntry
+        }
         rotation.incrementAndGet();
         int closed = 0;
         if (closeIdleNow) {
@@ -1873,7 +1905,13 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             }
         }
         for (PoolEntry entry : List.copyOf(entries)) {
-            entry.retireOnReturn();
+            if (closeIdleNow) {
+                // One parked after the sweep above - by a login or a return
+                // racing it - is closed where it is found, not lent again.
+                entry.retireUnlent();
+            } else {
+                entry.retireOnReturn();
+            }
         }
         return closed;
     }

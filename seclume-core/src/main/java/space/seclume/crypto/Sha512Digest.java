@@ -45,7 +45,12 @@ sealed class Sha512Digest extends BlockDigest permits Sha384Digest {
     private static final long STATE_BYTES = W_OFFSET + 80 * 8L;
 
     Sha512Digest() {
-        super(128, 16, STATE_BYTES);
+        this(false);
+    }
+
+    /** With its buffers in secret pages when {@code secret} - see BlockDigest. */
+    Sha512Digest(boolean secret) {
+        super(128, 16, STATE_BYTES, secret);
     }
 
     @Override

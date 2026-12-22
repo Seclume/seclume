@@ -156,6 +156,12 @@ class HandedDelegationTest {
             assertTrue(Arrays.deepEquals(arguments, call.arguments()), describe(method)
                     + " changed its arguments: " + Arrays.deepToString(call.arguments()));
             Object expected = answers.get(call.method());
+            if (answered instanceof HandedResultSet rows) {
+                // A result is lent as a view naming the handed statement - over the driver's.
+                assertSame(handed, rows.getStatement(), describe(method)
+                        + " returned a result that names another statement");
+                answered = rows.delegate();
+            }
             if (method.getReturnType().isPrimitive()) {
                 assertEquals(expected, answered, describe(method)
                         + " did not return the driver's answer");
@@ -166,6 +172,61 @@ class HandedDelegationTest {
             checked++;
         }
         assertTrue(checked > 40, "only " + checked + " methods were checked");
+    }
+
+    /**
+     * The result view hands every call on as the statements do, and names the handed
+     * statement instead of the driver's.
+     */
+    @Test
+    void everyMethodOfAResultSetReachesTheDriversResult() throws Exception {
+        for (boolean yes : new boolean[] {true, false}) {
+            List<Call> calls = new ArrayList<>();
+            Map<Method, Object> answers = new java.util.HashMap<>();
+            java.sql.ResultSet driver = (java.sql.ResultSet) Proxy.newProxyInstance(
+                    java.sql.ResultSet.class.getClassLoader(), new Class<?>[] {java.sql.ResultSet.class},
+                    (self, method, arguments) -> {
+                        calls.add(new Call(method, arguments == null ? new Object[0] : arguments));
+                        return answers.computeIfAbsent(method, m -> answer(m.getReturnType(), yes));
+                    });
+            Statement statement = (Statement) answer(Statement.class, yes);
+            java.sql.ResultSet handed = HandedResultSet.of(driver, null, statement, handle(false));
+            assertSame(statement, handed.getStatement(), "the result names the handed statement");
+            assertTrue(calls.isEmpty(), "getStatement() asked the driver's result");
+            int checked = 0;
+            for (Method method : java.sql.ResultSet.class.getMethods()) {
+                if (Modifier.isStatic(method.getModifiers()) || method.getName().equals("getStatement")
+                        || method.getName().equals("unwrap") || method.getName().equals("isWrapperFor")) {
+                    continue;
+                }
+                Object[] arguments = arguments(method.getParameterTypes());
+                calls.clear();
+                Object answered;
+                try {
+                    answered = HandedResultSet.class.getMethod(method.getName(),
+                            method.getParameterTypes()).invoke(handed, arguments);
+                } catch (InvocationTargetException e) {
+                    throw new AssertionError(describe(method) + " threw", e.getCause());
+                }
+                assertEquals(1, calls.size(), describe(method) + " asked the driver "
+                        + calls.size() + " times");
+                Call call = calls.get(0);
+                assertEquals(method.getName(), call.method().getName(), describe(method));
+                assertTrue(Arrays.equals(method.getParameterTypes(),
+                        call.method().getParameterTypes()), describe(method) + " handed on to "
+                        + describe(call.method()));
+                assertTrue(Arrays.deepEquals(arguments, call.arguments()), describe(method)
+                        + " changed its arguments");
+                Object expected = answers.get(call.method());
+                if (method.getReturnType().isPrimitive()) {
+                    assertEquals(expected, answered, describe(method));
+                } else {
+                    assertSame(expected, answered, describe(method));
+                }
+                checked++;
+            }
+            assertTrue(checked > 180, "only " + checked + " methods were checked");
+        }
     }
 
     /** A pool handle that answers isClosed() with {@code closed}, and null to the rest. */
@@ -332,6 +393,9 @@ class HandedDelegationTest {
         }
         if (type == java.io.Reader.class) {
             return new java.io.StringReader("the driver's answer");
+        }
+        if (type == java.io.InputStream.class) {
+            return new java.io.ByteArrayInputStream(new byte[] {1});
         }
         if (type == java.net.URL.class) {
             try {

@@ -49,7 +49,8 @@ public class InsertBenchmark {
      * {@code default}: both drivers as they come. {@code rewrite}: both told
      * to send a batch of inserts as multi-row inserts - Connector/J's
      * {@code rewriteBatchedStatements}, pgjdbc's {@code reWriteBatchedInserts},
-     * seclume's {@code rewriteBatchedInserts}. Comparing one side's tuned
+     * mssql-jdbc's {@code useBulkCopyForBatchInsert}, seclume's
+     * {@code rewriteBatchedInserts}. Comparing one side's tuned
      * setting with the other's default would measure the setting.
      */
     @Param({"default", "rewrite"})
@@ -74,12 +75,16 @@ public class InsertBenchmark {
                     instanceof space.seclume.postgresql.jdbc.SeclumeDataSource postgres) {
                 postgres.setRewriteBatchedInserts(true);
             }
+            if (rewrite && source instanceof space.seclume.sqlserver.jdbc.TdsDataSource mssql) {
+                mssql.setRewriteBatchedInserts(true);
+            }
             connection = source.getConnection();
         } else {
             java.util.Properties properties = database.vendorProperties();
             if (rewrite) {
                 properties.setProperty("rewriteBatchedStatements", "true");   // Connector/J
                 properties.setProperty("reWriteBatchedInserts", "true");      // pgjdbc
+                properties.setProperty("useBulkCopyForBatchInsert", "true");  // mssql-jdbc
             }
             connection = DriverManager.getConnection(database.vendorUrl(), properties);
         }

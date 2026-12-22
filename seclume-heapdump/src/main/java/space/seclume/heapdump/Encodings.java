@@ -62,6 +62,36 @@ final class Encodings {
         return patterns;
     }
 
+    /**
+     * A secret that is text as a Flight Recorder string holds it when an event
+     * written from Java carries it: character by character, each a LEB128
+     * number - {@code ä} is {@code E4 01}, {@code €} is {@code AC 41}. Where
+     * every character is ASCII that is the UTF-8 already, and this is
+     * {@code null}. Not in {@link #ofText}: a heap dump does not hold it, and the
+     * test kit's check is of heap dumps.
+     */
+    static byte[] recordedChars(String secret) {
+        if (secret.chars().allMatch(c -> c < 0x80)) {
+            return null;
+        }
+        int length = 0;
+        for (int i = 0; i < secret.length(); i++) {
+            int c = secret.charAt(i);
+            length += c < 0x80 ? 1 : c < 0x4000 ? 2 : 3;
+        }
+        byte[] out = new byte[length]; // seclume-allow: the searcher needs the pattern it hunts for
+        int at = 0;
+        for (int i = 0; i < secret.length(); i++) {
+            int c = secret.charAt(i);
+            while (c >= 0x80) {
+                out[at++] = (byte) ((c & 0x7f) | 0x80);
+                c >>>= 7;
+            }
+            out[at++] = (byte) c;
+        }
+        return out;
+    }
+
     /** A secret that is bytes - a key: as it is, and its Base64 alone and inside a longer one. */
     static Map<String, byte[]> ofBytes(byte[] secret) {
         Map<String, byte[]> patterns = new LinkedHashMap<>();

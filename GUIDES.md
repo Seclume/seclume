@@ -60,6 +60,10 @@ read (it is read from the file, never from the command line, and never printed).
    ```sh
    java -jar seclume-heapcheck-0.15.0.jar --pid <pid> --secret-file /run/secrets/db-password
    ```
+   It takes the dump with `jcmd`, so it needs a JDK, not a bare JRE; it never connects to an
+   address the application names. Stopped with Ctrl-C or SIGTERM, it still deletes the dump; one
+   killed with SIGKILL leaves it until the next check, which removes its own leftover dumps older
+   than an hour.
 4. And for credentials nobody named, by their shape (tokens, keys, passwords in URLs):
    ```sh
    java -jar seclume-heapcheck-0.15.0.jar --pid <pid> --discover

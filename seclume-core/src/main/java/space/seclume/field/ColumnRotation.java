@@ -101,17 +101,41 @@ public final class ColumnRotation {
     /**
      * Which key each column's values are under.
      *
-     * @param keys    per column, the count per key number; {@code null} values are not counted
-     * @param primary the ring's primary key
+     * <p>A value whose header the ring cannot take - under a key the ring no
+     * longer holds, not in the format, too short - is not counted under any
+     * key but in {@code unreadable}, and the id of its row in
+     * {@code unreadableIds}: which key it was under is not known, so
+     * {@link #requireNoneUnder} retires no key while there is one. Look at
+     * those rows, repair or remove what they hold, and count again. The
+     * values themselves are never part of a census.
+     *
+     * @param keys          per column, the count per key number; {@code null} values are not counted
+     * @param primary       the ring's primary key
+     * @param unreadable    per column, the count of values whose key could not be read
+     * @param unreadableIds the row ids of the first {@value Progress#IDS_KEPT} rows holding such a value
      */
-    public record Census(Map<String, Map<Integer, Long>> keys, int primary) {
+    public record Census(Map<String, Map<Integer, Long>> keys, int primary, Map<String, Long> unreadable,
+            List<Object> unreadableIds) {
+
+        public Census {
+            unreadable = Map.copyOf(unreadable);
+            unreadableIds = List.copyOf(unreadableIds);
+        }
+
+        /** A census in which every value's key could be read. */
+        public Census(Map<String, Map<Integer, Long>> keys, int primary) {
+            this(keys, primary, Map.of(), List.of());
+        }
 
         /**
          * Before a key leaves the ring: refused while any value is still
          * counted under it. Nothing stopped a key from being taken out with
-         * values under it, and those were lost for good.
+         * values under it, and those were lost for good. Refused as well
+         * while any value's key could not be read ({@link #unreadable}): it
+         * may be under this key.
          *
-         * @throws IllegalStateException naming the columns that still hold values under it
+         * @throws IllegalStateException naming the columns that still hold values under it,
+         *                               or that hold values whose key could not be read
          */
         public void requireNoneUnder(int key) {
             List<String> holding = new ArrayList<>();
@@ -130,9 +154,27 @@ public final class ColumnRotation {
                         + String.join(", ", holding) + " - rotate them first, or they are lost "
                         + "with the key");
             }
+            long unknown = 0;
+            List<String> where = new ArrayList<>();
+            for (Map.Entry<String, Long> column : new TreeMap<>(unreadable).entrySet()) {
+                if (column.getValue() > 0) { // mutation-equivalent: a count of none adds nothing, and only the sum decides
+                    unknown += column.getValue();
+                    where.add(column.getKey() + " (" + column.getValue() + ")");
+                }
+            }
+            if (unknown > 0) {
+                throw new IllegalStateException(unknown + " values in " + String.join(", ", where)
+                        + " do not open with the ring, so whether they are under key " + key
+                        + " is not known - see unreadableIds() for their rows, repair or remove "
+                        + "them, and count again before the key goes");
+            }
         }
 
-        /** Values under another key than the primary - what a rotation still has to do. */
+        /**
+         * Values under another key than the primary - what a rotation still
+         * has to do. Values in {@link #unreadable} are not among them: a
+         * rotation cannot move them either.
+         */
         public long remaining() {
             long remaining = 0;
             for (Map<Integer, Long> column : keys.values()) {
@@ -261,23 +303,26 @@ public final class ColumnRotation {
                     continue;
                 }
                 Column column = columns.get(c);
-                if (column.column().needsReencryption(row[c])) {
-                    try {
-                        fresh[c] = column.column().reencrypt(row[c], context(column, rowId));
-                    } catch (FieldEncryptionException doesNotOpen) {
-                        // One value that does not open - tampered with, damaged,
-                        // under a key gone from the ring - stopped the whole
-                        // rotation. It is left as it is and counted, with its id.
-                        unreadable++;
-                        if (unreadableIds.size() < Progress.IDS_KEPT) { // mutation-equivalent: the batch is added to the run with Progress.plus, which keeps IDS_KEPT as well
-                            unreadableIds.add(rowId);
-                        }
+                try {
+                    // The header check in needsReencryption refuses a value under a
+                    // key gone from the ring, or not in the format, as reencrypt
+                    // refuses one whose tag does not fit: both are inside the catch.
+                    if (!column.column().needsReencryption(row[c])) {
+                        current++;
                         continue;
                     }
-                    changed.add(c);
-                } else {
-                    current++;
+                    fresh[c] = column.column().reencrypt(row[c], context(column, rowId));
+                } catch (FieldEncryptionException doesNotOpen) {
+                    // One value that does not open - tampered with, damaged,
+                    // under a key gone from the ring - stopped the whole
+                    // rotation. It is left as it is and counted, with its id.
+                    unreadable++;
+                    if (unreadableIds.size() < Progress.IDS_KEPT) { // mutation-equivalent: the batch is added to the run with Progress.plus, which keeps IDS_KEPT as well
+                        unreadableIds.add(rowId);
+                    }
+                    continue;
                 }
+                changed.add(c);
             }
             if (changed.isEmpty()) {
                 continue;
@@ -336,30 +381,48 @@ public final class ColumnRotation {
         return String.valueOf(rowId).getBytes(StandardCharsets.UTF_8); // seclume-allow: a row id, not a secret
     }
 
-    /** Counts, per column, the values under each key. Reads every row once; changes nothing. */
+    /**
+     * Counts, per column, the values under each key. Reads every row once;
+     * changes nothing. A value whose key cannot be read is counted in
+     * {@link Census#unreadable}, with its row's id, and the count goes on.
+     */
     public Census census(Connection connection) throws SQLException {
         Map<String, Map<Integer, Long>> counts = new LinkedHashMap<>();
-        StringBuilder sql = new StringBuilder("select ");
-        for (int c = 0; c < columns.size(); c++) {
-            sql.append(c == 0 ? "" : ", ").append(columns.get(c).sql());
-            counts.put(columns.get(c).sql(), new TreeMap<>());
+        Map<String, Long> unreadable = new LinkedHashMap<>();
+        List<Object> unreadableIds = new ArrayList<>();
+        StringBuilder sql = new StringBuilder("select ").append(id);
+        for (Column column : columns) {
+            sql.append(", ").append(column.sql());
+            counts.put(column.sql(), new TreeMap<>());
         }
         sql.append(" from ").append(table);
         try (PreparedStatement select = connection.prepareStatement(sql.toString());
              ResultSet rows = select.executeQuery()) {
             while (rows.next()) {
+                Object rowId = rows.getObject(1); // first: some drivers read a row's columns in order only
+                boolean rowUnreadable = false;
                 for (int c = 0; c < columns.size(); c++) {
-                    byte[] value = rows.getBytes(c + 1); // seclume-allow: ciphertext, not a secret
-                    if (value != null) {
-                        counts.get(columns.get(c).sql()).merge(columns.get(c).column().keyId(value),
-                                1L, Long::sum);
+                    byte[] value = rows.getBytes(c + 2); // seclume-allow: ciphertext, not a secret
+                    if (value == null) {
+                        continue;
                     }
+                    String name = columns.get(c).sql();
+                    try {
+                        counts.get(name).merge(columns.get(c).column().keyId(value), 1L, Long::sum);
+                    } catch (FieldEncryptionException noKey) {
+                        // One such value failed the count of the whole table.
+                        unreadable.merge(name, 1L, Long::sum);
+                        rowUnreadable = true;
+                    }
+                }
+                if (rowUnreadable && unreadableIds.size() < Progress.IDS_KEPT) {
+                    unreadableIds.add(rowId);
                 }
             }
         }
         Map<String, Map<Integer, Long>> frozen = new LinkedHashMap<>();
         counts.forEach((name, perKey) -> frozen.put(name, Map.copyOf(perKey)));
-        return new Census(Map.copyOf(frozen), keys.primary());
+        return new Census(Map.copyOf(frozen), keys.primary(), unreadable, unreadableIds);
     }
 
     /** Builds a {@link ColumnRotation}. */

@@ -74,6 +74,11 @@ carries; templates (`${...}`), masks (`****`) and the word `password` itself are
 `--ignore <detector>` leaves a detector out when its findings are understood; an unknown id is
 an error, not a filter that filters nothing. It reads about 40 MB of dump a second.
 
+Named secrets are found in dumps over 2 GB too: there the search goes through the file in
+overlapping windows, which finds what the search array by array would. In `--secret-dir`, every
+entry not starting with a dot is a secret; outside `--in-target`, an entry that is not a readable
+file - a sub-directory included - stops the check with exit code 2 instead of being skipped.
+
 ## What holds it
 
 An offset says a credential is in the dump; an audit needs the line of code. So for every
@@ -145,10 +150,13 @@ How it works:
 **In the application itself.** The Spring Boot starter does the same in the application's own
 JVM. It watches wherever the JVM writes its dumps, if it writes any:
 
-- `HeapDumpPath`, or the working directory when that is not set;
+- `HeapDumpPath` - a folder, or the file it names (`%p` and a `.1` suffix included) - or the working
+  directory when that is not set;
 - `seclume.heapdump.oom.folder` names another folder;
 - `seclume.heapdump.oom.interval` sets how often it looks (default 30s);
-- `seclume.heapdump.oom.redact=false` turns it off.
+- `seclume.heapdump.oom.redact=false` turns it off and is named among the weakened settings; any value
+  other than `true` or `false` stops the start. The application's own secrets stay in
+  `/actuator/heapdump` and the log masker either way.
 
 A dump from before a restart is redacted once the application is up again. A JVM that exits on
 the error (`-XX:+ExitOnOutOfMemoryError`) leaves the dump to that next start. The starter looks for
@@ -190,21 +198,28 @@ What a pod gets with `redact-dumps`:
 
 - **A folder for dumps.** An `emptyDir` named `seclume-dumps` at `/seclume/dumps` in each
   container, and `-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/seclume/dumps` as
-  `JAVA_TOOL_OPTIONS`. A container that sets `JAVA_TOOL_OPTIONS` already gets the options as
-  `JDK_JAVA_OPTIONS` instead, read by the `java` launcher. A container that sets both gets a
-  warning and no options - and so does one with `envFrom`, since a ConfigMap or Secret may set
-  either there, out of the webhook's sight, and an `env` entry would win over it (likewise for
-  `SPIFFE_ENDPOINT_SOCKET`). Nothing the pod sets is replaced, and the patch never repeats a value
-  of the pod's. A `-XX:HeapDumpPath` on the command line still wins over the injected one.
+  `JDK_JAVA_OPTIONS`, read by the `java` launcher. `JAVA_TOOL_OPTIONS` is left to the image. A
+  container that sets `JDK_JAVA_OPTIONS` already gets a warning and no options - and so does one
+  with `envFrom`, since a ConfigMap or Secret may set it there, out of the webhook's sight, and an
+  `env` entry would win over it (likewise for `SPIFFE_ENDPOINT_SOCKET`). Nothing the pod sets is
+  replaced, and the patch never repeats a value of the pod's. A `-XX:HeapDumpPath` on the command
+  line still wins over the injected one.
+- **Only where the sidecar can read the dump.** Every container that gets the dump folder must
+  have a known `runAsUser` - its own or the pod's - and they must all share it. Otherwise the pod
+  gets nothing for `redact-dumps` (no folder, no options, no sidecar) and a warning: a dump the
+  sidecar cannot read would stay unredacted on the node, and it would not exist without the
+  webhook.
 - **A sidecar, `seclume-redact-dumps`.** It runs `seclume-heapcheck --watch /seclume/dumps
   --discover` with `--secret-dir` for each volume in `secret-volumes`, mounted read-only. Every
   finished heap dump and Flight Recorder recording is redacted next to itself and the original
   deleted. To have recordings redacted too, write them there:
   `-XX:StartFlightRecording:dumponexit=true,filename=/seclume/dumps/`.
-- **The sidecar's own settings.** It runs as the application's user (`runAsUser` and
-  `runAsGroup` are copied from the first container), because HotSpot writes a dump readable by
-  its owner only. Its root file system is read-only, it holds no capabilities, and its memory is
-  limited (`--sidecar-memory`, 256Mi). `--native-sidecar` makes it an init container with
+- **The sidecar's own settings.** It runs as the application's user (the shared `runAsUser`,
+  with `runAsNonRoot` unless that is 0), because HotSpot writes a dump readable by its owner only,
+  and with `--delete-unredactable`, so a dump it cannot clean does not outlive the attempt. Its
+  root file system is read-only, it holds no capabilities, it has the `RuntimeDefault` seccomp
+  profile (or the pod's own, unless that is `Unconfined`), and its memory is limited
+  (`--sidecar-memory`, 256Mi). `--native-sidecar` makes it an init container with
   `restartPolicy: Always` (Kubernetes 1.29+), so it does not keep a Job's pod from completing.
 - **Set `--dump-size-limit`.** The dump folder is an `emptyDir` on the node's disk, and without
   a `sizeLimit` - the default - a dump as large as the heap, or several in a row, fills the
@@ -468,10 +483,17 @@ from outside. Give the format an appender of your own and wrap its encoder:
 whole: the part that is left is written. Cut after masking (`%.20redact{%msg}`) or not at all.
 Logback's `%.20msg` is cut after the rule's converter has masked it, and is safe.
 
-**Is anything masked?** With `seclume.logging.redact=true`, the starter checks at start that
-Logback runs one of seclume's converters or a `RedactingEncoder`, and warns when it does not -
-the switch alone installs the masker and masks no line. `seclume.logging.redact.strict=true`
-refuses to start instead.
+**Is anything masked?** With `seclume.logging.redact=true`, the starter checks at start every
+output of the backend SLF4J writes through, and warns about each that does not mask - the switch
+alone installs the masker and masks no line. Logback: every appender, through async ones, needs
+seclume's message and stack-trace converters (and a stack-trace word in its pattern) or a
+`RedactingEncoder`; other appenders cannot be vouched for. Log4j 2: a `PatternLayout` with the
+message and the throwable inside `%redact{}`. java.util.logging: a `RedactingFormatter` on every
+root handler. `seclume.logging.redact.strict=true` refuses to start instead, and so it does for a
+backend it cannot check.
+
+A closed masker withholds the lines it is asked for rather than pass them through; with the
+starter it stays installed after the context closes, so a failed start is reported masked.
 
 **java.util.logging**, and `System.Logger`, which writes there unless something else is
 installed - `RedactingFormatter` masks what another formatter makes of a record:

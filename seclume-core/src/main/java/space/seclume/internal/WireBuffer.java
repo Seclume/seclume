@@ -71,9 +71,38 @@ public final class WireBuffer implements AutoCloseable {
     private int limit;
     private boolean closed;
 
+    /** Whether this buffer is in secret memory: see {@link #secret}. */
+    private final boolean secret;
+
     public WireBuffer(int initialCapacity) {
-        this.segment = arena.allocate(Math.max(initialCapacity, 64));
+        this(initialCapacity, false);
+    }
+
+    private WireBuffer(int initialCapacity, boolean secret) {
+        this.secret = secret;
+        this.segment = allocate(arena, Math.max(initialCapacity, 64));
         this.view = segment.asByteBuffer();
+    }
+
+    /**
+     * A buffer for a message that carries a secret - a login with the password
+     * in it - in secret memory where the system offers it ({@link SecretMemory}),
+     * and grown there too. An ordinary buffer is the process's heap, readable by
+     * root through {@code /proc/<pid>/mem} until it is zeroed after the send.
+     * Only for such a message: secret memory is locked, and there is not much of it.
+     */
+    public static WireBuffer secret(int initialCapacity) {
+        return new WireBuffer(initialCapacity, true);
+    }
+
+    private MemorySegment allocate(Arena in, long size) {
+        if (secret) {
+            MemorySegment inSecretMemory = SecretMemory.allocate(size, in);
+            if (inSecretMemory != null) {
+                return inSecretMemory;
+            }
+        }
+        return in.allocate(size);
     }
 
     /**
@@ -178,7 +207,7 @@ public final class WireBuffer implements AutoCloseable {
         Arena next = Arena.ofShared();
         MemorySegment bigger;
         try {
-            bigger = next.allocate(size);
+            bigger = allocate(next, size);
         } catch (RuntimeException | Error e) {
             next.close();
             throw e;

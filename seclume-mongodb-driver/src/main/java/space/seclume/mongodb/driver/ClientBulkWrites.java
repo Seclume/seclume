@@ -82,13 +82,29 @@ final class ClientBulkWrites {
     static ClientBulkWriteResult run(Topology topology, LogicalSession session,
             CodecRegistry registry, WriteConcern writeConcern,
             List<? extends ClientNamespacedWriteModel> models, ClientBulkWriteOptions given) {
+        return run(topology, session, registry, writeConcern, models, given,
+                (in, command, statements, retryable) -> topology.write(in, "admin", command,
+                        "ops", statements, retryable));
+    }
+
+    /** How one batch's command goes to the server: {@link Topology#write}, or a test's stand-in. */
+    @FunctionalInterface
+    interface Sender {
+        Topology.Reply send(LogicalSession session, BsonDocument command,
+                List<BsonDocument> statements, boolean retryable);
+    }
+
+    static ClientBulkWriteResult run(Topology topology, LogicalSession session,
+            CodecRegistry registry, WriteConcern writeConcern,
+            List<? extends ClientNamespacedWriteModel> models, ClientBulkWriteOptions given,
+            Sender sender) {
         boolean acknowledged = writeConcern == null || writeConcern.isAcknowledged();
         if (session != null || !acknowledged) {
-            return runIn(topology, session, registry, writeConcern, models, given);
+            return runIn(topology, session, registry, writeConcern, models, given, sender);
         }
         LogicalSession own = topology.acquire(false, false);
         try {
-            return runIn(topology, own, registry, writeConcern, models, given);
+            return runIn(topology, own, registry, writeConcern, models, given, sender);
         } finally {
             topology.release(own);
         }
@@ -96,7 +112,8 @@ final class ClientBulkWrites {
 
     private static ClientBulkWriteResult runIn(Topology topology, LogicalSession session,
             CodecRegistry registry, WriteConcern writeConcern,
-            List<? extends ClientNamespacedWriteModel> models, ClientBulkWriteOptions given) {
+            List<? extends ClientNamespacedWriteModel> models, ClientBulkWriteOptions given,
+            Sender sender) {
         if (models.isEmpty()) {
             throw new IllegalArgumentException("bulkWrite needs at least one write");
         }
@@ -136,8 +153,7 @@ final class ClientBulkWrites {
                     boolean retryable = batch.stream().noneMatch(Op::multi);
                     Topology.Reply reply;
                     try {
-                        reply = topology.write(session, "admin", command, "ops", statements,
-                                retryable);
+                        reply = sender.send(session, command, statements, retryable);
                     } catch (MongoException failed) {
                         if (at == 0) {
                             throw failed;                   // nothing went through: as it is
@@ -146,7 +162,19 @@ final class ClientBulkWrites {
                                 summary.partial(), address);
                     }
                     address = reply.server().address();
-                    read(topology, session, reply, batch, at, summary, writeErrors, concernErrors);
+                    try {
+                        read(topology, session, reply, batch, at, summary, writeErrors,
+                                concernErrors);
+                    } catch (MongoException failed) {
+                        // A getMore for this batch's results failed. What earlier batches
+                        // did is known and committed: it is not lost with the error. In
+                        // the first batch the error goes as it is, as a failed command does.
+                        if (at == 0) {
+                            throw failed;
+                        }
+                        throw new ClientBulkWriteException(failed, concernErrors, writeErrors,
+                                summary.partial(), address);
+                    }
                     break;
                 } catch (BsonMaximumSizeExceededException tooLarge) {
                     if (count == 1) {

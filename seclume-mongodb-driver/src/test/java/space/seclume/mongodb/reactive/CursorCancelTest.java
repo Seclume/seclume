@@ -42,6 +42,7 @@ class CursorCancelTest {
                     return switch (method.getName()) {
                         case "hasNext" -> true;
                         case "next" -> 1L;
+                        case "available" -> 1;
                         case "close" -> {
                             closed.complete(Thread.currentThread().isInterrupted());
                             yield null;

@@ -1,6 +1,7 @@
 package space.seclume.spring;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,14 +13,16 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.MapPropertySource;
 
 import space.seclume.logging.SecretMasker;
 
 /**
  * seclume.logging.redact=true: the application's own secrets - here one named
- * by seclume.heapdump.secrets - are masked in what goes to the log, and no
- * longer once the context is closed; off unless asked for.
+ * by seclume.heapdump.secrets - are masked in what goes to the log, also
+ * after the context is closed or failed to start; off unless asked for.
  */
 class LogRedactionTest {
 
@@ -30,7 +33,7 @@ class LogRedactionTest {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.getEnvironment().getPropertySources()
                 .addFirst(new MapPropertySource("test", properties));
-        context.register(SeclumeOomDumpAutoConfiguration.class,
+        context.register(SeclumeRedactionSecretsAutoConfiguration.class, SeclumeOomDumpAutoConfiguration.class,
                 SeclumeLogRedactionAutoConfiguration.class);
         context.refresh();
         return context;
@@ -66,8 +69,9 @@ class LogRedactionTest {
             assertTrue(on.getBean(RedactionSecrets.class).labels().contains("seclume.heapdump.secrets.api"),
                     on.getBean(RedactionSecrets.class).labels().toString());
         }
-        assertEquals("calling with an-api-key-0123456789",
-                SecretMasker.maskInstalled("calling with an-api-key-0123456789"));
+        assertEquals("calling with [redacted:seclume.heapdump.secrets.api]",
+                SecretMasker.maskInstalled("calling with an-api-key-0123456789"),
+                "what is logged after the context, its shutdown included, is still masked");
 
         properties.put("seclume.logging.refresh-interval", "0s");
         Exception refused = assertThrows(Exception.class, () -> context(properties).close());
@@ -76,5 +80,39 @@ class LogRedactionTest {
             root = root.getCause();
         }
         assertTrue(root.getMessage().contains("refresh-interval"), root.getMessage());
+    }
+
+    /** A bean that fails with the secret in its message, made after the masker. */
+    @Configuration(proxyBeanMethods = false)
+    static class FailsWithTheSecret {
+        @Bean
+        Object failing(SeclumeLogRedactionAutoConfiguration.LogRedaction redaction) {
+            throw new IllegalStateException("the API refused key an-api-key-0123456789");
+        }
+    }
+
+    /**
+     * A start that fails closes the context's beans - the masker's among them -
+     * before the failure is reported: Spring Boot's "APPLICATION FAILED TO
+     * START" and its cause chain were written unmasked.
+     */
+    @Test
+    void aFailedStartIsReportedMasked() throws Exception {
+        Path key = Files.writeString(directory.resolve("api-key"), "an-api-key-0123456789");
+        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+        context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", Map.of(
+                "seclume.heapdump.secrets.api.provider", "file",
+                "seclume.heapdump.secrets.api.path", key.toString(),
+                "seclume.heapdump.oom.folder", directory.toString(),
+                "seclume.logging.redact", "true")));
+        context.register(SeclumeRedactionSecretsAutoConfiguration.class, SeclumeOomDumpAutoConfiguration.class,
+                SeclumeLogRedactionAutoConfiguration.class, FailsWithTheSecret.class);
+        Exception failed = assertThrows(Exception.class, context::refresh);
+        java.io.StringWriter trace = new java.io.StringWriter();
+        failed.printStackTrace(new java.io.PrintWriter(trace));
+        assertTrue(trace.toString().contains("an-api-key-0123456789"), "the failure carries the secret");
+        String reported = SecretMasker.maskInstalled(trace.toString());
+        assertFalse(reported.contains("an-api-key-0123456789"), reported);
+        assertTrue(reported.contains("the API refused key [redacted:seclume.heapdump.secrets.api]"), reported);
     }
 }

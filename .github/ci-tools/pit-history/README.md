@@ -57,6 +57,9 @@ class in it
 - is a test that works with files and finds its own class's location: its
   protection domain, or a resource's URL as a path.
 
+In an open closure every class is "in it": the closure reads the repository
+when any class of the classpath's directories does, reached by name or not.
+
 A test resource that names a path in the repository counts for every closure,
 except a README, a licence or a Markdown file beside the fixtures. Making a path
 absolute is not a way into the repository by itself: the path it makes absolute

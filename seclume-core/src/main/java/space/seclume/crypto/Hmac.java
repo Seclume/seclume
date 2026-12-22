@@ -42,15 +42,17 @@ public final class Hmac implements AutoCloseable {
     public Hmac(HashAlgorithm algorithm, MemorySegment key, long keyOffset, long keyLength) {
         int blockLength = algorithm.blockLength();
         this.digestLength = algorithm.digestLength();
-        this.inner = (BlockDigest) algorithm.newDigest();
-        this.outer = (BlockDigest) algorithm.newDigest();
-        this.innerChain = arena.allocate(inner.chainLength());
-        this.outerChain = arena.allocate(outer.chainLength());
-        this.scratch = arena.allocate(digestLength);
+        // Everything here is the key or follows from it: secret pages where
+        // the kernel has them, which not even root reads - see BlockDigest.
+        this.inner = (BlockDigest) algorithm.newKeyedDigest();
+        this.outer = (BlockDigest) algorithm.newKeyedDigest();
+        this.innerChain = BlockDigest.allocate(arena, inner.chainLength(), true);
+        this.outerChain = BlockDigest.allocate(arena, outer.chainLength(), true);
+        this.scratch = BlockDigest.allocate(arena, digestLength, true);
 
         // K0: longer keys are hashed, shorter ones padded with zeroes.
-        MemorySegment k0 = arena.allocate(blockLength);
-        MemorySegment pad = arena.allocate(blockLength);
+        MemorySegment k0 = BlockDigest.allocate(arena, blockLength, true);
+        MemorySegment pad = BlockDigest.allocate(arena, blockLength, true);
         try {
             if (keyLength > blockLength) {
                 algorithm.hash(key, keyOffset, keyLength, k0, 0);

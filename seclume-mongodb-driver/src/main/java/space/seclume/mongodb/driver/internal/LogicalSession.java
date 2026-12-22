@@ -47,6 +47,8 @@ public final class LogicalSession {
     private boolean snapshot;
     private BsonTimestamp snapshotTime;
     private final java.util.Set<AutoCloseable> cursors = new java.util.LinkedHashSet<>();
+    private boolean retired;
+    private volatile LogicalSession successor;
 
     /**
      * A new server session. Sessions are pooled and reused (see
@@ -62,6 +64,35 @@ public final class LogicalSession {
                 bytes.array()));
         this.explicit = explicit;
         this.causallyConsistent = causallyConsistent;
+    }
+
+    /**
+     * Ends this object's use: whoever still holds it - a closed or handed-off
+     * session, an iterable or publisher made with one - is refused from now
+     * on ({@link #checkOpen}). What the server session carries on with, its
+     * id and transaction number, goes to the object returned, which is the
+     * one pooled; so a stale holder never reaches the next borrower.
+     */
+    public synchronized LogicalSession retire() {
+        LogicalSession next = new LogicalSession(lsid, causallyConsistent);
+        next.transactionNumber = transactionNumber;
+        next.lastUsedNanos = lastUsedNanos;
+        next.dirty = dirty;
+        retired = true;
+        unpin();
+        successor = next;
+        return next;
+    }
+
+    /**
+     * Refuses a session that was given back or handed off.
+     *
+     * @throws IllegalStateException when it was
+     */
+    public synchronized void checkOpen() {
+        if (retired) {
+            throw new IllegalStateException("the session is closed");
+        }
     }
 
     /** Taken from the pool for another use: its id and transaction number stay. */
@@ -291,12 +322,17 @@ public final class LogicalSession {
     }
 
     public synchronized long advanceTransactionNumber() {
+        checkOpen();
         return ++transactionNumber;
     }
 
     /** After a network error the server may hold state for it the driver cannot know: not reused. */
     public void markDirty() {
         dirty = true;
+        LogicalSession next = successor;
+        if (next != null) {
+            next.markDirty();                  // a command still under way when it was given back
+        }
     }
 
     public boolean dirty() {
@@ -326,6 +362,7 @@ public final class LogicalSession {
     }
 
     public synchronized void startTransaction(TransactionOptions options) {
+        checkOpen();
         if (snapshot) {
             throw new IllegalStateException("transactions are not supported in a snapshot "
                     + "session");
@@ -370,6 +407,7 @@ public final class LogicalSession {
      * {@link #unpin}.
      */
     synchronized void pin(ServerPool server) {
+        checkOpen();
         if (pinned == server) {
             return;
         }
@@ -426,6 +464,7 @@ public final class LogicalSession {
      * @param read whether the command reads, for causal consistency
      */
     synchronized void decorate(BsonDocument command, boolean read) {
+        checkOpen();
         command.put("lsid", lsid);
         if (inTransaction()) {
             command.put("txnNumber", new BsonInt64(transactionNumber));

@@ -18,7 +18,12 @@ import java.util.Set;
  *     {@code seclume-heapcheck --watch} on it: every finished heap dump and
  *     Flight Recorder recording is redacted where it lies and the original
  *     deleted. {@value #SECRET_VOLUMES} names pod volumes - a mounted
- *     Kubernetes secret - whose files the sidecar looks for as well.</li>
+ *     Kubernetes secret - whose files the sidecar looks for as well. A dump
+ *     is readable by its owner only, so the sidecar runs as the user of the
+ *     containers with the folder: unless the pod names that user
+ *     ({@code runAsUser}, the container's or the pod's) and they all share
+ *     it, nothing is injected and a warning says why. A dump the sidecar
+ *     cannot make clean is deleted.</li>
  * <li>{@value #SPIFFE}{@code : "true"} - the SPIFFE Workload API socket
  *     (the SPIFFE CSI driver's volume, or a host directory) mounted read-only,
  *     and {@code SPIFFE_ENDPOINT_SOCKET} pointing at it, which seclume-keys'
@@ -27,11 +32,16 @@ import java.util.Set;
  *     pod's containers otherwise.</li>
  * </ul>
  *
- * <p>Nothing the pod sets is replaced: a container that already has
- * {@code JAVA_TOOL_OPTIONS} gets the options as {@code JDK_JAVA_OPTIONS},
- * one with both gets a warning instead. So does a container with
- * {@code envFrom}: a ConfigMap or Secret may set either variable there,
- * unseen by the webhook, and an {@code env} entry would win over it. The patch never repeats a value of
+ * <p>Nothing the pod sets is replaced: the options go to
+ * {@code JDK_JAVA_OPTIONS}, which the {@code java} launcher reads (JDK 9 and
+ * later) - not to {@code JAVA_TOOL_OPTIONS}, which images set in their
+ * {@code ENV}, unseen by the webhook, and which an {@code env} entry would
+ * replace. An image that sets {@code JDK_JAVA_OPTIONS} itself loses it the
+ * same way; a JVM not started by that launcher gets no options, and writes
+ * no dump there. A container that sets {@code JDK_JAVA_OPTIONS} gets a
+ * warning instead. So does a container with {@code envFrom}: a ConfigMap or
+ * Secret may set either variable there, unseen by the webhook, and an
+ * {@code env} entry would win over it. The patch never repeats a value of
  * the pod's - an environment variable may hold a password - and applying it
  * twice changes nothing: what is injected is recorded in {@value #INJECTED}
  * and found again by its names.
@@ -330,9 +340,90 @@ final class Injection {
             }
         }
 
+        /**
+         * The value of {@code id} - {@code runAsUser}, {@code runAsGroup} -
+         * the container runs with: its own securityContext's, else the pod's,
+         * else {@code null} (the image decides).
+         */
+        private Object effective(int index, String id) {
+            Object own = Json.asObject(container(index).get("securityContext")).get(id);
+            if (own instanceof Json.Number) {
+                return own;
+            }
+            Object pod = Json.asObject(spec.get("securityContext")).get(id);
+            return pod instanceof Json.Number ? pod : null;
+        }
+
+        /** The {@code id} all {@code containers} share, or {@code null}. */
+        private Object shared(List<Integer> containers, String id) {
+            Object shared = null;
+            for (int index : containers) {
+                Object value = effective(index, id);
+                if (value == null || shared != null && !shared.equals(value)) {
+                    return null;
+                }
+                shared = value;
+            }
+            return shared;
+        }
+
+        /**
+         * The user all {@code containers} run as, or {@code null} with a
+         * warning when the pod does not say, or they differ.
+         */
+        private Object user(List<Integer> containers) {
+            if (containers.isEmpty()) {
+                warnings.add("seclume: no container gets the dump folder, so dumps are not "
+                        + "redacted");
+                return null;
+            }
+            Object user = null;
+            int first = -1;
+            for (int index : containers) {
+                Object value = effective(index, "runAsUser");
+                if (value == null) {
+                    warnings.add("seclume: container " + name(index) + " sets no runAsUser, "
+                            + "nor does the pod, so the sidecar cannot be made its user and "
+                            + "could not read its dumps - dumps are not turned on. Set "
+                            + "runAsUser in its securityContext or the pod's");
+                    return null;
+                }
+                if (user == null) {
+                    user = value;
+                    first = index;
+                } else if (!user.equals(value)) {
+                    warnings.add("seclume: containers " + name(first) + " and " + name(index)
+                            + " run as different users (runAsUser), and the sidecar can read "
+                            + "the dumps of one user only - dumps are not turned on. Name the "
+                            + "containers of one user in " + CONTAINERS);
+                    return null;
+                }
+            }
+            return user;
+        }
+
         boolean redactDumps(List<Integer> targets, String secretVolumes, Settings settings) {
             if (volumeNames.contains(DUMPS_VOLUME) || hasContainer(SIDECAR)) {
                 return false;                     // there already
+            }
+            List<Integer> folder = new ArrayList<>();
+            for (int index : targets) {
+                if (mountedAt(index, DUMPS)) {
+                    warnings.add("seclume: container " + name(index) + " has something at "
+                            + DUMPS + " already, so its dumps are not redacted");
+                } else {
+                    folder.add(index);
+                }
+            }
+            // HotSpot writes a dump readable by its owner only, and the
+            // sidecar holds no capability to read past that: it must be the
+            // user every container with the folder runs as. Unless the pod
+            // says which user that is, the image decides, and a sidecar of
+            // another user would leave every dump on the node unredacted - a
+            // dump that only exists because the options were added here.
+            Object user = user(folder);
+            if (user == null) {
+                return false;
             }
             Map<String, Object> emptyDir = new LinkedHashMap<>();
             if (settings.dumpSizeLimit() != null) {
@@ -342,38 +433,31 @@ final class Injection {
             volume.put("name", DUMPS_VOLUME);
             volume.put("emptyDir", emptyDir);
             volume(volume);
-            Map<String, Object> securityContext = null;
-            for (int index : targets) {
-                if (mountedAt(index, DUMPS)) {
-                    warnings.add("seclume: container " + name(index) + " has something at "
-                            + DUMPS + " already, so its dumps are not redacted");
-                    continue;
-                }
+            for (int index : folder) {
                 mount(index, mountOf(DUMPS_VOLUME, DUMPS, false));
                 if (hasEnvFrom(index)) {
                     warnings.add("seclume: container " + name(index) + " takes variables from "
                             + "envFrom, which may set JAVA_TOOL_OPTIONS or JDK_JAVA_OPTIONS - "
                             + "and a variable added here would replace it. Add " + JVM_OPTIONS
                             + " to one of them, or its dumps go elsewhere");
-                } else if (!hasEnv(index, "JAVA_TOOL_OPTIONS")) {
-                    env(index, "JAVA_TOOL_OPTIONS", JVM_OPTIONS);
                 } else if (!hasEnv(index, "JDK_JAVA_OPTIONS")) {
+                    // Not JAVA_TOOL_OPTIONS: images set that one (an agent, the
+                    // heap's size) where the webhook cannot see it, and a
+                    // variable of the pod's would replace it.
                     env(index, "JDK_JAVA_OPTIONS", JVM_OPTIONS);
                 } else {
-                    warnings.add("seclume: container " + name(index) + " sets JAVA_TOOL_OPTIONS "
-                            + "and JDK_JAVA_OPTIONS - add " + JVM_OPTIONS + " to one of them, "
-                            + "or its dumps go elsewhere");
-                }
-                if (securityContext == null) {
-                    securityContext = Json.asObject(container(index).get("securityContext"));
+                    warnings.add("seclume: container " + name(index) + " sets JDK_JAVA_OPTIONS "
+                            + "- add " + JVM_OPTIONS + " to it, or its dumps go elsewhere");
                 }
             }
 
+            // A dump the sidecar cannot make clean is deleted rather than kept:
+            // it would hold every secret the application had.
             List<Object> command = new ArrayList<>(List.of("java", "-XX:+UseSerialGC",
                     "-XX:-UsePerfData", "-XX:MaxRAMPercentage=75",
                     "--enable-native-access=ALL-UNNAMED", "-jar", settings.heapcheckJar(),
                     "--watch", DUMPS, "--interval", settings.interval().toSeconds() + "s",
-                    "--discover"));
+                    "--discover", "--delete-unredactable"));
             List<Object> sidecarMounts = new ArrayList<>(List.of(
                     mountOf(DUMPS_VOLUME, DUMPS, false)));
             if (secretVolumes != null) {
@@ -403,14 +487,25 @@ final class Injection {
             // The dumps are the application's, written readable by their owner
             // only: the sidecar is that user, and can do nothing else.
             Map<String, Object> context = new LinkedHashMap<>();
-            for (String id : List.of("runAsUser", "runAsGroup", "runAsNonRoot")) {
-                if (securityContext != null && securityContext.containsKey(id)) {
-                    context.put(id, securityContext.get(id));
-                }
+            context.put("runAsUser", user);
+            Object group = shared(folder, "runAsGroup");
+            if (group != null) {
+                context.put("runAsGroup", group);
+            }
+            if (!new Json.Number("0").equals(user)) {
+                context.put("runAsNonRoot", Boolean.TRUE);
             }
             context.put("allowPrivilegeEscalation", Boolean.FALSE);
             context.put("readOnlyRootFilesystem", Boolean.TRUE);
             context.put("capabilities", Map.of("drop", List.of("ALL")));
+            // Pod Security admission judges the pod after this webhook, and its
+            // restricted level wants a profile on every container: the pod's
+            // own, if it has one, or the runtime's default - never none.
+            Object podProfile = Json.asObject(Json.asObject(spec.get("securityContext"))
+                    .get("seccompProfile")).get("type");
+            if (!(podProfile instanceof String type) || type.equals("Unconfined")) {
+                context.put("seccompProfile", Map.of("type", "RuntimeDefault"));
+            }
             sidecar.put("securityContext", context);
             if (settings.nativeSidecar()) {
                 sidecar.put("restartPolicy", "Always");

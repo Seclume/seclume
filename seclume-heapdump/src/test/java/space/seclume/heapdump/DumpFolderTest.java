@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -94,6 +95,25 @@ class DumpFolderTest {
                 DumpFolder.Settings.discovery(Set.of())));
     }
 
+    /**
+     * A dump under a name with no {@code .hprof} - the one {@code HeapDumpPath}
+     * gave - is taken when it is named, and its copy keeps the whole name.
+     */
+    @Test
+    void aDumpUnderAnyNameIsTakenWhenNamed(@TempDir Path folder) throws IOException {
+        Path dump = Files.write(folder.resolve("heap.bin"), dump("ghp_" + alnum(36), true));
+        Files.setLastModifiedTime(dump, FileTime.from(Instant.parse("2026-10-30T00:15:00Z")));
+        assertEquals(List.of(), DumpFolder.candidates(folder), "only .hprof unless named");
+        assertEquals(List.of(dump), DumpFolder.candidates(folder, "heap.bin"::equals));
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder, "heap.bin"::equals,
+                DumpFolder.Settings.discovery(Set.of()), java.time.Duration.ofHours(1),
+                outcome -> { })) {
+            assertEquals(0, watch.checkNow());
+            assertEquals(1, watch.checkNow());
+        }
+        assertEquals(List.of("heap.bin-20261030T001500Z.redacted.hprof"), names(folder));
+    }
+
     @Test
     void theNextDumpOfTheSamePidFindsItsNameFreeAndItsCopyANewOne(@TempDir Path folder)
             throws IOException {
@@ -170,6 +190,25 @@ class DumpFolderTest {
         assertTrue(Files.exists(fresh), "a redaction in progress lost its copy");
     }
 
+    /** The partial copy a redaction makes itself, left by one that died, goes too. */
+    @Test
+    void aStalePartialCopyAsTheRedactionNamesItIsRemoved(@TempDir Path folder)
+            throws IOException {
+        Path stale = Redactor.partialCopy(folder);
+        Files.writeString(stale, "the dump, not overwritten yet");
+        Files.setLastModifiedTime(stale, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
+        Path fresh = Redactor.partialCopy(folder);
+        DumpFolder.redactAll(folder, DumpFolder.Settings.discovery(Set.of()));
+        assertFalse(Files.exists(stale), "a dead redaction's copy is still there");
+        assertTrue(Files.exists(fresh), "a redaction in progress lost its copy");
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder,
+                DumpFolder.Settings.discovery(Set.of()), Duration.ofHours(1), outcome -> { })) {
+            Files.setLastModifiedTime(fresh, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
+            watch.checkNow();
+            assertFalse(Files.exists(fresh), "the watch left a dead redaction's copy");
+        }
+    }
+
     /** Watching: a dump is taken once it is finished and has stopped growing - and a failure is said once. */
     @Test
     void theWatchTakesADumpOnceItHasStoppedGrowing(@TempDir Path folder) throws Exception {
@@ -198,5 +237,83 @@ class DumpFolderTest {
             assertEquals(List.of(0, 1, 0, 0), takes, "a dump that fails is tried once");
             assertNull(outcomes.get(outcomes.size() - 1).redacted());
         }
+    }
+
+    /**
+     * A dump the redaction cannot open - another user's, mode 0600, in a shared
+     * folder - is one failed dump: reported once, deleted where that is asked
+     * for, and the dumps after it are redacted all the same.
+     */
+    @Test
+    void aDumpThatCannotBeOpenedStopsNothingElse(@TempDir Path folder) throws Exception {
+        String token = "ghp_" + alnum(36);
+        Path unreadable = Files.write(folder.resolve("java_pid1.hprof"), dump("ghp_" + alnum(36), true));
+        Path readable = Files.write(folder.resolve("java_pid2.hprof"), dump(token, true));
+        Runnable restore = denyReading(unreadable);
+        try {
+            List<DumpFolder.Outcome> outcomes = new CopyOnWriteArrayList<>();
+            try (DumpFolder.Watch watch = DumpFolder.watch(folder,
+                    DumpFolder.Settings.discovery(Set.of()), Duration.ofHours(1), outcomes::add)) {
+                List<Integer> takes = new ArrayList<>();
+                for (int i = 0; i < 4; i++) {
+                    takes.add(watch.checkNow());
+                }
+                assertEquals(List.of(0, 2, 0, 0), takes, "both dumps taken on once");
+                assertEquals(2, outcomes.size(), outcomes.toString());
+                DumpFolder.Outcome failed = outcomes.get(0);
+                assertEquals(unreadable, failed.original());
+                assertFalse(failed.ok());
+                assertFalse(failed.deleted());
+                assertTrue(outcomes.get(1).ok(), outcomes.get(1).describe());
+            }
+            assertTrue(Files.exists(unreadable), "kept unless deleting is asked for");
+            assertFalse(Files.exists(readable));
+            for (String name : names(folder)) {
+                if (name.endsWith(".redacted.hprof")) {
+                    assertFalse(contains(Files.readAllBytes(folder.resolve(name)),
+                            token.getBytes(StandardCharsets.US_ASCII)), "the token is still there");
+                }
+            }
+
+            Files.write(folder.resolve("java_pid3.hprof"), dump("ghp_" + alnum(36), true));
+            List<DumpFolder.Outcome> all = DumpFolder.redactAll(folder,
+                    new DumpFolder.Settings(List.of(), true, Set.of(), true));
+            assertEquals(2, all.size(), all.toString());
+            assertTrue(all.get(0).deleted(), all.get(0).describe());
+            assertTrue(all.get(1).ok(), all.get(1).describe());
+            assertFalse(Files.exists(unreadable), "--delete-unredactable left the dump it could not open");
+        } finally {
+            restore.run();
+        }
+    }
+
+    /** Takes the right to read {@code file} from its owner; the returned action gives it back. */
+    private static Runnable denyReading(Path file) throws IOException {
+        java.nio.file.attribute.AclFileAttributeView acl = Files.getFileAttributeView(file,
+                java.nio.file.attribute.AclFileAttributeView.class);
+        if (acl != null) {
+            List<java.nio.file.attribute.AclEntry> original = acl.getAcl();
+            List<java.nio.file.attribute.AclEntry> denied = new ArrayList<>();
+            denied.add(java.nio.file.attribute.AclEntry.newBuilder()
+                    .setType(java.nio.file.attribute.AclEntryType.DENY)
+                    .setPrincipal(Files.getOwner(file))
+                    .setPermissions(java.nio.file.attribute.AclEntryPermission.READ_DATA).build());
+            denied.addAll(original);
+            acl.setAcl(denied);
+            assumeFalse(Files.isReadable(file), "the file system ignores the deny entry");
+            return () -> {
+                try {
+                    if (Files.exists(file)) {
+                        acl.setAcl(original);
+                    }
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            };
+        }
+        Files.setPosixFilePermissions(file,
+                java.nio.file.attribute.PosixFilePermissions.fromString("-w-------"));
+        assumeFalse(Files.isReadable(file), "root reads every file");
+        return () -> { };
     }
 }

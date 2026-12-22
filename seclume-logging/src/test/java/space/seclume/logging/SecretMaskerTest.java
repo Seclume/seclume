@@ -1,6 +1,7 @@
 package space.seclume.logging;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -103,8 +104,29 @@ class SecretMaskerTest {
             SecretMasker.install(masker);
             assertEquals("x [redacted:db]", SecretMasker.maskInstalled("x second-password"));
         }
+        assertFalse(SecretMasker.maskInstalled("x second-password").contains("second-password"),
+                "a closed masker stays installed, and withholds");
+        SecretMasker.install(null);
         assertEquals("x second-password", SecretMasker.maskInstalled("x second-password"),
-                "a closed masker is no longer installed");
+                "uninstalled explicitly");
+    }
+
+    /**
+     * A masker closed while it is still installed - a framework shutting down,
+     * or failing to start, and logging on - passed every line through as it was.
+     */
+    @Test
+    void aClosedInstalledMaskerDoesNotPassSecretsThrough() {
+        SecretMasker masker = new SecretMasker(Map.of("db", new StaticSecretProvider("closed-Pa55word")));
+        try {
+            SecretMasker.install(masker);
+            assertEquals("pw=[redacted:db]", SecretMasker.maskInstalled("pw=closed-Pa55word"));
+            masker.close();
+            assertFalse(SecretMasker.maskInstalled("pw=closed-Pa55word").contains("closed-Pa55word"));
+            assertFalse(masker.mask("pw=closed-Pa55word").contains("closed-Pa55word"));
+        } finally {
+            SecretMasker.install(null);
+        }
     }
 
     /**

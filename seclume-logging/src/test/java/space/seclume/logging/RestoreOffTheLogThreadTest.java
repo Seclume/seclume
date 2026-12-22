@@ -1,6 +1,7 @@
 package space.seclume.logging;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.foreign.MemorySegment;
@@ -77,6 +78,78 @@ class RestoreOffTheLogThreadTest {
                 masked = masker.mask("x restored-Pa55word");
             } while (!masked.equals("x [redacted:db]") && System.nanoTime() < deadline);
             assertEquals("x [redacted:db]", masked);
+        }
+    }
+
+    /**
+     * While a checkpoint is prepared the secrets are wiped again and again. A
+     * line that waited for the reading after one wipe, released just as the
+     * next wipe landed, found no forms - and went out as it was.
+     */
+    @Test
+    void aWipeDuringTheRestoreNeverReleasesALineUnmasked() throws Exception {
+        for (int round = 0; round < 3; round++) {
+            SlowProvider provider = new SlowProvider();
+            try (SecretMasker masker = new SecretMasker(Map.of("db", provider))) {
+                space.seclume.internal.Checkpoint.wipeAll();
+                CountDownLatch gate = new CountDownLatch(1);
+                provider.gate = gate;
+                AtomicReference<String> line = new AtomicReference<>();
+                Thread logger = Thread.ofPlatform().start(
+                        () -> line.set(masker.mask("x restored-Pa55word")));
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (provider.readOn.get() == null && System.nanoTime() < deadline) {
+                    Thread.sleep(5);
+                }
+                // The next wipe arrives while the secrets are being read, and
+                // the reading ends right after.
+                Thread wipe = Thread.ofPlatform().start(space.seclume.internal.Checkpoint::wipeAll);
+                Thread.sleep(50);
+                gate.countDown();
+                wipe.join();
+                logger.join();
+                String written = line.get();
+                assertTrue(written.equals("x [redacted:db]") || written.equals(SecretMasker.WITHHELD),
+                        "round " + round + ": " + written);
+                provider.gate = null;
+            }
+        }
+    }
+
+    /**
+     * A source that fails outright after a restore - an error, not an
+     * exception - leaves the masker asking for an early retry; the reading
+     * ends, and lines do not wait on it for ever.
+     */
+    @Test
+    void aSourceThatFailsAfterARestoreAsksForARetry() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean fail = new java.util.concurrent.atomic.AtomicBoolean();
+        SecretProvider failing = new SecretProvider() {
+            @Override
+            public int writeSecret(MemorySegment target) {
+                if (fail.get()) {
+                    throw new AssertionError("the vault is gone");
+                }
+                MemorySegment.copy(SECRET, 0, target, ValueLayout.JAVA_BYTE, 0, SECRET.length);
+                return SECRET.length;
+            }
+
+            @Override
+            public int maxSecretLength() {
+                return 64;
+            }
+        };
+        try (SecretMasker masker = new SecretMasker(Map.of("db", failing))) {
+            assertTrue(masker.complete());
+            fail.set(true);
+            space.seclume.internal.Checkpoint.wipeAll();
+            masker.mask("x");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (masker.complete() && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            assertFalse(masker.complete(), "a failed reading did not ask for a retry");
+            assertEquals("plain line", masker.mask("plain line"));
         }
     }
 

@@ -90,13 +90,14 @@ switch it as the vendor's option does ([MIGRATING.md](MIGRATING.md) lists every 
 | `currentSchema` | - | PostgreSQL: the search path to start with, as pgjdbc's. |
 | `stringtype` | `unspecified` | PostgreSQL: string parameters leave their type to the server; `varchar` is refused. |
 | `statementCacheSize` | `32` | PostgreSQL: prepared statements kept per connection. `0` turns the cache off. |
-| `rewriteBatchedInserts` | `false` | PostgreSQL and MySQL: a batch of inserts as one multi-row insert, as pgjdbc's and Connector/J's option. |
+| `rewriteBatchedInserts` | `false` | PostgreSQL, MySQL and SQL Server: a batch of inserts as multi-row inserts, as pgjdbc's and Connector/J's option. On SQL Server blocks of up to 1000 rows and 2098 parameters; each block succeeds, fails and commits as a whole. |
 | `useAffectedRows` | `false` | MySQL: an `UPDATE` counts the rows changed instead of the rows matched. |
 | `tinyInt1isBit` | `true` | MySQL: `TINYINT(1)` reads as a boolean. |
 | `zeroDateTimeBehavior` | `EXCEPTION` | MySQL: `CONVERT_TO_NULL` or `ROUND` for `0000-00-00`. |
 | `connectionTimeZone` | the JVM's zone | MySQL: the zone the server's times are taken to be in, as Connector/J's; its older name `serverTimezone` is read as well. |
 | `loadDataLocal` | `false` | MySQL: allow `LOAD DATA LOCAL INFILE` (the server then reads a file of this machine). |
 | `sendTimeAsDatetime` | `true` | SQL Server: a `java.sql.Time` goes as a date and time on 1970-01-01, as with mssql-jdbc. |
+| `commitOutcome` | `ask` | Oracle: `ask` asks a Transaction Guard service (`COMMIT_OUTCOME = TRUE`) what became of a COMMIT whose answer was lost, so `commit()` returns or says rolled back (`40000`) instead of `08007`; needs `EXECUTE` on `DBMS_APP_CONT`, and without it reports `08007` as before. `off` only reports. Anything else is refused. |
 | `oracle.jdbc.J2EE13Compliant` | the system property of that name, else `false` | Oracle: as ojdbc's - `true` makes a `FLOAT` column (`float(n)`, `real`, `double precision`) a `Double` to `getObject` and `Types.FLOAT` in the metadata. Anything but `true` or `false` is refused. |
 | `varcharParameters` | `auto` | SQL Server: string parameters as `varchar` where the column is one; `off` sends `nvarchar` always. |
 

@@ -170,6 +170,181 @@ public final class Attribution {
         return found;
     }
 
+    // ----------------------------------------------------- the structure --
+
+    /** The record tags HotSpot writes. */
+    private static final Set<Integer> RECORD_TAGS = Set.of(0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+            0x07, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x1c, 0x2c);
+
+    /**
+     * A fingerprint of the dump's structure, read strictly from its header to
+     * its last byte: every record whole and of a known tag, every heap
+     * sub-record ending where its record says. Taken in are the tags,
+     * lengths, counts, types, ids and references - what a tool needs to open
+     * the dump; left out are the values a redaction may overwrite: the text
+     * of names, the field data of instances, the elements of primitive arrays,
+     * primitive constants and statics.
+     *
+     * <p>Two files with the same fingerprint have the same objects in the same
+     * places; a redacted copy must have the original's.
+     *
+     * @throws IOException where the file is not an HPROF dump whole to its end
+     */
+    static long structure(Path dump) throws IOException {
+        return structure(dump, null);
+    }
+
+    /** Where a heap dump holds a value: the bytes a redaction may overwrite. */
+    interface Values {
+        /** The value at {@code position}, {@code length} bytes; called in file order. */
+        void value(long position, long length);
+    }
+
+    /**
+     * {@link #structure(Path)}, telling {@code values} - where not {@code null} -
+     * every value it passes over: the text of a name, the field data of an
+     * instance, the elements of a primitive array, a primitive constant or static.
+     */
+    static long structure(Path dump, Values values) throws IOException {
+        Attribution walk = new Attribution(dump);
+        walk.values = values;
+        return walk.walkStructure();
+    }
+
+    private long fingerprint;
+    private Values values;
+
+    private void value(Input in, long length) throws IOException {
+        if (values != null && length > 0) {
+            values.value(in.position(), length);
+        }
+        in.skip(length);
+    }
+
+    private void mix(long value) {
+        fingerprint = Long.rotateLeft((fingerprint ^ value) * 0x9e3779b97f4a7c15L, 29);
+    }
+
+    private void mixBytes(Input in, long length) throws IOException {
+        for (long i = 0; i < length; i++) {
+            mix(in.u1());
+        }
+    }
+
+    private long walkStructure() throws IOException {
+        fingerprint = 0x6a09e667f3bcc908L;
+        try (Input in = new Input(dump)) {
+            idSize = in.header();
+            mix(idSize);
+            while (in.remaining() > 0) {
+                long at = in.position();
+                if (in.remaining() < 9) {
+                    throw new IOException("the dump ends in a record header at " + at);
+                }
+                int tag = in.u1();
+                if (!RECORD_TAGS.contains(tag)) {
+                    throw new IOException("unknown hprof record tag 0x" + Integer.toHexString(tag)
+                            + " at " + at);
+                }
+                long time = in.u4();
+                long length = in.u4();
+                long end = in.position() + length;
+                if (end > in.size) {
+                    throw new IOException("an hprof record at " + at + " runs past the end of the dump");
+                }
+                mix(tag);
+                mix(time);
+                mix(length);
+                switch (tag) {
+                    case TAG_STRING -> {
+                        if (length < idSize) {
+                            throw new IOException("a name record at " + at + " is shorter than its id");
+                        }
+                        mix(in.id(idSize));
+                        value(in, length - idSize);         // the text: a value
+                    }
+                    case TAG_HEAP_DUMP, TAG_HEAP_DUMP_SEGMENT -> heapStructure(in, end);
+                    default -> mixBytes(in, length);
+                }
+                if (in.position() != end) {
+                    throw new IOException("an hprof record of tag 0x" + Integer.toHexString(tag)
+                            + " ended at " + in.position() + " instead of " + end);
+                }
+            }
+        }
+        return fingerprint;
+    }
+
+    private void heapStructure(Input in, long end) throws IOException {
+        while (in.position() < end) {
+            int sub = in.u1();
+            mix(sub);
+            switch (sub) {
+                case 0xff, 0x05, 0x07 -> mixBytes(in, idSize);
+                case 0x01 -> mixBytes(in, 2L * idSize);
+                case 0x02, 0x03, 0x08 -> mixBytes(in, idSize + 8L);
+                case 0x04, 0x06 -> mixBytes(in, idSize + 4L);
+                case 0xfe -> mixBytes(in, 4L + idSize);
+                case 0x20 -> classStructure(in);
+                case 0x21 -> {
+                    mixBytes(in, 2L * idSize + 4);
+                    long bytes = in.u4();
+                    mix(bytes);
+                    value(in, bytes);                       // the field data: values
+                }
+                case 0x22 -> {
+                    mixBytes(in, idSize + 4L);
+                    long elements = in.u4();
+                    mix(elements);
+                    mix(in.id(idSize));
+                    for (long i = 0; i < elements && in.position() < end; i++) {
+                        mix(in.id(idSize));
+                    }
+                }
+                case 0x23 -> {
+                    mixBytes(in, idSize + 4L);
+                    long elements = in.u4();
+                    int type = in.u1();
+                    mix(elements);
+                    mix(type);
+                    value(in, elements * size(type));       // the elements: values
+                }
+                default -> throw new IOException("unknown heap dump sub record 0x"
+                        + Integer.toHexString(sub) + " at " + (in.position() - 1));
+            }
+            if (in.position() > end) {
+                throw new IOException("a heap dump sub record runs past its record's end " + end);
+            }
+        }
+    }
+
+    private void classStructure(Input in) throws IOException {
+        mixBytes(in, 7L * idSize + 8);
+        int constants = in.u2();
+        mix(constants);
+        for (int i = 0; i < constants; i++) {
+            mix(in.u2());
+            int type = in.u1();
+            mix(type);
+            value(in, size(type));                          // the constant: a value
+        }
+        int statics = in.u2();
+        mix(statics);
+        for (int i = 0; i < statics; i++) {
+            mix(in.id(idSize));
+            int type = in.u1();
+            mix(type);
+            if (type == OBJECT) {
+                mix(in.id(idSize));
+            } else {
+                value(in, size(type));                      // a primitive static: a value
+            }
+        }
+        int fields = in.u2();
+        mix(fields);
+        mixBytes(in, (long) fields * (idSize + 1));
+    }
+
     // ------------------------------------------------------------ pass one --
 
     /** Names, classes, and the arrays the offsets fall into. */

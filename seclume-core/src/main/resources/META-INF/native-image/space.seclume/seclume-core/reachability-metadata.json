@@ -15,6 +15,18 @@
   "foreign": {
     "downcalls": [
       {
+        "returnType": "void",
+        "parameterTypes": [
+          "void*",
+          "void*"
+        ],
+        "options": {
+          "critical": {
+            "allowHeapAccess": false
+          }
+        }
+      },
+      {
         "returnType": "jint",
         "parameterTypes": [
           "void*",

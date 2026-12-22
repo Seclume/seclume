@@ -114,7 +114,19 @@ public final class Login7 {
         boolean integrated = sspi != null;
         byte[] recovery = settings.sessionRecovery();
         boolean features = token || recovery != null;
-        WireBuffer out = channel.begin();
+        // The password, only obfuscated, is in this message: written in secret
+        // memory, not in the ordinary send buffer.
+        WireBuffer out = channel.beginSecret();
+        try {
+            write(channel, out, settings, preLogin, sspi, token, integrated, recovery, features);
+        } finally {
+            channel.endSecret();
+        }
+    }
+
+    private static void write(TdsChannel channel, WireBuffer out, Settings settings,
+                              PreLogin preLogin, byte[] sspi, boolean token, boolean integrated,
+                              byte[] recovery, boolean features) throws IOException, SQLException {
         int start = out.position();
 
         // The fixed fields. The total length is filled in later.

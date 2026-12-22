@@ -30,8 +30,13 @@ import space.seclume.heapdump.Redactor;
  * HPROF) - the response is 500 and nothing is served. Only shapes are looked
  * for; the secrets themselves are not known here, and would not be put on
  * this heap to look for them. A credential of no known shape is not touched.
+ *
+ * <p>The dump is taken into a directory of this user's under the temporary
+ * one ({@link HeapDumpDirectory}), not beside other files there. What a
+ * redaction left when the JVM stopped in the middle of it - the dump and its
+ * partial copy - is deleted when the context closes, or at the next start.
  */
-public class SeclumeHeapDumpWebEndpoint extends HeapDumpWebEndpoint {
+public class SeclumeHeapDumpWebEndpoint extends HeapDumpWebEndpoint implements AutoCloseable {
 
     private static final System.Logger LOG =
             System.getLogger(SeclumeHeapDumpWebEndpoint.class.getName());
@@ -39,6 +44,7 @@ public class SeclumeHeapDumpWebEndpoint extends HeapDumpWebEndpoint {
     private final Set<String> ignore;
     private final Source source;
     private final space.seclume.heapdump.OffHeapSecrets secrets;
+    private final HeapDumpDirectory directory;
 
     /** Where the dump comes from, if not from the JVM: a test's file, whatever {@code live} asks. */
     @FunctionalInterface
@@ -70,6 +76,11 @@ public class SeclumeHeapDumpWebEndpoint extends HeapDumpWebEndpoint {
 
     SeclumeHeapDumpWebEndpoint(Set<String> ignore, Source source,
             space.seclume.heapdump.OffHeapSecrets secrets) {
+        this(ignore, source, secrets, HeapDumpDirectory.forThisUser());
+    }
+
+    SeclumeHeapDumpWebEndpoint(Set<String> ignore, Source source,
+            space.seclume.heapdump.OffHeapSecrets secrets, HeapDumpDirectory directory) {
         for (String id : ignore) {
             if (!Discovery.ids().contains(id)) {
                 throw new IllegalArgumentException("seclume.heapdump.ignore: no detector '" + id
@@ -79,6 +90,14 @@ public class SeclumeHeapDumpWebEndpoint extends HeapDumpWebEndpoint {
         this.ignore = Set.copyOf(ignore);
         this.source = source;
         this.secrets = secrets;
+        this.directory = directory;
+        try {
+            directory.sweep();
+        } catch (IOException | RuntimeException e) {
+            LOG.log(System.Logger.Level.WARNING, "seclume: what a stopped JVM left in "
+                    + directory.base() + " while it redacted a heap dump could not be "
+                    + "removed - " + e.getMessage());
+        }
     }
 
     @Override
@@ -86,16 +105,47 @@ public class SeclumeHeapDumpWebEndpoint extends HeapDumpWebEndpoint {
         if (source != null) {
             return live -> redacted(source.dump().toPath());
         }
-        HeapDumper dumper = super.createHeapDumper();
-        return live -> redacted(dumper.dumpHeap(live).toPath());
+        com.sun.management.HotSpotDiagnosticMXBean hotSpot;
+        try {
+            hotSpot = java.lang.management.ManagementFactory.getPlatformMXBean(
+                    com.sun.management.HotSpotDiagnosticMXBean.class);
+        } catch (RuntimeException | LinkageError notHotSpot) {
+            hotSpot = null;
+        }
+        if (hotSpot == null) {
+            // Only HotSpot writes HPROF, the one kind of dump that can be redacted.
+            throw new HeapDumperUnavailableException("seclume redacts HPROF heap dumps, "
+                    + "which this JVM does not write", null);
+        }
+        com.sun.management.HotSpotDiagnosticMXBean jvm = hotSpot;
+        return live -> {
+            Path dump = directory.run().resolve(HeapDumpDirectory.RAW
+                    + java.util.UUID.randomUUID() + ".hprof");
+            try {
+                jvm.dumpHeap(dump.toString(), live == null || live);
+            } catch (IOException | RuntimeException e) {
+                Files.deleteIfExists(dump);
+                throw e;
+            }
+            return redacted(dump);
+        };
+    }
+
+    /**
+     * Deletes the files of a redaction still running - it fails on that, and
+     * nothing is served - so that a shutdown leaves no dump behind.
+     */
+    @Override
+    public void close() {
+        directory.close();
     }
 
     /** The redacted copy of {@code dump}, which is deleted whatever happens. */
     File redacted(Path dump) throws IOException {
         Path out = null;
         try {
-            Path directory = dump.toAbsolutePath().getParent();
-            out = Files.createTempFile(directory, "heap-redacted-", ".hprof");
+            Path beside = dump.toAbsolutePath().getParent();
+            out = Files.createTempFile(beside, HeapDumpDirectory.REDACTED, ".hprof");
             Files.delete(out);                    // Redactor makes it, owner-only
             Redactor.Report report = Redactor.redact(dump, out, List.of(), secrets, true,
                     ignore);

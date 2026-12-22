@@ -201,6 +201,9 @@ final class SeclumeStatement implements Statement {
     private List<Result> runScript() throws SQLException {
         List<Result> results = new ArrayList<>();
         try (java.sql.Statement statement = connection.createStatement()) {
+            if (queryTimeout > 0) {
+                statement.setQueryTimeout(queryTimeout);
+            }
             boolean rows = statement.execute(originalSql);
             while (true) {
                 if (rows) {
@@ -252,6 +255,7 @@ final class SeclumeStatement implements Statement {
                         ? connection.prepareStatement(parsed.sql(),
                                 java.sql.Statement.RETURN_GENERATED_KEYS)
                         : connection.prepareStatement(parsed.sql(), generatedColumns);
+        long count;
         try {
             if (fetchSize > 0) {
                 statement.setFetchSize(fetchSize);
@@ -279,7 +283,7 @@ final class SeclumeStatement implements Statement {
                 return List.of(SeclumeResult.ofRows(lane, statement,
                         statement.getGeneratedKeys()));
             }
-            long count = statement.getLargeUpdateCount();
+            count = statement.getLargeUpdateCount();
             if (count < 0 && dialect == Placeholders.Dialect.ORACLE) {
                 // No rows and no count is JDBC's "nothing more" - except
                 // where the results are still ahead: a PL/SQL block that
@@ -294,10 +298,10 @@ final class SeclumeStatement implements Statement {
                     return returned;
                 }
             }
-            return List.of(SeclumeResult.ofCount(lane, statement, count));
         } catch (SQLException | RuntimeException e) {
             statement.close();
             throw e;
         }
+        return List.of(SeclumeResult.counted(lane, statement, count));
     }
 }

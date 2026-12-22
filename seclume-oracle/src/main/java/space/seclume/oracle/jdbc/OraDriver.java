@@ -52,12 +52,21 @@ public final class OraDriver implements Driver {
     private Connection open(String url, Properties properties) throws SQLException {
         OracleSession.Settings settings = OraUrl.settings(url, properties);
         boolean j2ee13 = OraUrl.j2ee13Compliant(OraUrl.j2ee13Compliant(url, properties));
-        return new OraConnection(space.seclume.internal.TrustChoice.using(
-                space.seclume.internal.TrustChoice.of(url, properties),
-                () -> space.seclume.internal.Transports.using(
-                        space.seclume.internal.Transports.option(url, properties),
-                        () -> OracleSession.open(settings))), url)
-                .j2ee13Compliant(j2ee13);
+        boolean askOutcome = OraUrl.commitOutcome(url, properties);
+        space.seclume.internal.TrustChoice.Choice trust =
+                space.seclume.internal.TrustChoice.of(url, properties);
+        String transport = space.seclume.internal.Transports.option(url, properties);
+        OraConnection.SessionOpener opener = () -> space.seclume.internal.TrustChoice.using(trust,
+                () -> space.seclume.internal.Transports.using(transport,
+                        () -> OracleSession.open(settings)));
+        OraConnection connection = new OraConnection(opener.open(), url);
+        connection.j2ee13Compliant(j2ee13);
+        if (askOutcome) {
+            // The question about a lost COMMIT goes over a session opened
+            // exactly like this one - see CommitOutcome.
+            connection.outcomeAsker(opener);
+        }
+        return connection;
     }
 
     @Override

@@ -27,8 +27,276 @@ Everything merged since the last release, in full - each pull request adds its e
   library: the runnable jars are attached to each GitHub release, each with its `.asc` signature, and
   `reproducible.yml` compares the rebuilt jars with those. The admission image is still built with
   `seclume-admission/deploy/build-image.sh`. The BOM no longer manages the two.
+- **Admission: `redact-dumps` needs a known user, and the options go to `JDK_JAVA_OPTIONS`.** Heap dumps are
+  turned on only when every container that gets the dump folder has a `runAsUser` (its own or the pod's) and
+  they share it; otherwise the pod gets a warning and nothing for `redact-dumps`. Before, the sidecar could run
+  as another user than the application, fail to read the dump, and leave it unredacted on the node. The
+  sidecar now runs with `--delete-unredactable` and a `RuntimeDefault` seccomp profile. The options are set only
+  as `JDK_JAVA_OPTIONS`; a container that sets it already gets a warning instead.
+- **`seclume-heapcheck --pid` takes the dump with `jcmd` only.** It no longer starts the application's local
+  management agent, nor connects to a JMX address the examined process names - that process chose the endpoint
+  the check connected to and the objects it read. A JRE without `jcmd` is refused; use a JDK. In
+  `--secret-dir`, an entry that is not a readable file now stops the check (exit 2) instead of being skipped.
+
+- **Starter: TLS of connection details beans.** Only connection details from Testcontainers or Docker Compose keep
+  the relaxed TLS (now named among the weakened settings). An application that publishes its own
+  `JdbcConnectionDetails` and relied on it (plain-TCP Oracle, a self-signed certificate, `sslmode=require`) now
+  fails at start-up or at the first connection; configure `seclume.datasources.main` with an explicit `tls=`,
+  `tlsRootCert=` or `tlsPin=` instead.
+- **Starter: client certificates are checked against the bundle's own trust.** `seclume.server.ssl.client-auth`
+  (or Boot's `server.ssl.client-auth`) `want` or `need` on a file or `vault-pki` bundle needs
+  `seclume.ssl.bundles.<name>.trust-certificates=<the clients' CA, PEM>`, or the application no longer starts; the
+  JVM's `cacerts`, which let any certificate of a public CA through, is never used for it.
+- **Starter: `seclume.heapdump.redact` and `seclume.heapdump.oom.redact` take `true` or `false` only.** Anything
+  else (`on`, `1`, `yes`) fails at start-up; it turned redaction off before. `false` is named as weakened.
+- **Starter: `/actuator/heapdump` dumps into `<java.io.tmpdir>/seclume-heapdump-<user>/`** (owner-only; refused with
+  500 while that directory is a link, another user's or open to others). Raw dumps an earlier version left directly
+  in `java.io.tmpdir` (`heap*.hprof`, `.seclume-redact-*.part`) are not removed automatically - check for them once.
+  On a JVM that is not HotSpot the endpoint reports the dumper as unavailable.
+- **Query fingerprints of statements that manage credentials** keep only their kind (`alter user ?`), as does
+  `SET ROLE x`; dashboards or alerts keyed on the old text need updating. A meter that already holds such a
+  password in a time-series database is not removed by the upgrade.
+- **Starter: excluding `SeclumeRedactionSecretsAutoConfiguration`** while keeping the heap-dump endpoint, the OOM
+  watch or log masking now fails at start-up instead of running without the application's secrets.
+
+- **Log masking: a closed masker withholds lines instead of passing them through.** `SecretMasker.close()` no
+  longer uninstalls it; while a closed masker is installed, every line it is asked to mask becomes a "line
+  withheld" notice. `SecretMasker.install(null)` stops masking. With the starter, lines logged after the context is
+  closed - a failed start's report among them - stay masked.
+- **Log masking: every output is checked.** With `seclume.logging.redact.strict=true` (or `seclume.strict=true`),
+  the start is refused when any Logback appender, Log4j 2 layout or java.util.logging handler does not mask -
+  appenders other than console and file ones included, and any logging backend seclume cannot check; without
+  strict a warning is logged. `new RedactingFormatter()` with an unsupported `delegate` no longer throws; it
+  withholds every line.
+
+## Fixes
+
+- **SQL Server: the login message is written in secret memory.** LOGIN7 carries the password, only obfuscated, and
+  was written in the connection's ordinary send buffer, readable by root through `/proc/<pid>/mem` until it was
+  zeroed after the send (once in 40 reads in the new crash job).
+- **Oracle: the password was in the process's ordinary memory during a login.** The 12c and 11g login copied it -
+  for the 4096 PBKDF2 rounds, the encrypted `AUTH_PASSWORD` and the 11g verifier - and the keys made from it into
+  plain native memory, where root read it through `/proc/<pid>/mem` (once in 40 reads in the new crash job). They
+  are in secret memory now, like the other drivers' handshakes.
+- **SQL Server: `varchar` parameters inside a transaction too.** The question which text parameters meet a
+  `varchar` column was only asked outside a transaction. So a statement first run inside one went as `nvarchar`:
+  with `autoCommit=false`, which is the usual case under a pool or a framework.
+  - What that cost: under a SQL collation the server then converted the column row by row and scanned instead
+    of seeking. In an `UPDATE` or `DELETE` it took an update lock on every row it read, and waited behind any
+    other open transaction.
+  - The question is now asked inside a transaction as well. A statement the server cannot describe is an error.
+    With `XACT_ABORT OFF` that error leaves the transaction open and committable; with `XACT_ABORT ON` it would
+    roll it back. So the same request checks `@@OPTIONS` first and asks nothing when it is on: the text goes as
+    `nvarchar`, and the question is asked again later.
+  - Cost: the check rides in the same request. The question itself costs one round trip per statement text,
+    server and process, inside a transaction as it always did outside.
+  - `VarcharParametersTest` reads the cached plan inside a transaction, runs an undescribable statement between
+    two inserts and commits both, and does the same under `XACT_ABORT ON`.
+- **Linux: root could read the password from memory during PBKDF2, despite secret pages.** SCRAM
+  (PostgreSQL) and Oracle's 12c verifier derive a key from the password with PBKDF2, done by OpenSSL where
+  it is installed. OpenSSL's HMAC keeps a copy of the key, which here is the password, in ordinary memory
+  of its own while the derivation runs. Root, or anything with `CAP_SYS_PTRACE`, can read that memory
+  through `/proc/<pid>/mem`, which is exactly what `memfd_secret` is there to stop. In the new crash job,
+  root found the password in 3 of 20 reads in the middle of PostgreSQL logins. Where secret pages are in
+  use, PBKDF2 now runs in seclume's own HMAC, and only the hash's compression function is OpenSSL's
+  (`SHA256_Transform` and its kin), given a context in seclume's memory. The key, the padded key blocks,
+  the chaining values and every intermediate value are in secret pages, and 40 reads found nothing.
+  Logins are as fast as before: 270 PostgreSQL logins/s against 268 with OpenSSL's PBKDF2. The Java
+  digests, which are used without OpenSSL, keep their buffers for key material in secret pages too. The
+  same user, core dumps and hs_err files were never affected: the process is not dumpable, and the copy
+  lived only during the derivation.
+- **Oracle: on a Transaction Guard service, an answer was read only up to the transaction id in front of
+  it.** A service with `COMMIT_OUTCOME = TRUE` puts the next transaction's logical id in front of what a
+  committing call answers, and the walk stopped there. In auto-commit mode an `INSERT ... SELECT` of three rows
+  reported 0, and the same goes for every DDL's and auto-committed DML's outcome. The id is now read and the
+  walk goes on. `LocalCommitOutcomeTest`.
+- **SQL Server: session recovery stayed off after the first batch.** A connection that died while idle is put
+  back on a new one only when the session holds no compiled statement, and the count of those went up with
+  every batch and never down - so after the first `executeBatch` on a connection a dropped connection was an
+  error for the rest of its life, closed statements or not. Giving a statement back now counts it down.
+  `LocalSessionRecoveryTest`.
+- **MongoDB: a closed session could act on the next caller's transaction.** The session pool handed the same
+  internal object to the next borrower, and a `ClientSession` kept it after `close()` or a hand-off. Such a
+  leftover session - and an iterable or publisher made with it - could start, commit or abort a transaction, or
+  run a query, inside the transaction of whoever had the server session now. A closed or handed-off session and
+  everything made with it is now refused with `IllegalStateException`; the pool keeps a fresh object per borrow.
+- **R2DBC: a connection could stay borrowed for good.** A PostgreSQL or MySQL connection the pool could lend at
+  once was not closed when the subscriber cancelled before requesting it (for example `Mono.zip` with a sibling
+  that fails immediately), so the pool slot never came back. It is now closed and returned.
+- **R2DBC: an unknown isolation level ran as READ COMMITTED.** A level the connection cannot map (for example
+  `SNAPSHOT`) now fails with `R2dbcNonTransientResourceException` (`0A000`) and leaves the connection unchanged;
+  before, it ran as READ COMMITTED while `getTransactionIsolationLevel()` reported the level asked for. The
+  standard levels are accepted in any case and with underscores (`serializable`, `REPEATABLE_READ`).
+- **R2DBC, smaller fixes.**
+  - Switching auto-commit back on inside a transaction ends it like a commit: isolation and read-only of its
+    `TransactionDefinition` are restored, savepoints discarded.
+  - `setStatementTimeout` also bounds multi-statement texts and every statement of a `Batch`.
+  - The statement behind an update count is closed as soon as the count is read, so a subscriber that takes
+    only the first segment no longer leaves it open; such results honour `filter` and are read once, as the
+    specification requires.
+  - `Row.get(column, byte[].class)` and other array types work on rows of single statements.
+  - Rows of multi-statement texts and Oracle implicit results refuse a number that does not fit the integer
+    type asked for (`22003`) instead of wrapping it; `Byte` and `Float` can be requested.
+- **MongoDB, smaller fixes.**
+  - Reactive publishers over a cursor complete as soon as the cursor is exhausted, without waiting for more
+    demand.
+  - Reactive `distinct` leaves out BSON nulls instead of emitting `null`, as the reference driver does.
+  - `bulkWrite` no longer reads an inserted document's own `multi` or `limit` fields as write options.
+  - A client `bulkWrite` whose result `getMore` fails after the first batch throws `ClientBulkWriteException`
+    with the partial result of the batches already applied.
+- **Heap-dump redaction.**
+  - A secret with characters beyond ASCII is also found and masked in Flight Recorder files, in the form events
+    written from Java store it - character by character, keeping the string's length. Such a secret was left in
+    the copy, and the copy was reported clean. `Redactor.Fill.VARINT_CHARS` is the new fill for it.
+  - A redacted heap dump is read back record by record before it is handed out; a copy whose structure an
+    overwrite hit is deleted and the redaction fails.
+  - A partial copy left behind by a redaction that died is removed after an hour, as documented.
+  - A dump cut short while it is searched now ends the search with an error instead of looping.
+  - A short secret that occurs hundreds of thousands of times is placed in linear time.
+  - A UTF-16 string at the end of its array is no longer reported twice, the second time reaching into the
+    next record.
+- **`seclume.mlock` and `seclume.mlock.required` are read like the other switches.** Case and surrounding spaces
+  are ignored, and a value that is neither `true` nor `false` keeps the protection on and is refused at the
+  first secret. Before, a value such as `yes` switched memory locking and the dump exclusion off in silence.
+- **Windows: threads made later could be opened by a process of the same user.** The process token now carries
+  a protected DACL of its own before its default DACL is set, so that default can no longer be reset through
+  the token.
+- **Pool: a result set led back to the driver's own statement.** `ResultSet.getStatement()` returned the
+  driver's statement, past the guard that refuses a returned handle (`08003`). Every result set the pool hands
+  out now names the handed statement; `unwrap` to a driver type marks the connection raw, so it is closed at
+  the return.
+- **Pool, smaller fixes.**
+  - `abort()` and `setClientInfo()` on a returned handle no longer reach the next borrower's connection.
+  - The grace timer of a secret rotation no longer closes the statement cache a borrower is using.
+  - With `readYourWrites`, a commit that succeeded never throws; when the position cannot be read, reads go to
+    the primary until the next write, and `ReadWriteSplit.writesNotNoted()` counts it.
+  - Holdability, type map and client info are put back at the return, and the network timeout at a renew.
+  - A borrow that closed each of its statements no longer retires the connection at 64 statements.
+  - A login that overlapped `rotateSecret(true)` is closed instead of lent.
+- **Admission: requests are bounded.** A request over 2 MiB is answered `413` without being read, the JSON
+  values of one review are limited, and the bytes and reviews in flight share a budget (`503` beyond it), so
+  one large request can no longer take the webhook down. The image exits on `OutOfMemoryError`. The chart
+  ships an opt-in NetworkPolicy (`networkPolicy.enabled`, `networkPolicy.from`).
+- **A stopped check left the whole heap dump behind.** Ctrl-C, SIGTERM or a timeout during `--pid` left the
+  unredacted dump on disk. It is now deleted on the way out (after the JVM finished writing it), and a dump
+  left by a check killed with SIGKILL is removed by the next check after an hour.
+- **The dump is pinned once and read through that.** On Linux it is opened with `O_PATH` and read through the
+  descriptor; on Windows it is held open. A file swapped in between the checks is no longer read.
+- **Named secrets in dumps over 2 GB** are searched in overlapping windows; the search failed before.
+- **Field encryption: one unreadable value no longer stops a column rotation or a census.** A value under a key
+  the ring no longer holds, or not in the field encryption format, is left as it is and counted -
+  `Progress.unreadable()` with its row id in `unreadableIds()`, and in a census `Census.unreadable()` per column
+  with `unreadableIds()` (the first 100 row ids, never a value). `requireNoneUnder(key)` refuses while any value
+  is unreadable: which key it is under is not known, and it may be the one about to go.
+- **Field encryption: `SubjectKeys` no longer keeps an entry for every subject it ever shredded.** A shred is
+  remembered only while a read of that subject is under way - what keeps a read from handing out a key shredded
+  meanwhile.
+- **Heap-dump redaction overwrites inside values only.** A search of the file meets a secret wherever its bytes
+  are, so a match could run on past the end of the value holding it into the next record's tag or id. Written
+  over in full, the structure broke, and the read-back refused the copy - a real dump redacted with discovery kept
+  every secret it held. What is overwritten is now cut to the values; the copy is still searched again.
+- **A dump the redaction cannot open stops nothing else.** Another user's dump in a shared folder (mode 0600)
+  stopped `--watch` at every look - it was never deleted, even with `--delete-unredactable`, and the dumps after
+  it stayed unredacted - and ended `--redact-dir` with exit 2. It is now one failed dump: reported once, deleted
+  where that is asked for.
+- **SQL Server: a reset owed at a hand-over is no longer lost.** A session detached or snapshotted while it still
+  owed the reset of the borrow before carries that along, and the first request after the resume pays it; before,
+  the next borrower ran in the previous borrower's session state. Code that rebuilds `Detached` from its fields
+  must carry the new `resetOwed`.
+- **SQL Server: a carried-over cursor the server already closed** no longer fails the first request on the
+  receiving side, and the cursors after it are still closed - they blocked session recovery before.
+- **SQL Server: `CREATE VIEW`, `PROCEDURE`, `FUNCTION`, `TRIGGER`, `SCHEMA` right after a changed setting.**
+  Settings still to be sent (auto-commit, isolation, those put back after a pool return) went in the same batch,
+  and these statements must open theirs (error 111). For them alone the settings now go in a batch of their own.
+- **Starter: switching the OOM dump redaction off no longer switches off the rest.** With
+  `seclume.heapdump.oom.redact=false`, `/actuator/heapdump` and the log masker lost the application's own secrets
+  as well.
+- **Starter: `/actuator/heapdump` leaves no raw dump behind.** A JVM stopped while the endpoint redacted (SIGTERM, a
+  failed liveness probe, SIGKILL) left the raw dump and a second raw copy in `java.io.tmpdir`. They are now in a
+  directory of the endpoint's own, removed when the context closes and, at the latest, at the next start.
+- **No password in a query fingerprint.** `IDENTIFIED BY <password>` (Oracle and generic SQL) stayed in it, and the
+  fingerprint goes out as a Micrometer tag, an OpenTelemetry attribute, the span attribute `db.query.text`, JFR
+  events and driver error messages. The token after `IDENTIFIED BY` or `REPLACE` and a quoted token after
+  `PASSWORD` or `SECRET` are masked now, in every dialect.
+- **Starter: a `-XX:HeapDumpPath` that names a file** (not ending in `.hprof`, with `%p` or a `.1` suffix) is watched
+  as that file; the OOM watch said such dumps were redacted and never touched them.
+- **java.util.logging printed secrets in clear when the redacting formatter was refused.** An unsupported
+  `delegate` made its constructor throw, and JUL quietly put an unmasked `SimpleFormatter` in its place.
+- **A line logged during a CRaC checkpoint or SnapStart snapshot could come out unmasked**: it waited behind the
+  restore and was released just as the next wipe emptied the masker. It is withheld now; a restore overtaken by
+  a wipe does not publish, and no fresh key of one reaches the image.
+- **Log masking stays linear** in a line with many `%XX` runs (one array per run made it quadratic - 64 KB took
+  almost a second), and takes no secret memory for a line with nothing to decode; a `+`, as in a timestamp's
+  `+01:00`, made every line about 80 times slower.
+- **Logback reported masking in use when any one converter was seclume's**, so strict passed while stack traces
+  (a pattern without a stack-trace word) or a second appender (a JSON encoder) went out unmasked.
+
+## Compatibility
+
+- **Oracle: `prepareCall` takes an anonymous PL/SQL block.** `begin ... end;` and `declare ... begin ... end;`
+  with `?` parameters work as in ojdbc: inputs, outputs (including a cursor the block opens), and a `?` inside a
+  literal or comment left alone. Before, such a block went through as a plain query, and registering an output
+  was refused. A block with a q-quoted literal is refused, because a `?` inside it could be numbered.
+  `LocalAnonymousBlockTest`.
+
+## Transactions
+
+- **Oracle: a COMMIT whose answer was lost is asked about, with Transaction Guard.** On a service with
+  `COMMIT_OUTCOME = TRUE` the driver keeps each transaction's logical id, which the server hands out before the
+  transaction starts: at the login and with every commit. When the connection breaks during `commit()`, a second
+  session opened the same way calls `DBMS_APP_CONT.GET_LTXID_OUTCOME`, on the same database only.
+  - Committed: `commit()` returns.
+  - Not committed: `SQLTransactionRollbackException` (`40000`); Oracle blocks that transaction from committing
+    later.
+  - Anything else: `TransactionResolutionUnknownException` (`08007`) as before, with the reason.
+  - Without `EXECUTE` on `DBMS_APP_CONT` nothing changes: `08007`, and the message names the grant that would
+    help.
+  - On by default; `commitOutcome=off` only reports. `LocalCommitOutcomeTest`.
+
+## Performance
+
+- **SQL Server: a batch whose rows mix nulls and values no longer compiles the statement again at every
+  change.** A compiled statement was reused only for a row whose declaration was the same text, and a null
+  declares differently from a value (`decimal(38,10)` for a null decimal, `datetime2` against
+  `datetime2(7)`): every switch cost a `sp_unprepare` and a `sp_prepexec`, two round trips. 1000 rows with
+  every second one null took 2000 round trips; they now take the compiling first row and the requests of
+  the rest. A null fits any declared type its own null converts to - an `nvarchar` null every type but a
+  binary or table one, a binary null a binary type. It carries no value, so nothing can be truncated; a value
+  that does not fit still compiles the statement again. `LocalBatchNullsTest`.
+- **SQL Server: `rewriteBatchedInserts=true`.** The option PostgreSQL and MySQL have: a batch of a plain
+  `INSERT ... VALUES (?, ...)` goes as multi-row inserts - blocks of the most rows that fit (at most 1000 rows
+  and 2098 parameters per statement), the rest in falling powers of two, so a statement has a handful of shapes
+  in the plan cache. All blocks travel as `sp_executesql` calls in as few requests as fit. Off by default, as
+  elsewhere: a block is one statement, so it succeeds or fails as a whole, commits as a whole in auto-commit
+  mode, and fires a statement trigger once. An `OUTPUT` clause, `INSERT ... SELECT`, `EXEC`, `DEFAULT VALUES`,
+  a `;`, a second tuple or a nested comment keep the row-by-row path, and so does a statement asked for
+  generated keys. `InsertBenchmark`'s `rewrite` row now sets it on SQL Server, against mssql-jdbc's
+  `useBulkCopyForBatchInsert`. `InsertBatchTest`, `LocalRewrittenBatchTest`.
+
+## Observability
+
+- **The N+1 in Spring Boot with one property.** `seclume.query-storms=true` installs `QueryStorms` -
+  beside the tracing listener when there is one, so spans still reach it - with
+  `seclume.query-storms.threshold` (20) and `seclume.query-storms.window` (1s). A storm is logged as a warning,
+  at most once a minute per statement shape, with what to do instead: a join, `in (?)` with the whole
+  collection bound to one parameter, or writes as a batch or through `Pipeline`. The metrics bridge counts the
+  `space.seclume.QueryStorm` event as `seclume.query.storms` by `kind` and `fingerprint`. Off by default: a
+  statement listener makes every statement compute its fingerprint. `QueryStormsAutoConfigurationTest`,
+  `QueryMetricsTest`.
 
 ## Build
+
+- **Mutation testing takes over fewer earlier results.** Where the tests can load classes by a name made at run
+  time and any class of the project could read a repository file, a mutant now runs again whenever a tracked file
+  changes.
+- **A crash job, `crash.yml`.** Weekly, by hand, and on pull requests that touch login, secret or crypto
+  code. It runs against all four databases.
+  - It kills the seclume process in the middle of logins. It then scans its memory (as the same user,
+    which must be refused, and 40 times as root), its hs_err file, its core dump and its output for the
+    password in five forms. A positive control that holds the password on purpose must be found.
+  - It kills the database server in a query and in logins. It expects a clean `SQLException` within a
+    minute, no hang, no password in the output, and a working connection after the restart.
+  - It found the PBKDF2 copy above.
 
 - **The release builds again on Linux.** `release-in-linux.sh` installs `unzip`: without it the Maven wrapper
   fetched the `.tar.gz`, whose checksum is not the `.zip`'s it names. The trusted-checksums check in it and in

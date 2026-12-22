@@ -95,6 +95,29 @@ public final class BreakableRelay implements AutoCloseable {
         this.swallowing = true;
     }
 
+    /**
+     * The same as {@link #swallowAnswers()}, for the connections open now only:
+     * one opened afterwards gets its answers. That is the moment after a lost
+     * answer, when a driver opens a second connection to find out what became
+     * of the first one's work.
+     */
+    public void swallowAnswersOfOpenConnections() {
+        this.answersLostUpTo = connections;
+    }
+
+    /**
+     * The other half: the connections open now lose their next <b>request</b>
+     * on the way to the server, and are closed. The work is never done - and
+     * the client cannot tell this apart from a lost answer either.
+     */
+    public void dropRequestsOfOpenConnections() {
+        this.requestsLostUpTo = connections;
+    }
+
+    /** Connections up to these numbers lose their answers, their requests. */
+    private volatile int answersLostUpTo;
+    private volatile int requestsLostUpTo;
+
     /** Where a driver should connect instead of the real server. */
     public int port() {
         return listener.getLocalPort();
@@ -123,19 +146,21 @@ public final class BreakableRelay implements AutoCloseable {
                 continue;
             }
             open.add(to);
-            pump(from, to, false);   // client -> server
-            pump(to, from, true);    // server -> client
+            int number = connections;
+            pump(from, to, false, number);   // client -> server
+            pump(to, from, true, number);    // server -> client
         }
     }
 
-    private void pump(Socket from, Socket to, boolean towardsTheClient) {
+    private void pump(Socket from, Socket to, boolean towardsTheClient, int number) {
         Thread.ofVirtual().name("relay-pump").start(() -> {
             byte[] buffer = new byte[16 * 1024];
             try (InputStream in = from.getInputStream();
                     OutputStream out = to.getOutputStream()) {
                 int read;
                 while ((read = in.read(buffer)) > 0) {
-                    if (towardsTheClient && swallowing) {
+                    if (towardsTheClient ? swallowing || number <= answersLostUpTo
+                            : number <= requestsLostUpTo) {
                         // The answer is thrown away and the client hung up on.
                         // The server has done the work and will never be able
                         // to say so.

@@ -51,6 +51,8 @@ class CheckpointCoverageGateTest {
                     + "registers and wipes them for every column"),
             Map.entry("BlindIndex.java", "its keys are derived from FieldKeys, which registers "
                     + "and wipes them"),
+            Map.entry("SecretArena.java", "per step of an Oracle login, on one thread; closed "
+                    + "when the step ends, and an open scope is counted by SecretScope.open()"),
             Map.entry("SaslPlaceholders.java", "per login; a placeholder's secret is taken by "
                     + "the login that registered it, an open one is counted by "
                     + "SecretScope.open()"),

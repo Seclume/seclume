@@ -74,10 +74,19 @@ final class SeclumeClientSession implements ClientSession {
         if (!(session instanceof SeclumeClientSession ours) || ours.topology != topology) {
             throw new IllegalArgumentException("the session was started by another client");
         }
-        if (ours.closed) {
+        return ours.live();
+    }
+
+    /**
+     * The session for a method that acts on it: refused once this session is
+     * closed or handed off, as the official driver does - the server session
+     * then belongs to the next borrower, or to whoever took the state up.
+     */
+    private LogicalSession live() {
+        if (closed) {
             throw new IllegalStateException("the session is closed");
         }
-        return ours.session;
+        return session;
     }
 
     @Override
@@ -87,7 +96,7 @@ final class SeclumeClientSession implements ClientSession {
 
     @Override
     public boolean hasActiveTransaction() {
-        return session.inTransaction();
+        return !closed && session.inTransaction();
     }
 
     @Override
@@ -102,7 +111,7 @@ final class SeclumeClientSession implements ClientSession {
 
     @Override
     public TransactionOptions getTransactionOptions() {
-        if (!session.inTransaction()) {
+        if (!hasActiveTransaction()) {
             throw new IllegalStateException("there is no transaction in progress");
         }
         return session.transactionOptions();
@@ -118,17 +127,17 @@ final class SeclumeClientSession implements ClientSession {
     public void startTransaction(TransactionOptions transactionOptions) {
         TransactionOptions merged = TransactionOptions.merge(TransactionOptions.merge(
                 transactionOptions, options.getDefaultTransactionOptions()), clientDefaults);
-        session.startTransaction(merged);
+        live().startTransaction(merged);
     }
 
     @Override
     public void commitTransaction() {
-        topology.commit(session);
+        topology.commit(live());
     }
 
     @Override
     public void abortTransaction() {
-        topology.abort(session);
+        topology.abort(live());
     }
 
     @Override
@@ -241,6 +250,7 @@ final class SeclumeClientSession implements ClientSession {
 
     @Override
     public ServerSession getServerSession() {
+        live();
         return new ServerSession() {
             @Override
             public BsonDocument getIdentifier() {
@@ -254,7 +264,7 @@ final class SeclumeClientSession implements ClientSession {
 
             @Override
             public long advanceTransactionNumber() {
-                return session.advanceTransactionNumber();
+                return live().advanceTransactionNumber();
             }
 
             @Override
@@ -264,7 +274,7 @@ final class SeclumeClientSession implements ClientSession {
 
             @Override
             public void markDirty() {
-                session.markDirty();
+                live().markDirty();
             }
 
             @Override
@@ -281,17 +291,17 @@ final class SeclumeClientSession implements ClientSession {
 
     @Override
     public void advanceOperationTime(BsonTimestamp operationTime) {
-        session.advanceOperationTime(operationTime);
+        live().advanceOperationTime(operationTime);
     }
 
     @Override
     public void advanceClusterTime(BsonDocument clusterTime) {
-        session.advanceClusterTime(clusterTime);
+        live().advanceClusterTime(clusterTime);
     }
 
     @Override
     public void setSnapshotTimestamp(BsonTimestamp snapshotTimestamp) {
-        session.snapshotTime(snapshotTimestamp);
+        live().snapshotTime(snapshotTimestamp);
     }
 
     @Override
@@ -311,16 +321,15 @@ final class SeclumeClientSession implements ClientSession {
      * Open cursors are closed; they are not carried.
      */
     LogicalSession.State handOff() {
-        if (closed) {
-            throw new IllegalStateException("the session is closed");
-        }
-        String why = session.notCarriable();
+        String why = live().notCarriable();
         if (why != null) {
             throw new IllegalStateException(why + " cannot be handed off");
         }
         closed = true;
         session.closeCursors();
-        return session.state();
+        LogicalSession.State state = session.state();
+        session.retire();                      // its lsid is the taker's now; not pooled here
+        return state;
     }
 
     /** Aborts a transaction left open and gives the server session back to the pool. */

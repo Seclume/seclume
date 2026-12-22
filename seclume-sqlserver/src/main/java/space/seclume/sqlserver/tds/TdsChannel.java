@@ -18,7 +18,9 @@ import space.seclume.internal.WireBuffer;
 public final class TdsChannel implements AutoCloseable {
 
     private space.seclume.internal.Transport channel;
-    private final WireBuffer out = new WireBuffer(16 * 1024);
+    private WireBuffer out = new WireBuffer(16 * 1024);
+    /** The ordinary send buffer while a message is written in secret memory: {@link #beginSecret}. */
+    private WireBuffer plainOut;
     private final WireBuffer in = new WireBuffer(32 * 1024);
     /** Read-ahead is bounded by a packet, independently of accumulated results. */
     private final WireBuffer packets = new WireBuffer(32 * 1024);
@@ -196,6 +198,7 @@ public final class TdsChannel implements AutoCloseable {
         if (tls != null && !keepEncryption) {
             tls.discard();
         }
+        endSecret();
         out.close();
         in.close();
         packets.close();
@@ -218,6 +221,28 @@ public final class TdsChannel implements AutoCloseable {
     }
 
     // ---- writing ---------------------------------------------------------
+
+    /**
+     * Starts a message that carries the password - LOGIN7 - in a send buffer of
+     * secret memory; {@link #endSecret} goes back to the ordinary one and wipes it.
+     */
+    public WireBuffer beginSecret() {
+        if (plainOut == null) {
+            plainOut = out;
+            out = WireBuffer.secret(4 * 1024);
+        }
+        return begin();
+    }
+
+    /** Back to the ordinary send buffer after {@link #beginSecret}; the secret one is zeroed and freed. */
+    public void endSecret() {
+        if (plainOut != null) {
+            WireBuffer secret = out;
+            out = plainOut;
+            plainOut = null;
+            secret.close();
+        }
+    }
 
     /** Starts a message; the header is filled in when it is sent. */
     public WireBuffer begin() {
@@ -740,6 +765,7 @@ public final class TdsChannel implements AutoCloseable {
             // are wiped. The transport swallows its own close error - see
             // Transport#close.
             channel.close();
+            endSecret();
             out.close();
             in.close();
             packets.close();

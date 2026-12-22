@@ -20,10 +20,10 @@ import org.junit.jupiter.api.io.TempDir;
 import space.seclume.tck.HeapDumpScanner;
 
 /**
- * A heap dump of another process - through JMX, and through {@code jcmd} where
- * the process refuses JMX: a serialization filter that rejects every class, as
- * Helidon sets one, makes the RMI call fail inside the target. The dump has to
- * be of that process: the text it holds is found in it.
+ * A heap dump of another process - through {@code jcmd}, also of a process that
+ * refuses JMX (a serialization filter that rejects every class, as Helidon sets
+ * one). The dump has to be of
+ * that process: the text it holds is found in it.
  */
 class ProcessHeapTest {
 
@@ -157,9 +157,12 @@ class ProcessHeapTest {
         }
     }
 
-    /** An agent that runs already is used as it is. */
+    /**
+     * An agent that runs already is not used either: its address is the
+     * process's to say. The dump goes through the attach mechanism.
+     */
     @Test
-    void aRunningAgentIsUsed(@TempDir Path directory) throws Exception {
+    void aRunningAgentIsNotUsed(@TempDir Path directory) throws Exception {
         String canary = "zlRunningAgent" + Long.toHexString(System.nanoTime());
         Process target = start(canary);
         try {

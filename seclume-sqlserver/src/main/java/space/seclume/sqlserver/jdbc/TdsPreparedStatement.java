@@ -206,7 +206,10 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         }
         TdsSession session = connection.session();
         String sql = currentSql();
-        parameters.preferVarchar(VarcharParameters.of(connection, sql, parameters));
+        // The driver's own question about another statement's parameters is not asked
+        // about in turn.
+        parameters.preferVarchar(internal ? null
+                : VarcharParameters.of(connection, sql, parameters));
         String declaration = parameters.declaration();
         // A fetch size means the server keeps the rows and hands them out in
         // blocks - see TdsStatement#openCursor. Only for a statement that
@@ -347,6 +350,16 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         TdsSession session = connection.session();
         // Noted like every statement that runs - see collect.
         connection.sessionState().note(sql);
+        if (connection.rewriteBatchedInserts() && rows.size() > 1 && !wantsGeneratedKeys) {
+            InsertBatch shape = InsertBatch.parse(originalSql);
+            if (shape != null && shape.parameters() == parameterCount) {
+                try {
+                    return executeRewritten(session, shape, rows);
+                } catch (SQLException failure) {
+                    throw inDoubt(failure, null);
+                }
+            }
+        }
         // The first row decides which parameters are compared with varchar
         // columns; the answer is about the statement, not the values.
         parameters.clear();
@@ -368,6 +381,101 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         } catch (SQLException failure) {
             throw inDoubt(failure, null);
         }
+    }
+
+    /** At most this many rows in one {@code VALUES} list - SQL Server's own limit. */
+    private static final int MOST_ROWS = 1000;
+    /**
+     * At most this many parameters in one statement: a request carries 2100,
+     * and {@code sp_executesql} takes two of them for the text and the
+     * declaration.
+     */
+    private static final int MOST_PARAMETERS = 2098;
+
+    /**
+     * A batch of a plain insert as multi-row inserts: blocks of the most rows
+     * that fit - {@link #MOST_ROWS}, fewer when the parameters would pass
+     * {@link #MOST_PARAMETERS} - and the rest in falling powers of two, so a
+     * statement has a handful of shapes in the plan cache, and the rows keep
+     * their order. All blocks travel together, as many to a request as fit.
+     *
+     * <p>What changes against row by row, and why it is not the default: a
+     * block is one statement, so it succeeds or fails as a whole, commits as
+     * a whole in auto-commit mode, and fires a statement trigger once for its
+     * rows. The count per row is 1 when a block's count is its row count, and
+     * {@code SUCCESS_NO_INFO} otherwise ({@code SET NOCOUNT ON}, an
+     * {@code INSTEAD OF} trigger).
+     */
+    private long[] executeRewritten(TdsSession session, InsertBatch shape, List<Object[]> rows)
+            throws SQLException {
+        int width = shape.parameters();
+        for (int i = 0; i < rows.size(); i++) {
+            if (rows.get(i).length != width) {
+                throw new SQLException("batch row " + (i + 1) + " has " + rows.get(i).length
+                        + " values, the insert takes " + width, "07001");
+            }
+        }
+        // Which parameters meet a varchar column is a question about the
+        // single-row statement; every row of a block has the same answer.
+        parameters.clear();
+        for (int p = 0; p < width; p++) {
+            parameters.set(p + 1, rows.get(0)[p]);
+        }
+        boolean[] varchar = VarcharParameters.of(connection, sql, parameters);
+        int most = Integer.highestOneBit(Math.max(1, Math.min(MOST_ROWS,
+                MOST_PARAMETERS / width)));
+        List<Integer> sizes = new ArrayList<>();
+        int left = rows.size();
+        while (left >= most) {
+            sizes.add(most);
+            left -= most;
+        }
+        for (int size = most >> 1; size > 0; size >>= 1) {
+            if (left >= size) {
+                sizes.add(size);
+                left -= size;
+            }
+        }
+        List<String> texts = new ArrayList<>(sizes.size());
+        List<String> declarations = new ArrayList<>(sizes.size());
+        List<TdsParameters> values = new ArrayList<>(sizes.size());
+        java.util.Map<Integer, String> textOf = new java.util.HashMap<>();
+        int row = 0;
+        for (int size : sizes) {
+            TdsParameters block = new TdsParameters();
+            for (int r = 0; r < size; r++) {
+                Object[] one = rows.get(row + r);
+                for (int p = 0; p < width; p++) {
+                    block.set(r * width + p + 1, one[p]);
+                }
+            }
+            if (varchar != null) {
+                boolean[] flags = new boolean[size * width];
+                for (int r = 0; r < size; r++) {
+                    System.arraycopy(varchar, 0, flags, r * width, Math.min(width, varchar.length));
+                }
+                block.preferVarchar(flags);
+            }
+            String text = textOf.get(size);
+            if (text == null) {
+                text = TdsSqlRewriter.rewrite(shape.sql(size)).sql();
+                textOf.put(size, text);
+            }
+            texts.add(text);
+            declarations.add(block.declaration());
+            values.add(block);
+            row += size;
+        }
+        long[] reported = session.rpcGroup(texts, declarations, values);
+        long[] counts = new long[rows.size()]; // seclume-allow: update counts, not a secret
+        row = 0;
+        for (int b = 0; b < sizes.size(); b++) {
+            int size = sizes.get(b);
+            long each = reported[b] == size ? 1 : SUCCESS_NO_INFO;
+            java.util.Arrays.fill(counts, row, row + size, each);
+            row += size;
+        }
+        return counts;
     }
 
     @Override

@@ -115,6 +115,33 @@ public class SeclumeAutoConfiguration {
     }
 
     /**
+     * The N+1 named in the log - {@code seclume.query-storms=true}, off
+     * otherwise; see {@link SeclumeQueryStorms}. Defined after tracing so that
+     * a tracing listener is there to be composed with, not replaced.
+     */
+    @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+            name = "seclume.query-storms", havingValue = "true")
+    static class QueryStormsConfiguration {
+
+        @Bean(destroyMethod = "close")
+        @ConditionalOnMissingBean(SeclumeQueryStorms.class)
+        SeclumeQueryStorms seclumeQueryStorms(Environment environment,
+                org.springframework.beans.factory.ObjectProvider<
+                        space.seclume.jfr.StatementListener> listeners) {
+            int threshold = environment.getProperty(
+                    "seclume.query-storms.threshold", Integer.class, 20);
+            java.time.Duration window = environment.getProperty(
+                    "seclume.query-storms.window", java.time.Duration.class,
+                    java.time.Duration.ofSeconds(1));
+            SeclumeQueryStorms storms = new SeclumeQueryStorms(threshold, window,
+                    listeners.getIfUnique());
+            storms.install();
+            return storms;
+        }
+    }
+
+    /**
      * Statements as spans - only with the OpenTelemetry API on the class
      * path, an {@code OpenTelemetry} bean to hang them on, and the property
      * set.

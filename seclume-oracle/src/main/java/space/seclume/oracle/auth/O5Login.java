@@ -51,8 +51,8 @@ public final class O5Login {
     public static void deriveKey(MemorySegment password, long passwordOffset, int passwordLength,
                                  MemorySegment salt, long saltOffset, int saltLength,
                                  MemorySegment out, long outOffset) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment combined = arena.allocate(passwordLength + saltLength);
+        try (SecretArena arena = new SecretArena()) {
+            MemorySegment combined = arena.secret(passwordLength + saltLength);
             try {
                 MemorySegment.copy(password, passwordOffset, combined, 0, passwordLength);
                 MemorySegment.copy(salt, saltOffset, combined, passwordLength, saltLength);

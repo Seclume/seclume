@@ -6,7 +6,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -34,14 +33,14 @@ import space.seclume.logging.SecretMasker;
  * every {@code seclume.logging.refresh-interval} (five minutes), so that a
  * rotated secret is looked for.
  */
-@AutoConfiguration(after = SeclumeOomDumpAutoConfiguration.class)
+@AutoConfiguration(after = SeclumeRedactionSecretsAutoConfiguration.class)
 @ConditionalOnClass(name = "space.seclume.logging.SecretMasker")
 @ConditionalOnProperty(prefix = "seclume.logging", name = "redact", havingValue = "true")
 public class SeclumeLogRedactionAutoConfiguration {
 
     @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean
-    LogRedaction seclumeLogRedaction(ObjectProvider<RedactionSecrets> secrets,
+    LogRedaction seclumeLogRedaction(RedactionSecrets secrets,
             Environment environment) {
         // Bound, not read: the Environment converts no "5m" to a Duration.
         Duration interval = Binder.get(environment)
@@ -54,10 +53,7 @@ public class SeclumeLogRedactionAutoConfiguration {
         boolean strict = redactStrict(Binder.get(environment)
                 .bind("seclume.logging.redact.strict", Boolean.class).orElse(null),
                 space.seclume.internal.Strict.requested());
-        return new LogRedaction(() -> {
-            RedactionSecrets found = secrets.getIfAvailable();
-            return found == null ? Map.of() : found.providers();
-        }, interval, strict);
+        return new LogRedaction(secrets::providers, interval, strict);
     }
 
     private static final System.Logger LOG =
@@ -102,6 +98,31 @@ public class SeclumeLogRedactionAutoConfiguration {
         return warning;
     }
 
+    /**
+     * The masker is installed; whether each log output uses it is another
+     * matter - one masking appender says nothing about a JSON appender beside
+     * it, a pattern Logback appends a stack trace to, a Log4j 2 layout without
+     * {@code %redact{...}}, or a java.util.logging handler without a
+     * {@code RedactingFormatter}. Said at start; refused with
+     * {@code seclume.logging.redact.strict=true}.
+     *
+     * @param unmasked each output that writes unmasked, with the reason
+     * @return the warning, or null when there is nothing to say
+     */
+    static String checkOutputs(java.util.List<String> unmasked, boolean strict) {
+        if (unmasked == null || unmasked.isEmpty()) {
+            return null;
+        }
+        String warning = "seclume: seclume.logging.redact=true, and these log outputs write unmasked: "
+                + String.join("; ", unmasked) + ".";
+        if (strict) {
+            throw new IllegalStateException(warning + " Refused to start because "
+                    + "seclume.logging.redact.strict=true asks for masking that works.");
+        }
+        LOG.log(System.Logger.Level.WARNING, warning);
+        return warning;
+    }
+
     private static Boolean logbackMasks() {
         if (!org.springframework.util.ClassUtils.isPresent("ch.qos.logback.classic.LoggerContext",
                 SeclumeLogRedactionAutoConfiguration.class.getClassLoader())) {
@@ -110,8 +131,17 @@ public class SeclumeLogRedactionAutoConfiguration {
         return space.seclume.logging.logback.LogbackMasking.active();
     }
 
-    /** The installed masker, refreshed on a schedule; closing it uninstalls it. */
+    /**
+     * The installed masker, refreshed on a schedule. Closing stops the
+     * schedule only: the masker stays installed and masking for what is
+     * logged after the context - its shutdown, and the report of a start that
+     * failed, which comes after the beans are destroyed - until the next
+     * context's masker replaces it; that one closes it.
+     */
     public static final class LogRedaction implements SmartInitializingSingleton, AutoCloseable {
+
+        /** The masker a closed context left installed; guarded by the class. */
+        private static SecretMasker left;
 
         /**
          * How soon a reading that left a secret out is tried again: a vault
@@ -131,6 +161,12 @@ public class SeclumeLogRedactionAutoConfiguration {
             this.interval = interval;
             this.masker = new SecretMasker(providers);
             SecretMasker.install(masker);
+            synchronized (LogRedaction.class) {
+                if (left != null) {
+                    left.close();
+                    left = null;
+                }
+            }
             this.refresher = Executors.newSingleThreadScheduledExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "seclume-log-redaction");
                 thread.setDaemon(true);
@@ -170,13 +206,20 @@ public class SeclumeLogRedactionAutoConfiguration {
         @Override
         public void afterSingletonsInstantiated() {
             masker.refresh();
-            checkLogback(logbackMasks(), strict);
+            if (checkLogback(logbackMasks(), strict) == null) {
+                checkOutputs(space.seclume.logging.LogOutputs.unmasked(), strict);
+            }
         }
 
         @Override
         public void close() {
             refresher.shutdownNow();
-            masker.close();
+            synchronized (LogRedaction.class) {
+                if (left != null && left != masker) {
+                    left.close();
+                }
+                left = masker;
+            }
         }
     }
 }

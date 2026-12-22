@@ -2,6 +2,7 @@ package space.seclume.pool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -168,29 +169,93 @@ class HandedStatementAfterReturnTest {
     }
 
     /**
-     * More statements than the pool keeps a list of: not all of them can be closed, so the
-     * connection is not lent again.
+     * More statements still open than the pool keeps a list of: not all of them can be
+     * closed, so the connection is not lent again.
      */
     @Test
     void aBorrowThatHandedOutTooManyToTrackIsNotLentAgain() throws Exception {
         StubDataSource source = new StubDataSource();
         try (SeclumePool pool = new SeclumePool(source, settings())) {
+            Connection handle = pool.getConnection();
+            Connection first = ((PooledConnection) handle).delegate();
+            try {
+                withOpenStatements(handle, 65, last -> {
+                    handle.close();                      // given back with all 65 open
+                    try (Connection next = pool.getConnection()) {
+                        assertNotSame(first, ((PooledConnection) next).delegate());
+                        assertThrows(SQLException.class, () -> last.execute("select 1"));
+                    }
+                });
+            } finally {
+                handle.close();                          // given back already: nothing happens
+            }
+        }
+    }
+
+    /** What runs while statements are open. */
+    private interface WhileOpen {
+        void run(Statement last) throws Exception;
+    }
+
+    /** Opens {@code count} statements, runs {@code then} with all of them open, and closes them. */
+    private static void withOpenStatements(Connection handle, int count, WhileOpen then)
+            throws Exception {
+        try (Statement statement = handle.createStatement()) {
+            if (count > 1) {
+                withOpenStatements(handle, count - 1, then);
+            } else {
+                then.run(statement);
+            }
+        }
+    }
+
+    /**
+     * Whether the statements handed out are closed by now is asked once 64 are listed, not
+     * at each new one: a call on every earlier statement for each new one was a cost every
+     * request paid, growing with the statements it ran.
+     */
+    @Test
+    void theDriverIsNotAskedAboutEarlierStatementsAtEachNewOne() throws Exception {
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool pool = new SeclumePool(source, settings());
+             Connection handle = pool.getConnection()) {
+            for (int i = 0; i < 63; i++) {
+                try (Statement statement = handle.createStatement()) {
+                    assertNotNull(statement);
+                }
+            }
+            assertEquals(63, source.handedOut().getFirst().statements.get());
+            int asked = source.handedOut().getFirst().statementsHandedOut.stream()
+                    .mapToInt(statement -> statement.closedAsked.get()).sum();
+            assertEquals(0, asked, "the driver was asked about the earlier statements");
+        }
+    }
+
+    /**
+     * A request that runs a hundred statements and closes each - a JPA transaction - is no
+     * reason to close its connection: only statements still open count towards the limit.
+     */
+    @Test
+    void manyStatementsEachClosedDoNotRetireTheConnection() throws Exception {
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool pool = new SeclumePool(source, settings())) {
             Connection first;
-            Statement overflow;
+            Statement left;
             try (Connection handle = pool.getConnection()) {
                 first = ((PooledConnection) handle).delegate();
-                // Every statement issued counts towards the limit, even one closed immediately.
-                for (int i = 0; i < 64; i++) {
+                for (int i = 0; i < 100; i++) {
                     try (Statement tracked = handle.createStatement()) {
                         assertFalse(tracked.isClosed());
                     }
                 }
-                overflow = handle.createStatement();
+                left = handle.createStatement();         // one forgotten: closed at the return
             }
-            try (overflow; Connection next = pool.getConnection()) {
-                assertNotSame(first, ((PooledConnection) next).delegate());
-                assertThrows(SQLException.class, () -> overflow.execute("select 1"));
+            assertTrue(left.isClosed(), "the pool did not close the statement left open");
+            try (Connection next = pool.getConnection()) {
+                assertSame(first, ((PooledConnection) next).delegate(),
+                        "a borrow of many closed statements cost a new login");
             }
+            assertEquals(1, source.openedCount());
         }
     }
 }

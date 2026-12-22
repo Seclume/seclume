@@ -42,8 +42,20 @@ final class StubDataSource implements DataSource {
         volatile boolean broken;
         volatile String catalog;
         volatile String schema;
+        volatile int holdability = java.sql.ResultSet.CLOSE_CURSORS_AT_COMMIT;
+        volatile java.util.Map<String, Class<?>> typeMap = new java.util.HashMap<>();
+        /** The client info the server would hold, as a driver keeps it: cleared by null. */
+        final java.util.Map<String, String> clientInfo = new java.util.concurrent.ConcurrentHashMap<>();
+        volatile int networkTimeout;
         final AtomicInteger statements = new AtomicInteger();
         final List<StubStatement> statementsHandedOut = new CopyOnWriteArrayList<>();
+        /**
+         * Whether {@code prepareStatement(String)} hands out statements that answer like a
+         * driver's, so that the pool's statement cache keeps them - see
+         * {@link FakePreparedStatement}.
+         */
+        volatile boolean cacheable;
+        final List<FakePreparedStatement> prepared = new CopyOnWriteArrayList<>();
         /** The session context the server would hold - see {@link StubContext}. */
         final java.util.Map<String, String> context = new java.util.concurrent.ConcurrentHashMap<>();
         /** Whether it can be unwrapped to a {@link space.seclume.SessionContext}. */
@@ -55,6 +67,11 @@ final class StubDataSource implements DataSource {
         final List<Boolean> lentSaid = new CopyOnWriteArrayList<>();
         /** The handle the pool last put in front of it, or null. */
         volatile Connection frontedBy;
+        /**
+         * Run when the pool tells a fronted connection it is no longer lent: inside its
+         * return, after the checks that may retire it and before it is parked.
+         */
+        volatile Runnable whenTakenBack;
         private final space.seclume.internal.jdbc.Fronted frontedView =
                 new space.seclume.internal.jdbc.Fronted() {
                     @Override
@@ -65,6 +82,10 @@ final class StubDataSource implements DataSource {
                     @Override
                     public void lent(boolean lent) {
                         lentSaid.add(lent);
+                        Runnable hook = whenTakenBack;
+                        if (!lent && hook != null) {
+                            hook.run();
+                        }
                     }
                 };
         private final StubContext contextWriter = new StubContext() {
@@ -100,6 +121,8 @@ final class StubDataSource implements DataSource {
 
         final java.sql.Statement proxy;
         final AtomicBoolean closed = new AtomicBoolean();
+        /** How often it was asked whether it is closed. */
+        final AtomicInteger closedAsked = new AtomicInteger();
         boolean failClose;
 
         StubStatement(Class<?> type) {
@@ -122,7 +145,10 @@ final class StubDataSource implements DataSource {
                             closed.set(true);
                             yield null;
                         }
-                        case "isClosed" -> closed.get();
+                        case "isClosed" -> {
+                            closedAsked.incrementAndGet();
+                            yield closed.get();
+                        }
                         case "execute" -> false;
                         case "toString" -> "StubStatement";
                         case "hashCode" -> System.identityHashCode(self);
@@ -137,7 +163,9 @@ final class StubDataSource implements DataSource {
     private record Handler(StubConnection state) implements InvocationHandler {
 
         @Override
-        public Object invoke(Object proxy, Method method, Object[] args) throws SQLException {
+        public Object invoke(Object proxy, Method method, Object[] given) throws SQLException {
+            // A method without parameters is called with null, not with an empty array.
+            Object[] args = given != null ? given : new Object[0];
             // A connection that has broken answers nothing any more - that is
             // what a dropped socket looks like from up here.
             // Except what a driver answers from memory: whether it is closed,
@@ -168,6 +196,12 @@ final class StubDataSource implements DataSource {
                     throw new SQLException("not a wrapper");
                 }
                 case "createStatement", "prepareStatement", "prepareCall" -> {
+                    if (state.cacheable && method.getName().equals("prepareStatement")
+                            && args.length == 1) {
+                        FakePreparedStatement statement = new FakePreparedStatement();
+                        state.prepared.add(statement);
+                        yield statement.proxy;
+                    }
                     state.statements.incrementAndGet();
                     StubStatement statement = new StubStatement(method.getReturnType());
                     state.statementsHandedOut.add(statement);
@@ -195,6 +229,43 @@ final class StubDataSource implements DataSource {
                     yield null;
                 }
                 case "getSchema" -> state.schema;
+                case "setHoldability" -> {
+                    state.holdability = (int) args[0];
+                    yield null;
+                }
+                case "getHoldability" -> state.holdability;
+                case "setTypeMap" -> {
+                    @SuppressWarnings("unchecked")
+                    java.util.Map<String, Class<?>> map = (java.util.Map<String, Class<?>>) args[0];
+                    state.typeMap = map;
+                    yield null;
+                }
+                case "getTypeMap" -> state.typeMap;
+                case "setClientInfo" -> {
+                    if (args[0] instanceof java.util.Properties all) {
+                        state.clientInfo.clear();
+                        all.stringPropertyNames().forEach(name ->
+                                state.clientInfo.put(name, all.getProperty(name)));
+                    } else if (args[1] == null) {
+                        state.clientInfo.remove((String) args[0]);
+                    } else {
+                        state.clientInfo.put((String) args[0], (String) args[1]);
+                    }
+                    yield null;
+                }
+                case "getClientInfo" -> {
+                    if (args.length == 0) {
+                        java.util.Properties all = new java.util.Properties();
+                        all.putAll(state.clientInfo);
+                        yield all;
+                    }
+                    yield state.clientInfo.get((String) args[0]);
+                }
+                case "setNetworkTimeout" -> {
+                    state.networkTimeout = (int) args[1];
+                    yield null;
+                }
+                case "getNetworkTimeout" -> state.networkTimeout;
                 case "close" -> {
                     state.closed.set(true);
                     for (StubStatement statement : state.statementsHandedOut) {
