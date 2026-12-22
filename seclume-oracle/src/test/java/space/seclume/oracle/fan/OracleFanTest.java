@@ -31,15 +31,19 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import space.seclume.internal.TrustChoice;
+import space.seclume.secret.SecretScope;
 
 /**
  * A fake ONS - in the clear and behind TLS with a certificate that names no
  * host, as a cluster's wallet has - subscribed to by {@link OracleFan}: what
  * it says is down reaches the pool as a drain, and behind a key that is not
- * the pinned one nothing is even sent.
+ * the pinned one nothing is even sent. Counts the open secrets of the whole
+ * process, so alone.
  */
+@Isolated
 @Timeout(60)
 class OracleFanTest {
 
@@ -100,26 +104,27 @@ class OracleFanTest {
         }
 
         private void serve(Socket accepted, String[] events) throws IOException {
-            InputStream in = new java.io.BufferedInputStream(accepted.getInputStream());
-            OutputStream out = accepted.getOutputStream();
-            OnsMessage connect = OnsMessage.read(in);
-            received.add(connect.path());
-            out.write(("POST /status HTTP/1.1\r\nVersion: 6\r\nResult: success\r\nMessage: \r\n"
-                    + "hostName: fake\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-            OnsMessage subscribe = OnsMessage.read(in);
-            received.add(subscribe.path());
-            out.write(("POST /status HTTP/1.1\r\nVersion: 6\r\nSubscriberID: 1\r\n"
-                    + "Result: success\r\nMessage: \r\n\r\n").getBytes(StandardCharsets.UTF_8));
-            subscribed.countDown();
-            for (String body : events) {
-                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-                out.write(("POST /event HTTP/1.1\r\nVersion: 6\r\n"
-                        + "eventType: database/event/service\r\nContent-Length: " + bytes.length
-                        + "\r\nSubscriberID: 1\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-                out.write(bytes);
+            try (InputStream in = new java.io.BufferedInputStream(accepted.getInputStream());
+                 OutputStream out = accepted.getOutputStream()) {
+                OnsMessage connect = OnsMessage.read(in);
+                received.add(connect.path());
+                out.write(("POST /status HTTP/1.1\r\nVersion: 6\r\nResult: success\r\nMessage: \r\n"
+                        + "hostName: fake\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                OnsMessage subscribe = OnsMessage.read(in);
+                received.add(subscribe.path());
+                out.write(("POST /status HTTP/1.1\r\nVersion: 6\r\nSubscriberID: 1\r\n"
+                        + "Result: success\r\nMessage: \r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                subscribed.countDown();
+                for (String body : events) {
+                    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                    out.write(("POST /event HTTP/1.1\r\nVersion: 6\r\n"
+                            + "eventType: database/event/service\r\nContent-Length: " + bytes.length
+                            + "\r\nSubscriberID: 1\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                    out.write(bytes);
+                }
+                out.flush();
+                in.read();                                   // until the client closes
             }
-            out.flush();
-            in.read();                                   // until the client closes
         }
 
         String node() {
@@ -152,6 +157,24 @@ class OracleFanTest {
             assertEquals(1, drains.size());
             assertEquals(List.of("/connect", "/subscribe"), ons.received);
         }
+    }
+
+    /** A subscription's TLS keys go with it: every node dialled again would add a set. */
+    @Test
+    void aSubscriptionThatEndsLeavesNoKeyBehind() throws Exception {
+        long before = SecretScope.open();
+        try (FakeOns ons = new FakeOns(true);
+             OracleFan fan = OracleFan.subscribe(Map.of(OracleFan.NODES, ons.node(),
+                     OracleFan.PIN, pin), which -> { })) {
+            assertTrue(ons.subscribed.await(20, TimeUnit.SECONDS), "never subscribed");
+            assertTrue(SecretScope.open() > before, "no key in secret memory - nothing is shown");
+            assertEquals(0, fan.events());
+        }
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (SecretScope.open() > before && System.nanoTime() < until) {
+            Thread.sleep(20);
+        }
+        assertEquals(before, SecretScope.open(), "the subscription ended, its keys stayed");
     }
 
     @Test

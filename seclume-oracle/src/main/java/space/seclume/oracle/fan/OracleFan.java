@@ -212,30 +212,14 @@ public final class OracleFan implements AutoCloseable {
             transport.close();
             return;
         }
-        try {
-            Stream stream;
-            if (pin == null) {
-                stream = new Stream(transport, null);
-            } else {
-                // The check is the pin, below, before a byte is sent: the
-                // certificate names no host for a chain check to bind.
-                TlsConnection tls = ClientHandshake.connectWithoutAuthenticating(transport,
-                        node.host());
-                String presented = tls.peerCertificate() == null ? null
-                        : TrustChoice.pinOf(tls.peerCertificate());
-                if (!pin.equals(presented)) {
-                    tls.close();
-                    throw new IOException("the ONS key is not the pinned one - " + PIN + " is "
-                            + pin + ", " + node.host() + ":" + node.port() + " presented "
-                            + presented);
-                }
-                stream = new Stream(transport, tls);
-            }
+        // Closed with the subscription: the TLS connection's keys go with it,
+        // or each time a node is dialled again would leave a set behind.
+        try (Stream stream = connect(transport, node);
+             InputStream in = new java.io.BufferedInputStream(stream, 8192)) {
             Transports.loggedIn(transport);
             stream.write(connectMessage());
             stream.write(new OnsMessage("/subscribe", Map.of("Subscription", "",
                     "SubscriberID", "1"), new byte[0]).encode());
-            InputStream in = new java.io.BufferedInputStream(stream, 8192);
             while (!closed) {
                 OnsMessage message = OnsMessage.read(in);
                 if (message == null) {
@@ -256,6 +240,25 @@ public final class OracleFan implements AutoCloseable {
             untrack(transport);
             transport.close();
         }
+    }
+
+    /** The stream to a node, through TLS unless that is off, its key checked against the pin. */
+    private Stream connect(Transport transport, Node node) throws IOException {
+        if (pin == null) {
+            return new Stream(transport, null);
+        }
+        // The check is the pin, below, before a byte is sent: the
+        // certificate names no host for a chain check to bind.
+        TlsConnection tls = ClientHandshake.connectWithoutAuthenticating(transport, node.host());
+        String presented = tls.peerCertificate() == null ? null
+                : TrustChoice.pinOf(tls.peerCertificate());
+        if (!pin.equals(presented)) {
+            tls.close();
+            throw new IOException("the ONS key is not the pinned one - " + PIN + " is "
+                    + pin + ", " + node.host() + ":" + node.port() + " presented "
+                    + presented);
+        }
+        return new Stream(transport, tls);
     }
 
     private static byte[] connectMessage() {
