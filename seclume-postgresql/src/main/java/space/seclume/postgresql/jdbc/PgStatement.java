@@ -147,7 +147,7 @@ class PgStatement implements Statement, PgSession.RowHandler {
      */
     final void underDeadline(String sql, Work body) throws SQLException {
         try (space.seclume.internal.jdbc.Deadline deadline =
-                     space.seclume.internal.jdbc.Deadline.of(queryTimeout, this::stopNow,
+                     space.seclume.internal.jdbc.Deadline.forStatement(queryTimeout, this::stopNow,
                              () -> connection.session().transport().close())) {
             try {
                 body.run();

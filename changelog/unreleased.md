@@ -265,6 +265,12 @@ Everything merged since the last release, in full - each pull request adds its e
   came as `nvarchar` text and a vector's elements were rounded to the server's text. A server that did not
   acknowledge vectors is sent no `float[]` (`0A000`). `getObject(i, type)` now also gives a column's value when
   it already is of the class asked for. `LocalJsonVectorTest`, `TdsVectorTest`.
+- **A deadline for the whole request: `RequestDeadline`.** Inside `RequestDeadline.call(budget, ...)` a borrow from
+  the pool waits at most the time left, and every statement of the four drivers runs with a query timeout of at
+  most the time left - cancelled through the protocol when it runs out, reported as a `SQLTimeoutException` that
+  names the request's deadline. A request past its deadline gets no connection and sends no statement. Nested
+  deadlines keep the earlier one. `RequestDeadlineTest`, `RequestDeadlineWaitTest`, `LocalRequestDeadlineTest`
+  (all four databases).
 
 ## Transactions
 

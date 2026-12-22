@@ -322,6 +322,22 @@ The login budget's base is one setting with two meanings: for the drivers it is 
 timeout; for an HTTPS secret fetch (`timeout-millis`), LDAP and mail it is the read timeout,
 which for them also bounds every read after the login.
 
+### A deadline for the whole request
+
+`RequestDeadline.call(Duration.ofMillis(300), () -> ...)` (or `run`) bounds everything inside
+it to the time the request has left:
+
+- a borrow from seclume's pool waits at most that long, and a request already past its
+  deadline is handed no connection;
+- every statement of the four drivers runs with a query timeout of at most that long. When it
+  runs out the statement is cancelled through the protocol's own cancellation, and the caller
+  gets a `SQLTimeoutException` that names the request's deadline. A statement started after
+  the deadline is not sent (`HYT00`).
+
+Nested deadlines keep the earlier one. It is a `ScopedValue`: it holds on the calling thread
+and in what it forks with structured concurrency, not in work handed to an ordinary executor.
+A new connection's connect and login keep their own timeouts.
+
 ## Secrets in columns, not only in the login
 
 **`Sensitive` and `SensitiveParameters`** read a column that holds a secret straight into

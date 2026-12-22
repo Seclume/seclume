@@ -311,7 +311,18 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         // deadline. Three of them per borrow were a quarter of the whole
         // operation - on Windows every one is a call into the kernel.
         long now = System.nanoTime();
-        PoolEntry entry = takeUsable(now, now + settings.getConnectionTimeout().toNanos());
+        long wait = settings.getConnectionTimeout().toNanos();
+        // A request deadline - see RequestDeadline - bounds the wait to the
+        // time it has left, and a request past it is given nothing.
+        long left = space.seclume.RequestDeadline.nanosLeft(now, wait);
+        if (left <= 0) {
+            timeouts.increment();
+            throw new SQLTransientConnectionException(settings.getName()
+                    + " - the request's deadline had passed; no connection was handed out",
+                    "08003");
+        }
+        boolean byRequest = left < wait;
+        PoolEntry entry = takeUsable(now, now + left);
         if (entry == null) {
             // Only here: a borrow that found a free connection waited for
             // nothing, and an event saying so on every call would drown the
@@ -319,7 +330,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             PoolEvents.Wait waiting = PoolEvents.beginWait();
             boolean timedOut = true;
             try {
-                entry = openOrWait(now + settings.getConnectionTimeout().toNanos());
+                entry = openOrWait(now + left, byRequest);
                 timedOut = false;
             } finally {
                 PoolEvents.endWait(waiting, settings.getName(), borrowed.sum(), timedOut);
@@ -531,7 +542,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      * connection. The short maximum park is a safety net against a wakeup that
      * arrives just before the parking - not the normal way out.
      */
-    private PoolEntry openOrWait(long deadline) throws SQLException {
+    private PoolEntry openOrWait(long deadline, boolean byRequest) throws SQLException {
         Waiter self = new Waiter(Thread.currentThread());
         waiters.add(self);
         waiting.incrementAndGet();
@@ -582,7 +593,11 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                                 + " - the server refused a new one: " + refused.getMessage(),
                                 "08003", refused);
                     }
-                    throw new SQLTransientConnectionException(timedOut(), "08003");
+                    throw new SQLTransientConnectionException(byRequest
+                            ? settings.getName() + " - no connection available within the "
+                                    + "request's deadline (" + activeCount() + " of "
+                                    + settings.getMaximumPoolSize() + " in use)"
+                            : timedOut(), "08003");
                 }
                 if (Thread.interrupted()) {
                     Thread.currentThread().interrupt();
