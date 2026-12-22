@@ -320,15 +320,21 @@ public final class AdmissionServer implements AutoCloseable {
                             + String.join(", ", result.injected()));
                 }
                 if (!result.warnings().isEmpty()) {
-                    response.put("warnings", new ArrayList<Object>(result.warnings()));
+                    // The warnings quote the pod's annotations and names, which
+                    // its author wrote: a line break in one forged a log line.
+                    List<Object> shown = new ArrayList<>();
                     for (String warning : result.warnings()) {
-                        LOG.log(System.Logger.Level.WARNING, who + ": " + warning);
+                        String printable = space.seclume.internal.ServerText.printable(warning);
+                        shown.add(printable);
+                        LOG.log(System.Logger.Level.WARNING, who + ": " + printable);
                     }
+                    response.put("warnings", shown);
                 }
             } catch (RuntimeException e) {
                 // Never in the pod's way: let it through as it is, and say so.
-                String warning = "seclume: the pod was not changed - " + e.getClass()
-                        .getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+                String warning = space.seclume.internal.ServerText.printable(
+                        "seclume: the pod was not changed - " + e.getClass().getSimpleName()
+                        + (e.getMessage() == null ? "" : ": " + e.getMessage()));
                 response.put("warnings", List.of(warning));
                 LOG.log(System.Logger.Level.WARNING, who + ": " + warning);
             }
@@ -356,7 +362,9 @@ public final class AdmissionServer implements AutoCloseable {
             name = generated == null ? "(unnamed)" : generated + "*";
         }
         String namespace = Json.asString(request.get("namespace"));
-        return "pod " + (namespace == null ? "" : namespace + "/") + name;
+        // The name is the pod author's, read before the API server validated it.
+        return space.seclume.internal.ServerText.printable(
+                "pod " + (namespace == null ? "" : namespace + "/") + name);
     }
 
     /** The command line; see {@link #usage()}. */
