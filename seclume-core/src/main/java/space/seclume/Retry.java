@@ -174,11 +174,22 @@ public final class Retry {
     /**
      * Runs the block in a transaction, again if the database says to.
      *
-     * <p>Auto-commit is turned off for the duration and put back afterwards,
-     * whatever happens. That is a change to somebody else's connection and it
-     * is done because the alternative is worse: a transaction helper that
-     * silently commits each statement on its own would roll nothing back and
-     * retry nothing correctly.
+     * <p>Auto-commit is turned off for the duration and put back afterwards.
+     * That is a change to somebody else's connection and it is done because
+     * the alternative is worse: a transaction helper that silently commits
+     * each statement on its own would roll nothing back and retry nothing
+     * correctly.
+     *
+     * <p>Whatever ends the block other than a normal return - a
+     * {@code SQLException}, a {@code RuntimeException} the application threw,
+     * an {@code Error} - rolls the transaction back before the failure goes on
+     * to the caller unchanged. Putting auto-commit back while a transaction is
+     * open would commit it ({@link Connection#setAutoCommit}), so it is put
+     * back only once the transaction is known to have ended: committed, or
+     * rolled back. Where the rollback itself failed it is left off, the
+     * rollback's failure is attached to the original one, and the block does
+     * not run again - whatever state the connection is in, starting more work
+     * on it is not the way to find out.
      *
      * @throws SQLException the last failure, if every attempt failed
      */
@@ -187,33 +198,64 @@ public final class Retry {
         if (previousAutoCommit) {
             connection.setAutoCommit(false);
         }
+        Attempts state = new Attempts();
         try {
-            return attempt(connection, work);
+            return attempt(connection, work, state);
         } finally {
             if (previousAutoCommit) {
-                try {
-                    connection.setAutoCommit(true);
-                } catch (SQLException broken) {
-                    // The connection is already in trouble and the caller is
-                    // being told about that; adding a second failure here
-                    // would replace the first one.
-                }
+                restoreAutoCommit(connection, state);
             }
         }
     }
 
-    private <T> T attempt(Connection connection, Work<T> work) throws SQLException {
+    /** What the loop knows about the transaction it leaves behind. */
+    private static final class Attempts {
+        /** Whether the last transaction was committed or rolled back. */
+        boolean ended;
+        /** The failure on its way to the caller, or null. */
+        Throwable failure;
+    }
+
+    private <T> T attempt(Connection connection, Work<T> work, Attempts state)
+            throws SQLException {
         Duration wait = firstWait;
         SQLException last = null;
         for (int attempt = 1; attempt <= attempts; attempt++) {
+            state.ended = false;
+            T answer;
             try {
-                T answer = work.run(connection);
-                connection.commit();
-                return answer;
+                answer = work.run(connection);
             } catch (SQLException failed) {
                 last = failed;
-                rollbackQuietly(connection, failed);
-                if (attempt == attempts || !worthRetrying(failed)) {
+                state.failure = failed;
+                state.ended = rollback(connection, failed);
+                if (!state.ended || attempt == attempts || !worthRetrying(failed)) {
+                    throw failed;
+                }
+                sleep(wait);
+                wait = grow(wait);
+                continue;
+            } catch (RuntimeException | Error failed) {
+                // The application's own failure: never a reason to run the
+                // block again, and never a reason to keep its writes.
+                state.failure = failed;
+                state.ended = rollback(connection, failed);
+                throw failed;
+            }
+            try {
+                connection.commit();
+                state.ended = true;
+                state.failure = null;
+                return answer;
+            } catch (SQLException failed) {
+                // A commit the server refused for a serialization failure was
+                // rolled back by the server, and running it again is right; a
+                // commit whose answer was lost (08007) is classified as not
+                // worth it. Either way the transaction is ended here first.
+                last = failed;
+                state.failure = failed;
+                state.ended = rollback(connection, failed);
+                if (!state.ended || attempt == attempts || !worthRetrying(failed)) {
                     throw failed;
                 }
             }
@@ -222,6 +264,32 @@ public final class Retry {
         }
         // Unreachable: the loop either returns or throws.
         throw last;
+    }
+
+    /**
+     * Auto-commit back on, once the transaction has ended - and only then.
+     *
+     * <p>After a commit that went through, a failure here does not replace
+     * the result: the work is done, and an exception would invite running it
+     * a second time. The connection is in trouble, and the next use of it
+     * says so.
+     */
+    private static void restoreAutoCommit(Connection connection, Attempts state) {
+        if (!state.ended) {
+            if (state.failure != null) {
+                state.failure.addSuppressed(new SQLException("auto-commit was left off: "
+                        + "the transaction could not be rolled back, and turning auto-commit on "
+                        + "would have committed it", "25000"));
+            }
+            return;
+        }
+        try {
+            connection.setAutoCommit(true);
+        } catch (SQLException broken) {
+            if (state.failure != null) {
+                state.failure.addSuppressed(broken);
+            }
+        }
     }
 
     /**
@@ -240,29 +308,39 @@ public final class Retry {
             // No state at all: the driver does not know what happened, and
             // neither does this. Not retrying is the answer that cannot make
             // things worse.
-            return failure instanceof SQLTransientException;
+            return failure instanceof SQLTransientException
+                    && !(failure instanceof java.sql.SQLTransientConnectionException);
         }
         if ("57014".equals(state)) {
             return false;
         }
+        // Class 08 before the JDBC type: a SQLTransientConnectionException is
+        // a SQLTransientException, and "transient" there means a new
+        // connection might work - not this one.
+        if (state.startsWith("08")) {
+            return false;
+        }
         // Class 40 is "transaction rollback" and it is the whole of the list.
         // The server has already undone the work; nothing is half done.
-        return state.startsWith("40") || failure instanceof SQLTransientException;
+        return state.startsWith("40") || (failure instanceof SQLTransientException
+                && !(failure instanceof java.sql.SQLTransientConnectionException));
     }
 
     /**
-     * Undoing the attempt that failed.
+     * Undoing the attempt that failed; whether that worked.
      *
      * <p>A rollback that itself fails is not reported instead of the original
      * - it is attached to it. The first failure is the one that explains what
      * happened; the second only says the connection is now also unusable, and
      * a caller shown only that has lost the diagnosis.
      */
-    private static void rollbackQuietly(Connection connection, SQLException cause) {
+    private static boolean rollback(Connection connection, Throwable cause) {
         try {
             connection.rollback();
-        } catch (SQLException alsoBroken) {
+            return true;
+        } catch (SQLException | RuntimeException alsoBroken) {
             cause.addSuppressed(alsoBroken);
+            return false;
         }
     }
 

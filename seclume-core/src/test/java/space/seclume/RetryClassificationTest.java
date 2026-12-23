@@ -61,6 +61,15 @@ class RetryClassificationTest {
         assertFalse(Retry.worthRetrying(with("08001")), "cannot connect");
         assertFalse(Retry.worthRetrying(
                 new SQLNonTransientConnectionException("gone", "08006")));
+        // The JDBC type that says "transient" does not make a lost connection
+        // come back: transient means a new connection might work.
+        for (String state : new String[] {"08003", "08006", "08007"}) {
+            assertFalse(Retry.worthRetrying(
+                    new java.sql.SQLTransientConnectionException("gone for now", state)), state);
+        }
+        assertFalse(Retry.worthRetrying(
+                new java.sql.SQLTransientConnectionException("gone for now", (String) null)),
+                "a transient connection failure without a state");
     }
 
     @Test

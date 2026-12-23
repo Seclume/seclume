@@ -91,6 +91,14 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **`Retry`: a block that failed with an exception of the application's own is rolled back, not committed.** The
+  loop caught only `SQLException`; a `RuntimeException` or an `Error` from the block went past it, and putting
+  auto-commit back on with the transaction open committed what the block had written - the caller saw the
+  failure, the database kept the work. Any failure now rolls back first. Auto-commit is put back only once the
+  transaction has ended; where the rollback itself failed it stays off, the rollback's failure is attached, and
+  the block does not run again on that connection. A `SQLTransientConnectionException` (class 08) is no longer
+  retried on the connection it lost. Also in 0.18.0. `RetryLoopTest`, `RetryClassificationTest`,
+  `LocalRetryTest`.
 - **AES round keys and the arithmetic on keys in secret memory.** The round keys of every `AesKey` - the Oracle
   login's keys from the password hash, an encrypted secret file's key, Oracle's native network encryption -
   were in the process's ordinary memory, readable by root through `/proc/<pid>/mem`; so were the working values
