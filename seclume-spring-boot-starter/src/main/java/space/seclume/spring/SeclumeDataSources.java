@@ -112,11 +112,14 @@ final class SeclumeDataSources {
      * request included. With one, that statement fails with an exception that
      * names the limit and the statement, and nothing else notices. A result
      * the application really wants bigger is one URL option away
-     * ({@code maxResultBytes}, {@code maxResultRows}); {@code maxResultBytes=0}
-     * switches the limit off, and says so by being written down.
+     * ({@code maxResultBytes}); {@code maxResultBytes=0} switches the limit
+     * off, and says so by being written down. A row limit
+     * ({@code maxResultRows}) is one more bound, not a replacement: a
+     * thousand rows of large values fill a heap too, so it used to turn the
+     * byte limit off without anybody saying so.
      */
     static String withResultLimit(String name, String url, long maxHeap) {
-        if (hasOption(url, "maxResultBytes") || hasOption(url, "maxResultRows")) {
+        if (hasOption(url, "maxResultBytes")) {
             return url;
         }
         long limit = Math.max(16L << 20, Math.min(256L << 20, maxHeap / 4));

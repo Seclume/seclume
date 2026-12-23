@@ -54,7 +54,7 @@ earlier or says more, the row says that instead. Everything else is in
 | `ORA-01000: maximum open cursors exceeded` from statements a borrower forgot | Statements left open are closed when the connection is returned, and logged with the place they were created | `SessionResetTest.statementsLeftOpenAreClosedOnReturnAndCounted` |
 | `password authentication failed for user "v-token-…"` an hour after start, with Vault dynamic credentials | The pool retires connections before their credential expires and opens the replacement first | `CredentialExpiryTest` |
 | `PKIX path building failed`, answered with `trustServerCertificate=true` or `sslmode=require` | `tlsRootCert=/path/ca.pem` names the CA for one connection. `tlsPin=sha256/…` pins the server's key. `seclume-verify --print-pin` shows the pin | `TrustChoiceTest`, `PinnedTlsTest` (all four servers) |
-| `java.lang.OutOfMemoryError: Java heap space` from a query without a `where` | Data sources made by the starter have a result limit (a quarter of the heap, 16–256 MB), and that one statement fails with a message naming the limit | `ResultLimitDefaultTest` |
+| `java.lang.OutOfMemoryError: Java heap space` from a query without a `where` | Data sources made by the starter have a result limit (a quarter of the heap, 16–256 MB, unless the URL sets `maxResultBytes`), and that one statement fails with a message naming the limit | `ResultLimitDefaultTest` |
 
 One error appears that pgjdbc does not give: **`sslmode=verify-ca` checks the host name too.**
 seclume reads `verify-ca` as `verify-full`, so a server reached by an IP address, or by a name

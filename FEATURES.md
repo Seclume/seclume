@@ -628,8 +628,9 @@ message names the oldest holders. Beyond that, what matters is what a connection
 - **A result limit by default**, for data sources the Spring starter makes. `maxResultBytes`
   is a quarter of the heap, at least 16 and at most 256 MB. A runaway query then fails with an
   exception naming the limit, instead of an `OutOfMemoryError` that takes every other request
-  with it. `maxResultBytes=0` switches the limit off. The drivers themselves keep what the URL
-  says.
+  with it. `maxResultBytes` in the URL sets another limit, `maxResultBytes=0` none; a
+  `maxResultRows` of the URL's own is a bound on top of the byte limit, not in its place. The
+  drivers themselves keep what the URL says.
 
 **Checkpoint and restore (CRaC, Lambda SnapStart).** With Spring Boot and Quarkus, putting
 `seclume-crac` on the class path is all it takes: the starter registers the process's part and

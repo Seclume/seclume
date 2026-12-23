@@ -37,8 +37,8 @@ is named among the weakened settings at start-up and in `/actuator/seclume`.
 | `user` | - | The database user. |
 | `connectTimeout` | `10000` | Milliseconds to open the socket, and the longest the server may stay silent during the login. The whole login gets three times as long (`-Dseclume.loginBudgetFactor`); once the password has gone out (PostgreSQL's `password`, `ldap`, `pam`, `radius`; MySQL), the server's verdict may take the rest of that - a server checking it elsewhere, such as RDS IAM, can be slow. |
 | `applicationName` | `seclume` | Shown by the server: `pg_stat_activity`, `sys.dm_exec_sessions`, `program_name`. |
-| `maxResultRows` | `0` (none) | A result with more rows is refused while it is read, so one query cannot fill the heap. The Spring starter sets a limit by default. |
-| `maxResultBytes` | `0` (none) | The same, in bytes of row data. |
+| `maxResultRows` | `0` (none) | A result with more rows is refused while it is read, so one query cannot fill the heap. |
+| `maxResultBytes` | `0` (none) | The same, in bytes of row data. The Spring starter sets this one by default - a quarter of the heap, 16 to 256 MB - unless the URL sets `maxResultBytes` itself (`0` for none); a `maxResultRows` of the URL's own is a bound on top of it. |
 | `tlsStack` | `seclume` | `seclume`: seclume's own TLS, keys in native memory. `jsse`: the JDK's - the traffic keys are then on the heap, and the connection cannot move. |
 
 ## TLS: who the server is

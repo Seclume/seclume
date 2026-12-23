@@ -129,6 +129,11 @@ Everything merged since the last release, in full - each pull request adds its e
   next `executeUpdate` sent the batch's last row again - even after `setInt` or `clearParameters`. Mutable values
   are now copied at `addBatch`, and the batch is sent through parameters of its own. Also in 0.18.0.
   `LocalBatchBindingTest`.
+- **Spring starter: a row limit of the URL's own no longer switches the default byte limit off.** The starter added
+  `maxResultBytes` (a quarter of the heap, 16-256 MB) only when the URL set neither `maxResultBytes` nor
+  `maxResultRows`, so `maxResultRows=1000` - or `maxResultRows=0` - left a result unbounded in bytes. Only
+  `maxResultBytes` in the URL replaces the default now; `maxResultBytes=0` remains the way to have none.
+  `ResultLimitDefaultTest`.
 - **R2DBC: `contains` finds a column by the same rule as `get` and `getColumnMetadata`.** It lower-cased both names,
   while the others compared ignoring case, so a column `İD` was found by `get("id")` and missed by `contains("id")`.
   All three use one rule now, and a result wider than sixteen columns looks names up in an index made at the first
