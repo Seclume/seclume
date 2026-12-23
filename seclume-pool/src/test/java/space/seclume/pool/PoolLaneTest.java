@@ -211,7 +211,10 @@ class PoolLaneTest {
             Connection one = PoolLane.call("report", pool::getConnection);
             Connection two = PoolLane.call("report", pool::getConnection);
             try (jdk.jfr.Recording recording = new jdk.jfr.Recording()) {
-                recording.enable("space.seclume.PoolLaneWait").withThreshold(Duration.ZERO);
+                // A threshold above zero: only then does a wait whose end was not
+                // marked fall short of it and go unrecorded - at zero every event
+                // commits, ended or not.
+                recording.enable("space.seclume.PoolLaneWait").withThreshold(Duration.ofMillis(50));
                 recording.start();
                 assertThrows(SQLTransientConnectionException.class,
                         () -> PoolLane.call("report", pool::getConnection));
