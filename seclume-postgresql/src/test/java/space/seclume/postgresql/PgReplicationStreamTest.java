@@ -33,8 +33,23 @@ class PgReplicationStreamTest {
         assertEquals(0x16_B374D848L, PgReplicationStream.lsn("16/B374D848"));
         assertEquals("16/B374D848", PgReplicationStream.lsn(0x16_B374D848L));
         assertEquals("0/0", PgReplicationStream.lsn(0));
-        for (String bad : new String[] {"", "/1", "1/", "x/1", "123456789/0", "1-2", null}) {
+        for (String bad : new String[] {"", "/1", "1/", "x/1", "123456789/0", "1-2", null,
+            "0/-1", "+1/2", "-1/0", "1/+0", " 1/2", "1/2 "}) {
             assertThrows(IllegalArgumentException.class, () -> PgReplicationStream.lsn(bad), bad);
         }
+        assertEquals(-1L, PgReplicationStream.lsn("FFFFFFFF/FFFFFFFF"));
+        assertEquals("FFFFFFFF/FFFFFFFF", PgReplicationStream.lsn(-1L));
+        assertEquals("80000000/0", PgReplicationStream.lsn(PgReplicationStream.lsn("80000000/0")));
+    }
+
+    /** The upper half of the range is positions too: a later one is later, whatever its sign. */
+    @Test
+    void positionsCompareUnsigned() {
+        long below = PgReplicationStream.lsn("7FFFFFFF/FFFFFFFF");
+        long above = PgReplicationStream.lsn("80000000/0");
+        assertEquals(above, space.seclume.postgresql.PgSession.later(below, above));
+        assertEquals(above, space.seclume.postgresql.PgSession.later(above, below));
+        assertEquals(above, space.seclume.postgresql.PgSession.later(above, 5L),
+                "an older acknowledgement does not move the position back");
     }
 }

@@ -3023,7 +3023,7 @@ public final class PgSession implements AutoCloseable {
                             java.lang.foreign.MemorySegment.copy(in.segment(), in.position(),
                                     java.lang.foreign.MemorySegment.ofArray(data), 0, length);
                             channel.endMessage();
-                            replicationReceived = Math.max(replicationReceived, start);
+                            replicationReceived = later(replicationReceived, start);
                             return new PgReplicationStream.Change(start, end, data);
                         }
                         if (kind == 'k') {
@@ -3031,7 +3031,7 @@ public final class PgSession implements AutoCloseable {
                             longOf(in);
                             boolean reply = in.getByte() != 0;
                             channel.endMessage();
-                            replicationReceived = Math.max(replicationReceived, end);
+                            replicationReceived = later(replicationReceived, end);
                             if (reply) {
                                 sendReplicationStatus(false);
                             }
@@ -3066,8 +3066,8 @@ public final class PgSession implements AutoCloseable {
      */
     public void acknowledgeReplication(long lsn) throws SQLException {
         requireReplicating();
-        replicationFlushed = Math.max(replicationFlushed, lsn);
-        replicationReceived = Math.max(replicationReceived, replicationFlushed);
+        replicationFlushed = later(replicationFlushed, lsn);
+        replicationReceived = later(replicationReceived, replicationFlushed);
         try {
             sendReplicationStatus(false);
         } catch (IOException | WireBuffer.Truncated e) {
@@ -3816,5 +3816,10 @@ public final class PgSession implements AutoCloseable {
     /** Cancelling a running query needs this key. */
     int backendSecretKey() {
         return backendSecretKey;
+    }
+
+    /** The later of two WAL positions - unsigned: the upper half is positions too. */
+    static long later(long a, long b) {
+        return Long.compareUnsigned(a, b) >= 0 ? a : b;
     }
 }

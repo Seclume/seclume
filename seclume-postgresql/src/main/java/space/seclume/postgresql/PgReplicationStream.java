@@ -156,12 +156,15 @@ public final class PgReplicationStream implements AutoCloseable {
                 || position.length() - slash - 1 > 8) {
             throw new IllegalArgumentException("not a WAL position: " + position);
         }
-        try {
-            return (Long.parseLong(position.substring(0, slash), 16) << 32)
-                    | Long.parseLong(position.substring(slash + 1), 16);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("not a WAL position: " + position, e);
+        // Hex digits and nothing else: parseLong would take a sign, and 0/-1
+        // came back as the highest position there is.
+        for (int i = 0; i < position.length(); i++) {
+            if (i != slash && Character.digit(position.charAt(i), 16) < 0) {
+                throw new IllegalArgumentException("not a WAL position: " + position);
+            }
         }
+        return (Long.parseLong(position.substring(0, slash), 16) << 32)
+                | Long.parseLong(position.substring(slash + 1), 16);
     }
 
     /** A number as PostgreSQL writes the position. */
