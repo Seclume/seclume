@@ -110,6 +110,11 @@ Everything merged since the last release, in full - each pull request adds its e
   than given at least a nanosecond. A lane that stays full until the deadline counts in `statistics().timeouts()` and
   says it was the request's deadline; an interrupted lane wait is no longer reported as timed out.
   `RequestDeadlineWaitTest`.
+- **Pipeline blocks do not nest.** A second `Pipeline.open` on a connection with a block open reset the first
+  block's bookkeeping: its statements still ran, and its `counts()` came back empty - read as "not run" by a caller
+  who would then run them again. It is now refused with `HY010`, in `Pipeline.open` and in each driver's
+  `beginPipeline`, and `flush()` on a closed block is refused as `query()` was. Also in 0.18.0.
+  `PipelineNestingTest`.
 - **PostgreSQL: batches and pipeline blocks keep to the request's deadline and the query timeout.** A single execute
   past a `RequestDeadline` was refused with `HYT00`, but `executeBatch` sent its rows anyway, and a batch ran past
   `setQueryTimeout`. Batches now run under the same clock as a single statement. A pipeline block queues nothing once

@@ -1171,6 +1171,10 @@ public final class OraConnection implements Connection, space.seclume.internal.j
      */
     @Override
     public void beginPipeline() throws SQLException {
+        if (isPipelining()) {
+            throw new SQLException("a pipeline block is already open on this connection - "
+                    + "a block does not nest; end the open one first", "HY010");
+        }
         checkOpen();
         if (getAutoCommit()) {
             throw new SQLException("a pipeline block needs a transaction - in auto-commit "
