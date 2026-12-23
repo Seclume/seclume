@@ -111,6 +111,21 @@ public final class Deadline implements AutoCloseable {
     }
 
     /**
+     * Refuses work that would only be queued - a pipeline's statement, sent
+     * with a later flush - once the request's deadline has passed: queued, it
+     * would go out with the flush whatever the deadline said.
+     *
+     * @throws java.sql.SQLTimeoutException when the request's deadline has passed
+     */
+    public static void refuseWhenPassed() throws java.sql.SQLTimeoutException {
+        if (space.seclume.RequestDeadline.isSet()
+                && space.seclume.RequestDeadline.nanosLeft(System.nanoTime(), Long.MAX_VALUE) <= 0) {
+            throw new java.sql.SQLTimeoutException("the request's deadline had passed; the "
+                    + "statement was not queued", "HYT00");
+        }
+    }
+
+    /**
      * Starts the clock, or does not if there is no limit.
      *
      * @param seconds what {@code getQueryTimeout()} says; 0 means no limit

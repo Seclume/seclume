@@ -91,6 +91,11 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **PostgreSQL: batches and pipeline blocks keep to the request's deadline and the query timeout.** A single execute
+  past a `RequestDeadline` was refused with `HYT00`, but `executeBatch` sent its rows anyway, and a batch ran past
+  `setQueryTimeout`. Batches now run under the same clock as a single statement. A pipeline block queues nothing once
+  the deadline has passed, a flush or a deferred `get()` that runs past it is cancelled, and a block that ends past it
+  with work still unsent is rolled back rather than left to be committed. `LocalRequestDeadlineTest`.
 - **PostgreSQL batches: a row keeps the values it was added with, and the statement keeps what was set after it.**
   The rows were encoded only at `executeBatch`, from the caller's objects: a loop reusing one `byte[]`, `Date` or
   `Timestamp` changed the rows already added. And the batch was sent through the statement's own parameters, so the

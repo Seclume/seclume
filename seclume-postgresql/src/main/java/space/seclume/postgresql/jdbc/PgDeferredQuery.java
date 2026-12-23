@@ -105,7 +105,9 @@ final class PgDeferredQuery implements PgSession.RowHandler, Pipeline.Deferred {
             try {
                 connection.flushPipeline();
             } catch (SQLException sent) {
-                if (!done || failure == null) {
+                // A deadline that cancelled the group says so, rather than the
+                // cancellation the query saw as its own failure.
+                if (!done || failure == null || sent instanceof java.sql.SQLTimeoutException) {
                     throw sent;
                 }
             }

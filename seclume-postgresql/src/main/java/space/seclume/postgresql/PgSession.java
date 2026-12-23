@@ -2211,6 +2211,11 @@ public final class PgSession implements AutoCloseable {
         return pipelining;
     }
 
+    /** Whether the block holds statements not sent yet. */
+    public boolean holdsUnsentPipelineWork() {
+        return pipelineGroup > 0;
+    }
+
     /**
      * Buffers one execution of a prepared statement.
      *

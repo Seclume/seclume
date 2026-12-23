@@ -73,4 +73,132 @@ class LocalRequestDeadlineTest {
             }
         }
     }
+
+    private static List<Integer> rows(Connection c) throws java.sql.SQLException {
+        List<Integer> ids = new java.util.ArrayList<>();
+        try (Statement s = c.createStatement();
+             ResultSet r = s.executeQuery("select id from zl_deadline_batch order by id")) {
+            while (r.next()) {
+                ids.add(r.getInt(1));
+            }
+        }
+        return ids;
+    }
+
+    private static void freshTable() throws java.sql.SQLException {
+        try (Connection c = DriverManager.getConnection(url);
+             Statement s = c.createStatement()) {
+            s.execute("drop table if exists zl_deadline_batch");
+            s.execute("create table zl_deadline_batch (id int)");
+        }
+    }
+
+    /** A request past its deadline sends no batch - neither form of it. */
+    @Test
+    void aBatchPastTheDeadlineIsNotSent() throws Exception {
+        for (boolean rewrite : new boolean[] {false, true}) {
+            freshTable();
+            try (Connection c = DriverManager.getConnection(url + "&rewriteBatchedInserts=" + rewrite);
+                 Connection other = DriverManager.getConnection(url);
+                 java.sql.PreparedStatement insert = c.prepareStatement(
+                         "insert into zl_deadline_batch values (?)")) {
+                RequestDeadline.call(Duration.ZERO, () -> {
+                    insert.setInt(1, 11);
+                    insert.addBatch();
+                    insert.setInt(1, 12);
+                    insert.addBatch();
+                    SQLTimeoutException refused = assertThrows(SQLTimeoutException.class,
+                            insert::executeBatch);
+                    assertEquals("HYT00", refused.getSQLState());
+                    return null;
+                });
+                assertEquals(List.of(), rows(c), "rewrite=" + rewrite);
+                assertEquals(List.of(), rows(other), "rewrite=" + rewrite);
+            }
+        }
+    }
+
+    /** A batch still running when the time is up is cancelled, as a single statement is. */
+    @Test
+    void aBatchRunningPastTheTimeoutIsCancelled() throws Exception {
+        freshTable();
+        try (Connection c = DriverManager.getConnection(url);
+             java.sql.PreparedStatement insert = c.prepareStatement(
+                     "insert into zl_deadline_batch select ? from pg_sleep(1.25)")) {
+            insert.setQueryTimeout(1);
+            insert.setInt(1, 1);
+            insert.addBatch();
+            assertThrows(SQLTimeoutException.class, insert::executeBatch);
+            assertEquals(List.of(), rows(c));
+        }
+    }
+
+    /** Nothing is queued into a pipeline once the deadline has passed. */
+    @Test
+    void aPipelinePastTheDeadlineQueuesNothing() throws Exception {
+        freshTable();
+        try (Connection c = DriverManager.getConnection(url);
+             java.sql.PreparedStatement insert = c.prepareStatement(
+                     "insert into zl_deadline_batch values (?)");
+             java.sql.PreparedStatement query = c.prepareStatement("select 1")) {
+            c.setAutoCommit(false);
+            RequestDeadline.call(Duration.ZERO, () -> {
+                try (space.seclume.Pipeline pipeline = space.seclume.Pipeline.open(c)) {
+                    insert.setInt(1, 11);
+                    assertThrows(SQLTimeoutException.class, insert::executeUpdate);
+                    assertThrows(SQLTimeoutException.class, () -> pipeline.query(query));
+                }
+                return null;
+            });
+            assertEquals(List.of(), rows(c));
+            c.rollback();
+        }
+    }
+
+    /** Work queued in time but sent after the deadline is not left to be committed. */
+    @Test
+    void aBlockEndingPastTheDeadlineRollsBack() throws Exception {
+        freshTable();
+        try (Connection c = DriverManager.getConnection(url);
+             Connection other = DriverManager.getConnection(url);
+             java.sql.PreparedStatement insert = c.prepareStatement(
+                     "insert into zl_deadline_batch values (?)")) {
+            c.setAutoCommit(false);
+            RequestDeadline.call(Duration.ofMillis(150), () -> {
+                space.seclume.Pipeline pipeline = space.seclume.Pipeline.open(c);
+                insert.setInt(1, 11);
+                insert.executeUpdate();
+                Thread.sleep(300);
+                SQLTimeoutException late = assertThrows(SQLTimeoutException.class, pipeline::close);
+                assertEquals("HYT00", late.getSQLState());
+                return null;
+            });
+            assertTrue(!c.unwrap(PgConnection.class).isPipelining(), "the block is over");
+            c.commit();
+            assertEquals(List.of(), rows(c));
+            assertEquals(List.of(), rows(other));
+        }
+    }
+
+    /** A deferred query that runs past the deadline is cancelled, not waited for. */
+    @Test
+    void aPipelineQueryRunningPastTheDeadlineIsCancelled() throws Exception {
+        try (Connection c = DriverManager.getConnection(url);
+             java.sql.PreparedStatement slow = c.prepareStatement("select 1 from pg_sleep(2)")) {
+            c.setAutoCommit(false);
+            long started = System.nanoTime();
+            RequestDeadline.call(Duration.ofMillis(300), () -> {
+                try (space.seclume.Pipeline pipeline = space.seclume.Pipeline.open(c)) {
+                    space.seclume.Pipeline.Deferred later = pipeline.query(slow);
+                    assertThrows(SQLTimeoutException.class, later::get);
+                } catch (java.sql.SQLException closing) {
+                    // the block's close reports the same cancellation
+                }
+                return null;
+            });
+            long took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertTrue(took < 1800, "took " + took + " ms");
+            c.rollback();
+        }
+    }
 }

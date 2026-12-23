@@ -218,6 +218,7 @@ class PgPreparedStatement extends PgStatement
     PgDeferredQuery deferred() throws SQLException {
         checkOpen();
         PgSession session = connection.session();
+        space.seclume.internal.jdbc.Deadline.refuseWhenPassed();
         prepare();
         if (parameters.count() < expectedParameters) {
             throw new SQLException("the statement has " + expectedParameters
@@ -232,6 +233,7 @@ class PgPreparedStatement extends PgStatement
 
     /** One execution into the block, without waiting for its count. */
     private long buffered(PgSession session) throws SQLException {
+        space.seclume.internal.jdbc.Deadline.refuseWhenPassed();
         prepare();
         if (parameters.count() < expectedParameters) {
             throw new SQLException("the statement has " + expectedParameters
@@ -346,6 +348,14 @@ class PgPreparedStatement extends PgStatement
         if (batch == null || batch.isEmpty()) {
             return super.executeLargeBatch();
         }
+        // Under the statement's time limit and the request's deadline, like a
+        // single execute: a request past its deadline sends no batch.
+        long[][] counts = new long[1][];
+        underDeadline(null, () -> counts[0] = executeLargeBatchNow());
+        return counts[0];
+    }
+
+    private long[] executeLargeBatchNow() throws SQLException {
         // Noted like every statement that runs - see collect.
         connection.sessionState().note(originalSql);
         if (connection.rewriteBatchedInserts() && batch.size() > 1) {

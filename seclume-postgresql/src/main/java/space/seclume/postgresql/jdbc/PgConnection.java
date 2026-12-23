@@ -1262,7 +1262,64 @@ public final class PgConnection
 
     private long[] endPipelineNow() throws SQLException {
         checkOpen();
-        return session.endPipeline();
+        if (requestDeadlinePassed() && session.holdsUnsentPipelineWork()) {
+            // What the block queued before the deadline is not left to go out
+            // with whatever comes next: the block ends, and its transaction
+            // is rolled back, so that nothing of it can be committed.
+            try {
+                session.endPipeline();
+            } catch (SQLException ignored) {
+                // the rollback below is the answer either way
+            }
+            rollbackPending();
+            session.beginLater();
+            throw new java.sql.SQLTimeoutException("the request's deadline had passed when the "
+                    + "pipeline block ended; its transaction was rolled back", "HYT00");
+        }
+        if (!session.holdsUnsentPipelineWork()) {
+            return session.endPipeline();
+        }
+        long[][] counts = new long[1][];
+        underRequestDeadline(() -> counts[0] = session.endPipeline());
+        return counts[0];
+    }
+
+    private static boolean requestDeadlinePassed() {
+        return space.seclume.RequestDeadline.isSet()
+                && space.seclume.RequestDeadline.nanosLeft(System.nanoTime(), Long.MAX_VALUE) <= 0;
+    }
+
+    /**
+     * Sending a pipeline's group under the request's deadline - see
+     * {@link space.seclume.RequestDeadline}: past it, the group is not sent;
+     * running when it passes, it is cancelled.
+     */
+    private void underRequestDeadline(space.seclume.internal.jdbc.Deadline.Stop work)
+            throws SQLException {
+        if (!space.seclume.RequestDeadline.isSet()) {
+            try {
+                work.now();
+            } catch (SQLException | RuntimeException failed) {
+                throw failed;
+            } catch (Exception other) {
+                throw new SQLException(other.getMessage(), other);
+            }
+            return;
+        }
+        try (space.seclume.internal.jdbc.Deadline deadline =
+                     space.seclume.internal.jdbc.Deadline.forStatement(0, session::cancel,
+                             () -> session.transport().close())) {
+            try {
+                work.now();
+            } catch (SQLException failed) {
+                throw deadline.explain(failed);
+            } catch (RuntimeException failed) {
+                throw failed;
+            } catch (Exception other) {
+                throw new SQLException(other.getMessage(), other);
+            }
+            deadline.check();
+        }
     }
 
     @Override
@@ -1274,7 +1331,9 @@ public final class PgConnection
     public void flushPipeline() throws SQLException {
         checkOpen();
         try {
-            session.flushPipeline();
+            if (session.holdsUnsentPipelineWork()) {
+                underRequestDeadline(session::flushPipeline);
+            }
         } catch (SQLException failed) {
             throw afterFailure(failed);
         }
