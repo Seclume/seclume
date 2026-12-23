@@ -91,6 +91,9 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **Bulk loads (PostgreSQL `COPY`, MySQL `LOAD DATA`): a string with a lone UTF-16 surrogate is refused.** It was
+  encoded with a question mark in its place and loaded as a different value. Now the load stops with `22021`,
+  naming the column and not the text. `BulkTextTest`.
 - **`Retry`: a block that failed with an exception of the application's own is rolled back, not committed.** The
   loop caught only `SQLException`; a `RuntimeException` or an `Error` from the block went past it, and putting
   auto-commit back on with the transaction open committed what the block had written - the caller saw the

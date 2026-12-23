@@ -131,8 +131,8 @@ public final class BulkText extends InputStream {
         boolean mysql = dialect == Dialect.MYSQL_LOAD_DATA;
         switch (value) {
             case null -> text.append(mysql ? "NULL" : "");
-            case String s -> quoted(text, s);
-            case Character c -> quoted(text, c.toString());
+            case String s -> quoted(text, wellFormed(s, column));
+            case Character c -> quoted(text, wellFormed(c.toString(), column));
             case Boolean b -> text.append(mysql ? (b ? "1" : "0") : (b ? "t" : "f"));
             case java.math.BigDecimal d -> text.append(d.toPlainString());
             case Double d when mysql && !Double.isFinite(d) -> throw refused(value, column);
@@ -177,6 +177,27 @@ public final class BulkText extends InputStream {
 
     private static void quoted(StringBuilder text, String value) {
         text.append('"').append(value.replace("\"", "\"\"")).append('"');
+    }
+
+    /**
+     * The text as it is, if UTF-8 can carry it.
+     *
+     * <p>A lone surrogate has no UTF-8 form, and {@code getBytes} would put a
+     * question mark in its place - a different value, loaded without a word.
+     * Refused instead, naming the column and never the text.
+     */
+    private static String wellFormed(String value, int column) throws SQLException {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < value.length()
+                    && Character.isLowSurrogate(value.charAt(i + 1))) {
+                i++;
+            } else if (Character.isSurrogate(c)) {
+                throw new SQLException("column " + column + ": the text has a lone UTF-16 "
+                        + "surrogate at position " + i + ", which UTF-8 cannot carry", "22021");
+            }
+        }
+        return value;
     }
 
     private SQLException refused(Object value, int column) {

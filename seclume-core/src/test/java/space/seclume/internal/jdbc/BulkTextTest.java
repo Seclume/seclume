@@ -1,6 +1,7 @@
 package space.seclume.internal.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -124,6 +125,30 @@ class BulkTextTest {
                 assertTrue(List.of(broke.getSuppressed()).contains(load));
             }
         }
+    }
+
+    @Test
+    void aLoneSurrogateIsRefusedNotReplaced() throws IOException {
+        for (BulkText.Dialect dialect : BulkText.Dialect.values()) {
+            for (Object lone : List.of("X\uD800Y", "X\uDC00", "\uD83D", (Object) '\uDFFF')) {
+                // Two good rows first: the refusal comes where the text is, not
+                // at the start of the load.
+                BulkText stream = new BulkText(List.of(new Object[] {1, "a"},
+                        new Object[] {2, "b"}, new Object[] {3, lone}).iterator(), 2, dialect);
+                IOException broke = assertThrows(IOException.class, stream::readAllBytes);
+                SQLException refused = assertInstanceOfSql(broke.getCause());
+                assertEquals("22021", refused.getSQLState());
+                assertTrue(refused.getMessage().startsWith("column 2:"), refused.getMessage());
+                assertFalse(refused.getMessage().contains("X"), "the text itself is not named");
+            }
+            // A pair is a character, and arrives as its four bytes.
+            assertEquals("\"\uD83D\uDE00\"\n", text(dialect, new Object[] {"\uD83D\uDE00"}));
+        }
+    }
+
+    private static SQLException assertInstanceOfSql(Throwable cause) {
+        assertTrue(cause instanceof SQLException, String.valueOf(cause));
+        return (SQLException) cause;
     }
 
     @Test
