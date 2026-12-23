@@ -266,7 +266,7 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
     public Mono<Void> setLockWaitTimeout(Duration timeout) {
         // No portable JDBC call; each database has its own statement for it.
         // An empty Mono used to answer success and set nothing.
-        long millis = Math.max(0, timeout.toMillis());
+        long millis = upTo(timeout, 1_000_000L, Integer.MAX_VALUE);
         String set = switch (dialect) {
             case POSTGRESQL -> "set lock_timeout = " + millis;
             case MYSQL -> "set innodb_lock_wait_timeout = " + Math.max(1, (millis + 999) / 1000);
@@ -290,10 +290,36 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
         // Kept and set on every JDBC statement as its query timeout - whole
         // seconds, at least one. An empty Mono used to answer success and
         // leave every statement without a bound.
-        long millis = Math.max(0, timeout.toMillis());
-        queryTimeoutSeconds = millis == 0 ? 0
-                : (int) Math.min(Integer.MAX_VALUE, Math.max(1, (millis + 999) / 1000));
-        return Mono.empty();
+        int seconds = (int) upTo(timeout, 1_000_000_000L, Integer.MAX_VALUE);
+        // In the order of the connection's operations, when subscribed - not
+        // when the publisher is made: a publisher nobody subscribed to changed
+        // the next statement.
+        return lane.run(() -> queryTimeoutSeconds = seconds);
+    }
+
+    /**
+     * A timeout in whole units of {@code unitNanos}, rounded up - a positive
+     * timeout never becomes none - and at most {@code most}. Zero is none.
+     *
+     * @throws IllegalArgumentException for null or a negative timeout, as the
+     *         R2DBC API asks
+     */
+    static long upTo(Duration timeout, long unitNanos, long most) {
+        if (timeout == null) {
+            throw new IllegalArgumentException("a timeout cannot be null - Duration.ZERO is none");
+        }
+        if (timeout.isNegative()) {
+            throw new IllegalArgumentException("a timeout cannot be negative: " + timeout);
+        }
+        if (timeout.isZero()) {
+            return 0;
+        }
+        long unitsPerSecond = 1_000_000_000L / unitNanos;
+        if (timeout.getSeconds() >= most / unitsPerSecond) {
+            return most;
+        }
+        long whole = timeout.getSeconds() * unitsPerSecond + timeout.getNano() / unitNanos;
+        return Math.min(most, timeout.getNano() % unitNanos == 0 ? whole : whole + 1);
     }
 
     /** The query timeout statements created from now on run under, 0 for none. */

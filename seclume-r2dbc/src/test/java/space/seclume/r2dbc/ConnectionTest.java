@@ -435,6 +435,42 @@ class ConnectionTest {
         connection.close().block(WAIT);
     }
 
+    /** A positive timeout is rounded up to the unit, never down to none, and bounded. */
+    @Test
+    void aTimeoutIsRoundedUpNeverToNone() {
+        long second = 1_000_000_000L;
+        assertEquals(0, SeclumeConnection.upTo(Duration.ZERO, second, Integer.MAX_VALUE));
+        assertEquals(1, SeclumeConnection.upTo(Duration.ofNanos(1), second, Integer.MAX_VALUE));
+        assertEquals(2, SeclumeConnection.upTo(Duration.ofSeconds(1, 1), second, Integer.MAX_VALUE));
+        assertEquals(2, SeclumeConnection.upTo(Duration.ofMillis(1500), second, Integer.MAX_VALUE));
+        assertEquals(1, SeclumeConnection.upTo(Duration.ofSeconds(1), second, Integer.MAX_VALUE));
+        assertEquals(Integer.MAX_VALUE, SeclumeConnection.upTo(Duration.ofMillis(Long.MAX_VALUE),
+                second, Integer.MAX_VALUE), "no overflow round to one second");
+        assertEquals(Integer.MAX_VALUE, SeclumeConnection.upTo(Duration.ofSeconds(Long.MAX_VALUE),
+                second, Integer.MAX_VALUE));
+        long milli = 1_000_000L;
+        assertEquals(1, SeclumeConnection.upTo(Duration.ofNanos(999_999), milli, Integer.MAX_VALUE),
+                "a lock wait under a millisecond is not PostgreSQL's 0, which is none");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> SeclumeConnection.upTo(null, second, Integer.MAX_VALUE));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> SeclumeConnection.upTo(Duration.ofSeconds(-1), second, Integer.MAX_VALUE));
+    }
+
+    /** A timeout publisher nobody subscribed to changes nothing. */
+    @Test
+    void aTimeoutTakesEffectWhenSubscribed() throws Exception {
+        jdbc.answer(1L, 1L);
+        SeclumeConnection connection = connection();
+        connection.setStatementTimeout(Duration.ofSeconds(7));       // made, never subscribed
+        Flux.from(connection.createStatement("select 1").execute()).concatMap(Result::getRowsUpdated)
+                .blockLast(WAIT);
+        assertTrue(jdbc.calls.stream().noneMatch(c -> c.startsWith("setQueryTimeout")), jdbc.calls.toString());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> connection.setStatementTimeout(null));
+        connection.close().block(WAIT);
+    }
+
     /** The statement timeout bounds a script and each statement of a batch as well. */
     @Test
     void aStatementTimeoutBoundsScriptsAndBatches() throws Exception {

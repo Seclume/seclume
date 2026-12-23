@@ -121,6 +121,12 @@ Everything merged since the last release, in full - each pull request adds its e
   next `executeUpdate` sent the batch's last row again - even after `setInt` or `clearParameters`. Mutable values
   are now copied at `addBatch`, and the batch is sent through parameters of its own. Also in 0.18.0.
   `LocalBatchBindingTest`.
+- **R2DBC: a positive timeout is never rounded down to none.** `setStatementTimeout` and `setLockWaitTimeout` cut to
+  whole milliseconds before rounding up, so a timeout under a millisecond became no timeout at all (PostgreSQL's
+  `lock_timeout = 0`), and `Long.MAX_VALUE` milliseconds overflowed to one second. They now round up from the
+  nanoseconds and stop at the largest value, refuse null and negative durations with `IllegalArgumentException`,
+  and the statement timeout takes effect when its publisher is subscribed, in order - not when it is made.
+  `ConnectionTest`.
 - **R2DBC: a transaction whose begin failed half way no longer leaves its settings behind.** A definition's isolation
   level and read-only setting were applied before auto-commit was turned off; when that last step failed, they stayed,
   and the next transaction on the connection ran read-only under the other level. A failed begin now puts back what it
@@ -367,7 +373,8 @@ Everything merged since the last release, in full - each pull request adds its e
   acknowledge vectors is sent no `float[]` (`0A000`). `getObject(i, type)` now also gives a column's value when
   it already is of the class asked for. `LocalJsonVectorTest`, `TdsVectorTest`.
 - **Oracle Fast Application Notification.** `OracleFan.subscribe(options, pool::drain)` follows a RAC cluster's
-  ONS (`onsNodes`) over TLS with the ONS certificate's key pinned (`onsTlsPin`; `onsTls=off` for the clear) and
+  ONS (`onsNodes`) over TLS with the key of the cluster's CA pinned (`onsTlsPin`; the ONS makes a new certificate
+  at each start, so the CA's key is the pin that outlives an ONS restart; `onsTls=off` for the clear) and
   drains the connections of a service, instance, database or node that went down. `SeclumePool.drain(which)`
   closes the free ones at once and the lent ones on their return; `OraConnection.instance()` names a
   connection's instance, service and host from the login answer. `LocalOracleFanTest` (Oracle RAC 23ai),
