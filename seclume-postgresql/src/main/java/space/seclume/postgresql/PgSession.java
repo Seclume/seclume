@@ -2946,6 +2946,18 @@ public final class PgSession implements AutoCloseable {
         return replicating;
     }
 
+    /** Counts the streams started on this session; the one running is the last. */
+    private long replicationStarts;
+
+    /**
+     * Which start the running stream is - 0 when none runs. A stream that
+     * the server ended is not the one a later start runs, so it does not
+     * read, acknowledge or end its successor's.
+     */
+    public long replicationStream() {
+        return replicating ? replicationStarts : 0;
+    }
+
     /**
      * Sends {@code START_REPLICATION ...} and takes the stream it opens.
      *
@@ -2971,6 +2983,7 @@ public final class PgSession implements AutoCloseable {
                     case PgProtocol.COPY_BOTH_RESPONSE -> {
                         channel.endMessage();
                         replicating = true;
+                        replicationStarts++;
                         replicationReceived = from;
                         replicationFlushed = from;
                         replicationToldAt = System.nanoTime();

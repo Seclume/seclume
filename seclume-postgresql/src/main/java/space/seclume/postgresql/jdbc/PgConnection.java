@@ -1347,7 +1347,9 @@ public final class PgConnection
      * Streams the changes of a logical replication slot - see
      * {@link space.seclume.postgresql.PgReplicationStream}. Only on a
      * connection opened with {@code replication=database}; the connection is
-     * the stream's until it is closed.
+     * the stream's until it is closed or the server ends it ({@code read()}
+     * gives null). A stream that ended stays ended: it does not read,
+     * acknowledge or close a stream started after it.
      *
      * @param slot    the slot, made beforehand with {@code pg_create_logical_replication_slot}
      * @param from    where to start, {@code PgReplicationStream.lsn("0/0")} for where the

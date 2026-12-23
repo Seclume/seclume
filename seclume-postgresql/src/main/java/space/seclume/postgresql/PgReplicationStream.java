@@ -60,10 +60,18 @@ public final class PgReplicationStream implements AutoCloseable {
     private static final Pattern OPTION = Pattern.compile("[A-Za-z_][A-Za-z0-9_-]{0,62}");
 
     private final PgSession session;
+    /** Which of the session's streams this is - see PgSession.replicationStream. */
+    private final long stream;
     private boolean closed;
 
     private PgReplicationStream(PgSession session) {
         this.session = session;
+        this.stream = session.replicationStream();
+    }
+
+    /** Whether the session still runs this stream, not one started after it ended. */
+    private boolean running() {
+        return stream != 0 && session.replicationStream() == stream;
     }
 
     /**
@@ -119,6 +127,9 @@ public final class PgReplicationStream implements AutoCloseable {
      */
     public Change read() throws SQLException {
         requireOpen();
+        if (!running()) {
+            return null;                 // ended - what runs now is another stream's
+        }
         return session.readReplication();
     }
 
@@ -128,6 +139,10 @@ public final class PgReplicationStream implements AutoCloseable {
      */
     public void acknowledge(long lsn) throws SQLException {
         requireOpen();
+        if (!running()) {
+            throw new SQLException("this replication stream has ended - an acknowledgement "
+                    + "now would speak for another stream", "55000");
+        }
         session.acknowledgeReplication(lsn);
     }
 
@@ -138,7 +153,7 @@ public final class PgReplicationStream implements AutoCloseable {
             return;
         }
         closed = true;
-        if (session.isOpen()) {
+        if (session.isOpen() && running()) {
             session.stopReplication();
         }
     }
