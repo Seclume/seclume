@@ -3037,6 +3037,11 @@ public final class PgSession implements AutoCloseable {
                                     java.lang.foreign.MemorySegment.ofArray(data), 0, length);
                             channel.endMessage();
                             replicationReceived = later(replicationReceived, start);
+                            if (System.nanoTime() - replicationToldAt > STATUS_NANOS) {
+                                // A wait that ran past the interval reports
+                                // now - not at the next read, however late.
+                                sendReplicationStatus(false);
+                            }
                             return new PgReplicationStream.Change(start, end, data);
                         }
                         if (kind == 'k') {

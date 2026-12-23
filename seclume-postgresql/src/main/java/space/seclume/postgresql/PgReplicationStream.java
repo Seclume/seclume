@@ -26,10 +26,14 @@ import java.util.regex.Pattern;
  * on as they come; it decodes none of them.
  *
  * <p>The connection is the stream's until it is closed: anything else on it
- * is refused. Keepalives are answered while {@link #read} waits, and the
- * server hears every ten seconds at the least where this client stands -
- * but only from inside {@code read}: a caller that stops reading for longer
- * than the server's {@code wal_sender_timeout} is cut off.
+ * is refused. Keepalives are answered while {@link #read} waits, at once when
+ * the server asks for an answer. Where this client stands goes out with each
+ * {@link #acknowledge}, and otherwise from inside {@code read} whenever a
+ * message arrives ten seconds or more after the last report - a {@code read}
+ * that waits on a quiet server sends nothing until the server's next
+ * keepalive, which the server sends within half its
+ * {@code wal_sender_timeout}. A caller that stops reading for longer than
+ * that timeout is cut off.
  */
 public final class PgReplicationStream implements AutoCloseable {
 

@@ -32,16 +32,17 @@ import space.seclume.internal.jdbc.TlsMode;
 import space.seclume.secret.CallbackSecretProvider;
 
 /**
- * A stream the server ended, and the one started after it on the same
- * connection.
+ * A replication stream against a scripted server.
  *
+ * <p>A stream the server ended, and the one started after it on the same
+ * connection:
  * <p>The old stream object still took itself for open: its {@code read()}
  * took the new stream's first change, its {@code acknowledge} sent a
  * position for the new stream, and its {@code close()} ended the new one.
  * Each stream now knows which start it was.
  */
-@Timeout(30)
-class ReplicationSuccessorTest {
+@Timeout(60)
+class ReplicationStreamWireTest {
 
     private static void writeInt(OutputStream out, int value) throws IOException {
         out.write(new byte[] {(byte) (value >>> 24), (byte) (value >>> 16),
@@ -136,16 +137,7 @@ class ReplicationSuccessorTest {
                     // the client went
                 }
             });
-            PgSession.Settings settings = new PgSession.Settings("127.0.0.1",
-                    listener.getLocalPort(), "app", "app",
-                    new CallbackSecretProvider(64, target -> {
-                        byte[] bytes = "decoy-password".getBytes(StandardCharsets.US_ASCII); // seclume-allow: a test password
-                        MemorySegment.copy(bytes, 0, target, ValueLayout.JAVA_BYTE, 0, bytes.length);
-                        return bytes.length;
-                    }),
-                    "seclume-test", 5_000, HostList.of("127.0.0.1", listener.getLocalPort()),
-                    ResultLimit.NONE, TlsMode.OFF, space.seclume.internal.jdbc.TlsStack.AUTO,
-                    null, false, RequireAuth.of(null)).withReplication(true);
+            PgSession.Settings settings = settings(listener.getLocalPort());
             try (PgSession session = PgSession.open(settings)) {
                 PgReplicationStream first = PgReplicationStream.start(session, "a", 0, Map.of());
                 assertEquals(1, first.read().lsn());
@@ -180,5 +172,65 @@ class ReplicationSuccessorTest {
         }
         assertEquals(1, afterTheSecondStart.stream().filter(s -> s.tag() == 'c').count(),
                 "one end, the second stream's own");
+    }
+
+    private static PgSession.Settings settings(int port) {
+        return new PgSession.Settings("127.0.0.1", port, "app", "app",
+                new CallbackSecretProvider(64, target -> {
+                    byte[] bytes = "decoy-password".getBytes(StandardCharsets.US_ASCII); // seclume-allow: a test password
+                    MemorySegment.copy(bytes, 0, target, ValueLayout.JAVA_BYTE, 0, bytes.length);
+                    return bytes.length;
+                }),
+                "seclume-test", 5_000, HostList.of("127.0.0.1", port),
+                ResultLimit.NONE, TlsMode.OFF, space.seclume.internal.jdbc.TlsStack.AUTO,
+                null, false, RequireAuth.of(null)).withReplication(true);
+    }
+
+    /**
+     * A change that comes after a quiet wait past the status interval is
+     * reported at once, while the caller holds it - not at its next read.
+     */
+    @Test
+    void aChangeAfterALongQuietReportsAtOnce() throws Exception {
+        CompletableFuture<Sent> reported = new CompletableFuture<>();
+        try (ServerSocket listener = new ServerSocket()) {
+            listener.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            CompletableFuture<Void> served = CompletableFuture.runAsync(() -> {
+                try (Socket socket = listener.accept();
+                     DataInputStream in = new DataInputStream(socket.getInputStream())) {
+                    OutputStream out = socket.getOutputStream();
+                    in.readNBytes(in.readInt() - 4);
+                    message(out, 'R', new byte[] {0, 0, 0, 0});
+                    message(out, 'Z', new byte[] {'I'});
+                    out.flush();
+                    assertEquals('Q', next(in).tag());
+                    startAnswer(out);
+                    out.flush();
+                    Thread.sleep(10_500);                                // quiet
+                    change(out, 0xC, "late change");
+                    out.flush();
+                    reported.complete(next(in));
+                    Sent done;
+                    do {
+                        done = next(in);
+                    } while (done.tag() == 'd');
+                    endAnswer(out);
+                } catch (IOException | InterruptedException gone) {
+                    reported.completeExceptionally(gone);
+                }
+            });
+            try (PgSession session = PgSession.open(settings(listener.getLocalPort()))) {
+                PgReplicationStream stream = PgReplicationStream.start(session, "a", 0, Map.of());
+                assertEquals(0xC, stream.read().lsn());
+                // the caller works on the change now; the report has gone already
+                Sent status = reported.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals('d', status.tag());
+                assertEquals('r', (char) status.body()[0]);
+                assertEquals(0, status.flushed(), "nothing was acknowledged");
+                stream.close();
+            } finally {
+                served.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        }
     }
 }

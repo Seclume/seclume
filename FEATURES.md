@@ -304,7 +304,9 @@ providers each have a page of their own: [TLS.md](TLS.md),
   `read()` hands on each message of the slot's output plugin as it came: `pgoutput`'s binary
   messages, or `test_decoding`'s or `wal2json`'s text. `acknowledge(lsn)` tells the server
   that everything up to that position is safe, so the slot moves on. Keepalives are answered
-  while `read()` waits, and the server hears the client's position every ten seconds. The slot
+  while `read()` waits, and the client's position goes out with each acknowledgement and with
+  the first message `read()` takes ten seconds or more after the last report; a server with
+  nothing to send hears it at its next keepalive. The slot
   name and option names must be identifiers, and option values are sent quoted. The connection
   belongs to the stream until the stream is closed. Physical replication (`replication=true`)
   is refused. `LocalLogicalReplicationTest`, against PostgreSQL 16 with `wal_level=logical`.
