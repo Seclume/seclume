@@ -305,9 +305,32 @@ class PgPreparedStatement extends PgStatement
         }
         Object[] snapshot = new Object[parameters.count()];
         for (int i = 0; i < snapshot.length; i++) {
-            snapshot[i] = parameters.get(i + 1);
+            snapshot[i] = detached(parameters.get(i + 1));
         }
         batch.add(snapshot);
+    }
+
+    /**
+     * A value of the row as it is now, not as the caller's object will be
+     * when the batch is sent.
+     *
+     * <p>The setters keep the caller's object, and the row is encoded only at
+     * {@code executeBatch}: a loop that reuses one {@code byte[]} or one
+     * {@code Timestamp} for every row changed the rows already added. The
+     * mutable types are copied; the immutable ones are shared.
+     */
+    private static Object detached(Object value) {
+        return switch (value) {
+            case byte[] bytes -> bytes.clone();
+            case java.sql.Timestamp t -> {
+                java.sql.Timestamp copy = new java.sql.Timestamp(t.getTime());
+                copy.setNanos(t.getNanos());
+                yield copy;
+            }
+            case java.sql.Date d -> new java.sql.Date(d.getTime());
+            case java.sql.Time t -> new java.sql.Time(t.getTime());
+            case null, default -> value;
+        };
     }
 
     @Override
@@ -349,14 +372,18 @@ class PgPreparedStatement extends PgStatement
         // with every millisecond of distance to the server.
         // A batch in auto-commit mode commits as it goes, so a lost answer
         // here is a lost commit - see inDoubt.
+        // The rows go out through parameters of their own: the statement's
+        // are the application's, and after the batch they are what it set
+        // last - not the batch's last row, sent again by the next execute.
+        PgParameters sending = new PgParameters(Math.max(parameters.count(), 8));
         long[] counts;
         try {
-            counts = connection.session().bindAndExecuteBatch(name, parameters,
+            counts = connection.session().bindAndExecuteBatch(name, sending,
                     rows.size(), index -> {
                         Object[] values = rows.get(index);
-                        parameters.clear();
+                        sending.clear();
                         for (int p = 0; p < values.length; p++) {
-                            parameters.set(p + 1, values[p]);
+                            sending.set(p + 1, values[p]);
                         }
                     });
         } catch (SQLException failure) {

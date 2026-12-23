@@ -91,6 +91,12 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **PostgreSQL batches: a row keeps the values it was added with, and the statement keeps what was set after it.**
+  The rows were encoded only at `executeBatch`, from the caller's objects: a loop reusing one `byte[]`, `Date` or
+  `Timestamp` changed the rows already added. And the batch was sent through the statement's own parameters, so the
+  next `executeUpdate` sent the batch's last row again - even after `setInt` or `clearParameters`. Mutable values
+  are now copied at `addBatch`, and the batch is sent through parameters of its own. Also in 0.18.0.
+  `LocalBatchBindingTest`.
 - **R2DBC: a transaction whose begin failed half way no longer leaves its settings behind.** A definition's isolation
   level and read-only setting were applied before auto-commit was turned off; when that last step failed, they stayed,
   and the next transaction on the connection ran read-only under the other level. A failed begin now puts back what it
