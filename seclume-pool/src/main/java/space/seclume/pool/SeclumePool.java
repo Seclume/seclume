@@ -455,8 +455,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         // A request past its deadline is given nothing here either - the rule
         // is getConnection's, whichever way the connection is asked for.
         if (space.seclume.RequestDeadline.isSet()
-                // mutation-equivalent: exactly 0 ns left is an instant no test can hit
-                && space.seclume.RequestDeadline.nanosLeft(now, Long.MAX_VALUE) <= 0) {
+                && space.seclume.RequestDeadline.nanosLeft(now, Long.MAX_VALUE) <= 0) { // mutation-equivalent: exactly 0 ns left is an instant no test can hit
             timeouts.increment();
             throw new SQLTransientConnectionException(settings.getName()
                     + " - the request's deadline had passed; no connection was handed out",
@@ -1637,8 +1636,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             Connection connection;
             try {
                 boolean tooOld = !settings.getMaxLifetime().isZero()
-                        // mutation-equivalent: the boundary, one nanosecond wide
-                        && entry.ageNanos(now) > settings.getMaxLifetime().toNanos();
+                        && entry.ageNanos(now) > settings.getMaxLifetime().toNanos(); // mutation-equivalent: the boundary, one nanosecond wide
                 if (tooOld || entry.isRetiringOnReturn()
                         || entry.credentialDeadline() != Long.MAX_VALUE || !settle(entry)) {
                     retire(entry);
@@ -1650,8 +1648,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 retire(entry);
                 throw failure;
             }
-            // mutation-equivalent: only a housekeeping run already under way reads it from here on
-            entry.set(PoolEntry.State.CLOSED);
+            entry.set(PoolEntry.State.CLOSED); // mutation-equivalent: only a housekeeping run already under way reads it from here on
             if (!entries.remove(entry)) {
                 continue;                        // close() retired it meanwhile
             }
@@ -1693,8 +1690,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             return false;
         }
         long generation = rotation.get();
-        // mutation-equivalent: the boundary, one nanosecond wide
-        if (generation != 0 && age.compareTo(Duration.ofNanos(System.nanoTime() - rotatedAt)) >= 0) {
+        if (generation != 0 && age.compareTo(Duration.ofNanos(System.nanoTime() - rotatedAt)) >= 0) { // mutation-equivalent: the boundary, one nanosecond wide
             return false;                        // logged in with the password before
         }
         if (!permits.tryAcquire()) {
@@ -1722,7 +1718,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         // Added first and checked after, as for a login - see newEntry.
         if (rotation.get() != generation || closed) {
             if (entries.remove(entry)) {
-                entry.set(PoolEntry.State.CLOSED);
+                entry.set(PoolEntry.State.CLOSED); // mutation-equivalent: nobody else has seen this entry but a housekeeping run already under way
                 permits.release();
                 return false;
             }

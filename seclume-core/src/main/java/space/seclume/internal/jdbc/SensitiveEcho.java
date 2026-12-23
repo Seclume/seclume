@@ -93,8 +93,7 @@ public final class SensitiveEcho {
                 continue;
             }
             // Compared where it lies, byte for byte: no copy of it on the heap.
-            // mutation-equivalent: at the end itself no character fits any more
-            for (long at = from; at < to; at++) {
+            for (long at = from; at < to; at++) { // mutation-equivalent: at the end itself no character fits any more
                 long same = 0;
                 while (same < length && at + 2 * same + 1 < to
                         && buffer.get(ValueLayout.JAVA_BYTE, at + 2 * same)

@@ -707,8 +707,7 @@ public final class ParameterEncryption {
             throws SQLException {
         String digits = scaled.abs().toPlainString().replace(".", "");
         int start = 0;
-        // mutation-equivalent: a zero's last digit skipped as well leaves the same nought
-        while (start < digits.length() - 1 && digits.charAt(start) == '0') {
+        while (start < digits.length() - 1 && digits.charAt(start) == '0') { // mutation-equivalent: a zero's last digit skipped as well leaves the same nought
             start++;
         }
         if (digits.length() - start > precision) {

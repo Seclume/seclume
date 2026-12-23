@@ -361,9 +361,11 @@ class IdlePartingTest {
     @Test
     void whatHappensToThePoolWhileItAsksCounts() throws Exception {
         java.util.List<Object> types = new java.util.ArrayList<>();
-        try (SeclumePool to = new SeclumePool(noDatabase(), settings())) {
+        try (SeclumePool to = new SeclumePool(noDatabase(), one())) {
             assertFalse(to.adoptIdle(asked(() -> to.rotateSecret(false), types), Duration.ZERO));
             assertEquals(0, to.totalCount());
+            assertTrue(to.adoptIdle(connection(true), Duration.ZERO), "its place was not given back");
+            assertNotNull(to.partIdle());
             assertFalse(to.adoptIdle(asked(to::close, types), Duration.ZERO));
             assertEquals(0, to.totalCount());
         }
