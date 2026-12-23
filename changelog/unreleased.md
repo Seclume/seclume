@@ -280,6 +280,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Compatibility
 
+- **Oracle 19c: tested.** The Oracle module's suite ran against Enterprise Edition 19.3 (Oracle's container
+  registry; not in CI, the image needs a login): everything passes or skips for a feature that came later
+  (BOOLEAN, the JSON type, FAST_AUTH). A PL/SQL `dbms_session.sleep` that is cancelled sometimes ends as a
+  success on 19c instead of ORA-01013 - the server's choice, ojdbc sees the same.
 - **Oracle: `prepareCall` takes an anonymous PL/SQL block.** `begin ... end;` and `declare ... begin ... end;`
   with `?` parameters work as in ojdbc: inputs, outputs (including a cursor the block opens), and a `?` inside a
   literal or comment left alone. Before, such a block went through as a plain query, and registering an output
