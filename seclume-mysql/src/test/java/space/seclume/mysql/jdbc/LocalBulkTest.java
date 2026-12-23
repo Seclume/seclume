@@ -68,8 +68,19 @@ class LocalBulkTest {
         try (Connection c = DriverManager.getConnection(plain); Statement s = c.createStatement();
              ResultSet r = s.executeQuery("select @@global.local_infile")) {
             r.next();
-            Assumptions.assumeTrue(r.getInt(1) == 1, "local_infile is OFF on this server");
+            localInfile = r.getInt(1) == 1;
         }
+    }
+
+    /**
+     * Whether the server takes LOAD DATA LOCAL. Only the tests of that path
+     * need it: the batch the load falls back to, and the refusals before
+     * anything is sent, run on any server.
+     */
+    private static boolean localInfile;
+
+    private static void needsLoadData() {
+        Assumptions.assumeTrue(localInfile, "local_infile is OFF on this server");
     }
 
     @BeforeEach
@@ -94,6 +105,7 @@ class LocalBulkTest {
 
     @Test
     void theRowsGoInByLoadDataAsTheyWere() throws SQLException {
+        needsLoadData();
         try (Connection c = DriverManager.getConnection(url)) {
             Bulk.Loaded loaded = Bulk.insert(c, "bulk_t", COLUMNS, rows(2500));
             assertEquals(new Bulk.Loaded(2500, "LOAD DATA LOCAL"), loaded);
@@ -117,6 +129,7 @@ class LocalBulkTest {
 
     @Test
     void aValueLoadDataCannotCarryKeepsNothing() throws SQLException {
+        needsLoadData();
         List<Object[]> rows = rows(10);
         rows.get(5)[6] = java.time.Instant.EPOCH;
         try (Connection c = DriverManager.getConnection(url)) {
@@ -136,6 +149,7 @@ class LocalBulkTest {
     /** Rows that break off half way: the load is dropped, the caller gets its own exception. */
     @Test
     void rowsThatBreakOffKeepNothing() throws SQLException {
+        needsLoadData();
         IllegalStateException broke = new IllegalStateException("the source is gone");
         java.util.Iterator<Object[]> good = rows(5).iterator();
         Iterable<Object[]> rows = () -> new java.util.Iterator<>() {
@@ -164,6 +178,7 @@ class LocalBulkTest {
 
     @Test
     void aDuplicateKeyKeepsNothing() throws SQLException {
+        needsLoadData();
         List<Object[]> rows = rows(10);
         rows.get(9)[0] = 1;
         try (Connection c = DriverManager.getConnection(url)) {
@@ -177,6 +192,7 @@ class LocalBulkTest {
     /** LOCAL would truncate the value with a warning; an insert refuses it, and so does this. */
     @Test
     void aValueThatDoesNotFitKeepsNothingInTheTransaction() throws SQLException {
+        needsLoadData();
         List<Object[]> rows = rows(10);
         rows.get(3)[6] = "far longer than twenty characters";
         try (Connection c = DriverManager.getConnection(url)) {
@@ -197,6 +213,7 @@ class LocalBulkTest {
      */
     @Test
     void theApplicationsSavepointOutlivesTheLoad() throws SQLException {
+        needsLoadData();
         for (boolean refused : new boolean[] {false, true}) {
             try (Connection c = DriverManager.getConnection(url);
                  Statement s = c.createStatement()) {
@@ -234,6 +251,7 @@ class LocalBulkTest {
 
     @Test
     void aNameThatIsNoIdentifierIsRefused() throws SQLException {
+        needsLoadData();                 // its last insert loads
         try (Connection c = DriverManager.getConnection(url)) {
             assertEquals("42602", assertThrows(SQLException.class, () -> Bulk.insert(c,
                     "bulk_t (id) from stdin; drop table bulk_t; --", COLUMNS, rows(1)))

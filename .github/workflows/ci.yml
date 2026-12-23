@@ -1843,7 +1843,28 @@ jobs:
       - run: printf '%s' "$S_PG_TEST_PASSWORD" > .local-pg-password
         env:
           S_PG_TEST_PASSWORD: ${{ secrets.PG_TEST_PASSWORD || 'seclume-ci-password' }}
+      # Logical replication needs wal_level=logical, which a service container
+      # cannot be started with: set, and the server restarted once. Without
+      # it LocalLogicalReplicationTest skipped in every job and proved nothing.
+      - name: wal_level=logical for the replication tests
+        env:
+          PG_SERVICE: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$PG_SERVICE" psql -U seclume_test -d seclume_test -qc "alter system set wal_level = logical"
+          docker restart "$PG_SERVICE"
+          for i in $(seq 1 60); do docker exec "$PG_SERVICE" pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+          docker exec "$PG_SERVICE" psql -U seclume_test -d seclume_test -tAc "show wal_level" | grep -qx logical
       - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.version == '18' && matrix.arch == 'x64' && '-Pcoverage' || '' }} -pl seclume-postgresql,seclume-pool,seclume-r2dbc,seclume-spring-boot-starter,seclume-jasperreports-proof -am test
+      # Skipped is not passed: a server without logical replication must not
+      # look like a proof of it.
+      - name: Logical replication ran
+        if: success() || failure()
+        run: |
+          for t in theChangesOfTheSlotArriveInOrderAndAnAcknowledgementMovesIt pgoutputMessagesComeAsTheyAre \
+                   theConnectionTakesStatementsAgainAfterTheStream withoutReplicationDatabaseItIsRefused; do
+            python3 .github/scripts/require_testcase.py \
+              'seclume-postgresql/target/surefire-reports/TEST-*LocalLogicalReplicationTest.xml' "$t" || exit 1
+          done
       # The execution data and the classes it was recorded against, for the
       # coverage job, which merges every job's into one report.
       - name: Coverage data
@@ -2204,6 +2225,10 @@ jobs:
             echo "MariaDB: nothing to set"
           else
             mysql -h 127.0.0.1 -P 3306 -u root -e "SET PERSIST log_bin_trust_function_creators = 1; GRANT XA_RECOVER_ADMIN ON *.* TO 'seclume_test'@'%'"
+            # LOAD DATA LOCAL for the bulk load's fast path: off by default
+            # since MySQL 8, on in MariaDB. Without it LocalBulkTest skipped
+            # on every MySQL server.
+            mysql -h 127.0.0.1 -P 3306 -u root -e "SET PERSIST local_infile = 1"
           fi
           # The Spring application's Flyway wants an empty schema, not the one
           # the driver tests have filled.
@@ -2221,6 +2246,15 @@ jobs:
       # sets, set here for MariaDB only, so that the native path stays
       # tested - LegacyHashOverUnverifiedTlsTest checks the refusal itself.
       - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.server == 'mysql:8.4' && matrix.arch != 'arm64' && '-Pcoverage' || '' }} -pl seclume-mysql -am test -Dseclume.mysql.port=3306 -Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true
+      # Skipped is not passed: the bulk load's fast path and its fallback
+      # both ran on this server.
+      - name: Bulk load ran
+        if: success() || failure()
+        run: |
+          for t in theRowsGoInByLoadDataAsTheyWere withoutLoadDataLocalTheRowsAreBatched; do
+            python3 .github/scripts/require_testcase.py \
+              'seclume-mysql/target/surefire-reports/TEST-*LocalBulkTest.xml' "$t" || exit 1
+          done
       # The execution data and the classes it was recorded against, for the
       # coverage job, which merges every job's into one report.
       - name: Coverage data
