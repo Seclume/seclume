@@ -99,23 +99,57 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
             IsolationLevel asked = definition.getAttribute(TransactionDefinition.ISOLATION_LEVEL);
             // Before anything changes: a level that cannot be mapped fails the begin.
             IsolationLevel level = asked == null ? null : standard(asked);
-            if (level != null && !level.equals(isolation)) {
-                IsolationLevel before = isolation;
-                jdbc.setTransactionIsolation(jdbcIsolation(level));
-                isolationBefore = before;
-                isolation = level;
-            }
             Boolean readOnly = definition.getAttribute(TransactionDefinition.READ_ONLY);
-            if (readOnly != null) {
-                boolean before = jdbc.isReadOnly();
-                if (readOnly != before) {
-                    jdbc.setReadOnly(readOnly);
-                    readOnlyBefore = before;
+            try {
+                if (level != null && !level.equals(isolation)) {
+                    IsolationLevel before = isolation;
+                    jdbc.setTransactionIsolation(jdbcIsolation(level));
+                    isolationBefore = before;
+                    isolation = level;
                 }
+                if (readOnly != null) {
+                    boolean before = jdbc.isReadOnly();
+                    if (readOnly != before) {
+                        jdbc.setReadOnly(readOnly);
+                        readOnlyBefore = before;
+                    }
+                }
+                jdbc.setAutoCommit(false);
+                autoCommit = false;
+            } catch (java.sql.SQLException | RuntimeException failed) {
+                undoTheBegin(failed);
+                throw failed;
             }
-            jdbc.setAutoCommit(false);
-            autoCommit = false;
         });
+    }
+
+    /**
+     * A begin that failed half way puts back what it had changed.
+     *
+     * <p>Otherwise the next transaction on this connection - begun without a
+     * definition - ran under the isolation and read-only setting of the one
+     * that never started. Where putting it back fails as well, the connection
+     * is closed: nobody can say what it would run the next transaction under.
+     */
+    private void undoTheBegin(Exception failed) {
+        try {
+            if (!jdbc.getAutoCommit()) {
+                // The switch went through after all: nothing ran in it yet.
+                jdbc.rollback();
+                jdbc.setAutoCommit(true);
+            }
+            autoCommit = true;
+            restoreAfterTransaction();
+        } catch (java.sql.SQLException | RuntimeException undo) {
+            failed.addSuppressed(undo);
+            isolationBefore = null;
+            readOnlyBefore = null;
+            try {
+                jdbc.close();
+            } catch (java.sql.SQLException | RuntimeException closing) {
+                failed.addSuppressed(closing);
+            }
+        }
     }
 
     @Override
@@ -232,7 +266,7 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
     public Mono<Void> setLockWaitTimeout(Duration timeout) {
         // No portable JDBC call; each database has its own statement for it.
         // An empty Mono used to answer success and set nothing.
-        long millis = Math.max(0, timeout.toMillis());
+        long millis = upTo(timeout, 1_000_000L, Integer.MAX_VALUE);
         String set = switch (dialect) {
             case POSTGRESQL -> "set lock_timeout = " + millis;
             case MYSQL -> "set innodb_lock_wait_timeout = " + Math.max(1, (millis + 999) / 1000);
@@ -256,10 +290,36 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
         // Kept and set on every JDBC statement as its query timeout - whole
         // seconds, at least one. An empty Mono used to answer success and
         // leave every statement without a bound.
-        long millis = Math.max(0, timeout.toMillis());
-        queryTimeoutSeconds = millis == 0 ? 0
-                : (int) Math.min(Integer.MAX_VALUE, Math.max(1, (millis + 999) / 1000));
-        return Mono.empty();
+        int seconds = (int) upTo(timeout, 1_000_000_000L, Integer.MAX_VALUE);
+        // In the order of the connection's operations, when subscribed - not
+        // when the publisher is made: a publisher nobody subscribed to changed
+        // the next statement.
+        return lane.run(() -> queryTimeoutSeconds = seconds);
+    }
+
+    /**
+     * A timeout in whole units of {@code unitNanos}, rounded up - a positive
+     * timeout never becomes none - and at most {@code most}. Zero is none.
+     *
+     * @throws IllegalArgumentException for null or a negative timeout, as the
+     *         R2DBC API asks
+     */
+    static long upTo(Duration timeout, long unitNanos, long most) {
+        if (timeout == null) {
+            throw new IllegalArgumentException("a timeout cannot be null - Duration.ZERO is none");
+        }
+        if (timeout.isNegative()) {
+            throw new IllegalArgumentException("a timeout cannot be negative: " + timeout);
+        }
+        if (timeout.isZero()) {
+            return 0;
+        }
+        long unitsPerSecond = 1_000_000_000L / unitNanos;
+        if (timeout.getSeconds() >= most / unitsPerSecond) {
+            return most;
+        }
+        long whole = timeout.getSeconds() * unitsPerSecond + timeout.getNano() / unitNanos;
+        return Math.min(most, timeout.getNano() % unitNanos == 0 ? whole : whole + 1);
     }
 
     /** The query timeout statements created from now on run under, 0 for none. */

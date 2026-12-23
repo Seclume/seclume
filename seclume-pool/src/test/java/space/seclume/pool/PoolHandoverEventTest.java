@@ -47,14 +47,21 @@ class PoolHandoverEventTest {
                 Connection handle = pool.adopt(standIn(false));
                 pool.detach(handle);
                 assertThrows(SQLException.class, () -> pool.detach(handle));
+                // The same for connections nobody has borrowed.
+                Connection free = standIn(false);
+                pool.adoptIdle(free, Duration.ZERO);
+                pool.adoptIdle(free, Duration.ofSeconds(-1));
+                pool.partIdle();
             }
 
             long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-            while (ours(seen).size() < 4 && System.nanoTime() < deadline) {
+            while (ours(seen).size() < 7 && System.nanoTime() < deadline) {
                 Thread.sleep(50);
             }
             assertEquals(List.of(POOL + " adopt false", POOL + " adopt true",
-                    POOL + " detach true", POOL + " detach false"), ours(seen));
+                    POOL + " detach true", POOL + " detach false",
+                    POOL + " adopt true", POOL + " adopt false", POOL + " detach true"),
+                    ours(seen));
         }
     }
 

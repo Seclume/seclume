@@ -161,7 +161,8 @@ promise has a check that fails the build:
   `memfd_secret`) is never chosen silently. It is refused, or allowed only by a named option,
   and listed among the weakened settings at start-up.
 - **Blocking I/O on virtual threads.** Simpler protocol code, no selector, and the same code
-  serves R2DBC by running each connection's calls in order on a virtual thread of its own.
+  serves R2DBC by running each connection's calls in order off the application's threads - on
+  a shared set of platform threads, or a virtual thread when all of those are busy.
 - **Own TLS.** Needed to keep traffic secrets off the heap; JSSE stays available by name for a
   server that speaks neither profile.
 - **Same classes, few artifacts.** Integrations that share a dependency profile live in one

@@ -73,25 +73,61 @@ public final class BulkText extends InputStream {
 
     @Override
     public int read() throws IOException {
+        if (pending != null) {
+            IOException failure = pending;
+            pending = null;
+            throw failure;
+        }
         if (!fill()) {
             return -1;
         }
         return line[at++] & 0xff;
     }
 
+    /**
+     * As many rows as fit, not one: a driver flushes what each read gives it, and a row a
+     * read made a write of a few dozen bytes each (review, 23.12.2026: 100,000 rows,
+     * 100,000 flushes, where 45 full blocks carry the same bytes). A row that fails after
+     * some bytes went out in this call ends the next one: the bytes given are the rows
+     * before it, whole.
+     */
     @Override
     public int read(byte[] into, int offset, int length) throws IOException {
+        java.util.Objects.checkFromIndexSize(offset, length, into.length);
+        if (pending != null) {
+            IOException failure = pending;
+            pending = null;
+            throw failure;
+        }
         if (length == 0) {
             return 0;
         }
         if (!fill()) {
             return -1;
         }
-        int n = Math.min(length, line.length - at);
-        System.arraycopy(line, at, into, offset, n);
-        at += n;
+        int n = 0;
+        while (n < length) { // mutation-equivalent: full, it leaves by the break below
+            int piece = Math.min(length - n, line.length - at);
+            System.arraycopy(line, at, into, offset + n, piece);
+            at += piece;
+            n += piece;
+            if (n == length) {
+                break;
+            }
+            try {
+                if (!fill()) {
+                    break;
+                }
+            } catch (IOException failed) {
+                pending = failed;
+                break;
+            }
+        }
         return n;
     }
+
+    /** A row's failure met after bytes went out: thrown by the next read. */
+    private IOException pending;
 
     private boolean fill() throws IOException {
         while (at >= line.length) {
@@ -131,8 +167,8 @@ public final class BulkText extends InputStream {
         boolean mysql = dialect == Dialect.MYSQL_LOAD_DATA;
         switch (value) {
             case null -> text.append(mysql ? "NULL" : "");
-            case String s -> quoted(text, s);
-            case Character c -> quoted(text, c.toString());
+            case String s -> quoted(text, wellFormed(s, column));
+            case Character c -> quoted(text, wellFormed(c.toString(), column));
             case Boolean b -> text.append(mysql ? (b ? "1" : "0") : (b ? "t" : "f"));
             case java.math.BigDecimal d -> text.append(d.toPlainString());
             case Double d when mysql && !Double.isFinite(d) -> throw refused(value, column);
@@ -177,6 +213,27 @@ public final class BulkText extends InputStream {
 
     private static void quoted(StringBuilder text, String value) {
         text.append('"').append(value.replace("\"", "\"\"")).append('"');
+    }
+
+    /**
+     * The text as it is, if UTF-8 can carry it.
+     *
+     * <p>A lone surrogate has no UTF-8 form, and {@code getBytes} would put a
+     * question mark in its place - a different value, loaded without a word.
+     * Refused instead, naming the column and never the text.
+     */
+    private static String wellFormed(String value, int column) throws SQLException {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < value.length()
+                    && Character.isLowSurrogate(value.charAt(i + 1))) {
+                i++;
+            } else if (Character.isSurrogate(c)) {
+                throw new SQLException("column " + column + ": the text has a lone UTF-16 "
+                        + "surrogate at position " + i + ", which UTF-8 cannot carry", "22021");
+            }
+        }
+        return value;
     }
 
     private SQLException refused(Object value, int column) {

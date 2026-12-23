@@ -448,6 +448,13 @@ final class PooledConnection implements Connection {
             if (statements != null) {
                 statements.closeAll();
             }
+            if (session instanceof space.seclume.Pipelined block && block.isPipelining()) {
+                // The mode lives in the driver, and no reset on the server ends it: the next
+                // borrower's updates would be buffered, and sent whenever something asks for
+                // an answer - or never.
+                throw new SQLException("a pipeline block was left open - "
+                        + "the connection is closed rather than lent in it");
+            }
             settling = session;
             if (!session.resetSessionState()) {
                 throw new SQLException("the session cannot be fully reset - "

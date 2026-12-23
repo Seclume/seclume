@@ -475,14 +475,27 @@ class PgStatement implements Statement, PgSession.RowHandler {
         deferred.add(query);
     }
 
+    /** A pipelined query whose result was closed: it holds nothing any more. */
+    void forgetDeferred(PgDeferredQuery query) {
+        if (deferred != null) {
+            deferred.remove(query);
+        }
+    }
+
     /** Ends the pipelined queries of this statement, sent or not, and frees their rows. */
     private void dropDeferred() {
-        if (deferred != null) {
-            for (PgDeferredQuery query : deferred) {
+        java.util.List<PgDeferredQuery> dropping = deferred;
+        deferred = null;                 // a discard below closes a result, which forgets its query
+        if (dropping != null) {
+            for (PgDeferredQuery query : dropping) {
                 query.discard();
             }
-            deferred = null;
         }
+    }
+
+    /** How many pipelined queries this statement holds - for tests. */
+    int deferredHeld() {
+        return deferred == null ? 0 : deferred.size();
     }
 
     /** Frees the later results that are waiting or being filled. */
@@ -727,7 +740,11 @@ class PgStatement implements Statement, PgSession.RowHandler {
         batch = null;
         long[] counts = new long[pending.size()];
         for (int i = 0; i < counts.length; i++) {
-            counts[i] = executeLargeUpdate(pending.get(i));
+            try {
+                counts[i] = executeLargeUpdate(pending.get(i));
+            } catch (SQLException failure) {
+                throw space.seclume.internal.jdbc.BatchStopped.at(i, counts, failure);
+            }
         }
         return counts;
     }

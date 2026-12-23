@@ -28,6 +28,21 @@ class RequireServersTest(unittest.TestCase):
             self.assertEqual([name for name, _ in found], ["A.lost"])
             self.assertEqual(skipped_for_want_of("oracle", directory, "seclume-mysql"), [])
 
+    def test_every_module_named_is_read(self):
+        # The PostgreSQL job tests the pool and the Spring starter too: a skip
+        # there for want of the job's server is as wrong as one in the driver.
+        with tempfile.TemporaryDirectory() as directory:
+            for module, name in (("seclume-pool", "PoolWithPostgresTest"),
+                                 ("seclume-spring-boot-starter", "AutoConfigurationTest")):
+                report(directory, module, [
+                    f'<testcase classname="{name}" name="x"><skipped message="Assumption failed: '
+                    'no PostgreSQL on 127.0.0.1:5432"/></testcase>'])
+            found = skipped_for_want_of("postgresql", directory,
+                                        "seclume-postgresql,seclume-pool,seclume-spring-boot-starter")
+            self.assertEqual(sorted(name for name, _ in found),
+                             ["AutoConfigurationTest.x", "PoolWithPostgresTest.x"])
+            self.assertEqual(skipped_for_want_of("postgresql", directory, "seclume-postgresql"), [])
+
     def test_a_test_that_needs_a_second_server_is_not_counted(self):
         with tempfile.TemporaryDirectory() as directory:
             report(directory, "seclume-sqlserver", [

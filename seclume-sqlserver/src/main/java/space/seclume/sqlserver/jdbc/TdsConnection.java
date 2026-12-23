@@ -258,7 +258,8 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         java.util.Iterator<Object[]> source = rows.iterator();
         java.util.List<Object[]> sample = new java.util.ArrayList<>();
         while (sample.size() < 1000 && source.hasNext()) {
-            sample.add(source.next());
+            // Kept until the rows are written: as they are now.
+            sample.add(space.seclume.sqlserver.tds.TdsBulk.detached(source.next()));
         }
         // Which target columns take NULL - a NOT NULL one is described with the
         // fixed-length type; see TdsBulk.Column.
@@ -354,6 +355,29 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
     String serverKey() throws SQLException {
         int options = url.indexOf('?');
         return (options < 0 ? url : url.substring(0, options)) + "|" + session().database();
+    }
+
+    private String schema;
+    private String schemaOf;
+
+    /**
+     * The schema a name without one means here, asked once per database: it is the user's.
+     * Two users of one server, each with a table of the same name, are not answered for one
+     * another - see EncryptedParameters.
+     */
+    String defaultSchema() throws SQLException {
+        String database = session().database();
+        if (schema == null || !java.util.Objects.equals(database, schemaOf)) {
+            try (TdsStatement question = (TdsStatement) createStatement()) {
+                question.internal = true;
+                try (java.sql.ResultSet answer = question.executeQuery("select schema_name()")) {
+                    String name = answer.next() ? answer.getString(1) : null;
+                    schema = name == null ? "" : name;
+                    schemaOf = database;
+                }
+            }
+        }
+        return schema;
     }
 
     void forget(TdsStatement statement) {
@@ -1050,6 +1074,10 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
      */
     @Override
     public void beginPipeline() throws SQLException {
+        if (isPipelining()) {
+            throw new SQLException("a pipeline block is already open on this connection - "
+                    + "a block does not nest; end the open one first", "HY010");
+        }
         checkOpen();
         if (getAutoCommit()) {
             throw new SQLException("a pipeline block needs a transaction - in auto-commit "

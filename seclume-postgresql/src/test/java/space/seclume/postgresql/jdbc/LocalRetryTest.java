@@ -60,7 +60,7 @@ class LocalRetryTest {
     static void findTheServer() throws Exception {
         Path password = null;
         for (Path candidate : List.of(Path.of(TestHosts.postgresPasswordFile()),
-                Path.of("..", TestHosts.postgresPasswordFile()))) {
+                TestHosts.inParent(TestHosts.postgresPasswordFile()))) {
             if (Files.exists(candidate)) {
                 password = candidate.toAbsolutePath().normalize();
             }
@@ -234,6 +234,42 @@ class LocalRetryTest {
                     "a duplicate key is class 23, not " + thrown.getSQLState());
             assertEquals(1, runs.get(), "a unique-constraint violation was run "
                     + runs.get() + " times - it would have failed identically every time");
+        }
+    }
+
+    /**
+     * The block's own failure - not a database's - after an update that went
+     * through: the update is rolled back, and a second session, which sees
+     * only what was committed, reads the row unchanged. Putting auto-commit
+     * back on with the transaction still open committed it.
+     */
+    @Test
+    void anApplicationFailureLeavesNothingCommitted() throws Exception {
+        for (Throwable thrown : new Throwable[] {
+                new IllegalStateException("the business rule said no"),
+                new AssertionError("an invariant broke")}) {
+            reset();
+            try (Connection connection = DriverManager.getConnection(url);
+                 Connection other = DriverManager.getConnection(url)) {
+                Throwable seen = assertThrows(Throwable.class, () ->
+                        Retry.inTransaction(connection, transaction -> {
+                            try (Statement statement = transaction.createStatement()) {
+                                statement.executeUpdate("update zl_retry set n = 1 where id = 1");
+                            }
+                            if (thrown instanceof RuntimeException runtime) {
+                                throw runtime;
+                            }
+                            throw (Error) thrown;
+                        }));
+                org.junit.jupiter.api.Assertions.assertSame(thrown, seen);
+                assertTrue(connection.getAutoCommit(), "auto-commit was not put back");
+                try (Statement read = other.createStatement();
+                     ResultSet rows = read.executeQuery("select n from zl_retry where id = 1")) {
+                    assertTrue(rows.next());
+                    assertEquals(0, rows.getInt(1), "the update of a failed block was committed ("
+                            + thrown.getClass().getSimpleName() + ")");
+                }
+            }
         }
     }
 

@@ -100,7 +100,10 @@ final class OraUrl {
                             parsed.option("nativeEncryption", null)),
                     // An account that has only the 11g password verifier
                     // (SHA-1) - off unless asked for by name.
-                    legacyVerifier(parsed.option("legacyVerifier", null)));
+                    legacyVerifier(parsed.option("legacyVerifier", null)),
+                    // The user the sessions run as, opened through the
+                    // login (proxy authentication) - see OracleSession.logInAgain.
+                    sessionUser(parsed.option("sessionUser", null)));
         } catch (IllegalArgumentException e) {
             throw new SQLException(e.getMessage(), "08001", e);
         }
@@ -170,6 +173,11 @@ final class OraUrl {
         }
         throw new SQLException(J2EE13_COMPLIANT + " is true or false, not '" + value + "'",
                 "08001");
+    }
+
+    /** {@code sessionUser}: blank is none. */
+    static String sessionUser(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     /** {@code legacyVerifier=11g} allows the 11g verifier; nothing else is a value. */

@@ -1241,6 +1241,10 @@ public final class PgConnection
      */
     @Override
     public void beginPipeline() throws SQLException {
+        if (isPipelining()) {
+            throw new SQLException("a pipeline block is already open on this connection - "
+                    + "a block does not nest; end the open one first", "HY010");
+        }
         checkOpen();
         if (getAutoCommit()) {
             throw new SQLException("a pipeline block needs a transaction - in auto-commit "
@@ -1262,7 +1266,64 @@ public final class PgConnection
 
     private long[] endPipelineNow() throws SQLException {
         checkOpen();
-        return session.endPipeline();
+        if (requestDeadlinePassed() && session.holdsUnsentPipelineWork()) {
+            // What the block queued before the deadline is not left to go out
+            // with whatever comes next: the block ends, and its transaction
+            // is rolled back, so that nothing of it can be committed.
+            try {
+                session.endPipeline();
+            } catch (SQLException ignored) {
+                // the rollback below is the answer either way
+            }
+            rollbackPending();
+            session.beginLater();
+            throw new java.sql.SQLTimeoutException("the request's deadline had passed when the "
+                    + "pipeline block ended; its transaction was rolled back", "HYT00");
+        }
+        if (!session.holdsUnsentPipelineWork()) {
+            return session.endPipeline();
+        }
+        long[][] counts = new long[1][];
+        underRequestDeadline(() -> counts[0] = session.endPipeline());
+        return counts[0];
+    }
+
+    private static boolean requestDeadlinePassed() {
+        return space.seclume.RequestDeadline.isSet()
+                && space.seclume.RequestDeadline.nanosLeft(System.nanoTime(), Long.MAX_VALUE) <= 0;
+    }
+
+    /**
+     * Sending a pipeline's group under the request's deadline - see
+     * {@link space.seclume.RequestDeadline}: past it, the group is not sent;
+     * running when it passes, it is cancelled.
+     */
+    private void underRequestDeadline(space.seclume.internal.jdbc.Deadline.Stop work)
+            throws SQLException {
+        if (!space.seclume.RequestDeadline.isSet()) {
+            try {
+                work.now();
+            } catch (SQLException | RuntimeException failed) {
+                throw failed;
+            } catch (Exception other) {
+                throw new SQLException(other.getMessage(), other);
+            }
+            return;
+        }
+        try (space.seclume.internal.jdbc.Deadline deadline =
+                     space.seclume.internal.jdbc.Deadline.forStatement(0, session::cancel,
+                             () -> session.transport().close())) {
+            try {
+                work.now();
+            } catch (SQLException failed) {
+                throw deadline.explain(failed);
+            } catch (RuntimeException failed) {
+                throw failed;
+            } catch (Exception other) {
+                throw new SQLException(other.getMessage(), other);
+            }
+            deadline.check();
+        }
     }
 
     @Override
@@ -1274,7 +1335,9 @@ public final class PgConnection
     public void flushPipeline() throws SQLException {
         checkOpen();
         try {
-            session.flushPipeline();
+            if (session.holdsUnsentPipelineWork()) {
+                underRequestDeadline(session::flushPipeline);
+            }
         } catch (SQLException failed) {
             throw afterFailure(failed);
         }
@@ -1284,7 +1347,9 @@ public final class PgConnection
      * Streams the changes of a logical replication slot - see
      * {@link space.seclume.postgresql.PgReplicationStream}. Only on a
      * connection opened with {@code replication=database}; the connection is
-     * the stream's until it is closed.
+     * the stream's until it is closed or the server ends it ({@code read()}
+     * gives null). A stream that ended stays ended: it does not read,
+     * acknowledge or close a stream started after it.
      *
      * @param slot    the slot, made beforehand with {@code pg_create_logical_replication_slot}
      * @param from    where to start, {@code PgReplicationStream.lsn("0/0")} for where the

@@ -814,11 +814,17 @@ class OraStatement implements Statement, TtcResult.RowHandler {
         if (batch == null || batch.isEmpty()) {
             return new long[0];
         }
-        long[] counts = new long[batch.size()];
-        for (int i = 0; i < counts.length; i++) {
-            counts[i] = executeLargeUpdate(batch.get(i));
-        }
+        // Also when it fails: kept, the next batch sent these statements again.
+        List<String> pending = batch;
         batch = null;
+        long[] counts = new long[pending.size()];
+        for (int i = 0; i < counts.length; i++) {
+            try {
+                counts[i] = executeLargeUpdate(pending.get(i));
+            } catch (SQLException failure) {
+                throw space.seclume.internal.jdbc.BatchStopped.at(i, counts, failure);
+            }
+        }
         return counts;
     }
 

@@ -163,6 +163,8 @@ final class FakeJdbc {
     volatile String product = "PostgreSQL";
     volatile boolean valid = true;
     volatile SQLException failOnClose;
+    /** A setter to fail once, by its call text - "setAutoCommit false", "rollback". */
+    final java.util.Map<String, SQLException> failOnce = new java.util.concurrent.ConcurrentHashMap<>();
     final AtomicInteger openStatements = new AtomicInteger();
 
     FakeJdbc answer(Object... next) {
@@ -179,6 +181,12 @@ final class FakeJdbc {
                 new Class<?>[] {java.sql.Connection.class}, (self, method, given) -> {
                     Object[] args = given == null ? new Object[0] : given;
                     String name = method.getName();
+                    SQLException once = failOnce.remove(name + (args.length == 1
+                            && !(args[0] instanceof java.sql.Savepoint) ? " " + args[0] : ""));
+                    if (once != null) {
+                        calls.add(name + (args.length == 1 ? " " + args[0] : "") + " failed");
+                        throw once;
+                    }
                     switch (name) {
                         case "getAutoCommit":
                             return autoCommit;

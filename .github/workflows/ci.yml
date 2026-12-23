@@ -992,7 +992,7 @@ jobs:
         run: '"$(command -v python3 || command -v python)" "${SECURITY_GATE:-.github/scripts/security_gate.py}" --manifest "${SECURITY_GATE_MANIFEST:-.github/security-gate.json}" --group postgresql --platform ${{ matrix.platform }}'
       - name: No test skipped for want of this job's server
         if: success() || failure()
-        run: '"$(command -v python3 || command -v python)" .github/scripts/require_servers.py postgresql seclume-postgresql'
+        run: '"$(command -v python3 || command -v python)" .github/scripts/require_servers.py postgresql seclume-postgresql,seclume-spring-boot-starter'
       - if: failure()
         run: |
           "$(command -v python3 || command -v python)" - <<'PY'
@@ -1843,7 +1843,28 @@ jobs:
       - run: printf '%s' "$S_PG_TEST_PASSWORD" > .local-pg-password
         env:
           S_PG_TEST_PASSWORD: ${{ secrets.PG_TEST_PASSWORD || 'seclume-ci-password' }}
+      # Logical replication needs wal_level=logical, which a service container
+      # cannot be started with: set, and the server restarted once. Without
+      # it LocalLogicalReplicationTest skipped in every job and proved nothing.
+      - name: wal_level=logical for the replication tests
+        env:
+          PG_SERVICE: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$PG_SERVICE" psql -U seclume_test -d seclume_test -qc "alter system set wal_level = logical"
+          docker restart "$PG_SERVICE"
+          for i in $(seq 1 60); do docker exec "$PG_SERVICE" pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+          docker exec "$PG_SERVICE" psql -U seclume_test -d seclume_test -tAc "show wal_level" | grep -qx logical
       - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.version == '18' && matrix.arch == 'x64' && '-Pcoverage' || '' }} -pl seclume-postgresql,seclume-pool,seclume-r2dbc,seclume-spring-boot-starter,seclume-jasperreports-proof -am test
+      # Skipped is not passed: a server without logical replication must not
+      # look like a proof of it.
+      - name: Logical replication ran
+        if: success() || failure()
+        run: |
+          for t in theChangesOfTheSlotArriveInOrderAndAnAcknowledgementMovesIt pgoutputMessagesComeAsTheyAre \
+                   theConnectionTakesStatementsAgainAfterTheStream withoutReplicationDatabaseItIsRefused; do
+            python3 .github/scripts/require_testcase.py \
+              'seclume-postgresql/target/surefire-reports/TEST-*LocalLogicalReplicationTest.xml' "$t" || exit 1
+          done
       # The execution data and the classes it was recorded against, for the
       # coverage job, which merges every job's into one report.
       - name: Coverage data
@@ -1892,8 +1913,15 @@ jobs:
           # are not in this job and skip. Case [1] is PostgreSQL, and it must
           # have run and passed - no <failure>, <error> or <skipped> in it.
           .github/scripts/mvnw-retry.sh -B -pl seclume-r2dbc -am test \
-            -Dtest='LocalR2dbcFourDatabasesTest#thePasswordIsNotOnTheHeap,LocalEncryptedR2dbcTest,LocalR2dbcDatabaseClientTest' \
-            -Dsurefire.failIfNoSpecifiedTests=false
+            -Dtest='LocalR2dbcFourDatabasesTest#thePasswordIsNotOnTheHeap,LocalEncryptedR2dbcTest,LocalR2dbcDatabaseClientTest,R2dbcTckOnPostgresTest,LocalR2dbcPostgresTest' \
+            -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.pgtls.host=127.0.0.1
+          # The R2DBC conformance kit and the driver's own R2DBC tests need this
+          # server too; in the module run above they found none and skipped
+          # every case. Each one has to have run and passed here.
+          python3 .github/scripts/require_suite.py \
+            seclume-r2dbc/target/surefire-reports/TEST-space.seclume.r2dbc.R2dbcTckOnPostgresTest.xml 34
+          python3 .github/scripts/require_suite.py \
+            seclume-r2dbc/target/surefire-reports/TEST-space.seclume.r2dbc.LocalR2dbcPostgresTest.xml 10
           python3 .github/scripts/require_testcase.py \
             'seclume-r2dbc/target/surefire-reports/TEST-*LocalR2dbcFourDatabasesTest.xml' \
             'thePasswordIsNotOnTheHeap(Db)[1]'
@@ -1931,7 +1959,7 @@ jobs:
         run: python3 .github/scripts/require_framework_tests.py Postgres
       - name: No test skipped for want of this job's server
         if: success() || failure()
-        run: python3 .github/scripts/require_servers.py postgresql seclume-postgresql,seclume-spring-test
+        run: python3 .github/scripts/require_servers.py postgresql seclume-postgresql,seclume-pool,seclume-spring-boot-starter,seclume-jasperreports-proof,seclume-spring-test
       - name: Verify pool isolation against PostgreSQL
         run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest,UnwrapAfterReturnTest,PoolHandOnSeamTest -Dsurefire.failIfNoSpecifiedTests=false
       - name: Require executed database regression tests
@@ -2204,6 +2232,10 @@ jobs:
             echo "MariaDB: nothing to set"
           else
             mysql -h 127.0.0.1 -P 3306 -u root -e "SET PERSIST log_bin_trust_function_creators = 1; GRANT XA_RECOVER_ADMIN ON *.* TO 'seclume_test'@'%'"
+            # LOAD DATA LOCAL for the bulk load's fast path: off by default
+            # since MySQL 8, on in MariaDB. Without it LocalBulkTest skipped
+            # on every MySQL server.
+            mysql -h 127.0.0.1 -P 3306 -u root -e "SET PERSIST local_infile = 1"
           fi
           # The Spring application's Flyway wants an empty schema, not the one
           # the driver tests have filled.
@@ -2221,6 +2253,15 @@ jobs:
       # sets, set here for MariaDB only, so that the native path stays
       # tested - LegacyHashOverUnverifiedTlsTest checks the refusal itself.
       - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.server == 'mysql:8.4' && matrix.arch != 'arm64' && '-Pcoverage' || '' }} -pl seclume-mysql -am test -Dseclume.mysql.port=3306 -Dseclume.mysql.allowLegacyHashOverUnverifiedTls=true
+      # Skipped is not passed: the bulk load's fast path and its fallback
+      # both ran on this server.
+      - name: Bulk load ran
+        if: success() || failure()
+        run: |
+          for t in theRowsGoInByLoadDataAsTheyWere withoutLoadDataLocalTheRowsAreBatched; do
+            python3 .github/scripts/require_testcase.py \
+              'seclume-mysql/target/surefire-reports/TEST-*LocalBulkTest.xml' "$t" || exit 1
+          done
       # The execution data and the classes it was recorded against, for the
       # coverage job, which merges every job's into one report.
       - name: Coverage data
@@ -2503,10 +2544,14 @@ jobs:
           exit 1
       # LocalLogInAgainTest proves the reset clears an application context;
       # creating one needs this privilege, which APP_USER does not get.
-      - name: Grant create any context
+      # LocalSessionThroughTest needs a user the login may connect through to.
+      - name: Grant create any context, a user to connect through to
         run: |
           echo 'alter session set container=FREEPDB1;
           grant create any context to seclume_test;
+          create user seclume_through no authentication;
+          grant create session to seclume_through;
+          alter user seclume_through grant connect through seclume_test;
           exit' | docker exec -i oracle sqlplus -s / as sysdba
       # The Spring application's own schema: its Flyway wants an empty one,
       # not the one the driver tests have filled.
@@ -2740,9 +2785,22 @@ jobs:
           if-no-files-found: warn
       # The floors in .github/coverage-floors.json: the whole, each module and
       # each security-critical package. A failure is annotated with the module
-      # or package it is about. Only a complete measurement is held to them -
-      # with a test job failed or cancelled its share of the data is missing,
-      # and that job's own failure is the one to read.
+      # or package it is about. Only a complete measurement is held to them,
+      # and only a complete one is green: with a test job failed, cancelled or
+      # never given a runner its share of the data is missing - the report
+      # above is kept for diagnosis, and this step names the jobs it lacks.
+      - name: Every test job's data is here
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          missing = [f"{job}: {need['result']}" for job, need in json.loads(os.environ["NEEDS"]).items()
+                     if job != "dependencies" and need["result"] != "success"]
+          for job in missing:
+              print(f"::error title=incomplete coverage::no data from {job}")
+          sys.exit(1 if missing else 0)
+          PY
       # On a pull request, the floors and their gate as the base branch has
       # them - a change cannot lower a floor and drop its tests in one go.
       - name: Coverage floors as the base branch has them
@@ -2751,10 +2809,6 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: .github/scripts/trusted_coverage_floors.sh
       - name: Coverage floors
-        if: >-
-          needs.core.result == 'success' && needs.postgresql.result == 'success'
-          && needs.mysql.result == 'success' && needs.sqlserver.result == 'success'
-          && needs.oracle.result == 'success'
         run: python3 "$COVERAGE_GATE" coverage-merged.json "$COVERAGE_FLOORS"
 
   # Mutation testing (mutation.yml), on every pull request that touches the

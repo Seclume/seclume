@@ -31,7 +31,7 @@ final class PoolEntry {
      * counts about this entry stays; only the socket is a different one.
      */
     private volatile Connection connection;
-    private final long createdAt = System.nanoTime();
+    private final long createdAt;
     /**
      * When the credential this connection was opened with stops working, as a
      * {@code nanoTime} deadline, or {@link Long#MAX_VALUE} for a password that
@@ -105,6 +105,15 @@ final class PoolEntry {
     private final int initialIsolation;
 
     PoolEntry(Connection connection) throws java.sql.SQLException {
+        this(connection, 0);
+    }
+
+    /**
+     * An entry for a free connection that is {@code ageNanos} old already - see
+     * {@link SeclumePool#adoptIdle}. Its lifetime counts from its login, not from here.
+     */
+    PoolEntry(Connection connection, long ageNanos) throws java.sql.SQLException {
+        this.createdAt = System.nanoTime() - ageNanos;
         this.connection = connection;
         this.initialAutoCommit = connection.getAutoCommit();
         this.initialReadOnly = connection.isReadOnly();
@@ -117,6 +126,7 @@ final class PoolEntry {
      * get back, so what it returns to is given, not read.
      */
     PoolEntry(Connection connection, boolean autoCommit, boolean readOnly, int isolation) {
+        this.createdAt = System.nanoTime();
         this.connection = connection;
         this.initialAutoCommit = autoCommit;
         this.initialReadOnly = readOnly;

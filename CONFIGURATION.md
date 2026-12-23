@@ -37,8 +37,8 @@ is named among the weakened settings at start-up and in `/actuator/seclume`.
 | `user` | - | The database user. |
 | `connectTimeout` | `10000` | Milliseconds to open the socket, and the longest the server may stay silent during the login. The whole login gets three times as long (`-Dseclume.loginBudgetFactor`); once the password has gone out (PostgreSQL's `password`, `ldap`, `pam`, `radius`; MySQL), the server's verdict may take the rest of that - a server checking it elsewhere, such as RDS IAM, can be slow. |
 | `applicationName` | `seclume` | Shown by the server: `pg_stat_activity`, `sys.dm_exec_sessions`, `program_name`. |
-| `maxResultRows` | `0` (none) | A result with more rows is refused while it is read, so one query cannot fill the heap. The Spring starter sets a limit by default. |
-| `maxResultBytes` | `0` (none) | The same, in bytes of row data. |
+| `maxResultRows` | `0` (none) | A result with more rows is refused while it is read, so one query cannot fill the heap. |
+| `maxResultBytes` | `0` (none) | The same, in bytes of row data. The Spring starter sets this one by default - a quarter of the heap, 16 to 256 MB - unless the URL sets `maxResultBytes` itself (`0` for none); a `maxResultRows` of the URL's own is a bound on top of it. |
 | `tlsStack` | `seclume` | `seclume`: seclume's own TLS, keys in native memory. `jsse`: the JDK's - the traffic keys are then on the heap, and the connection cannot move. |
 
 ## TLS: who the server is
@@ -69,6 +69,7 @@ is named among the weakened settings at start-up and in `/actuator/seclume`.
 | `authenticationScheme` | `JavaKerberos` | SQL Server with `integratedSecurity`: `NativeAuthentication` for Windows' SSPI. |
 | `serverSpn` | `MSSQLSvc/<host>:<port>` | SQL Server: the service principal, if registered under another name. |
 | `legacyVerifier` | - | Oracle: `11g` for Oracle 11g's password verifier. |
+| `sessionUser` | - | Oracle: the user every session runs as, opened through the login of `user` (proxy authentication, `GRANT CONNECT THROUGH`). The reset then needs no password. Optional: not set, sessions run as `user` and the database needs no grant. |
 
 ## Several servers
 
@@ -95,7 +96,7 @@ switch it as the vendor's option does ([MIGRATING.md](MIGRATING.md) lists every 
 | `replication` | `false` | PostgreSQL: `database` opens a connection for logical replication, read with `PgConnection.startLogicalReplication` (see [FEATURES.md](FEATURES.md#postgresql-only)). `true`, physical replication, is refused. |
 | `stringtype` | `unspecified` | PostgreSQL: string parameters leave their type to the server; `varchar` is refused. |
 | `statementCacheSize` | `32` | PostgreSQL: prepared statements kept per connection. `0` turns the cache off. |
-| `rewriteBatchedInserts` | `false` | PostgreSQL, MySQL and SQL Server: a batch of inserts as multi-row inserts, as pgjdbc's and Connector/J's option. On SQL Server blocks of up to 1000 rows and 2098 parameters; each block succeeds, fails and commits as a whole. |
+| `rewriteBatchedInserts` | `false` | PostgreSQL, MySQL and SQL Server: a batch of inserts as one or more multi-row inserts, as pgjdbc's and Connector/J's option. PostgreSQL splits a batch into inserts of up to 128 rows (fewer for a wide row) and the rest in falling powers of two, so a statement has few plans, and pipelines them together; on SQL Server blocks of up to 1000 rows and 2098 parameters, each of which succeeds, fails and commits as a whole. A statement-level trigger runs once per insert sent, so more than once for one batch. A statement that cannot be rewritten takes the regular batch path. |
 | `useAffectedRows` | `false` | MySQL: an `UPDATE` counts the rows changed instead of the rows matched. |
 | `tinyInt1isBit` | `true` | MySQL: `TINYINT(1)` reads as a boolean. |
 | `zeroDateTimeBehavior` | `EXCEPTION` | MySQL: `CONVERT_TO_NULL` or `ROUND` for `0000-00-00`. |
@@ -111,7 +112,7 @@ switch it as the vendor's option does ([MIGRATING.md](MIGRATING.md) lists every 
 
 | Option | Default | What it does |
 |---|---|---|
-| `columnEncryptionSetting` | `Disabled` | `Enabled` reads Always Encrypted columns as their plain values. The login asks for column encryption and is refused (`08001`) by a server that does not take it. Without it the columns read as their ciphertext, as with mssql-jdbc. |
+| `columnEncryptionSetting` | `Disabled` | `Enabled` reads Always Encrypted columns as their plain values and sends parameters for them encrypted - see [FEATURES.md](FEATURES.md). The login asks for column encryption and is refused (`08001`) by a server that does not take it. Without it the columns read as their ciphertext, as with mssql-jdbc. |
 | `columnMasterKey-provider`, `columnMasterKey-path`, ... | - | The column master key: an RSA private key (PEM or DER, PKCS#8 or PKCS#1) from any secret provider, its settings named with the `columnMasterKey-` prefix, for example `columnMasterKey-provider=file&columnMasterKey-path=/etc/keys/cmk.pem`. Read into native memory and kept there; a column encryption key is taken only if its wrapping is signed by this key. |
 
 ## Fast Application Notification (Oracle RAC)
@@ -121,7 +122,7 @@ Options of `OracleFan.subscribe(options, pool::drain)`, not of the URL.
 | Option | Default | What it does |
 |---|---|---|
 | `onsNodes` | - | The cluster's ONS daemons, `host:port` separated by commas (the `remoteport` of `ons.config`, usually 6200). Each is followed on its own and dialled again when it drops. |
-| `onsTlsPin` | - | `sha256/<base64>` of the key of the ONS certificate, which the nodes share. Required unless `onsTls=off`: the certificate names no host, so its key is what is checked, before anything is sent. |
+| `onsTlsPin` | - | `sha256/<base64>` of the key of the cluster's CA, which signs the ONS certificate of every node (the last certificate the ONS sends; `OracleFan`'s documentation shows how to read it). Required unless `onsTls=off`: the certificate names no host, so a key is what is checked, before anything is sent. The key of the ONS certificate itself is taken too, but the ONS makes a new one at each start. |
 | `onsTls` | `verify` | `off` subscribes in the clear (weakened: a forged event can close pooled connections, nothing more), for a cluster with `allowunsecuresubscriber`. |
 
 ## JVM options

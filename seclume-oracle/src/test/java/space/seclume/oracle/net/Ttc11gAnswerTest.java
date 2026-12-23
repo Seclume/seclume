@@ -176,4 +176,33 @@ class Ttc11gAnswerTest {
             return result;
         }
     }
+
+    /** What a statement bound with setSensitive is masked in the text before it is read. */
+    @Test
+    void theErrorTextDoesNotQuoteASensitiveValue() throws Exception {
+        assertEquals("ORA-00942: table or **** does not exist", masked("view"));
+        // The text's last bytes belong to it, the length ahead of it - "(" - does not.
+        assertEquals("ORA-00942: table or view does not e*****", masked("xist\n"));
+        assertEquals("ORA-00942: table or view does not exist", masked("(ORA"));
+    }
+
+    private static String masked(String sensitive) throws Exception {
+        byte[] secret = sensitive.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        byte[] bytes = java.util.HexFormat.of().parseHex(TABLE_MISSING);
+        try (WireBuffer in = new WireBuffer(bytes.length + 16);
+             java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+            for (byte b : bytes) {
+                in.putByte(b);
+            }
+            in.position(0);
+            in.limit(bytes.length);
+            java.lang.foreign.MemorySegment value = arena.allocate(secret.length);
+            java.lang.foreign.MemorySegment.copy(secret, 0, value,
+                    java.lang.foreign.ValueLayout.JAVA_BYTE, 0, secret.length);
+            TtcResult result = new TtcResult().fieldVersion(FIELD_VERSION_11_2).sensitive(
+                    List.of(new space.seclume.internal.jdbc.NativeValue(value)));
+            result.read(in, 0, bytes.length, row -> { });
+            return result.errorText();
+        }
+    }
 }

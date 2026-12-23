@@ -65,11 +65,12 @@ public final class TdsParameters {
     private Object[] values = new Object[8]; // seclume-allow: statement parameters, user payload and never a secret
 
     /** The values bound natively - setSensitive's - for a server message that quotes one. */
-    java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive() {
+    java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive()
+            throws SQLException {
         java.util.List<space.seclume.internal.jdbc.NativeValue> found = new java.util.ArrayList<>();
         for (Object value : values) {
             if (value instanceof space.seclume.internal.jdbc.NativeValue nativeValue) {
-                found.add(nativeValue);
+                found.add(nativeValue.readable());
             }
         }
         return found;
@@ -77,6 +78,8 @@ public final class TdsParameters {
     private int count;
     /** Which parameters the server compares with a varchar - see preferVarchar; null for none. */
     private boolean[] varchar;
+    /** Which parameters go to encrypted columns - see encrypt; null for none. */
+    private ParameterEncryption.Plan encryption;
 
     /** Built empty; the values arrive through {@link #set}. */
     public TdsParameters() {
@@ -129,8 +132,41 @@ public final class TdsParameters {
 
     /** Whether parameter {@code i} (0-based) goes as varchar this time. */
     private boolean asVarchar(int i, Object value) {
-        return varchar != null && i < varchar.length && varchar[i]
+        return encrypted(i) == null && varchar != null && i < varchar.length && varchar[i]
                 && value instanceof String text && isAscii(text);
+    }
+
+    /**
+     * Which parameters go to Always Encrypted columns, and with which key:
+     * those are declared as their column's type, or as narrowly as their
+     * value allows, and sent encrypted - see {@link ParameterEncryption}.
+     *
+     * @param plan null for none
+     */
+    public void encrypt(ParameterEncryption.Plan plan) {
+        this.encryption = plan;
+    }
+
+    /** What parameter {@code i} (0-based) is encrypted for, or null when it goes in the clear. */
+    private ParameterEncryption.Target encrypted(int i) {
+        return encryption == null ? null : encryption.target(i);
+    }
+
+    /** The type an encrypted parameter is declared and encrypted as. */
+    private ParameterEncryption.Spec encryptedAs(int i, ParameterEncryption.Target target)
+            throws SQLException {
+        Object value = values[i];
+        if (target.spec() != null && (target.fixed() || value == null
+                || value instanceof TypedNull)) {
+            return target.spec();
+        }
+        ParameterEncryption.Spec spec = ParameterEncryption.derive(value);
+        if (spec == null) {
+            throw new SQLException("parameter " + (i + 1) + " goes to an encrypted column, and "
+                    + "a " + values[i].getClass().getSimpleName() + " cannot be encrypted",
+                    "0A000");
+        }
+        return spec;
     }
 
     private static boolean isAscii(String text) {
@@ -164,6 +200,10 @@ public final class TdsParameters {
     }
 
     private String typeAt(int i) throws SQLException {
+        ParameterEncryption.Target target = encrypted(i);
+        if (target != null) {
+            return encryptedAs(i, target).declaration();
+        }
         if (asVarchar(i, values[i])) {
             return ((String) values[i]).length() > MAX_VARBINARY_BYTES
                     ? "varchar(max)" : "varchar(" + MAX_VARBINARY_BYTES + ")";
@@ -188,6 +228,11 @@ public final class TdsParameters {
         for (int i = 0; i < count; i++) {
             if (typeAt(i).equals(held[i])) {
                 continue;
+            }
+            if (encrypted(i) != null) {
+                // An encrypted null carries the type it was declared as to the server, which
+                // checks it against the column: no other declaration will do.
+                return false;
             }
             Object value = values[i];
             boolean binaryNull = value instanceof TypedNull typed && typed.binary();
@@ -282,7 +327,11 @@ public final class TdsParameters {
             // String each, on every value of every execution - a third of a
             // batch of short rows, measured against mssql-jdbc, which sends
             // them the same way.
-            if (asVarchar(i, values[i])) {
+            ParameterEncryption.Target target = encrypted(i);
+            if (target != null) {
+                ParameterEncryption.write(out, values[i], encryptedAs(i, target), target,
+                        encryption);
+            } else if (asVarchar(i, values[i])) {
                 putBVarchar(out, "");
                 out.putByte((byte) 0);                // input parameter
                 putAsciiVarchar(out, (String) values[i]);

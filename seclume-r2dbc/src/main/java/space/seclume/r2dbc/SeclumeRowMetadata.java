@@ -5,7 +5,6 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.NoSuchElementException;
 
 import io.r2dbc.spi.ColumnMetadata;
@@ -65,13 +64,50 @@ final class SeclumeRowMetadata implements RowMetadata {
 
     /** The 0-based index of a column by name, case-insensitive as R2DBC asks. */
     int indexOf(String name) {
-        for (int i = 0; i < columns.size(); i++) {
-            if (columns.get(i).getName().equalsIgnoreCase(name)) {
-                return i;
-            }
+        int index = find(name);
+        if (index < 0) {
+            throw new NoSuchElementException("no column named '" + name + "' - the columns are "
+                    + columns.stream().map(Column::getName).toList());
         }
-        throw new NoSuchElementException("no column named '" + name + "' - the columns are "
-                + columns.stream().map(Column::getName).toList());
+        return index;
+    }
+
+    /** Beyond this many columns a name is looked up in an index, not walked to. */
+    private static final int WALK_AT_MOST = 16;
+
+    /** Names to the first column that has them, made at the first lookup of a wide result. */
+    private volatile java.util.Map<String, Integer> byName;
+
+    /**
+     * The first column with this name, ignoring case as
+     * {@link String#equalsIgnoreCase} does - one rule for {@code get},
+     * {@code getColumnMetadata} and {@code contains} - or -1.
+     */
+    private int find(String name) {
+        if (name == null) {
+            throw new IllegalArgumentException("a column name cannot be null");
+        }
+        if (columns.size() <= WALK_AT_MOST) {
+            for (int i = 0; i < columns.size(); i++) {
+                if (columns.get(i).getName().equalsIgnoreCase(name)) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+        java.util.Map<String, Integer> index = byName;
+        if (index == null) {
+            // CASE_INSENSITIVE_ORDER compares as equalsIgnoreCase does
+            java.util.TreeMap<String, Integer> made = new java.util.TreeMap<>(
+                    String.CASE_INSENSITIVE_ORDER);
+            for (int i = 0; i < columns.size(); i++) {
+                made.putIfAbsent(columns.get(i).getName(), i);
+            }
+            index = java.util.Collections.unmodifiableMap(made);
+            byName = index;
+        }
+        Integer found = index.get(name);
+        return found == null ? -1 : found;
     }
 
     @Override
@@ -94,8 +130,7 @@ final class SeclumeRowMetadata implements RowMetadata {
 
     @Override
     public boolean contains(String name) {
-        String wanted = name.toLowerCase(Locale.ROOT);
-        return columns.stream().anyMatch(c -> c.getName().toLowerCase(Locale.ROOT).equals(wanted));
+        return find(name) >= 0;
     }
 
     /** A type R2DBC has no name for - json, uuid, an array: its database name, read as Object. */

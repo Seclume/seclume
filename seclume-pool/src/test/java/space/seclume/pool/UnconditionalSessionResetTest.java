@@ -119,6 +119,59 @@ class UnconditionalSessionResetTest {
         }
     }
 
+    /** Lent with the block open, the next borrower's updates would only be buffered. */
+    @Test
+    void aPipelineBlockLeftOpenRetiresTheConnection() throws Exception {
+        final class Piping implements SessionReset, space.seclume.Pipelined {
+            boolean open = true;
+
+            @Override
+            public boolean sessionStateChanged() {
+                return true;
+            }
+
+            @Override
+            public boolean resetSessionState() {
+                return true;
+            }
+
+            @Override
+            public void beginPipeline() {
+                open = true;
+            }
+
+            @Override
+            public long[] endPipeline() {
+                open = false;
+                return new long[0];
+            }
+
+            @Override
+            public boolean isPipelining() {
+                return open;
+            }
+
+            @Override
+            public void flushPipeline() {
+            }
+        }
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool pool = new SeclumePool(source, settings())) {
+            for (boolean left : new boolean[] {false, true}) {
+                Connection borrowed = pool.getConnection();
+                StubDataSource.StubConnection physical = source.handedOut().getLast();
+                Piping piping = new Piping();
+                piping.open = left;
+                physical.sessionReset = piping;
+                try (Statement statement = borrowed.createStatement()) {
+                    assertFalse(statement.isClosed());
+                }
+                borrowed.close();
+                assertEquals(left, physical.closed.get());
+            }
+        }
+    }
+
     @Test
     void unwrappedAccessAlsoRequiresReset() throws Exception {
         StubDataSource source = new StubDataSource();

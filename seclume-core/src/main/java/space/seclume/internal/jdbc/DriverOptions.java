@@ -115,6 +115,7 @@ public final class DriverOptions {
         add(ORA, "nativeEncryption", "Oracle Native Network Encryption",
                 "off", "accepted", "requested", "required");
         add(ORA, "legacyVerifier", "11g for Oracle 11g's password verifier");
+        add(ORA, "sessionUser", "the user each session runs as, opened through the login");
         add(ORA, "commitOutcome", "ask a Transaction Guard service about a lost COMMIT",
                 "ask", "off");
     }

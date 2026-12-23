@@ -14,7 +14,8 @@ import space.seclume.tck.Heap;
  * The process of {@link AlwaysEncryptedTest}'s heap tests: it logs in, reads
  * every encrypted column of every row, and writes a heap dump while the
  * connection is still open - with the column key unwrapped, its cell keys
- * derived and every cell decrypted.
+ * derived and every cell decrypted. seclume's process writes an encrypted row
+ * first, on a connection of its own.
  *
  * <p>Arguments: the URL, the dump to write, and for mssql-jdbc the file of the
  * login password. A process of its own, so that nothing the test itself holds
@@ -32,6 +33,18 @@ public final class AlwaysEncryptedHeapProbe {
         if (arguments.length > 2) {
             login.setProperty("user", "sa");
             login.setProperty("password", Files.readString(Path.of(arguments[2])).trim());
+        }
+        if (arguments.length == 2) {
+            // seclume: it encrypts as well - the keys that does it with must not be here either
+            try (Connection connection = DriverManager.getConnection(url, login);
+                 java.sql.PreparedStatement insert = connection.prepareStatement(
+                         "insert into ae_w (id, nv, d, i) values (?, ?, ?, ?)")) {
+                insert.setInt(1, 900);
+                insert.setString(2, "written plain text");
+                insert.setBigDecimal(3, new java.math.BigDecimal("7.5"));
+                insert.setInt(4, 7);
+                insert.executeUpdate();
+            }
         }
         try (Connection connection = DriverManager.getConnection(url, login);
              Statement statement = connection.createStatement();

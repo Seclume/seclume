@@ -508,10 +508,13 @@ In code, `handler.setFormatter(new RedactingFormatter(myFormatter))`, or
 `RedactingFormatter.wrap(handler)` around the formatter the handler has.
 
 ```properties
-seclume.logging.redact=true                   # with seclume-logging on the class path
-seclume.heapdump.secrets.api.provider=file    # a secret of the application's own, besides
-seclume.heapdump.secrets.api.path=/run/secrets/api-key   # every data source's password
-seclume.logging.refresh-interval=5m           # read again, so a rotated one is looked for
+# with seclume-logging on the class path
+seclume.logging.redact=true
+# a secret of the application's own, besides every data source's password
+seclume.heapdump.secrets.api.provider=file
+seclume.heapdump.secrets.api.path=/run/secrets/api-key
+# read again, so a rotated one is looked for
+seclume.logging.refresh-interval=5m
 ```
 
 **To look for a secret, the masker does not keep it.** A filter configured with the password

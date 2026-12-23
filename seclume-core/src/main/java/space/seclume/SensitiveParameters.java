@@ -51,11 +51,12 @@ import java.sql.SQLException;
  *
  * <p>A server may quote a value in its error - PostgreSQL's {@code Key (...)=(...)
  * already exists} and {@code Failing row contains (...)}, MySQL's
- * {@code Duplicate entry '...'}, SQL Server's duplicate-key message. PostgreSQL,
- * MySQL and SQL Server mask a sensitive value in the receive buffer before the
- * error becomes a String. Oracle quotes no bound value in its errors (ORA-00001
- * names the constraint, ORA-12899 the lengths), so there is nothing to mask. A
- * value of fewer than four bytes is not looked for: it would be found anywhere.
+ * {@code Duplicate entry '...'}, SQL Server's duplicate-key message, and from 23ai on
+ * Oracle's ORA-03301. A sensitive value is masked in the receive buffer before the
+ * error becomes a String, whichever row of a batch it was in. Where the server cut it
+ * short, its beginning is masked from sixteen bytes on. A value of fewer than four
+ * bytes is not looked for: it would be found anywhere. A value the server changed
+ * before it quoted it - converted, escaped, a piece from the middle - is not found.
  */
 public interface SensitiveParameters {
 

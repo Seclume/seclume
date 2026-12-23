@@ -91,6 +91,121 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **Security: a server's error no longer carries a value bound with `setSensitive`, on any driver and for any row.**
+  From 23ai on Oracle quotes the row of a duplicate key (`ORA-03301 ... with column values (K:'...')`), and the Oracle
+  driver masked nothing: the value was in the exception's message. The other drivers masked it, but in a batch only the
+  values of the last row they wrote, and so did SQL Server in a pipeline block. MySQL's message for a row before it
+  and SQL Server's for a statement before it carried the value; PostgreSQL's `detail()` was open to the same. And a value the server cut short in its quote was not recognised. All values of a call are
+  masked now before the error is decoded, and a shortened one from sixteen bytes on. Also in 0.18.0. If you bind
+  secrets with `setSensitive`, look for them in logs of refused inserts. `RefusedValueTest`, `SensitiveEchoTest`.
+- **PostgreSQL and MySQL: a value the driver refuses no longer costs the connection.** A value of an unknown type,
+  sensitive memory closed too early, or a MySQL command of 16 MB or more was refused with half the message in the send
+  buffer. The next statement went out behind it and the server ended the connection. A type is now refused when bound
+  (`HY004`), closed memory before anything is written (`HY010`), and a MySQL command that is too long is taken out of
+  the buffer (`54000`). In a batch the rows ahead of the refused one run, and the `BatchUpdateException` counts them.
+  On Oracle the refusal is an `SQLException` now rather than an `IllegalArgumentException`. Also in 0.18.0.
+- **MySQL, SQL Server and Oracle batches: a row keeps the values it was added with, and the statement keeps what was
+  set after it.** A loop reusing one `byte[]`, `Date` or `Timestamp` wrote the last row's value into every row, and
+  the next `executeUpdate` sent the batch's last row again. As for PostgreSQL below. Also in 0.18.0.
+- **SQL Server: a pipeline block that failed is closed.** The connection stayed in the block when its last flush
+  failed. Later updates on it were only buffered, and no new block could be opened. Also in 0.18.0.
+  `RefusedValueTest`.
+- **Pool: a connection returned with its pipeline block still open is closed.** It was lent again in that mode, on
+  every driver: the next borrower's updates were only buffered, and sent when something asked for an answer or never.
+  Also in 0.18.0. `PipelineBlockLeftOpenTest`.
+- **MySQL batches: a failed batch is not sent again with the next one.** Its rows stayed in the statement, so the next
+  `executeBatch` on it sent them once more. The same for a batch of statement texts (`addBatch(String)`), on Oracle
+  too. Also in 0.18.0. `BatchContractTest`.
+- **A batch of statement texts that fails says how far it came.** PostgreSQL, MySQL and Oracle threw a plain
+  `SQLException`; it is a `BatchUpdateException` with the counts of the statements ahead of the refused one now.
+- **SQL Server: the counts of the first batch of statement texts in a transaction are its own.** The setting that opens
+  the transaction was counted as its first statements, so every count stood two places late and a failed statement was
+  reported as done. Also in 0.18.0.
+- **A batch row with too few values is refused before anything is sent** (`07001`). On Oracle a later row that was too
+  short left the connection waiting for good; on MySQL the missing value was written as NULL. Also in 0.18.0.
+- **Oracle: `clearParameters()` after the last `addBatch()` leaves the batch as it is.** `executeBatch` failed with
+  ORA-01008. Also in 0.18.0.
+- **Log masking: a checkpoint's wipe no longer breaks a line being masked.** A line's scan read the masking key after
+  the index, so a wipe that closed the key in between ended the line with an exception on the logging thread, and a
+  restore's new key under the old index could miss a secret. Masking now runs under an optimistic read that every
+  wipe, key change and close invalidates; a line a wipe overtook is masked again or withheld, never let through.
+  `WipeUnderLoggingTest`, now among the security regressions.
+- **SQL Server bulk loads and table values: a date the type cannot hold is refused, and kept rows are copies.** A
+  `DATE`/`DATETIME2` past year 9999 wrapped round to another date in the three bytes of days, and a `DATETIMEOFFSET`
+  lost the seconds of its offset; each is now refused with `22008`, naming the row and the column. A table value and
+  the rows a bulk load samples kept the caller's `byte[]`, `Date` and `Timestamp`, so reusing one for the next row
+  changed rows not yet sent; they are copied now, and a null row is refused with its number. Also in 0.18.0.
+  `TdsBulkTest`, `TableValueCopyTest`.
+- **SQL Server batches: a row refused in the driver no longer costs the connection.** A large batch is sent as its
+  packets fill. When a later row could not be sent - a `decimal` of more than 38 digits - the message stayed open, the
+  next statement went out as the rest of it, and the server ended the connection. The message now ends behind the last
+  whole row, and the connection goes on. Also in 0.18.0. `LocalRefusedBatchRowTest`.
+- **Pool: closing it ends the waits in its lanes.** A borrower waiting in a full lane went on waiting for its whole
+  timeout after `close()`. Now it is let through at once and told the pool is closed. `PoolLaneTest`.
+- **Pool: a request past its deadline gets no connection on the immediate path either, and lane waits count as
+  timeouts.** `getConnectionIfReady` lent a free connection after the request's deadline had passed. The time a lane
+  supplier takes now comes out of the borrow's budget, and a borrow whose budget ran out in the lane is refused rather
+  than given at least a nanosecond. A lane that stays full until the deadline counts in `statistics().timeouts()` and
+  says it was the request's deadline; an interrupted lane wait is no longer reported as timed out.
+  `RequestDeadlineWaitTest`.
+- **PostgreSQL: a query queued in a pipeline block keeps its statement's `setMaxRows`.** `Pipeline.query` returned
+  every row, where `executeQuery` on the same statement returned the limit. The limit in force when the query is
+  queued now applies; rows past it are read and dropped. `LocalRequestDeadlineTest`.
+- **Pipeline blocks do not nest.** A second `Pipeline.open` on a connection with a block open reset the first
+  block's bookkeeping: its statements still ran, and its `counts()` came back empty - read as "not run" by a caller
+  who would then run them again. It is now refused with `HY010`, in `Pipeline.open` and in each driver's
+  `beginPipeline`, and `flush()` on a closed block is refused as `query()` was. Also in 0.18.0.
+  `PipelineNestingTest`.
+- **PostgreSQL: batches and pipeline blocks keep to the request's deadline and the query timeout.** A single execute
+  past a `RequestDeadline` was refused with `HYT00`, but `executeBatch` sent its rows anyway, and a batch ran past
+  `setQueryTimeout`. Batches now run under the same clock as a single statement. A pipeline block queues nothing once
+  the deadline has passed, a flush or a deferred `get()` that runs past it is cancelled, and a block that ends past it
+  with work still unsent is rolled back rather than left to be committed. `LocalRequestDeadlineTest`.
+- **PostgreSQL batches: a row keeps the values it was added with, and the statement keeps what was set after it.**
+  The rows were encoded only at `executeBatch`, from the caller's objects: a loop reusing one `byte[]`, `Date` or
+  `Timestamp` changed the rows already added. And the batch was sent through the statement's own parameters, so the
+  next `executeUpdate` sent the batch's last row again - even after `setInt` or `clearParameters`. Mutable values
+  are now copied at `addBatch`, and the batch is sent through parameters of its own. Also in 0.18.0.
+  `LocalBatchBindingTest`.
+- **Spring starter: a row limit of the URL's own no longer switches the default byte limit off.** The starter added
+  `maxResultBytes` (a quarter of the heap, 16-256 MB) only when the URL set neither `maxResultBytes` nor
+  `maxResultRows`, so `maxResultRows=1000` - or `maxResultRows=0` - left a result unbounded in bytes. Only
+  `maxResultBytes` in the URL replaces the default now; `maxResultBytes=0` remains the way to have none.
+  `ResultLimitDefaultTest`.
+- **R2DBC: `contains` finds a column by the same rule as `get` and `getColumnMetadata`.** It lower-cased both names,
+  while the others compared ignoring case, so a column `İD` was found by `get("id")` and missed by `contains("id")`.
+  All three use one rule now, and a result wider than sixteen columns looks names up in an index made at the first
+  lookup instead of walking the columns each time. A null name is refused with `IllegalArgumentException`.
+  `RowMetadataTest`.
+- **R2DBC: a positive timeout is never rounded down to none.** `setStatementTimeout` and `setLockWaitTimeout` cut to
+  whole milliseconds before rounding up, so a timeout under a millisecond became no timeout at all (PostgreSQL's
+  `lock_timeout = 0`), and `Long.MAX_VALUE` milliseconds overflowed to one second. They now round up from the
+  nanoseconds and stop at the largest value, refuse null and negative durations with `IllegalArgumentException`,
+  and the statement timeout takes effect when its publisher is subscribed, in order - not when it is made.
+  `ConnectionTest`.
+- **R2DBC: a transaction whose begin failed half way no longer leaves its settings behind.** A definition's isolation
+  level and read-only setting were applied before auto-commit was turned off; when that last step failed, they stayed,
+  and the next transaction on the connection ran read-only under the other level. A failed begin now puts back what it
+  changed, and where that fails too the connection is closed. Also in 0.18.0. `ConnectionTest`.
+- **MySQL `LOAD DATA` bulk loads: the application's savepoint survives, and a failed undo commits nothing.** A load
+  inside a transaction used the savepoint name `seclume_bulk`, and MySQL replaces a savepoint of the same name, so an
+  application's own was lost; each load now has a name of its own and releases it. Where taking a refused load back
+  failed, auto-commit was turned on anyway, which commits what is open; now the connection is closed instead (the
+  server rolls back) and the undo's failure is attached to the load's. `LocalBulkTest`.
+- **Bulk loads (PostgreSQL `COPY`, MySQL `LOAD DATA`): a string with a lone UTF-16 surrogate is refused.** It was
+  encoded with a question mark in its place and loaded as a different value. Now the load stops with `22021`,
+  naming the column and not the text. `BulkTextTest`.
+- **`Retry`: the longest wait bounds every wait.** `backingOff(first, growth, most)` capped the wait before the jitter
+  multiplied it by up to one and a half, and took a first wait above `most` as it was. The jittered wait is now cut
+  to `most`, the first one included. Also in 0.18.0. `RetryLoopTest`.
+- **`Retry`: a block that failed with an exception of the application's own is rolled back, not committed.** The
+  loop caught only `SQLException`; a `RuntimeException` or an `Error` from the block went past it, and putting
+  auto-commit back on with the transaction open committed what the block had written - the caller saw the
+  failure, the database kept the work. Any failure now rolls back first. Auto-commit is put back only once the
+  transaction has ended; where the rollback itself failed it stays off, the rollback's failure is attached, and
+  the block does not run again on that connection. A `SQLTransientConnectionException` (class 08) is no longer
+  retried on the connection it lost. Also in 0.18.0. `RetryLoopTest`, `RetryClassificationTest`,
+  `LocalRetryTest`.
 - **AES round keys and the arithmetic on keys in secret memory.** The round keys of every `AesKey` - the Oracle
   login's keys from the password hash, an encrypted secret file's key, Oracle's native network encryption -
   were in the process's ordinary memory, readable by root through `/proc/<pid>/mem`; so were the working values
@@ -280,6 +395,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Compatibility
 
+- **Oracle 19c: tested.** The Oracle module's suite ran against Enterprise Edition 19.3 (Oracle's container
+  registry; not in CI, the image needs a login): everything passes or skips for a feature that came later
+  (BOOLEAN, the JSON type, FAST_AUTH). A PL/SQL `dbms_session.sleep` that is cancelled sometimes ends as a
+  success on 19c instead of ORA-01013 - the server's choice, ojdbc sees the same.
 - **Oracle: `prepareCall` takes an anonymous PL/SQL block.** `begin ... end;` and `declare ... begin ... end;`
   with `?` parameters work as in ojdbc: inputs, outputs (including a cursor the block opens), and a `?` inside a
   literal or comment left alone. Before, such a block went through as a plain query, and registering an output
@@ -313,7 +432,9 @@ Everything merged since the last release, in full - each pull request adds its e
   acknowledge vectors is sent no `float[]` (`0A000`). `getObject(i, type)` now also gives a column's value when
   it already is of the class asked for. `LocalJsonVectorTest`, `TdsVectorTest`.
 - **Oracle Fast Application Notification.** `OracleFan.subscribe(options, pool::drain)` follows a RAC cluster's
-  ONS (`onsNodes`) over TLS with the ONS certificate's key pinned (`onsTlsPin`; `onsTls=off` for the clear) and
+  ONS (`onsNodes`) over TLS with the key of the cluster's CA pinned (`onsTlsPin`; the ONS makes a new certificate
+  at each start, so the CA's key is the pin that outlives an ONS restart - with the node's key pinned, no event
+  arrived after one; a refused certificate is logged as a warning; `onsTls=off` for the clear) and
   drains the connections of a service, instance, database or node that went down. `SeclumePool.drain(which)`
   closes the free ones at once and the lent ones on their return; `OraConnection.instance()` names a
   connection's instance, service and host from the login answer. `LocalOracleFanTest` (Oracle RAC 23ai),
@@ -322,14 +443,24 @@ Everything merged since the last release, in full - each pull request adds its e
   in a control packet ahead of the next answer) that it is to end; the answer was refused as "expected a DATA
   packet, got CONTROL". It is now read past the notice, and the connection reports `isValid() == false` so that
   a pool does not lend it again. `InbandNotificationTest`, `LocalOracleFanTest`.
-- **SQL Server Always Encrypted, read.** `columnEncryptionSetting=Enabled` with the column master key from a secret
-  provider (`columnMasterKey-provider=...`) reads encrypted columns as their plain values and real types. The
-  master key and the column keys stay in native memory; a column key is used only if its wrapping is signed by the
-  master key, and a value only after its MAC. The RSA keys of the key backends (OpenSSL, CNG) can now decrypt
-  RSA-OAEP. `AlwaysEncryptedTest`, `ColumnEncryptionTest`, `OaepDecryptTest`.
+- **SQL Server Always Encrypted.** `columnEncryptionSetting=Enabled` with the column master key from a secret
+  provider (`columnMasterKey-provider=...`) reads encrypted columns as their plain values and real types, and
+  sends parameters for encrypted columns encrypted: plain Java values, no vendor types, in every statement, batch
+  and procedure call. Which parameters those are is asked once per statement text and default schema
+  (`sp_describe_parameter_encryption`); where a value's own type does not fit the column - a `decimal`, a `char`
+  column, a `datetime` - the server's answer names the column's type and that is used. The question cannot roll
+  back the caller's transaction, under `XACT_ABORT ON` either. A value the column cannot hold exactly is refused
+  before it is sent, not rounded - the server cannot check what it cannot read, so a year past 9999, an offset past
+  fourteen hours and NaN are refused as well. The master key and the column keys stay in native memory, and so does each
+  value while it is encrypted; a column key is used only if its wrapping is signed by the master key, and a value
+  only after its MAC. The RSA keys of the key backends (OpenSSL, CNG) can now decrypt RSA-OAEP.
+  `AlwaysEncryptedTest` (mssql-jdbc reads what seclume wrote, and the other way round), `ColumnEncryptionTest`,
+  `ParameterEncryptionTest`, `AlwaysEncryptedFuzzTest`, `OaepDecryptTest`.
 - **PostgreSQL logical replication.** `replication=database` opens a replication connection, and
   `PgConnection.startLogicalReplication(slot, from, options)` streams the slot's changes as its output plugin sends
-  them (`pgoutput`, `test_decoding`, `wal2json`), with `acknowledge(lsn)` moving the slot. `LocalLogicalReplicationTest`.
+  them (`pgoutput`, `test_decoding`, `wal2json`), with `acknowledge(lsn)` moving the slot. A message is copied off the
+  wire once; `Change.copyTo(ByteBuffer)` writes it into a buffer the caller keeps. `LocalLogicalReplicationTest`,
+  `ReplicationStreamWireTest`.
 - **Reads in a pipeline block: `Pipeline.query(statement)`.** On PostgreSQL a query is buffered like a write and its
   rows come back with the group, so several lookups and writes cost one round trip; `Deferred.get()` sends the
   group if needed. Elsewhere the query runs at once, after what is buffered. `PipelineTest`.
@@ -363,9 +494,31 @@ Everything merged since the last release, in full - each pull request adds its e
   - Without `EXECUTE` on `DBMS_APP_CONT` nothing changes: `08007`, and the message names the grant that would
     help.
   - On by default; `commitOutcome=off` only reports. `LocalCommitOutcomeTest`.
+- **A statement whose answer is read later, also in another session object.** All four drivers' sessions
+  (`PgSession`, `MySession`, `TdsSession`, `OracleSession`) have `sendForLater(sql)`, `answerArrived()` and
+  `readLaterAnswer()`. The statement runs on the server while the caller does something else. `answerArrived()`
+  looks without reading or waiting. `readLaterAnswer()` returns the update count or -1, or throws the statement's
+  own error.
+  - Until the answer is read the session takes no other request (`55000`).
+  - `detach()` and `snapshot()` carry `Detached.answerOwed()`, and the session resumed from them reads the answer.
+    The open transaction goes along, as with any hand-over.
+  - PostgreSQL sets notices and parameter changes that arrive meanwhile aside as usual (`asidesRead()`). Once the
+    first message of the answer has been looked at, the session cannot be handed over before the answer is read.
+  - Oracle gives the session's cursors back before sending, so that nothing has to ride along later.
+  - `LaterAnswerTest` (PostgreSQL), `LocalLaterAnswerTest` (MySQL, SQL Server, Oracle).
 
 ## Performance
 
+- **Oracle: `sessionUser` - the session reset without a login.** With `sessionUser=app` the connection logs in
+  as `user` once and each session runs as `app`, opened through that login (proxy authentication; the database
+  needs `ALTER USER app GRANT CONNECT THROUGH user`). The pool's reset logs the session off and opens the next
+  through the login in one call without a credential: 4.2 to 4.8 ms instead of 10 to 10.6 on Oracle Free 23.26,
+  and the password is read once per connection, not once per reset. A user the login may not connect through to
+  is refused (`28000`); nothing runs in the login's own session. Off by default. `LocalSessionThroughTest`.
+- **PostgreSQL and MySQL bulk load: a write a block, not a write a row.** The rows of `Bulk.insert` were
+  read one row at a time, and the driver flushed each: 100,000 short rows made 100,000 writes where 45 full
+  64 KiB blocks carry the same bytes. A read now takes as many rows as fit. A row refused after earlier ones
+  went out in the same read ends the next read, and no row after it is read. `BulkTextTest`.
 - **SQL Server: a batch whose rows mix nulls and values no longer compiles the statement again at every
   change.** A compiled statement was reused only for a row whose declaration was the same text, and a null
   declares differently from a value (`decimal(38,10)` for a null decimal, `datetime2` against
@@ -383,6 +536,11 @@ Everything merged since the last release, in full - each pull request adds its e
   a `;`, a second tuple or a nested comment keep the row-by-row path, and so does a statement asked for
   generated keys. `InsertBenchmark`'s `rewrite` row now sets it on SQL Server, against mssql-jdbc's
   `useBulkCopyForBatchInsert`. `InsertBatchTest`, `LocalRewrittenBatchTest`.
+
+- **`SeclumePool.partIdle()` and `adoptIdle(connection, age)`**: a free, reset connection taken out of a pool,
+  and one taken in among the free ones - `detach` and `adopt` for a connection nobody has borrowed. The lifetime
+  counts from the login, not from the adoption; a login from before the pool's last rotation is refused, and so
+  is every one where the credential ends. While a pool gives connections up it opens none ahead. `IdlePartingTest`.
 
 ## Observability
 

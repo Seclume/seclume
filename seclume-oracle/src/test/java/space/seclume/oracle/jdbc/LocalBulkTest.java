@@ -61,6 +61,14 @@ class LocalBulkTest {
                 + System.getProperty("seclume.oracle.service", "FREEPDB1")
                 + "?tls=off&user=seclume_test&provider=file&path="
                 + password.toString().replace('\\', '/');
+        // The table has a BOOLEAN column and is dropped with IF EXISTS: both
+        // came with 23ai, and 19c refuses the statement (ORA-00933).
+        try (Connection c = DriverManager.getConnection(url)) {
+            Assumptions.assumeTrue(c.getMetaData().getDatabaseMajorVersion() >= 23,
+                    "BOOLEAN columns came with Oracle 23ai");
+        } catch (SQLException e) {
+            Assumptions.abort("cannot ask the server's version: " + e.getMessage());
+        }
     }
 
     @BeforeEach

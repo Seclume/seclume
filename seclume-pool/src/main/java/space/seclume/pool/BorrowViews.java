@@ -69,6 +69,12 @@ final class BorrowViews {
             @Override
             public ResultSet get() throws SQLException {
                 open(handle);
+                // The statement handed out may be closed while the driver's own
+                // stays open in the statement cache: the one the caller holds counts.
+                if (statement.isClosed()) {
+                    throw new SQLException("the statement of this query is closed, and its "
+                            + "result with it", "HY010");
+                }
                 last = HandedResultSet.of(driver.get(), last, statement, handle);
                 return last;
             }

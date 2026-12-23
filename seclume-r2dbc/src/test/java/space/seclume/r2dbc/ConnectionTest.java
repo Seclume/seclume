@@ -37,7 +37,7 @@ class ConnectionTest {
 
     private static final Duration WAIT = Duration.ofSeconds(30);
 
-    private final FakeJdbc jdbc = new FakeJdbc();
+    private FakeJdbc jdbc = new FakeJdbc();
 
     private SeclumeConnection connection(Placeholders.Dialect dialect) throws SQLException {
         return new SeclumeConnection(jdbc.connection(), new Lane(), dialect);
@@ -225,6 +225,50 @@ class ConnectionTest {
         };
     }
 
+    /**
+     * A begin that fails at any step leaves the connection as it found it:
+     * the next transaction, begun without a definition, runs under the
+     * connection's own settings and not under those of the one that failed.
+     */
+    @Test
+    void aBeginThatFailsPutsBackWhatItChanged() throws Exception {
+        String repeatable = "setTransactionIsolation " + java.sql.Connection.TRANSACTION_REPEATABLE_READ;
+        for (String step : List.of(repeatable, "setReadOnly true", "setAutoCommit false")) {
+            jdbc = new FakeJdbc();
+            SeclumeConnection connection = connection();
+            jdbc.failOnce.put(step, new java.sql.SQLException("not now", "HY008"));
+            Throwable failed = org.junit.jupiter.api.Assertions.assertThrows(Throwable.class,
+                    () -> connection.beginTransaction(definition(Map.of(
+                            TransactionDefinition.ISOLATION_LEVEL, IsolationLevel.REPEATABLE_READ,
+                            TransactionDefinition.READ_ONLY, true))).block(WAIT));
+            assertTrue(String.valueOf(failed).contains("not now")
+                    || String.valueOf(failed.getCause()).contains("not now"), String.valueOf(failed));
+            assertTrue(connection.isAutoCommit(), step);
+            assertEquals(java.sql.Connection.TRANSACTION_READ_COMMITTED, jdbc.isolation, step);
+            assertFalse(jdbc.readOnly, step);
+            assertEquals(IsolationLevel.READ_COMMITTED, connection.getTransactionIsolationLevel(), step);
+            connection.rollbackTransaction().block(WAIT);
+            connection.beginTransaction().block(WAIT);
+            assertFalse(jdbc.readOnly, "the next transaction can write (" + step + ")");
+            assertEquals(java.sql.Connection.TRANSACTION_READ_COMMITTED, jdbc.isolation, step);
+            connection.rollbackTransaction().block(WAIT);
+            assertFalse(jdbc.closed(), step);
+            connection.close().block(WAIT);
+        }
+    }
+
+    /** And where putting it back fails too, the connection is closed rather than lent on. */
+    @Test
+    void aBeginWhoseUndoFailsClosesTheConnection() throws Exception {
+        SeclumeConnection connection = connection();
+        jdbc.failOnce.put("setAutoCommit false", new java.sql.SQLException("not now", "HY008"));
+        jdbc.failOnce.put("setReadOnly false", new java.sql.SQLException("gone", "08006"));
+        org.junit.jupiter.api.Assertions.assertThrows(Throwable.class,
+                () -> connection.beginTransaction(definition(Map.of(
+                        TransactionDefinition.READ_ONLY, true))).block(WAIT));
+        assertTrue(jdbc.closed(), jdbc.calls.toString());
+    }
+
     @Test
     void aCommitPutsBackWhatTheDefinitionChanged() throws Exception {
         SeclumeConnection connection = connection();
@@ -388,6 +432,42 @@ class ConnectionTest {
                 .blockLast(WAIT);
         assertTrue(jdbc.calls.contains("setQueryTimeout 1"), "a millisecond is at least a second: "
                 + jdbc.calls);
+        connection.close().block(WAIT);
+    }
+
+    /** A positive timeout is rounded up to the unit, never down to none, and bounded. */
+    @Test
+    void aTimeoutIsRoundedUpNeverToNone() {
+        long second = 1_000_000_000L;
+        assertEquals(0, SeclumeConnection.upTo(Duration.ZERO, second, Integer.MAX_VALUE));
+        assertEquals(1, SeclumeConnection.upTo(Duration.ofNanos(1), second, Integer.MAX_VALUE));
+        assertEquals(2, SeclumeConnection.upTo(Duration.ofSeconds(1, 1), second, Integer.MAX_VALUE));
+        assertEquals(2, SeclumeConnection.upTo(Duration.ofMillis(1500), second, Integer.MAX_VALUE));
+        assertEquals(1, SeclumeConnection.upTo(Duration.ofSeconds(1), second, Integer.MAX_VALUE));
+        assertEquals(Integer.MAX_VALUE, SeclumeConnection.upTo(Duration.ofMillis(Long.MAX_VALUE),
+                second, Integer.MAX_VALUE), "no overflow round to one second");
+        assertEquals(Integer.MAX_VALUE, SeclumeConnection.upTo(Duration.ofSeconds(Long.MAX_VALUE),
+                second, Integer.MAX_VALUE));
+        long milli = 1_000_000L;
+        assertEquals(1, SeclumeConnection.upTo(Duration.ofNanos(999_999), milli, Integer.MAX_VALUE),
+                "a lock wait under a millisecond is not PostgreSQL's 0, which is none");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> SeclumeConnection.upTo(null, second, Integer.MAX_VALUE));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> SeclumeConnection.upTo(Duration.ofSeconds(-1), second, Integer.MAX_VALUE));
+    }
+
+    /** A timeout publisher nobody subscribed to changes nothing. */
+    @Test
+    void aTimeoutTakesEffectWhenSubscribed() throws Exception {
+        jdbc.answer(1L, 1L);
+        SeclumeConnection connection = connection();
+        connection.setStatementTimeout(Duration.ofSeconds(7));       // made, never subscribed
+        Flux.from(connection.createStatement("select 1").execute()).concatMap(Result::getRowsUpdated)
+                .blockLast(WAIT);
+        assertTrue(jdbc.calls.stream().noneMatch(c -> c.startsWith("setQueryTimeout")), jdbc.calls.toString());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> connection.setStatementTimeout(null));
         connection.close().block(WAIT);
     }
 

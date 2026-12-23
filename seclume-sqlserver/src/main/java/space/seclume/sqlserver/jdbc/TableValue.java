@@ -50,13 +50,17 @@ public final class TableValue {
         List<Object[]> copy = new ArrayList<>();
         int width = -1;
         for (Object[] row : rows) {
+            if (row == null) {
+                throw new SQLException("row " + (copy.size() + 1) + " of the table value for "
+                        + typeName + " is null", "22023");
+            }
             if (width >= 0 && row.length != width) {
                 throw new SQLException("row " + (copy.size() + 1) + " of the table value for "
                         + typeName + " has " + row.length + " values, the first had " + width,
                         "22023");
             }
             width = row.length;
-            copy.add(row.clone());
+            copy.add(TdsBulk.detached(row));
         }
         List<TdsBulk.Column> columns = List.of();
         if (width > 0) {

@@ -46,7 +46,7 @@ class LocalMicronautDataPostgresTest {
 
     private static Path passwordFile() {
         for (Path candidate : List.of(Path.of(TestHosts.postgresPasswordFile()),
-                Path.of("..", TestHosts.postgresPasswordFile()))) {
+                TestHosts.inParent(TestHosts.postgresPasswordFile()))) {
             if (Files.isReadable(candidate)) {
                 return candidate.toAbsolutePath().normalize();
             }

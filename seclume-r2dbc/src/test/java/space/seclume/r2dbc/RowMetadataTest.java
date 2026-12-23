@@ -121,4 +121,36 @@ class RowMetadataTest {
         assertThrows(IndexOutOfBoundsException.class, () -> metadata.getColumnMetadata(1));
         assertThrows(IndexOutOfBoundsException.class, () -> metadata.getColumnMetadata(-1));
     }
+
+    /**
+     * One rule for finding a name: contains, getColumnMetadata and the row's
+     * get agree, the first of two equal names wins, and a wide result looks
+     * up as a narrow one does.
+     */
+    @Test
+    void namesAreFoundByOneRuleNarrowOrWide() throws Exception {
+        for (int width : new int[] {3, 40}) {
+            List<FakeJdbc.Column> columns = new ArrayList<>();
+            columns.add(new FakeJdbc.Column("\u0130D", Types.INTEGER, "int4"));       // capital I with dot
+            columns.add(new FakeJdbc.Column("Name", Types.VARCHAR, "text"));
+            columns.add(new FakeJdbc.Column("NAME", Types.INTEGER, "int4"));
+            for (int i = columns.size(); i < width; i++) {
+                columns.add(new FakeJdbc.Column("INVOICE_ITEM_" + i, Types.VARCHAR, "text"));
+            }
+            SeclumeRowMetadata metadata = SeclumeRowMetadata.of(FakeJdbc.metadata(columns));
+            for (String name : new String[] {"id", "\u0130d", "ID", "name", "nAmE"}) {
+                assertTrue(metadata.contains(name), width + " columns: " + name);
+                assertSame(metadata.getColumnMetadata(metadata.indexOf(name)),
+                        metadata.getColumnMetadata(name));
+            }
+            assertEquals(0, metadata.indexOf("id"));
+            assertEquals(1, metadata.indexOf("NAME"), "the first of two equal names");
+            assertFalse(metadata.contains("nope"));
+            assertThrows(NoSuchElementException.class, () -> metadata.getColumnMetadata("nope"));
+            assertThrows(IllegalArgumentException.class, () -> metadata.contains(null));
+            if (width > 3) {
+                assertEquals(width - 1, metadata.indexOf("invoice_item_" + (width - 1)));
+            }
+        }
+    }
 }

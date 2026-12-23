@@ -53,7 +53,7 @@ groups require their matching servers. The `core` group also runs in
 **Logging.** On Linux x64, `core` checks `SecretMaskerTest`, `LogbackCoverageTest`
 and `LogbackRedactionTest` in `seclume-logging`. The `postgresql` job checks
 `LogRedactionTest` in `seclume-spring-boot-starter`. The manifest requires all
-22 methods, including the text, JSON and stack trace checks on written output.
+24 methods, including the text, JSON and stack trace checks on written output.
 The [security regressions](.github/workflows/security.yml) job checks class
 execution separately. The method checks run in the regular jobs.
 
@@ -147,7 +147,7 @@ What the protection is on each platform. "Supported" means the gate runs there i
 | Locked pages | `mlock` | `mlock` | `VirtualLock` | `mlock` |
 | Excluded from crash dumps | `MADV_DONTDUMP` | `MADV_DONTDUMP` | `WerRegisterExcludedMemoryBlock` (WER reports) | **not done** |
 | Private keys outside the JVM | OpenSSL | OpenSSL | CNG | OpenSSL when available |
-| Gated in CI | `core` job and the database jobs | `security-platforms`; the PostgreSQL 18, MySQL 8.4 and Oracle jobs | `security-platforms` | `security-platforms`, `postgresql-platforms`, `mysql-platforms` |
+| Gated in CI | `core` job and the database jobs | `security-platforms`; the PostgreSQL 18, MySQL 8.4 and Oracle jobs | `security-platforms`, `postgresql-platforms`, `mysql-platforms` | `security-platforms`, `postgresql-platforms`, `mysql-platforms` |
 
 On macOS ARM64 the core gate runs with three class-level skip allowances.
 `MemoryLockRegressionTest` cannot inspect Linux `/proc/self/smaps`.

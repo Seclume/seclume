@@ -141,6 +141,27 @@ class AlwaysEncryptedFuzzTest {
 
     // ---- 2: the cell ------------------------------------------------------------
 
+    /**
+     * What a server says when it refuses a declaration is read for a type and
+     * nothing else: any message, any type text, is a type or nothing - never
+     * an exception, and never a type this driver cannot encrypt as.
+     */
+    @FuzzTest(maxDuration = "60s")
+    void anyRefusalIsReadAsATypeOrNothing(FuzzedDataProvider data) {
+        int number = data.pickValue(new int[] {206, 402, data.consumeInt()});
+        String message = data.consumeRemainingAsString();
+        String[] types = ParameterEncryption.clash(number, message);
+        if (types != null) {
+            for (String type : types) {
+                ParameterEncryption.Spec spec = ParameterEncryption.parse(type);
+                if (spec != null && !spec.equals(ParameterEncryption.parse(spec.declaration()))) {
+                    throw new AssertionError("read back differently: " + type);
+                }
+            }
+        }
+        ParameterEncryption.parse(message);
+    }
+
     @FuzzTest(maxDuration = "60s")
     void anyCellIsDecryptedOrRefused(byte[] cell) {
         try (Arena arena = Arena.ofConfined()) {

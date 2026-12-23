@@ -87,6 +87,13 @@ public final class Pipeline implements AutoCloseable {
                     + "seclume driver, because it is the driver that decides when a "
                     + "statement goes on the wire");
         }
+        if (pipelined.isPipelining()) {
+            // A second block would reset the first one's bookkeeping: its
+            // statements went out with nobody's counts, and an empty count
+            // list read as "not run" invites running them twice.
+            throw new SQLException("a pipeline block is already open on this connection - "
+                    + "a block does not nest; close the open one first", "HY010");
+        }
         pipelined.beginPipeline();
         return new Pipeline(pipelined);
     }
@@ -99,6 +106,10 @@ public final class Pipeline implements AutoCloseable {
      * statements at a time.
      */
     public void flush() throws SQLException {
+        if (closed) {
+            // The connection may have a block of somebody else's by now.
+            throw new SQLException("this pipeline block is closed", "HY010");
+        }
         connection.flushPipeline();
     }
 

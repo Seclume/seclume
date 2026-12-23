@@ -73,9 +73,13 @@ providers each have a page of their own: [TLS.md](TLS.md),
   stopped on an instance, an instance or a database went down, or a node failed, the pool drains the
   connections it concerns: the free ones close at once, the lent ones when they come back, never under
   their borrower. Each connection knows its instance, service and host from the login's answer, without
-  a round trip (`OraConnection.instance()`). The ONS is reached over TLS with the key of its certificate
-  pinned (`onsTlsPin`): the cluster's certificate names no host, so its key is what is checked, before
-  anything is sent. `onsTls=off` subscribes in the clear instead, on purpose only. ONS messages are
+  a round trip (`OraConnection.instance()`). The ONS is reached over TLS with a key pinned (`onsTlsPin`):
+  the cluster's certificate names no host, so a key is what is checked, before anything is sent. Pin the
+  key of the cluster's CA: the ONS makes a new certificate with a new key each time it starts, signed by
+  that CA, so a pin of the node's own key stops matching at the next ONS restart - measured on a RAC
+  cluster, where from then on no event arrived. The CA's pin holds only along signatures that verify, and
+  a refused certificate is logged as a warning. `onsTls=off` subscribes in the clear instead, on purpose
+  only. ONS messages are
   network input: read within limits, refused when malformed, fuzzed (`OnsFuzzTest`). `LocalOracleFanTest`,
   `OracleFanTest`, `FanEventTest`.
 
@@ -217,16 +221,31 @@ providers each have a page of their own: [TLS.md](TLS.md),
   (2022 and earlier, or a session taken over from elsewhere) is sent no `float[]`: binding one
   is refused with `0A000`. Bind the text form instead.
 
-- **Always Encrypted, read.** With `columnEncryptionSetting=Enabled` and the column master key
+- **Always Encrypted.** With `columnEncryptionSetting=Enabled` and the column master key
   from a secret provider (`columnMasterKey-provider=file&columnMasterKey-path=...`), encrypted
   columns read as their plain values and report their real types, deterministic and randomized,
   every type Always Encrypted takes but the large-value types it refuses. The master key is read into
   native memory and stays there. A column encryption key is unwrapped there with RSA-OAEP only
   if its wrapping is signed by that key; a value's MAC is checked, in constant time, before
   anything is decrypted. The cell keys never reach the heap; the plain values do, as every value
-  a query reads does. Writing to encrypted columns (parameters) and secure enclaves are not
-  there yet: a statement that would need them is refused by the server. Shown against SQL Server
-  2022 with the values written by mssql-jdbc (`AlwaysEncryptedTest`).
+  a query reads does.
+
+  Parameters for encrypted columns are sent encrypted, from plain Java values: `setString`,
+  `setBigDecimal`, `setTimestamp`, `setObject` and the rest, in statements, batches and procedure
+  calls. The driver asks the server once per statement text which parameters go to encrypted
+  columns (`sp_describe_parameter_encryption`, one round trip, remembered for the process).
+  Each value is declared as narrowly as it allows; where the column wants its own type - a
+  `decimal` has to match exactly, a `char` column takes no `nvarchar`, a `datetime` is not a
+  `datetime2` - the server names that type when it refuses, and it is used from then on. The
+  question turns `XACT_ABORT` off within its own call, so a refused declaration never rolls back
+  the caller's transaction. A value is put into its column's form in native memory and encrypted
+  there; one the column cannot hold exactly (more decimal places, too long, non-ASCII text for a
+  `char` or `varchar` column) is refused before it is sent rather than rounded. Deterministic
+  values are the same ciphertext as mssql-jdbc's, so lookups and joins on them work across both.
+  A statement the server cannot describe is refused, not sent with its parameters in the clear.
+  A batch for encrypted columns goes one call per row, not as a multi-row insert. Secure enclaves
+  are not there. Shown against SQL Server 2022 both ways: seclume reads what mssql-jdbc wrote and
+  mssql-jdbc reads what seclume wrote (`AlwaysEncryptedTest`).
 
 - **Table-valued parameters.** `setObject(i, TableValue.of("dbo.order_lines", rows))` sends a
   whole table as one parameter, for a statement or a procedure's `readonly` argument.
@@ -285,7 +304,9 @@ providers each have a page of their own: [TLS.md](TLS.md),
   `read()` hands on each message of the slot's output plugin as it came: `pgoutput`'s binary
   messages, or `test_decoding`'s or `wal2json`'s text. `acknowledge(lsn)` tells the server
   that everything up to that position is safe, so the slot moves on. Keepalives are answered
-  while `read()` waits, and the server hears the client's position every ten seconds. The slot
+  while `read()` waits, and the client's position goes out with each acknowledgement and with
+  the first message `read()` takes ten seconds or more after the last report; a server with
+  nothing to send hears it at its next keepalive. The slot
   name and option names must be identifiers, and option values are sent quoted. The connection
   belongs to the stream until the stream is closed. Physical replication (`replication=true`)
   is refused. `LocalLogicalReplicationTest`, against PostgreSQL 16 with `wal_level=logical`.
@@ -320,17 +341,20 @@ providers each have a page of their own: [TLS.md](TLS.md),
   Oracle's 1000 list entries do not apply. Whole numbers, decimals, strings and UUIDs;
   `not in (?)` and empty lists work too.
 
-- **`Pipeline`**: one round trip for a whole unit of work. Inside the block, writes are
+- **`Pipeline`**: the statements of a unit of work share round trips instead of taking one
+  each. A driver sends a group when an answer is needed or when the group is full - on
+  PostgreSQL at 256 statements or 64 KiB written - so a long block takes a round trip per
+  group, not one in all; the commit is its own. Inside the block, writes are
   buffered and answer with `SUCCESS_NO_INFO`, the value JDBC already uses for "done, count
   unknown". Anything that really needs an answer flushes them first: a query, a commit, or a
   requested count. The block only works inside a transaction, so a failure cannot leave half a
   unit of work behind.
   Reads can share the round trip too: `unit.query(preparedStatement)` answers with a
   `Pipeline.Deferred`. On PostgreSQL the query is written into the group like a write, and its
-  rows come back with the group's other answers. Three lookups and a write cost one round trip,
+  rows come back with the group's other answers. Three lookups and a write share one round trip,
   and `get()` sends the group if it has not gone yet. A failure before the query is the query's
-  answer too, and it names the statement that failed. The result holds all its rows until its
-  statement is closed. On MySQL, SQL Server and Oracle the query runs at once, after what is
+  answer too, and it names the statement that failed. The result holds all its rows until it
+  is closed. On MySQL, SQL Server and Oracle the query runs at once, after what is
   buffered.
 - **`Retry`**: runs a transaction again when the server says it has to be, and not otherwise.
   The classification is the point and it is public:
@@ -522,7 +546,20 @@ message names the oldest holders. Beyond that, what matters is what a connection
   commit it. It costs one login, about 8 ms of which PBKDF2 is most, instead of a new
   connection and server process, which under load ran Oracle out of processes (ORA-12516).
   Kerberos and Windows logins cannot log in again on their connection; those sessions are
-  still closed. Foreign JDBC drivers without `SessionReset` retain JDBC-only cleanup and do not
+  still closed.
+
+  **Oracle: sessions through the login (`sessionUser`).** With `sessionUser=app`, the
+  connection logs in as `user` once, and every session on it runs as `app`, opened through
+  that login - Oracle's proxy authentication (`ALTER USER app GRANT CONNECT THROUGH login`).
+  The reset then logs off the session and opens the next one through the login: a new
+  session, cleared as after a login, in one call that carries no credential. The password
+  is read for the login and never again (`LocalSessionThroughTest` counts the reads), and
+  the reset took 4.2 to 4.8 ms instead of 10 to 10.6 (Oracle Free 23.26, same host, 300
+  resets). The server checks the login's session by its id and serial number; nothing of
+  the login's key exchange is kept. A `sessionUser` the login may not connect through to is
+  refused (`28000`), and nothing ever runs in the login's own session. Off by default. Shown
+  with password logins; with Kerberos and Windows logins it also gives those sessions the
+  reset, untested so far. Foreign JDBC drivers without `SessionReset` retain JDBC-only cleanup and do not
   receive this isolation guarantee. Migration with `detach()` / `adopt()` preserves the live
   session and its transaction; cleanup occurs only when the adopted borrow is returned.
 
@@ -594,8 +631,9 @@ message names the oldest holders. Beyond that, what matters is what a connection
 - **A result limit by default**, for data sources the Spring starter makes. `maxResultBytes`
   is a quarter of the heap, at least 16 and at most 256 MB. A runaway query then fails with an
   exception naming the limit, instead of an `OutOfMemoryError` that takes every other request
-  with it. `maxResultBytes=0` switches the limit off. The drivers themselves keep what the URL
-  says.
+  with it. `maxResultBytes` in the URL sets another limit, `maxResultBytes=0` none; a
+  `maxResultRows` of the URL's own is a bound on top of the byte limit, not in its place. The
+  drivers themselves keep what the URL says.
 
 **Checkpoint and restore (CRaC, Lambda SnapStart).** With Spring Boot and Quarkus, putting
 `seclume-crac` on the class path is all it takes: the starter registers the process's part and
@@ -770,8 +808,13 @@ with Jedis directly.
 that makes seclume what it is - the protocols, its own TLS, the secret providers, the
 password never on the heap, the session reset on every return - is in the JDBC drivers and
 the pool, and a reactive application gets all of it. Each connection runs its calls one
-after the other on a virtual thread: a blocked read costs a virtual thread, never one of the
-few threads a reactive application has.
+after the other, in order, off the application's own threads: a blocked read never holds one
+of the few threads a reactive application has. Which thread runs a call is a separate matter.
+By default the lanes share up to 128 platform threads (`-Dseclume.r2dbc.platformThreads`),
+started on demand and gone after a minute idle; a call that finds every one of them busy runs
+on a virtual thread at once instead of waiting, so 128 is no limit on connections at work.
+`-Dseclume.r2dbc.platformThreads=0` runs every call on a virtual thread. One connection's
+calls may run on different threads from one call to the next, never two at a time.
 
 ```
 r2dbc:seclume:postgresql://app@db.internal/orders?provider=file&path=/run/secrets/db
@@ -995,7 +1038,8 @@ seclume artifact depends on it.
 `seclume-quarkus` makes the four drivers Quarkus datasource kinds for Agroal:
 
 ```properties
-quarkus.datasource.db-kind=seclume-postgresql      # or seclume-mysql, -sqlserver, -oracle
+# or seclume-mysql, -sqlserver, -oracle
+quarkus.datasource.db-kind=seclume-postgresql
 quarkus.datasource.jdbc.url=jdbc:seclume:postgresql://db/app?user=app&provider=file&path=/run/secrets/db
 ```
 
@@ -1385,7 +1429,8 @@ many APIs as needed. Each has its own server and its own secret:
 ```properties
 seclume.http.clients.payments.url=https://api.payments.example/v2?provider=file&path=/run/secrets/payments
 seclume.http.clients.search.url=https://search.internal:9200?auth=header&header=Authorization&prefix=ApiKey%20&provider=vault&...
-seclume.http.clients.search.interface=com.example.SearchApi      # optional: an @HttpExchange interface
+# optional: an @HttpExchange interface
+seclume.http.clients.search.interface=com.example.SearchApi
 ```
 
 ```java
@@ -1565,7 +1610,8 @@ With Spring Boot:
 ```properties
 seclume.ssl.bundles.web.certificate=/etc/tls/chain.pem
 seclume.ssl.bundles.web.key=provider=file&path=/run/secrets/tls.key
-seclume.server.ssl.bundle=web      # Tomcat: HTTPS with that key
+# Tomcat: HTTPS with that key
+seclume.server.ssl.bundle=web
 # server.ssl.bundle=web            # Reactor Netty, and clients that present a certificate
 ```
 
@@ -1850,8 +1896,10 @@ and more) signs this way:
 
 ```properties
 seclume.aws.access-key-id=AKIA...
-seclume.aws.secret-access-key=provider=file&path=/run/secrets/aws-secret-key   # the provider, not the key
-seclume.aws.region=eu-central-1                                                 # optional
+# the provider, not the key
+seclume.aws.secret-access-key=provider=file&path=/run/secrets/aws-secret-key
+# optional
+seclume.aws.region=eu-central-1
 ```
 
 **Temporary credentials**, the way AWS means workloads to get them:
@@ -2175,7 +2223,8 @@ What uses it:
 
   Exit code 0: nothing found; 1: a secret is in the heap; 2: the check could not run.
   - writes a **redacted copy** (`--redact app-redacted.hprof`) for a dump that has to be handed
-    on: every named secret in every encoding, with `--discover` every credential of a known
+    on: every named secret in the encodings the search uses (UTF-8, UTF-16 both ways, Base64,
+    Latin-1 where it applies), with `--discover` every credential of a known
     shape and its copies and parts where they have no shape, overwritten in place - the dump
     stays a dump - and the `String` hashes of what went cleared. The copy is searched again
     and deleted if anything is left. In `seclume-heapdump`, a library without dependencies -

@@ -482,10 +482,20 @@ public final class TdsSession implements AutoCloseable {
     public record Detached(space.seclume.internal.Transport stream, int packetSize,
                            String database, String serverName, int serverVersion,
                            space.seclume.internal.TlsLayer tls, long transactionDescriptor,
-                           int[] cursors, boolean enlisted, boolean resetOwed) {
+                           int[] cursors, boolean enlisted, boolean resetOwed,
+                           boolean answerOwed) {
 
         public Detached {
             cursors = cursors == null ? new int[0] : cursors.clone();
+        }
+
+        /** Nothing owed: a session handed over between requests. */
+        public Detached(space.seclume.internal.Transport stream, int packetSize,
+                        String database, String serverName, int serverVersion,
+                        space.seclume.internal.TlsLayer tls, long transactionDescriptor,
+                        int[] cursors, boolean enlisted, boolean resetOwed) {
+            this(stream, packetSize, database, serverName, serverVersion, tls,
+                    transactionDescriptor, cursors, enlisted, resetOwed, false);
         }
 
         /** No reset owed. */
@@ -593,11 +603,14 @@ public final class TdsSession implements AutoCloseable {
         // as on the other three drivers. This used to refuse the hand-over
         // instead - safe, but it made setTransactionIsolation() just before a
         // hand-over an error on this driver alone.
-        flushPending();
+        if (!answerOwed) {
+            flushPending();                      // sendForLater sent it already
+        }
         space.seclume.internal.TlsLayer tls = channel.tlsLayer();
+        // A reset asked for went out with the owed request, if there is one.
         Detached detached = new Detached(channel.transport(), channel.packetSize(),
                 database, serverName, serverVersion, tls, transactionDescriptor, openCursors(),
-                enlisted, resetAsked);
+                enlisted, resetAsked && !answerOwed, answerOwed);
         channel.release(tls != null);
         return detached;
     }
@@ -638,10 +651,12 @@ public final class TdsSession implements AutoCloseable {
             throw new SQLException("this session is enlisted in a distributed transaction, "
                     + "whose coordinator talks to this process", "25000");
         }
-        flushPending();
+        if (!answerOwed) {
+            flushPending();
+        }
         return new Detached(channel.transport(), channel.packetSize(), database, serverName,
                 serverVersion, channel.tlsLayer(), transactionDescriptor, openCursors(), enlisted,
-                resetAsked);
+                resetAsked && !answerOwed, answerOwed);
     }
 
     /**
@@ -688,6 +703,7 @@ public final class TdsSession implements AutoCloseable {
                 detached.serverName(), detached.serverVersion(), detached.tls());
         session.transactionDescriptor = detached.transactionDescriptor();
         session.enlisted = detached.enlisted();
+        session.answerOwed = detached.answerOwed();      // read with readLaterAnswer first
         if (detached.resetOwed()) {
             // Owed by the end of the last borrow, not caused by the move: it is
             // paid where the session goes on, with its first request.
@@ -1041,6 +1057,7 @@ public final class TdsSession implements AutoCloseable {
                 }
                 session.columnKeys = settings.columnEncryption().open();
             }
+            session.collation = response.collation();
             byte[] acknowledged = response.recoveryAcknowledged();
             if (acknowledged != null) {
                 try {
@@ -1686,6 +1703,7 @@ public final class TdsSession implements AutoCloseable {
                         // compile again for the rest.
                         break;
                     }
+                    int before = out.position();
                     if (sent > 0) {
                         out.putByte((byte) RPC_SEPARATOR);
                     }
@@ -1693,8 +1711,14 @@ public final class TdsSession implements AutoCloseable {
                     out.putShortLe((short) PROC_SP_EXECUTE);
                     out.putShortLe((short) 0);        // no options
                     TdsParameters.writeInt(out, "", prepared.handle());
-                    sensitive = parameters.sensitive();
-                    parameters.writeAll(out);
+                    try {
+                        sensitive = space.seclume.internal.jdbc.NativeValue.both(sensitive,
+                                parameters.sensitive());
+                        parameters.writeAll(out);
+                    } catch (SQLException refused) {
+                        endBehindTheLastRow(out, before, sent, refused);
+                        throw refused;
+                    }
                     channel.sendFull(Tds.TYPE_RPC);   // full packets leave now
                     at++;
                     sent++;
@@ -1741,6 +1765,7 @@ public final class TdsSession implements AutoCloseable {
                 WireBuffer out = beginMessage();
                 putAllHeaders(out);
                 while (at < count && (at == start || out.position() < BATCH_BYTES)) {
+                    int before = out.position();
                     if (at > start) {
                         out.putByte((byte) RPC_SEPARATOR);
                     }
@@ -1751,8 +1776,14 @@ public final class TdsSession implements AutoCloseable {
                     TdsParameters.writeStatementText(out, declarations.get(at));
                     // Every block's, not the last one's: the answer to any of
                     // them may echo a value.
-                    group.addAll(values.get(at).sensitive());
-                    values.get(at).writeAll(out);
+                    try {
+                        group.addAll(values.get(at).sensitive());
+                        values.get(at).writeAll(out);
+                    } catch (SQLException refused) {
+                        sensitive = java.util.List.copyOf(group);
+                        endBehindTheLastRow(out, before, at - start, refused);
+                        throw refused;
+                    }
                     channel.sendFull(Tds.TYPE_RPC);   // full packets leave now
                     at++;
                 }
@@ -1769,6 +1800,31 @@ public final class TdsSession implements AutoCloseable {
             throw brokenConnection(e);
         }
         return counts;
+    }
+
+    /**
+     * A row was refused here, in the driver, with the rows before it partly at the server:
+     * the message ends behind the last whole one, and its answer is read. Left open, the next
+     * request would go out as the rest of it, and the server ends the connection. When
+     * nothing of the message is out yet, nothing is sent: it is written over.
+     *
+     * @param before where the refused row began
+     * @param whole how many rows are ahead of it in this message
+     */
+    private void endBehindTheLastRow(WireBuffer out, int before, int whole,
+                                     SQLException refused) {
+        if (!channel.partlySent()) {
+            return;
+        }
+        try {
+            out.position(before);
+            channel.send(Tds.TYPE_RPC);
+            readAnswer(null, whole);
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            refused.addSuppressed(brokenConnection(e));
+        } catch (SQLException early) {
+            refused.addSuppressed(early);        // a row before it failed at the server
+        }
     }
 
     /**
@@ -1875,21 +1931,39 @@ public final class TdsSession implements AutoCloseable {
         // fail, and the only call that can - flushPipeline, at the bound
         // below - reports for itself.
         WireBuffer out;
+        if (answerOwed) {
+            throw stillOwed();
+        }
+        // Asked before anything is written: it refuses a value whose memory is gone.
+        java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
+        int before = 0;
         if (!pipelineOpen) {
             flushPending();
             out = channel.begin();
             putAllHeaders(out);
             pipelineOpen = true;
+            sensitive = java.util.List.of();
         } else {
             out = channel.buffer();
+            before = out.position();
             out.putByte((byte) RPC_SEPARATOR);
         }
         out.putShortLe((short) 0xffff);
         out.putShortLe((short) PROC_SP_EXECUTE);
         out.putShortLe((short) 0);                // no options
         TdsParameters.writeInt(out, "", prepared.handle());
-        sensitive = parameters.sensitive();
-        parameters.writeAll(out);
+        // The answer to the block may quote a value of any statement in it.
+        sensitive = space.seclume.internal.jdbc.NativeValue.both(sensitive, values);
+        try {
+            parameters.writeAll(out);
+        } catch (SQLException refused) {
+            if (pipelineGroup == 0) {
+                pipelineOpen = false;                 // the next one begins the message anew
+            } else {
+                out.position(before);                 // the ones ahead of it stay
+            }
+            throw refused;
+        }
         pipelineGroup++;
         pipelineSql.add(sql);
         // Bounded for the reason the batch is bounded: if both sides keep
@@ -1948,8 +2022,13 @@ public final class TdsSession implements AutoCloseable {
      * @return one count per execution, in the order they were written
      */
     public long[] endPipeline() throws SQLException {
-        flushPipeline();
-        pipelining = false;
+        try {
+            flushPipeline();
+        } finally {
+            // A refused statement ends the block too: left open, every later
+            // executeUpdate on the connection would go on being buffered.
+            pipelining = false;
+        }
         long[] counts = java.util.Arrays.copyOf(pipelineCounts, pipelineCount);
         pipelineCount = 0;
         pipelineSql.clear();
@@ -1987,6 +2066,9 @@ public final class TdsSession implements AutoCloseable {
      * built differently. A single entry point cannot be missed that way.
      */
     private WireBuffer beginMessage() throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
         drainPending();                      // a paused answer first - see resume
         flushPipeline();
         closeCursorsLeft();
@@ -2082,6 +2164,86 @@ public final class TdsSession implements AutoCloseable {
     public long execute(String sql) throws SQLException {
         sqlBatch(sql, null);
         return updateCount;
+    }
+
+    // ---- a statement whose answer is read later --------------------------
+
+    /** Whether the answer to {@link #sendForLater} is still to be read. */
+    private boolean answerOwed;
+
+    /**
+     * Sends {@code sql} as a batch and returns without reading its answer: for a statement
+     * that runs for minutes or hours, while whoever waits for it can do something else
+     * meanwhile - and can hand the session over to another session object with the answer
+     * still owed ({@link #detach()}, {@link #resume(Detached)}), which reads it there with
+     * {@link #readLaterAnswer}.
+     *
+     * <p>A setting waiting for the next statement goes in the same batch, as with any other,
+     * and its answer is part of the one owed. Until that is read the session takes no other
+     * request: TDS is one answer after the other.
+     */
+    public void sendForLater(String sql) throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
+        if (hasPending() && opensItsBatch(sql)) {
+            flushPending();
+        }
+        try {
+            WireBuffer out = beginMessage();
+            putAllHeaders(out);
+            String waiting = takePending();
+            if (waiting != null) {
+                putUtf16(out, waiting);
+                putUtf16(out, THEN);
+            }
+            putUtf16(out, sql);
+            channel.send(Tds.TYPE_SQL_BATCH);
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection(e);
+        }
+        answerOwed = true;
+    }
+
+    /** Whether the answer to {@link #sendForLater} is still to be read. */
+    public boolean answerOwed() {
+        return answerOwed;
+    }
+
+    /**
+     * Whether that answer has begun to arrive, looked at without reading or waiting. The
+     * server sends nothing else meanwhile, so anything that arrived is the answer. True when
+     * nothing is owed, and on a transport that cannot tell.
+     */
+    public boolean answerArrived() {
+        return !answerOwed || channel.hasInput();
+    }
+
+    /**
+     * Reads the answer {@link #sendForLater} left owed, waiting for it as long as it takes - in
+     * this session object or in one it was handed to. Rows are read and dropped; a transaction
+     * the batch opened or closed is taken from the answer, as after any other.
+     *
+     * @return the rows the batch changed, as its last count says; -1 for none
+     * @throws SQLException the batch's own error - the answer is read either way, and the
+     *         session takes requests again
+     */
+    public long readLaterAnswer() throws SQLException {
+        if (!answerOwed) {
+            throw new SQLException("no statement's answer is owed on this session", "HY010");
+        }
+        answerOwed = false;                      // read to its end below, or the connection goes
+        try {
+            readAnswer(null);
+            return updateCount;
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection(e);
+        }
+    }
+
+    private SQLException stillOwed() {
+        return new SQLException("this session waits for the answer of a statement sent "
+                + "earlier - read it with readLaterAnswer() first", "55000");
     }
 
     /** The values the statement under way bound with setSensitive. */
@@ -2197,6 +2359,9 @@ public final class TdsSession implements AutoCloseable {
             throw new IOException("expected a result, got type 0x" + Integer.toHexString(type));
         }
         tokens.finish();
+        if (tokens.collation() != null) {
+            collation = tokens.collation();
+        }
         if (recovery != null) {
             if (resetAsked) {
                 recovery.reset();            // the request that carried it has been answered
@@ -2390,6 +2555,22 @@ public final class TdsSession implements AutoCloseable {
 
     /** The column encryption keys this session unwrapped; null without Always Encrypted. */
     private ColumnEncryption.Session columnKeys;
+
+    /** The session's Always Encrypted keys - null when it does not decrypt or encrypt. */
+    public ColumnEncryption.Session columnKeys() {
+        return columnKeys;
+    }
+
+    /** The database's collation, as the server last named it: five bytes, or null. */
+    private byte[] collation;
+
+    /**
+     * The database's collation - what an encrypted text parameter says it was
+     * encoded in, as mssql-jdbc says; the server refuses one that names none.
+     */
+    public byte[] collation() {
+        return collation == null ? null : collation.clone();
+    }
 
     @Override
     public void close() {

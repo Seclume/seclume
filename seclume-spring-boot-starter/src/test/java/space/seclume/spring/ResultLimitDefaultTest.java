@@ -28,10 +28,28 @@ class ResultLimitDefaultTest {
 
     @Test
     void aLimitTheUrlSetsIsKeptAndZeroSwitchesItOff() {
-        String own = "jdbc:seclume:postgresql://db/app?maxResultRows=1000";
+        String own = "jdbc:seclume:postgresql://db/app?maxResultBytes=1048576";
         assertEquals(own, SeclumeDataSources.withResultLimit("main", own, 4 * GB));
         String off = "jdbc:seclume:postgresql://db/app?maxResultBytes=0";
         assertEquals(off, SeclumeDataSources.withResultLimit("main", off, 4 * GB));
+        String both = "jdbc:seclume:postgresql://db/app?maxResultRows=1000&maxResultBytes=1024";
+        assertEquals(both, SeclumeDataSources.withResultLimit("main", both, 4 * GB));
+    }
+
+    /**
+     * A row limit is one more bound, not the byte limit's replacement - a
+     * thousand rows of large values fill a heap too. It used to switch the
+     * byte limit off.
+     */
+    @Test
+    void aRowLimitKeepsTheByteLimit() {
+        assertEquals("jdbc:seclume:postgresql://db/app?maxResultRows=1000&maxResultBytes=134217728",
+                SeclumeDataSources.withResultLimit("main",
+                        "jdbc:seclume:postgresql://db/app?maxResultRows=1000", 512L << 20));
+        assertEquals("jdbc:seclume:postgresql://db/app?maxResultRows=0&maxResultBytes=134217728",
+                SeclumeDataSources.withResultLimit("main",
+                        "jdbc:seclume:postgresql://db/app?maxResultRows=0", 512L << 20),
+                "no row limit is no byte limit only when maxResultBytes says so");
     }
 
     /**
@@ -40,10 +58,10 @@ class ResultLimitDefaultTest {
      */
     @Test
     void theWordElsewhereInTheUrlIsNoLimit() {
-        assertEquals("jdbc:seclume:postgresql://db/app?applicationName=report-maxResultRows=5"
+        assertEquals("jdbc:seclume:postgresql://db/app?applicationName=report-maxResultBytes=5"
                         + "&maxResultBytes=268435456",
                 SeclumeDataSources.withResultLimit("main",
-                        "jdbc:seclume:postgresql://db/app?applicationName=report-maxResultRows=5",
+                        "jdbc:seclume:postgresql://db/app?applicationName=report-maxResultBytes=5",
                         4 * GB));
         assertEquals("jdbc:seclume:postgresql://db/maxResultBytes=1?user=u&maxResultBytes=268435456",
                 SeclumeDataSources.withResultLimit("main",

@@ -22,9 +22,10 @@ class SummarizeFlakesTest(unittest.TestCase):
             job("run 2 / build", "success"),
             job("run 3 / build", "success"),
         ]
-        flaky, broken = classify(group(raw))
+        flaky, broken, incomplete = classify(group(raw))
         self.assertEqual(["oracle"], flaky)
         self.assertEqual(["mysql (8.4)"], broken)
+        self.assertEqual([], incomplete)
 
     def test_jobs_outside_the_repeated_runs_are_ignored(self):
         jobs = group([job("summary", "failure"), job("run 1 / build", "success")])
@@ -38,7 +39,26 @@ class SummarizeFlakesTest(unittest.TestCase):
 
     def test_skipped_and_cancelled_runs_are_neither(self):
         jobs = group([job("run 1 / x", "skipped"), job("run 2 / x", "cancelled"), job("run 3 / x", "success")])
-        self.assertEqual(([], []), classify(jobs))
+        self.assertEqual(([], [], []), classify(jobs))
+
+    def test_a_failure_without_a_success_is_no_flake(self):
+        # One failure beside a cancelled and a skipped run, two failures and a
+        # run still going, a single reported run: no change between success
+        # and failure was seen, and not every run failed either.
+        for outcomes in (("failure", "cancelled", "skipped"), ("failure", "failure", "unfinished"),
+                         ("failure",)):
+            jobs = group([job(f"run {i} / x", o) for i, o in enumerate(outcomes, 1)])
+            self.assertEqual(([], [], ["x"]), classify(jobs), outcomes)
+
+    def test_three_negative_results_are_failed_in_every_run(self):
+        jobs = group([job("run 1 / x", "failure"), job("run 2 / x", "failure"),
+                      job("run 3 / x", "timed_out")])
+        self.assertEqual(([], ["x"], []), classify(jobs))
+
+    def test_a_success_between_failures_is_a_flake(self):
+        jobs = group([job("run 1 / x", "failure"), job("run 2 / x", "failure"),
+                      job("run 3 / x", "success")])
+        self.assertEqual((["x"], [], []), classify(jobs))
 
     def test_a_job_name_with_a_slash_keeps_it(self):
         jobs = group([job("run 1 / security-platforms (linux / arm64)", "failure")])

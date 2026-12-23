@@ -183,7 +183,9 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
             }
             String text = currentSql();
             connection.sessionState().note(text);
-            parameters.preferVarchar(VarcharParameters.of(connection, text, parameters));
+            if (!encrypting(text)) {
+                parameters.preferVarchar(VarcharParameters.of(connection, text, parameters));
+            }
             return session.pipelineExecute(text.equals(sql) ? prepared : listPrepared, text,
                     parameters);
         }
@@ -208,8 +210,33 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         String sql = currentSql();
         // The driver's own question about another statement's parameters is not asked
         // about in turn.
-        parameters.preferVarchar(internal ? null
+        boolean encrypted = encrypting(sql);
+        parameters.preferVarchar(internal || encrypted ? null
                 : VarcharParameters.of(connection, sql, parameters));
+        try {
+            runNow(session, sql);
+        } catch (SQLException failure) {
+            // A column encrypted since the answer, or a key rotated: asked again next time.
+            if (!internal) {
+                EncryptedParameters.forget(connection, sql);
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * Marks the parameters that go to Always Encrypted columns - see
+     * {@link EncryptedParameters} - and says whether there are any. Those are
+     * never sent as varchar: their declaration is the column's.
+     */
+    private boolean encrypting(String text) throws SQLException {
+        space.seclume.sqlserver.tds.ParameterEncryption.Plan plan = internal ? null
+                : EncryptedParameters.of(connection, text, parameters);
+        parameters.encrypt(plan);
+        return plan != null;
+    }
+
+    private void runNow(TdsSession session, String sql) throws SQLException {
         String declaration = parameters.declaration();
         // A fetch size means the server keeps the rows and hands them out in
         // blocks - see TdsStatement#openCursor. Only for a statement that
@@ -327,7 +354,8 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         }
         Object[] snapshot = new Object[parameters.count()]; // seclume-allow: statement parameters, user payload and never a secret
         for (int i = 0; i < snapshot.length; i++) {
-            snapshot[i] = parameters.get(i + 1);
+            snapshot[i] = space.seclume.internal.jdbc.BatchValues.detached(
+                    parameters.get(i + 1));
         }
         batch.add(snapshot);
     }
@@ -360,10 +388,39 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         }
         List<Object[]> rows = batch;
         batch = null;
+        // The rows go out through the statement's own parameters; what the caller set behind
+        // the last addBatch belongs to the next execution and is put back.
+        Object[] own = new Object[parameters.count()]; // seclume-allow: statement parameters, user payload and never a secret
+        for (int i = 0; i < own.length; i++) {
+            own[i] = parameters.get(i + 1);
+        }
+        try {
+            return sendBatch(rows);
+        } finally {
+            parameters.clear();
+            for (int i = 0; i < own.length; i++) {
+                parameters.set(i + 1, own[i]);
+            }
+        }
+    }
+
+    private long[] sendBatch(List<Object[]> rows) throws SQLException {
         TdsSession session = connection.session();
         // Noted like every statement that runs - see collect.
         connection.sessionState().note(sql);
-        if (connection.rewriteBatchedInserts() && rows.size() > 1 && !wantsGeneratedKeys) {
+        // The first row decides which parameters are encrypted and which are
+        // compared with varchar columns; the answer is about the statement, not
+        // the values.
+        parameters.clear();
+        Object[] first = rows.get(0);
+        for (int p = 0; p < first.length; p++) {
+            parameters.set(p + 1, first[p]);
+        }
+        boolean encrypted = encrypting(sql);
+        // A multi-row insert is a statement of its own, with parameters the
+        // answer is not about: encrypted rows go one call each.
+        if (!encrypted && connection.rewriteBatchedInserts() && rows.size() > 1
+                && !wantsGeneratedKeys) {
             InsertBatch shape = InsertBatch.parse(originalSql);
             if (shape != null && shape.parameters() == parameterCount) {
                 try {
@@ -373,14 +430,12 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
                 }
             }
         }
-        // The first row decides which parameters are compared with varchar
-        // columns; the answer is about the statement, not the values.
         parameters.clear();
-        Object[] first = rows.get(0);
         for (int p = 0; p < first.length; p++) {
             parameters.set(p + 1, first[p]);
         }
-        parameters.preferVarchar(VarcharParameters.of(connection, sql, parameters));
+        parameters.preferVarchar(encrypted ? null
+                : VarcharParameters.of(connection, sql, parameters));
         // A batch in auto-commit mode commits as it goes, so a lost answer
         // here is a lost commit - see inDoubt.
         try {
@@ -392,6 +447,7 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
                 }
             });
         } catch (SQLException failure) {
+            EncryptedParameters.forget(connection, sql);
             throw inDoubt(failure, null);
         }
     }

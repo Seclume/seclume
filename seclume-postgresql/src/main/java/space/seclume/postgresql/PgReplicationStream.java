@@ -26,33 +26,99 @@ import java.util.regex.Pattern;
  * on as they come; it decodes none of them.
  *
  * <p>The connection is the stream's until it is closed: anything else on it
- * is refused. Keepalives are answered while {@link #read} waits, and the
- * server hears every ten seconds at the least where this client stands -
- * but only from inside {@code read}: a caller that stops reading for longer
- * than the server's {@code wal_sender_timeout} is cut off.
+ * is refused. Keepalives are answered while {@link #read} waits, at once when
+ * the server asks for an answer. Where this client stands goes out with each
+ * {@link #acknowledge}, and otherwise from inside {@code read} whenever a
+ * message arrives ten seconds or more after the last report - a {@code read}
+ * that waits on a quiet server sends nothing until the server's next
+ * keepalive, which the server sends within half its
+ * {@code wal_sender_timeout}. A caller that stops reading for longer than
+ * that timeout is cut off.
  */
 public final class PgReplicationStream implements AutoCloseable {
 
     /**
      * One message of the slot's plugin.
      *
-     * @param lsn the position it starts at - what {@link #acknowledge} takes
-     * @param end where the server's WAL ended when it sent it
-     * @param data the plugin's message, as it sent it
+     * <p>Its bytes are its own: what {@link #data} hands out is a copy, and
+     * {@link #copyTo} writes them into a buffer the caller keeps.
      */
-    public record Change(long lsn, long end, byte[] data) {
-        public Change {
-            data = data.clone();
+    public static final class Change {
+
+        private final long lsn;
+        private final long end;
+        private final byte[] data;
+
+        /**
+         * @param lsn the position it starts at - what {@link #acknowledge} takes
+         * @param end where the server's WAL ended when it sent it
+         * @param data the plugin's message, copied
+         */
+        public Change(long lsn, long end, byte[] data) {
+            this(data.clone(), lsn, end);
         }
 
-        @Override
+        /** Takes {@code data} as it is: the driver's own array, nobody else holds it. */
+        private Change(byte[] data, long lsn, long end) {
+            this.lsn = lsn;
+            this.end = end;
+            this.data = data;
+        }
+
+        /** A message read off the wire - its array is handed over, not copied again. */
+        static Change received(long lsn, long end, byte[] data) {
+            return new Change(data, lsn, end);
+        }
+
+        /** The position it starts at - what {@link #acknowledge} takes. */
+        public long lsn() {
+            return lsn;
+        }
+
+        /** Where the server's WAL ended when it sent it. */
+        public long end() {
+            return end;
+        }
+
+        /** The plugin's message, as it sent it - a copy each time. */
         public byte[] data() {
             return data.clone();
+        }
+
+        /** How many bytes the message has. */
+        public int size() {
+            return data.length;
+        }
+
+        /**
+         * Writes the message into {@code target} at its position, which moves
+         * past it - without a copy of its own.
+         *
+         * @throws java.nio.BufferOverflowException if it does not fit
+         */
+        public void copyTo(java.nio.ByteBuffer target) {
+            target.put(data);
         }
 
         /** The position as PostgreSQL writes it, {@code 16/B374D848}. */
         public String position() {
             return PgReplicationStream.lsn(lsn);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Change that && lsn == that.lsn && end == that.end
+                    && java.util.Arrays.equals(data, that.data);
+        }
+
+        @Override
+        public int hashCode() {
+            return (Long.hashCode(lsn) * 31 + Long.hashCode(end)) * 31 + java.util.Arrays.hashCode(data);
+        }
+
+        @Override
+        public String toString() {
+            return "Change[" + position() + ", " + data.length + " bytes]";
         }
     }
 
@@ -60,10 +126,18 @@ public final class PgReplicationStream implements AutoCloseable {
     private static final Pattern OPTION = Pattern.compile("[A-Za-z_][A-Za-z0-9_-]{0,62}");
 
     private final PgSession session;
+    /** Which of the session's streams this is - see PgSession.replicationStream. */
+    private final long stream;
     private boolean closed;
 
     private PgReplicationStream(PgSession session) {
         this.session = session;
+        this.stream = session.replicationStream();
+    }
+
+    /** Whether the session still runs this stream, not one started after it ended. */
+    private boolean running() {
+        return stream != 0 && session.replicationStream() == stream;
     }
 
     /**
@@ -119,6 +193,9 @@ public final class PgReplicationStream implements AutoCloseable {
      */
     public Change read() throws SQLException {
         requireOpen();
+        if (!running()) {
+            return null;                 // ended - what runs now is another stream's
+        }
         return session.readReplication();
     }
 
@@ -128,6 +205,10 @@ public final class PgReplicationStream implements AutoCloseable {
      */
     public void acknowledge(long lsn) throws SQLException {
         requireOpen();
+        if (!running()) {
+            throw new SQLException("this replication stream has ended - an acknowledgement "
+                    + "now would speak for another stream", "55000");
+        }
         session.acknowledgeReplication(lsn);
     }
 
@@ -138,7 +219,7 @@ public final class PgReplicationStream implements AutoCloseable {
             return;
         }
         closed = true;
-        if (session.isOpen()) {
+        if (session.isOpen() && running()) {
             session.stopReplication();
         }
     }
@@ -156,12 +237,15 @@ public final class PgReplicationStream implements AutoCloseable {
                 || position.length() - slash - 1 > 8) {
             throw new IllegalArgumentException("not a WAL position: " + position);
         }
-        try {
-            return (Long.parseLong(position.substring(0, slash), 16) << 32)
-                    | Long.parseLong(position.substring(slash + 1), 16);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("not a WAL position: " + position, e);
+        // Hex digits and nothing else: parseLong would take a sign, and 0/-1
+        // came back as the highest position there is.
+        for (int i = 0; i < position.length(); i++) {
+            if (i != slash && Character.digit(position.charAt(i), 16) < 0) {
+                throw new IllegalArgumentException("not a WAL position: " + position);
+            }
         }
+        return (Long.parseLong(position.substring(0, slash), 16) << 32)
+                | Long.parseLong(position.substring(slash + 1), 16);
     }
 
     /** A number as PostgreSQL writes the position. */

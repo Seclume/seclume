@@ -180,6 +180,7 @@ public final class OraDataSource implements DataSource, ExpiringCredentials {
         this.tls = settings.tls();
         this.nativeEncryption = settings.nativeEncryption();
         this.legacyVerifier11g = settings.legacyVerifier11g();
+        this.sessionUser = settings.sessionUser();
         this.j2ee13Compliant = OraUrl.j2ee13Compliant(url, properties);
         this.commitOutcome = OraUrl.commitOutcome(url, properties);
     }
@@ -211,6 +212,21 @@ public final class OraDataSource implements DataSource, ExpiringCredentials {
 
     public String getJ2EE13Compliant() {
         return j2ee13Compliant;
+    }
+
+    /**
+     * The user every session runs as, opened through the login of
+     * {@code user} - see {@code sessionUser} in the URL. Null: the sessions
+     * are the login's own.
+     */
+    private String sessionUser;
+
+    public void setSessionUser(String sessionUser) {
+        this.sessionUser = sessionUser == null || sessionUser.isBlank() ? null : sessionUser;
+    }
+
+    public String getSessionUser() {
+        return sessionUser;
     }
 
     /** Whether an account with only the 11g verifier may log in - see OraUrl. */
@@ -298,7 +314,7 @@ public final class OraDataSource implements DataSource, ExpiringCredentials {
                     user, provider, connectTimeoutMillis,
                     hosts != null ? hosts : HostList.of(host, port),
                     ResultLimit.of(maxResultBytes, maxResultRows), tls, tlsStack,
-                    resolvedIdentity(), nativeEncryption, legacyVerifier11g);
+                    resolvedIdentity(), nativeEncryption, legacyVerifier11g, sessionUser);
         } catch (IllegalArgumentException e) {
             throw new SQLException(e.getMessage(), "08001", e);
         }

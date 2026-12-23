@@ -5,8 +5,10 @@ and passed in others, and which failed in all of them.
 
 Reads the run's jobs with `gh api` - the reusable CI shows up as
 "run <n> / <job>" - and writes one annotation per job worth a look: a warning
-for a job that failed in some runs (flaky: timing, ordering, a server), an
-error for one that failed in every run (broken, not flaky). Steps that failed
+for a job that failed in some runs and passed in others (flaky: timing,
+ordering, a server), an error for one that failed in every run (broken, not
+flaky), and an error for one that failed and never passed while some of its
+runs have no result. Steps that failed
 are named, so the annotation says where to look. Exits 0 either way: the
 annotations are the result.
 """
@@ -16,19 +18,33 @@ import sys
 from collections import defaultdict
 
 
-def classify(jobs):
-    """{job name: {run: (conclusion, [failed steps])}} -> (flaky, broken) as sorted lists of names."""
-    flaky, broken = [], []
-    for name, runs in sorted(jobs.items()):
-        outcomes = [conclusion for conclusion, _ in runs.values()]
-        failed = [o for o in outcomes if o in ("failure", "timed_out")]
+# How many times flake-hunt.yml runs CI on the same commit.
+RUNS = 3
+FAILED = ("failure", "timed_out")
+
+
+def classify(jobs, runs=RUNS):
+    """{job name: {run: (conclusion, [failed steps])}} -> (flaky, broken, incomplete), sorted names.
+
+    Flaky is a change between success and failure: at least one of each.
+    Failed in every run takes a failure in each of the runs. A job that
+    failed and never passed, but has runs that were cancelled, skipped or
+    never finished, is neither - it is incomplete, and said so.
+    """
+    flaky, broken, incomplete = [], [], []
+    for name, seen in sorted(jobs.items()):
+        outcomes = [conclusion for conclusion, _ in seen.values()]
+        failed = sum(1 for o in outcomes if o in FAILED)
+        passed = sum(1 for o in outcomes if o == "success")
         if not failed:
             continue
-        if len(failed) == len(outcomes):
+        if passed:
+            flaky.append(name)
+        elif failed >= runs:
             broken.append(name)
         else:
-            flaky.append(name)
-    return flaky, broken
+            incomplete.append(name)
+    return flaky, broken, incomplete
 
 
 def group(raw_jobs):
@@ -59,12 +75,15 @@ def main(repository, run_id):
         check=True, capture_output=True, text=True).stdout
     raw = [json.loads(line) for line in output.splitlines() if line.strip()]
     jobs = group(raw)
-    flaky, broken = classify(jobs)
+    flaky, broken, incomplete = classify(jobs)
     for name in flaky:
         print(f"::warning title=flaky: {name}::{describe(name, jobs[name])}")
     for name in broken:
         print(f"::error title=failed in every run: {name}::{describe(name, jobs[name])}")
-    print(f"{len(jobs)} jobs, {len(flaky)} flaky, {len(broken)} failed in every run")
+    for name in incomplete:
+        print(f"::error title=failed, never passed, runs missing: {name}::{describe(name, jobs[name])}")
+    print(f"{len(jobs)} jobs, {len(flaky)} flaky, {len(broken)} failed in every run, "
+          f"{len(incomplete)} failed with runs missing")
 
 
 if __name__ == "__main__":

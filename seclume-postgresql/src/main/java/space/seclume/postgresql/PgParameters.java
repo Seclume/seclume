@@ -67,8 +67,28 @@ public final class PgParameters {
         if (index > values.length) {
             values = Arrays.copyOf(values, Math.max(index, values.length * 2));
         }
+        if (!sendable(value)) {
+            throw new java.sql.SQLException(
+                    "seclume does not know how to send a " + value.getClass().getName()
+                    + " - convert it yourself, or ask for the type", "HY004");
+        }
         values[index - 1] = value;
         count = Math.max(count, index);
+    }
+
+    /**
+     * Whether {@link #encode} has a form for it. Asked when the value is bound: refused
+     * only while the message is being written, it left half of one in the send buffer.
+     */
+    private static boolean sendable(Object value) {
+        return switch (value) {
+            case null -> true;
+            case CharSequence _, Number _, Boolean _, Character _, byte[] _, UUID _ -> true;
+            case Timestamp _, Date _, Time _, LocalDateTime _, LocalDate _, LocalTime _ -> true;
+            case OffsetDateTime _ -> true;
+            case space.seclume.internal.jdbc.NativeValue _ -> true;
+            default -> false;
+        };
     }
 
     public Object get(int index) {
@@ -76,11 +96,12 @@ public final class PgParameters {
     }
 
     /** The values bound natively - setSensitive's - for a server error that quotes one. */
-    java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive() {
+    java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive()
+            throws java.sql.SQLException {
         java.util.List<space.seclume.internal.jdbc.NativeValue> found = new java.util.ArrayList<>();
         for (Object value : values) {
             if (value instanceof space.seclume.internal.jdbc.NativeValue nativeValue) {
-                found.add(nativeValue);
+                found.add(nativeValue.readable());
             }
         }
         return found;

@@ -321,10 +321,17 @@ public final class MySession implements AutoCloseable {
      */
     public record Detached(space.seclume.internal.Transport stream, int capabilities,
                            long connectionId, space.seclume.internal.TlsLayer tls,
-                           java.util.List<Integer> plans) {
+                           java.util.List<Integer> plans, boolean answerOwed) {
 
         public Detached {
             plans = plans == null ? java.util.List.of() : java.util.List.copyOf(plans);
+        }
+
+        /** Nothing owed: a session handed over between statements. */
+        public Detached(space.seclume.internal.Transport stream, int capabilities,
+                        long connectionId, space.seclume.internal.TlsLayer tls,
+                        java.util.List<Integer> plans) {
+            this(stream, capabilities, connectionId, tls, plans, false);
         }
 
         /** Without plans: a session that prepared nothing, or a caller that keeps none. */
@@ -382,10 +389,12 @@ public final class MySession implements AutoCloseable {
         // that rolls back nothing. Found by handing a JDBC connection over
         // straight after setAutoCommit(false). One round trip, and only when
         // something waits.
-        flushPending();
+        if (!answerOwed) {
+            flushPending();                      // sendForLater sent it already
+        }
         space.seclume.internal.TlsLayer tls = channel.tlsLayer();
         Detached detached = new Detached(channel.transport(), capabilities, connectionId, tls,
-                heldPlans());
+                heldPlans(), answerOwed);
         channel.release(tls != null);
         return detached;
     }
@@ -411,9 +420,11 @@ public final class MySession implements AutoCloseable {
             throw new SQLException("this session is encrypted on the JDK's TLS, whose keys "
                     + "cannot leave the SSLEngine that holds them", "0A000");
         }
-        flushPending();
+        if (!answerOwed) {
+            flushPending();
+        }
         return new Detached(channel.transport(), capabilities, connectionId,
-                channel.tlsLayer(), heldPlans());
+                channel.tlsLayer(), heldPlans(), answerOwed);
     }
 
     /**
@@ -457,10 +468,27 @@ public final class MySession implements AutoCloseable {
                                    int capabilities, long connectionId,
                                    space.seclume.internal.TlsLayer tls,
                                    java.util.List<Integer> plans) {
+        return resume(stream, capabilities, connectionId, tls, plans, false);
+    }
+
+    /**
+     * The same, for a session handed over with the answer of a {@link #sendForLater}
+     * statement still owed ({@link Detached#answerOwed}): this session reads it, with
+     * {@link #readLaterAnswer}, before it takes another statement - and the statements to
+     * close go out after that.
+     */
+    public static MySession resume(space.seclume.internal.Transport stream,
+                                   int capabilities, long connectionId,
+                                   space.seclume.internal.TlsLayer tls,
+                                   java.util.List<Integer> plans, boolean answerOwed) {
         MySession session = new MySession(tls == null
                 ? MyChannel.over(stream)
                 : MyChannel.over(stream, tls), capabilities, "resumed", connectionId, null);
         session.pendingClose.addAll(plans);
+        session.answerOwed = answerOwed;
+        if (answerOwed) {
+            session.channel.answerStillExpected();   // a cancel reaches the statement
+        }
         return session;
     }
 
@@ -1637,7 +1665,7 @@ public final class MySession implements AutoCloseable {
             confirmPending();
             WireBuffer out = command(COM_QUERY);
             out.putText(sql);
-            channel.end();
+            endCommand();
             channel.flush();
             readResult(handler, false);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
@@ -1648,6 +1676,87 @@ public final class MySession implements AutoCloseable {
     /** Short form for statements without a result. */
     public void execute(String sql) throws SQLException {
         query(sql, null);
+    }
+
+    // ---- a statement whose answer is read later --------------------------
+
+    /** Whether the answer to {@link #sendForLater} is still to be read. */
+    private boolean answerOwed;
+
+    /**
+     * Sends {@code sql} and returns without reading its answer: for a statement that runs for
+     * minutes or hours, while whoever waits for it can do something else meanwhile - and can
+     * hand the session over to another session object with the answer still owed
+     * ({@link #detach()}, {@link #resume}), which reads it there with {@link #readLaterAnswer}.
+     *
+     * <p>Settings waiting for the next statement go first and are answered here, so that what
+     * is owed is the answer to {@code sql} alone. Until it is read the session takes no other
+     * statement: one sent now would read the long statement's answer as its own.
+     */
+    public void sendForLater(String sql) throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
+        flushPipeline();
+        try {
+            confirmPending();
+            WireBuffer out = command(COM_QUERY);
+            out.putText(sql);
+            endCommand();
+            channel.flush();
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection(e);
+        }
+        answerOwed = true;
+    }
+
+    /** Whether the answer to {@link #sendForLater} is still to be read. */
+    public boolean answerOwed() {
+        return answerOwed;
+    }
+
+    /**
+     * Whether that answer has begun to arrive, looked at without reading or waiting. MySQL
+     * sends nothing else while a statement runs, so anything that arrived is the answer. True
+     * when nothing is owed, and on a transport that cannot tell.
+     */
+    public boolean answerArrived() {
+        return !answerOwed || channel.hasInput();
+    }
+
+    /**
+     * Reads the answer {@link #sendForLater} left owed, waiting for it as long as it takes - in
+     * this session object or in one it was handed to. Rows are read and dropped; so are the
+     * further results a procedure's call sends.
+     *
+     * @return the rows the last result changed, or -1 for a result of rows
+     * @throws SQLException the statement's own error - the answer is read either way, and the
+     *         session takes statements again
+     */
+    public long readLaterAnswer() throws SQLException {
+        if (!answerOwed) {
+            throw new SQLException("no statement's answer is owed on this session", "HY010");
+        }
+        answerOwed = false;                      // read to its end below, or the connection goes
+        try {
+            long count;
+            do {
+                affectedRows = -1;
+                readResult(null, false);
+                count = fields.isEmpty() ? affectedRows : -1;
+            } while ((statusFlags & SERVER_MORE_RESULTS_EXIST) != 0);
+            return count;
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection(e);
+        }
+    }
+
+    /** The server's status flag for another result after this one. */
+    private static final int SERVER_MORE_RESULTS_EXIST = 0x0008;
+
+    private SQLException stillOwed() {
+        return new SQLException("this session waits for the answer of a statement sent "
+                + "earlier - read it with readLaterAnswer() first", "55000");
     }
 
     // ---- LOAD DATA LOCAL -------------------------------------------------
@@ -1806,7 +1915,7 @@ public final class MySession implements AutoCloseable {
             confirmPending();
             WireBuffer out = command(COM_STMT_PREPARE);
             out.putText(sql);
-            channel.end();
+            endCommand();
             channel.flush();
             Prepared prepared = readPrepared();
             this.fields = prepared.fields();
@@ -1842,15 +1951,16 @@ public final class MySession implements AutoCloseable {
     public void executePrepared(Prepared statement, MyParameters parameters, RowHandler handler)
             throws SQLException {
         flushPipeline();
+        java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
         try {
             confirmPending();
+            sensitive = values;
             WireBuffer out = command(COM_STMT_EXECUTE);
             out.putIntLe(statement.statementId());
             out.putByte((byte) 0);                   // no cursor
             out.putIntLe(1);                         // iterations, always 1
-            sensitive = parameters.sensitive();
             parameters.write(out, statement.parameterCount());
-            channel.end();
+            endCommand();
             channel.flush();
             readResult(handler, true);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
@@ -2009,16 +2119,18 @@ public final class MySession implements AutoCloseable {
         if (!pending.isEmpty()) {
             flushPipeline();
         }
+        java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
         if (pipelineGroup == 0) {
             confirmPending();
+            sensitive = java.util.List.of();
         }
+        sensitive = space.seclume.internal.jdbc.NativeValue.both(sensitive, values);
         WireBuffer out = pipelinedCommand(COM_STMT_EXECUTE);
         out.putIntLe(statement.statementId());
         out.putByte((byte) 0);                    // no cursor
         out.putIntLe(1);                          // one repetition
-        sensitive = parameters.sensitive();
         parameters.write(out, statement.parameterCount());
-        channel.end();
+        endCommand();
         pipelineGroup++;
         pipelineSql.add(sql);
         // Bounded for the same reason the batch is: if both sides keep
@@ -2117,15 +2229,16 @@ public final class MySession implements AutoCloseable {
     public void executePreparedWithCursor(Prepared statement, MyParameters parameters)
             throws SQLException {
         flushPipeline();
+        java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
         try {
             confirmPending();
+            sensitive = values;
             WireBuffer out = command(COM_STMT_EXECUTE);
             out.putIntLe(statement.statementId());
             out.putByte(CURSOR_TYPE_READ_ONLY);
             out.putIntLe(1);                         // one repetition
-            sensitive = parameters.sensitive();
             parameters.write(out, statement.parameterCount());
-            channel.end();
+            endCommand();
             channel.flush();
             readResult(null, true);
             // The execute answered with the descriptions and an EOF; whether
@@ -2215,24 +2328,39 @@ public final class MySession implements AutoCloseable {
         long[] counts = new long[count]; // seclume-allow: update counts, not a secret
         int at = 0;
         SQLException failure = null;
+        SQLException refused = null;
         try {
             // Even the first row must wait for SET autocommit=0 to succeed.
             confirmPending();
-            while (at < count) {
+            while (at < count && refused == null) {
                 int start = at;
                 int sent = 0;
+                sensitive = java.util.List.of();
                 while (at < count && sent < PIPELINE_ROWS
                         && channel.pending() < PIPELINE_BYTES) {
-                    binder.bind(at);
+                    try {
+                        binder.bind(at);
+                        sensitive = space.seclume.internal.jdbc.NativeValue.both(sensitive,
+                                parameters.sensitive());
+                    } catch (SQLException e) {
+                        refused = e;
+                        break;
+                    }
                     WireBuffer out = command(COM_STMT_EXECUTE);
                     out.putIntLe(statement.statementId());
                     out.putByte((byte) 0);               // no cursor
                     out.putIntLe(1);                     // iterations, always 1
-                    sensitive = parameters.sensitive();
                     parameters.write(out, statement.parameterCount());
+                    refused = dropIfTooLong();
+                    if (refused != null) {
+                        break;
+                    }
                     channel.end();
                     at++;
                     sent++;
+                }
+                if (sent == 0) {
+                    break;                           // refused, and nothing is in the buffer
                 }
                 channel.flush();
                 for (int i = 0; i < sent; i++) {
@@ -2249,6 +2377,18 @@ public final class MySession implements AutoCloseable {
             }
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
+        }
+        if (refused != null) {
+            // A row this driver refused. The ones ahead of it were in the send buffer
+            // already, and went out and were answered; it and the ones behind did not.
+            java.sql.BatchUpdateException stopped = new java.sql.BatchUpdateException(
+                    "row " + (at + 1) + " of the batch: " + refused.getMessage(),
+                    refused.getSQLState(), refused.getErrorCode(),
+                    java.util.Arrays.copyOf(counts, at), refused);
+            if (failure != null) {
+                stopped.addSuppressed(failure);
+            }
+            throw stopped;
         }
         if (failure != null) {
             // With the counts: the rows pipelined after the failing one ran
@@ -2380,6 +2520,9 @@ public final class MySession implements AutoCloseable {
      * ever reaches a session whose reset was not confirmed.
      */
     private WireBuffer command(byte command) throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
         settleReset();
         // Inside a pipeline block every request that has an answer reads the
         // buffered answers first, or it reads the first of them as its own.
@@ -2392,11 +2535,38 @@ public final class MySession implements AutoCloseable {
         return channel.beginCommand(command);
     }
 
+    /** Ends the command being written, or takes it back out of the buffer and refuses it. */
+    private void endCommand() throws SQLException {
+        SQLException refused = dropIfTooLong();
+        if (refused != null) {
+            throw refused;
+        }
+        channel.end();
+    }
+
+    /**
+     * A command longer than one packet is not sent, and must not stay in the send buffer
+     * either: it went out ahead of the next statement, and the server ended the connection.
+     */
+    private SQLException dropIfTooLong() {
+        int length = channel.payload();
+        if (length < MyPackets.MAX_PAYLOAD) {
+            return null;
+        }
+        channel.drop();
+        return new java.sql.SQLNonTransientException("the statement and its values take "
+                + length + " bytes, and seclume sends at most " + (MyPackets.MAX_PAYLOAD - 1)
+                + " in one command - nothing of it was sent", "54000");
+    }
+
     /**
      * The one request that must not flush: a buffered execution, which is
      * what the block is made of.
      */
     private WireBuffer pipelinedCommand(byte command) throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
         settleReset();
         return channel.beginCommand(command);
     }

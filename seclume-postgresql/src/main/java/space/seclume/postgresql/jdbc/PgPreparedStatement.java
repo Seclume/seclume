@@ -218,6 +218,7 @@ class PgPreparedStatement extends PgStatement
     PgDeferredQuery deferred() throws SQLException {
         checkOpen();
         PgSession session = connection.session();
+        space.seclume.internal.jdbc.Deadline.refuseWhenPassed();
         prepare();
         if (parameters.count() < expectedParameters) {
             throw new SQLException("the statement has " + expectedParameters
@@ -232,6 +233,7 @@ class PgPreparedStatement extends PgStatement
 
     /** One execution into the block, without waiting for its count. */
     private long buffered(PgSession session) throws SQLException {
+        space.seclume.internal.jdbc.Deadline.refuseWhenPassed();
         prepare();
         if (parameters.count() < expectedParameters) {
             throw new SQLException("the statement has " + expectedParameters
@@ -305,7 +307,8 @@ class PgPreparedStatement extends PgStatement
         }
         Object[] snapshot = new Object[parameters.count()];
         for (int i = 0; i < snapshot.length; i++) {
-            snapshot[i] = parameters.get(i + 1);
+            snapshot[i] = space.seclume.internal.jdbc.BatchValues.detached(
+                    parameters.get(i + 1));
         }
         batch.add(snapshot);
     }
@@ -323,6 +326,14 @@ class PgPreparedStatement extends PgStatement
         if (batch == null || batch.isEmpty()) {
             return super.executeLargeBatch();
         }
+        // Under the statement's time limit and the request's deadline, like a
+        // single execute: a request past its deadline sends no batch.
+        long[][] counts = new long[1][];
+        underDeadline(null, () -> counts[0] = executeLargeBatchNow());
+        return counts[0];
+    }
+
+    private long[] executeLargeBatchNow() throws SQLException {
         // Noted like every statement that runs - see collect.
         connection.sessionState().note(originalSql);
         if (connection.rewriteBatchedInserts() && batch.size() > 1) {
@@ -349,14 +360,18 @@ class PgPreparedStatement extends PgStatement
         // with every millisecond of distance to the server.
         // A batch in auto-commit mode commits as it goes, so a lost answer
         // here is a lost commit - see inDoubt.
+        // The rows go out through parameters of their own: the statement's
+        // are the application's, and after the batch they are what it set
+        // last - not the batch's last row, sent again by the next execute.
+        PgParameters sending = new PgParameters(Math.max(parameters.count(), 8));
         long[] counts;
         try {
-            counts = connection.session().bindAndExecuteBatch(name, parameters,
+            counts = connection.session().bindAndExecuteBatch(name, sending,
                     rows.size(), index -> {
                         Object[] values = rows.get(index);
-                        parameters.clear();
+                        sending.clear();
                         for (int p = 0; p < values.length; p++) {
-                            parameters.set(p + 1, values[p]);
+                            sending.set(p + 1, values[p]);
                         }
                     });
         } catch (SQLException failure) {
