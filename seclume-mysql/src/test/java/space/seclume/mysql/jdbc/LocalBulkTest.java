@@ -190,6 +190,35 @@ class LocalBulkTest {
         }
     }
 
+    /**
+     * The application's savepoint outlives a load, kept or refused - even one
+     * with the name the load once used for its own: MySQL replaces a
+     * savepoint of the same name.
+     */
+    @Test
+    void theApplicationsSavepointOutlivesTheLoad() throws SQLException {
+        for (boolean refused : new boolean[] {false, true}) {
+            try (Connection c = DriverManager.getConnection(url);
+                 Statement s = c.createStatement()) {
+                s.execute("delete from bulk_t");
+                c.setAutoCommit(false);
+                java.sql.Savepoint mine = c.setSavepoint("seclume_bulk");
+                Bulk.insert(c, "bulk_t", COLUMNS, List.<Object[]>of(rows(20).get(19)));
+                List<Object[]> rows = rows(10);
+                if (refused) {
+                    rows.get(3)[6] = "far longer than twenty characters";
+                    assertThrows(SQLException.class, () -> Bulk.insert(c, "bulk_t", COLUMNS, rows));
+                } else {
+                    Bulk.insert(c, "bulk_t", COLUMNS, rows);
+                }
+                c.rollback(mine);
+                assertEquals(0, count(c), "rolled back to the application's savepoint"
+                        + (refused ? " after a refused load" : " after a kept load"));
+                c.commit();
+            }
+        }
+    }
+
     @Test
     void withoutLoadDataLocalTheRowsAreBatched() throws SQLException {
         try (Connection c = DriverManager.getConnection(plain)) {

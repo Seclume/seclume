@@ -91,6 +91,11 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **MySQL `LOAD DATA` bulk loads: the application's savepoint survives, and a failed undo commits nothing.** A load
+  inside a transaction used the savepoint name `seclume_bulk`, and MySQL replaces a savepoint of the same name, so an
+  application's own was lost; each load now has a name of its own and releases it. Where taking a refused load back
+  failed, auto-commit was turned on anyway, which commits what is open; now the connection is closed instead (the
+  server rolls back) and the undo's failure is attached to the load's. `LocalBulkTest`.
 - **Bulk loads (PostgreSQL `COPY`, MySQL `LOAD DATA`): a string with a lone UTF-16 surrogate is refused.** It was
   encoded with a question mark in its place and loaded as a different value. Now the load stops with `22021`,
   naming the column and not the text. `BulkTextTest`.

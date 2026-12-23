@@ -1062,12 +1062,17 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
             return null;
         }
         boolean own = getAutoCommit();
+        // A name of its own for each load: MySQL replaces a savepoint of the
+        // same name, and one the application had set would be gone.
+        String savepoint = "seclume_bulk_" + Long.toHexString(
+                java.util.concurrent.ThreadLocalRandom.current().nextLong() & Long.MAX_VALUE);
         if (own) {
             setAutoCommit(false);
         } else {
-            session.execute("savepoint seclume_bulk");
+            session.execute("savepoint " + savepoint);
         }
         boolean kept = false;
+        Throwable failure = null;
         try {
             space.seclume.internal.jdbc.BulkText text = new space.seclume.internal.jdbc.BulkText(
                     rows, columns.length,
@@ -1091,25 +1096,50 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
             if (own) {
                 commit();
             } else {
-                session.execute("release savepoint seclume_bulk");
+                session.execute("release savepoint " + savepoint);
             }
             kept = true;
             return new space.seclume.Bulk.Loaded(loaded, "LOAD DATA LOCAL");
+        } catch (SQLException | RuntimeException | Error failed) {
+            failure = failed;
+            throw failed;
         } finally {
             if (!kept && !isClosed()) {
-                try {
-                    if (own) {
-                        rollback();
-                    } else {
-                        session.execute("rollback to savepoint seclume_bulk");
-                    }
-                } catch (SQLException undo) {
-                    // the load's own failure is the one to report
-                }
-            }
-            if (own && !isClosed()) {
+                undoTheLoad(own, savepoint, failure);
+            } else if (kept && own && !isClosed()) {
+                // Committed: nothing is open, and this commits nothing.
                 setAutoCommit(true);
             }
+        }
+    }
+
+    /**
+     * Taking a load back that was not kept.
+     *
+     * <p>Only an undo that went through ends with auto-commit back on: turned
+     * on with the transaction still open, it would commit the load this is
+     * taking back. Where the undo failed, nobody knows what the transaction
+     * holds, so the connection is closed - the server rolls back what a
+     * connection that went away had open - and the failure says so, attached
+     * to the load's own, which stays the one reported.
+     */
+    private void undoTheLoad(boolean own, String savepoint, Throwable failure) {
+        try {
+            if (own) {
+                rollback();
+                setAutoCommit(true);
+            } else {
+                session.execute("rollback to savepoint " + savepoint);
+                session.execute("release savepoint " + savepoint);
+            }
+        } catch (SQLException | RuntimeException undo) {
+            if (failure != null) {
+                failure.addSuppressed(undo);
+                failure.addSuppressed(new SQLException("the load could not be taken back, "
+                        + "so the connection was closed and the server rolled back what it had "
+                        + "open", "08003"));
+            }
+            close();
         }
     }
 
