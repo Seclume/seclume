@@ -1913,8 +1913,15 @@ jobs:
           # are not in this job and skip. Case [1] is PostgreSQL, and it must
           # have run and passed - no <failure>, <error> or <skipped> in it.
           .github/scripts/mvnw-retry.sh -B -pl seclume-r2dbc -am test \
-            -Dtest='LocalR2dbcFourDatabasesTest#thePasswordIsNotOnTheHeap,LocalEncryptedR2dbcTest,LocalR2dbcDatabaseClientTest' \
-            -Dsurefire.failIfNoSpecifiedTests=false
+            -Dtest='LocalR2dbcFourDatabasesTest#thePasswordIsNotOnTheHeap,LocalEncryptedR2dbcTest,LocalR2dbcDatabaseClientTest,R2dbcTckOnPostgresTest,LocalR2dbcPostgresTest' \
+            -Dsurefire.failIfNoSpecifiedTests=false -Dseclume.pgtls.host=127.0.0.1
+          # The R2DBC conformance kit and the driver's own R2DBC tests need this
+          # server too; in the module run above they found none and skipped
+          # every case. Each one has to have run and passed here.
+          python3 .github/scripts/require_suite.py \
+            seclume-r2dbc/target/surefire-reports/TEST-space.seclume.r2dbc.R2dbcTckOnPostgresTest.xml 34
+          python3 .github/scripts/require_suite.py \
+            seclume-r2dbc/target/surefire-reports/TEST-space.seclume.r2dbc.LocalR2dbcPostgresTest.xml 10
           python3 .github/scripts/require_testcase.py \
             'seclume-r2dbc/target/surefire-reports/TEST-*LocalR2dbcFourDatabasesTest.xml' \
             'thePasswordIsNotOnTheHeap(Db)[1]'
