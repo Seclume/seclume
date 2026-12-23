@@ -1168,8 +1168,9 @@ same paths the workflow's own trigger used to name, whether the pull request tou
 under mutation, and `pit_inputs.py`, as before, which packages. A long package runs in shards:
 `pit_shard.py` gives each class to the shard with the least so far, by the minutes it cost in a
 past run (`.github/pit-shards.json`, from `pit_weights.py`), and a class without such a figure
-by its size. A class too long for one shard - `SeclumePool`, `ClientHandshake` - is split by
-mutator into three shards, whose mutators together are PIT's defaults, each mutant in exactly
+by its size. A class too long for one shard is split by mutator - `SeclumePool` and
+`ClientHandshake` into four shards, `OpenSslAesGcm` into three (the `split` entries of
+`.github/pit-shards.json`) - whose mutators together are PIT's defaults, each mutant in exactly
 one of them. The weights only move classes between shards: every class is mutated in every run,
 with every default mutator, and `test_pit_shard.py` checks that against the repository's
 `mutation.yml`. When a class grows slow the shards grow uneven, not incomplete; the weights
@@ -1181,11 +1182,17 @@ KMS or Windows, which run in their own CI jobs and not under PIT. The survivors 
 each is a line whose effect no test checks, and the answer is a test that would fail without
 it - not a lower bar.
 
-No mutant is set aside as equivalent. The one that was - `AesGcm.increment`'s carry, which no
-encryption reaches below 2^24 blocks - is killed by testing the counter directly at `00ffffff`
-and `ffffffff` (`AesGcmTest.theCounterCarriesAcrossItsBytesAndWrapsInItsLow32Bits`). A mutant
-that truly cannot change behaviour is listed here, with its class, line and the reason, before
-it is left alive; until then a survivor is a missing test.
+A survivor counts against its package's score whatever its line says: no mutant is taken out
+of a score as equivalent. The one marker there is, `// mutation-equivalent: <why>` at the end of
+a line, does one thing only: it exempts that line from the pull-request check of survivors on
+changed lines (`pit_report.py`, `on_changed_lines`). It covers every mutant on the line, so it
+belongs on a line whose mutants all are equivalent, with the reason for each; a line where one
+mutant is equivalent and another is not gets a test for the other, not the marker. The markers
+are found with `git grep -n "mutation-equivalent:" -- '*.java'`, and a pull request that adds
+one says why in its description. Where a mutant could be killed by a test it is:
+`AesGcm.increment`'s carry, which no encryption reaches below 2^24 blocks, is killed by testing
+the counter directly at `00ffffff` and `ffffffff`
+(`AesGcmTest.theCounterCarriesAcrossItsBytesAndWrapsInItsLow32Bits`).
 
 Code that calls into a native library has an edge of its own. A mutant that negates the guard
 in front of a downcall hands the library a pointer or a length it must never see, and the test
