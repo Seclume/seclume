@@ -352,6 +352,11 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                     + " - the request's deadline passed while waiting in lane " + lane.name
                     + "; no connection was handed out", "08003", full) : full;
         }
+        if (closed) {
+            // Let through by close: the place is given back, the pool is gone.
+            lane.free.release();
+            throw new SQLException("this pool is closed", "08003");
+        }
         long entered = System.nanoTime();
         rest = left - (entered - now);
         if (rest <= 0) {
@@ -2232,6 +2237,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         housekeeper.interrupt();
         for (Waiter waiter : waiters) {
             LockSupport.unpark(waiter.thread);
+        }
+        if (lanes != null) {
+            lanes.close();
         }
         for (int i = 0; i < free.length(); i++) {
             PoolEntry entry = free.getAndSet(i, null);

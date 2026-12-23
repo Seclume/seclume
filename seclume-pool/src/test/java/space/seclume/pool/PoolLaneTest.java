@@ -264,4 +264,47 @@ class PoolLaneTest {
         assertThrows(IllegalArgumentException.class,
                 () -> new SeclumePool(new StubDataSource(), settings).close());
     }
+
+    /** Closing the pool ends a wait in a full lane at once, configured lane or not. */
+    @Test
+    void closingThePoolEndsAWaitInALane() throws Exception {
+        for (boolean configuredLane : new boolean[] {true, false}) {
+            PoolSettings settings = settings();
+            settings.setMaximumPoolSize(2);
+            settings.setConnectionTimeout(java.time.Duration.ofSeconds(20));
+            if (configuredLane) {
+                settings.setLanes(Map.of("report", 1));
+            } else {
+                settings.setLanes(Map.of());
+                settings.setOtherLaneLimit(1);
+            }
+            SeclumePool pool = new SeclumePool(new StubDataSource(), settings);
+            Connection held = PoolLane.call("report", pool::getConnection);
+            java.util.concurrent.CompletableFuture<Throwable> second =
+                    java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        try {
+                            PoolLane.call("report", pool::getConnection).close();
+                            return null;
+                        } catch (Throwable t) {
+                            return t;
+                        }
+                    });
+            long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (Thread.getAllStackTraces().keySet().stream().noneMatch(t ->
+                    java.util.Arrays.stream(t.getStackTrace()).anyMatch(
+                            f -> f.getMethodName().equals("enter")
+                                    && f.getClassName().endsWith("PoolLanes")))) {
+                assertTrue(System.nanoTime() < until, "the second borrow never waited in the lane");
+                Thread.sleep(10);
+            }
+            long started = System.nanoTime();
+            pool.close(java.time.Duration.ZERO);
+            Throwable failed = second.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            long took = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertTrue(took < 2000, "the lane's wait went on " + took + " ms after close");
+            assertTrue(failed instanceof java.sql.SQLException
+                    && failed.getMessage().contains("closed"), String.valueOf(failed));
+            held.close();
+        }
+    }
 }

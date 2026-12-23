@@ -27,7 +27,8 @@ final class PoolLanes {
         }
 
         int inUse() {
-            return limit - free.availablePermits();
+            // After the pool closed the lane is opened wide - see close.
+            return Math.max(0, limit - free.availablePermits());
         }
     }
 
@@ -100,7 +101,34 @@ final class PoolLanes {
             throw new SQLTransientConnectionException(pool + " - more than "
                     + MOST_OTHER_LANES + " lanes; no connection was handed out", "08004");
         }
-        return others.computeIfAbsent(name, n -> new Lane(n, otherLimit));
+        Lane made = others.computeIfAbsent(name, n -> new Lane(n, otherLimit));
+        if (closed) {
+            open(made);
+        }
+        return made;
+    }
+
+    private volatile boolean closed;
+
+    /**
+     * The pool is closing: everyone waiting in a lane is let through, to find
+     * the pool closed instead of waiting out their whole timeout. Permits,
+     * not a signal, so a wait that begins after this cannot miss it.
+     */
+    void close() {
+        closed = true;
+        for (Lane lane : configured.values()) {
+            open(lane);
+        }
+        for (Lane lane : others.values()) {
+            open(lane);
+        }
+    }
+
+    private static void open(Lane lane) {
+        // Far more than any borrower can take, far from the int limit that
+        // the places given back afterwards still add to.
+        lane.free.release(Integer.MAX_VALUE / 4);
     }
 
     /**

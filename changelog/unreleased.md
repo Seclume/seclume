@@ -91,6 +91,8 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **Pool: closing it ends the waits in its lanes.** A borrower waiting in a full lane went on waiting for its whole
+  timeout after `close()`. Now it is let through at once and told the pool is closed. `PoolLaneTest`.
 - **Pool: a request past its deadline gets no connection on the immediate path either, and lane waits count as
   timeouts.** `getConnectionIfReady` lent a free connection after the request's deadline had passed. The time a lane
   supplier takes now comes out of the borrow's budget, and a borrow whose budget ran out in the lane is refused rather
