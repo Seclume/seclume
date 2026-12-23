@@ -1105,7 +1105,9 @@ that fails on a laptop teaches people to ignore it.
 once on one commit - by hand, and on Saturday night. A job that fails in one run and passes in
 the others depends on timing, ordering or a server's mood; `summarize_flakes.py` writes each
 such job as a warning, with the runs and the steps that failed, and a job that failed in every
-run as an error. The list is worked through: the cause is found and fixed, the test is not
+run as an error. A job that failed and never passed while some of its runs were cancelled,
+skipped or unfinished is neither, and is an error of its own: a flake takes a success and a
+failure seen, "every run" takes three failures. The list is worked through: the cause is found and fixed, the test is not
 retried until it passes.
 
 The one thing that is retried is the runner, not the code: `mvnw-retry.sh` runs Maven again,
