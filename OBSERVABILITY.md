@@ -118,9 +118,12 @@ drivers and modules need no second instrumentation, and a meter carries nothing 
 not already carry.
 
 ```properties
-seclume.metrics.queries=true              # or seclume.metrics.events=true without a database
-seclume.metrics.query-threshold=10ms      # what counts as slow
-seclume.metrics.query-fingerprints=100    # how many shapes get a tag of their own
+# or seclume.metrics.events=true without a database
+seclume.metrics.queries=true
+# what counts as slow
+seclume.metrics.query-threshold=10ms
+# how many shapes get a tag of their own
+seclume.metrics.query-fingerprints=100
 ```
 
 Off by default, because it starts a Flight Recorder stream, which changes the state of the
@@ -190,8 +193,10 @@ In a Spring Boot application the starter does both with one property, through th
 own `OpenTelemetry` bean, for every configured data source:
 
 ```properties
-seclume.metrics.opentelemetry=true        # with seclume-opentelemetry and an OpenTelemetry bean
-seclume.metrics.query-threshold=10ms      # shared with the Micrometer meters
+# with seclume-opentelemetry and an OpenTelemetry bean
+seclume.metrics.opentelemetry=true
+# shared with the Micrometer meters
+seclume.metrics.query-threshold=10ms
 seclume.metrics.query-fingerprints=100
 ```
 
@@ -321,8 +326,10 @@ endpoint is still a decision of its own, and Boot leaves it off:
 ```properties
 management.endpoint.heapdump.access=read-only
 management.endpoints.web.exposure.include=heapdump
-seclume.heapdump.ignore=jwt           # optional: detectors to leave out; a typo stops the start
-seclume.heapdump.redact=false         # optional: Boot's endpoint, unredacted
+# optional: detectors to leave out; a typo stops the start
+seclume.heapdump.ignore=jwt
+# optional: Boot's endpoint, unredacted
+seclume.heapdump.redact=false
 ```
 
 **The dumps the JVM writes by itself.** With `-XX:+HeapDumpOnOutOfMemoryError` the starter
@@ -408,7 +415,8 @@ key opened (`private-key.opened`) - facts, never the secret, its length or a has
 ```properties
 seclume.audit.file=/var/log/orders/seclume-access.jsonl
 seclume.audit.checkpoint-interval=1m
-seclume.audit.signing-key.kms=aws-kms            # or vault-transit, gcp-kms, azure-key-vault
+# or vault-transit, gcp-kms, azure-key-vault
+seclume.audit.signing-key.kms=aws-kms
 seclume.audit.signing-key.key=alias/orders-audit
 seclume.audit.signing-key.region=eu-central-1
 seclume.audit.signing-key.credentials=web-identity
@@ -467,7 +475,8 @@ The inventory judged against rules - `space.seclume.inventory.CryptoPolicy`:
 seclume.crypto-policy.rules.rsa.min-bits=3072
 seclume.crypto-policy.rules.tls.require-hybrid=true
 seclume.crypto-policy.rules.secret.forbidden-providers=file
-seclume.crypto-policy.on-start=fail          # off, warn (default) or fail
+# off, warn (default) or fail
+seclume.crypto-policy.on-start=fail
 ```
 
 At start-up, when the pools have made their first connections, `warn` logs every finding and
@@ -536,9 +545,12 @@ serves it as JSON; `seclume-verify --quantum` as Markdown or `--json`.
   In Spring Boot one property installs it, beside the tracing listener when there is one:
 
   ```properties
-  seclume.query-storms=true                # off by default: every statement then computes its fingerprint
-  seclume.query-storms.threshold=20        # executions of one shape that make a storm
-  seclume.query-storms.window=1s           # how long the counting runs on a thread
+  # off by default: every statement then computes its fingerprint
+  seclume.query-storms=true
+  # executions of one shape that make a storm
+  seclume.query-storms.threshold=20
+  # how long the counting runs on a thread
+  seclume.query-storms.window=1s
   ```
 
   A storm is logged as a warning - at most once a minute per shape - saying what to do instead:

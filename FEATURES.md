@@ -1029,7 +1029,8 @@ seclume artifact depends on it.
 `seclume-quarkus` makes the four drivers Quarkus datasource kinds for Agroal:
 
 ```properties
-quarkus.datasource.db-kind=seclume-postgresql      # or seclume-mysql, -sqlserver, -oracle
+# or seclume-mysql, -sqlserver, -oracle
+quarkus.datasource.db-kind=seclume-postgresql
 quarkus.datasource.jdbc.url=jdbc:seclume:postgresql://db/app?user=app&provider=file&path=/run/secrets/db
 ```
 
@@ -1419,7 +1420,8 @@ many APIs as needed. Each has its own server and its own secret:
 ```properties
 seclume.http.clients.payments.url=https://api.payments.example/v2?provider=file&path=/run/secrets/payments
 seclume.http.clients.search.url=https://search.internal:9200?auth=header&header=Authorization&prefix=ApiKey%20&provider=vault&...
-seclume.http.clients.search.interface=com.example.SearchApi      # optional: an @HttpExchange interface
+# optional: an @HttpExchange interface
+seclume.http.clients.search.interface=com.example.SearchApi
 ```
 
 ```java
@@ -1599,7 +1601,8 @@ With Spring Boot:
 ```properties
 seclume.ssl.bundles.web.certificate=/etc/tls/chain.pem
 seclume.ssl.bundles.web.key=provider=file&path=/run/secrets/tls.key
-seclume.server.ssl.bundle=web      # Tomcat: HTTPS with that key
+# Tomcat: HTTPS with that key
+seclume.server.ssl.bundle=web
 # server.ssl.bundle=web            # Reactor Netty, and clients that present a certificate
 ```
 
@@ -1884,8 +1887,10 @@ and more) signs this way:
 
 ```properties
 seclume.aws.access-key-id=AKIA...
-seclume.aws.secret-access-key=provider=file&path=/run/secrets/aws-secret-key   # the provider, not the key
-seclume.aws.region=eu-central-1                                                 # optional
+# the provider, not the key
+seclume.aws.secret-access-key=provider=file&path=/run/secrets/aws-secret-key
+# optional
+seclume.aws.region=eu-central-1
 ```
 
 **Temporary credentials**, the way AWS means workloads to get them:

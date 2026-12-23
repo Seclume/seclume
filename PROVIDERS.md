@@ -102,7 +102,8 @@ holds both without them getting in each other's way:
 secret.provider=vault
 secret.address=https://vault.internal:8200
 secret.path=database/creds/app
-secret.token-provider=file            # the inner provider, by prefix
+# the inner provider, by prefix
+secret.token-provider=file
 secret.token-path=/var/run/secrets/vault-token
 ```
 
@@ -121,7 +122,8 @@ provider=env-file         path=/run/secrets/app.env      key=DB_PASSWORD
 
 provider=process          command=/usr/local/bin/get-secret --name db
 
-provider=unix-socket      path=/run/agent.sock           request=db-password   # request optional
+# request optional
+provider=unix-socket      path=/run/agent.sock           request=db-password
 
 provider=dpapi            path=/run/secrets/db.dpapi     entropy=optional-extra
 
@@ -130,7 +132,8 @@ provider=credential-manager   target=AppDb
 provider=libsecret        attribute.service=orders-db    attribute.account=app
                           # as stored by: secret-tool store --label=... service orders-db account app
 
-provider=keychain         service=orders-db              account=app   # account optional
+# account optional
+provider=keychain         service=orders-db              account=app
                           # as stored by: security add-generic-password -s orders-db -a app -w
 ```
 
@@ -154,7 +157,8 @@ password.
 provider=encrypted
 cipher-provider=file      cipher-path=/run/secrets/db.enc
 key-provider=dpapi        key-path=/run/secrets/kek
-aad=main                                                  # optional
+# optional
+aad=main
 ```
 
 Both halves are Base64; the ciphertext is `[12-byte nonce][ciphertext][16-byte tag]`, the key
@@ -172,12 +176,15 @@ in the configuration in the clear and there is no secret store either.
 ```properties
 provider=rds-iam
 region=eu-central-1
-credentials=instance                  # or container, web-identity; or a key pair:
+# or container, web-identity; or a key pair:
+credentials=instance
 access-key-id=AKIA...
 key-provider=file                     key-path=/run/secrets/aws-secret-key
-session-token-provider=file           # optional, for temporary credentials
+# optional, for temporary credentials
+session-token-provider=file
 session-token-path=/run/secrets/aws-session-token
-host=db.abc.eu-central-1.rds.amazonaws.com    port=5432    db-user=app   # default to the URL's
+# default to the URL's
+host=db.abc.eu-central-1.rds.amazonaws.com    port=5432    db-user=app
 ```
 
 No password exists anywhere: a fifteen-minute token is signed locally for each connection,
@@ -198,12 +205,17 @@ code, it needs nothing.
 ```properties
 provider=vault
 address=https://vault.internal:8200
-path=secret/data/app                  # or database/creds/app for a dynamic credential
-field=password                        # default: password
+# or database/creds/app for a dynamic credential
+path=secret/data/app
+# default: password
+field=password
 token-provider=file       token-path=/var/run/secrets/vault-token
-namespace=team-a                      # optional, Vault Enterprise
-verify=true                           # default
-timeout-millis=10000                  # default
+# optional, Vault Enterprise
+namespace=team-a
+# default
+verify=true
+# default
+timeout-millis=10000
 ```
 
 Both engines. Under `database/creds/...` Vault creates a database user with a lease, and the
@@ -249,13 +261,16 @@ gets in native memory:
 # Kubernetes: the pod's service-account token against a role bound to it
 auth-method=kubernetes
 auth-role=app
-auth-mount=kubernetes                          # default: the method's name
-jwt-provider=file  jwt-path=/var/run/secrets/kubernetes.io/serviceaccount/token   # the default
+# default: the method's name
+auth-mount=kubernetes
+# the default
+jwt-provider=file  jwt-path=/var/run/secrets/kubernetes.io/serviceaccount/token
 
 # JWT: any token the mount trusts - a projected token with its own audience, a
 # SPIFFE JWT-SVID, a CI system's OIDC token
 auth-method=jwt
-auth-role=app                                  # optional: the mount's default role
+# optional: the mount's default role
+auth-role=app
 jwt-provider=file  jwt-path=/var/run/secrets/tokens/vault
 
 # AppRole: the role id is an identifier, the secret id a secret
@@ -289,25 +304,34 @@ On a cloud machine the workload already has an identity, and Vault can take it a
 # AWS, iam type: an sts:GetCallerIdentity request signed with the workload's
 # credentials, which Vault replays to AWS to learn who is asking
 auth-method=aws
-auth-role=app                                  # optional: the role named after the IAM principal
-aws-credentials=instance                       # or container, web-identity - as for rds-iam
+# optional: the role named after the IAM principal
+auth-role=app
+# or container, web-identity - as for rds-iam
+aws-credentials=instance
 # or a key pair:  aws-access-key-id=AKIA...  aws-key-provider=file  aws-key-path=...
 #                 aws-session-token-provider=file  aws-session-token-path=...
-aws-iam-server-id=vault.example.com            # optional: Vault's iam_server_id_header_value
-aws-sts-endpoint=sts.amazonaws.com             # the default; must match Vault's sts_endpoint
-aws-sts-region=us-east-1                       # the default; must match Vault's sts_region
+# optional: Vault's iam_server_id_header_value
+aws-iam-server-id=vault.example.com
+# the default; must match Vault's sts_endpoint
+aws-sts-endpoint=sts.amazonaws.com
+# the default; must match Vault's sts_region
+aws-sts-region=us-east-1
 
 # GCP, gce type: the VM's identity token from the metadata server
 auth-method=gcp
 auth-role=app
-gcp-account=default                            # the default
-gcp-audience=http://vault/app                  # the default: http://vault/<auth-role>
+# the default
+gcp-account=default
+# the default: http://vault/<auth-role>
+gcp-audience=http://vault/app
 
 # Azure: the managed identity's token from IMDS, and where the machine lives
 auth-method=azure
 auth-role=app
-azure-resource=https://management.azure.com/   # the default; Vault's azure auth resource
-azure-client-id=...                            # optional, for a user-assigned identity
+# the default; Vault's azure auth resource
+azure-resource=https://management.azure.com/
+# optional, for a user-assigned identity
+azure-client-id=...
 # subscription, resource group and VM (or scale set) name come from IMDS, or all of:
 # azure-subscription-id=...  azure-resource-group=...  azure-vm-name=... | azure-vmss-name=...
 ```
@@ -340,7 +364,8 @@ provider=vault-transit
 address=https://vault:8200
 key-name=field-data
 ciphertext=vault:v1:8SDd3WHDOjf7mq69CyCqYjBXAiQQAVZRkFM13ok481zoCmHnSeDX9vyf7w==
-token-provider=file     token-path=/var/run/secrets/vault-token     # or auth-method=... as for vault
+# or auth-method=... as for vault
+token-provider=file     token-path=/var/run/secrets/vault-token
 # transit-mount=transit  context=<Base64, for a derived key>  namespace=  verify=true  max-length=1024
 ```
 
@@ -360,7 +385,8 @@ plaintext (`VaultTransitSecretProviderTest`).
 
 ```properties
 provider=kms-decrypt
-kms=aws-kms                      # or gcp-kms, azure-key-vault, vault-transit
+# or gcp-kms, azure-key-vault, vault-transit
+kms=aws-kms
 ciphertext=<Base64 the service handed out>
 ```
 
@@ -385,7 +411,8 @@ decoded from each answer, every refusal with what the principal needs, every mal
 
 ```properties
 provider=shamir
-threshold=3                       # optional: refuses shares of a split that needs fewer
+# optional: refuses shares of a split that needs fewer
+threshold=3
 share.1.provider=file
 share.1.path=/run/secrets/share-alice
 share.2.provider=keychain
@@ -431,18 +458,22 @@ every single-character change to a share refused, and a fuzz target on the share
 
 ```properties
 provider=aws-secrets-manager
-region=eu-central-1       secret-id=prod/db     field=password    # needed for a JSON secret
+# needed for a JSON secret
+region=eu-central-1       secret-id=prod/db     field=password
 access-key-id=AKIA...
 key-provider=file         key-path=/run/secrets/aws-secret-key
-session-token-provider=file                                       # temporary credentials
+# temporary credentials
+session-token-provider=file
 session-token-path=/var/run/secrets/aws/session-token
 
 provider=azure-key-vault
-vault-uri=https://my-vault.vault.azure.net    name=db-password    version=...   # optional
+# optional
+vault-uri=https://my-vault.vault.azure.net    name=db-password    version=...
 token-provider=file       token-path=/var/run/secrets/azure/token
 
 provider=gcp-secret-manager
-project=my-project        name=db-password     version=latest                   # optional
+# optional
+project=my-project        name=db-password     version=latest
 token-provider=file       token-path=/var/run/secrets/gcp/token
 ```
 
@@ -468,13 +499,18 @@ store, `tlsRootCert` and `verify` behave the same on both stacks.
 ### Workload identity: no stored credential at all
 
 ```properties
-provider=azure-managed-identity                       # Azure Database for PostgreSQL / MySQL
+# Azure Database for PostgreSQL / MySQL
+provider=azure-managed-identity
 resource=https://ossrdbms-aad.database.windows.net
-client-id=...                                         # a user-assigned identity; optional
+# a user-assigned identity; optional
+client-id=...
 
-provider=gcp-metadata                                 # Cloud SQL IAM authentication
-account=default                                       # or another attached service account
-audience=api://...                                    # optional: the identity token (a JWT) for
+# Cloud SQL IAM authentication
+provider=gcp-metadata
+# or another attached service account
+account=default
+# optional: the identity token (a JWT) for
+audience=api://...
                                                       # this audience, not an access token
 ```
 
@@ -528,9 +564,12 @@ Arc machine.
 
 ```properties
 provider=spiffe-jwt
-audience=https://api.example.com          # comma separated
-socket=unix:///run/spire/agent.sock        # optional: else SPIFFE_ENDPOINT_SOCKET
-spiffe-id=spiffe://example.org/orders      # optional: which of the workload's identities
+# comma separated
+audience=https://api.example.com
+# optional: else SPIFFE_ENDPOINT_SOCKET
+socket=unix:///run/spire/agent.sock
+# optional: which of the workload's identities
+spiffe-id=spiffe://example.org/orders
 ```
 
 Where SPIRE hands out workload identities, the JWT-SVID is the bearer token a service of that
@@ -545,7 +584,8 @@ native memory - is when a pool replaces the connections opened with it.
 
 ```properties
 provider=none
-clientCert=/var/run/secrets/svid.pem          # or clientCertThumbprint=... on Windows
+# or clientCertThumbprint=... on Windows
+clientCert=/var/run/secrets/svid.pem
 clientKey-provider=file
 clientKey-path=/var/run/secrets/svid_key.pem
 ```
@@ -586,7 +626,8 @@ alternative yet, and a guard that blocks what cannot be fixed gets switched off.
 logged, never values.**
 
 ```properties
-seclume.secret-guard=warn                     # warn (default), fail, off
+# warn (default), fail, off
+seclume.secret-guard=warn
 seclume.secret-guard-allow=spring.mail.password
 ```
 

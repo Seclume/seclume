@@ -168,7 +168,8 @@ provider=kms-decrypt
 kms=aws-kms
 key=alias/field-data          region=eu-central-1
 ciphertext=AQIDAHh...==
-credentials=web-identity      # or instance, container; or access-key-id with key-provider
+# or instance, container; or access-key-id with key-provider
+credentials=web-identity
 ```
 
 The principal needs `kms:Decrypt` (AWS), `cloudkms.cryptoKeyVersions.useToDecrypt` (Google)
