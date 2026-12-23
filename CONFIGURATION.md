@@ -69,7 +69,7 @@ is named among the weakened settings at start-up and in `/actuator/seclume`.
 | `authenticationScheme` | `JavaKerberos` | SQL Server with `integratedSecurity`: `NativeAuthentication` for Windows' SSPI. |
 | `serverSpn` | `MSSQLSvc/<host>:<port>` | SQL Server: the service principal, if registered under another name. |
 | `legacyVerifier` | - | Oracle: `11g` for Oracle 11g's password verifier. |
-| `sessionUser` | - | Oracle: the user every session runs as, opened through the login of `user` (proxy authentication, `GRANT CONNECT THROUGH`). The reset then needs no password. |
+| `sessionUser` | - | Oracle: the user every session runs as, opened through the login of `user` (proxy authentication, `GRANT CONNECT THROUGH`). The reset then needs no password. Optional: not set, sessions run as `user` and the database needs no grant. |
 
 ## Several servers
 
