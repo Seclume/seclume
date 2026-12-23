@@ -537,7 +537,20 @@ message names the oldest holders. Beyond that, what matters is what a connection
   commit it. It costs one login, about 8 ms of which PBKDF2 is most, instead of a new
   connection and server process, which under load ran Oracle out of processes (ORA-12516).
   Kerberos and Windows logins cannot log in again on their connection; those sessions are
-  still closed. Foreign JDBC drivers without `SessionReset` retain JDBC-only cleanup and do not
+  still closed.
+
+  **Oracle: sessions through the login (`sessionUser`).** With `sessionUser=app`, the
+  connection logs in as `user` once, and every session on it runs as `app`, opened through
+  that login - Oracle's proxy authentication (`ALTER USER app GRANT CONNECT THROUGH login`).
+  The reset then logs off the session and opens the next one through the login: a new
+  session, cleared as after a login, in one call that carries no credential. The password
+  is read for the login and never again (`LocalSessionThroughTest` counts the reads), and
+  the reset took 4.2 to 4.8 ms instead of 10 to 10.6 (Oracle Free 23.26, same host, 300
+  resets). The server checks the login's session by its id and serial number; nothing of
+  the login's key exchange is kept. A `sessionUser` the login may not connect through to is
+  refused (`28000`), and nothing ever runs in the login's own session. Off by default. Shown
+  with password logins; with Kerberos and Windows logins it also gives those sessions the
+  reset, untested so far. Foreign JDBC drivers without `SessionReset` retain JDBC-only cleanup and do not
   receive this isolation guarantee. Migration with `detach()` / `adopt()` preserves the live
   session and its transaction; cleanup occurs only when the adopted borrow is returned.
 

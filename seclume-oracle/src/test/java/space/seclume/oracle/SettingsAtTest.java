@@ -88,9 +88,10 @@ class SettingsAtTest {
             return (Integer) fallback + 4242;
         }
         if (type == String.class) {
-            // Host and service go into the connect descriptor and are checked:
-            // letters, digits and a dash pass
-            return "x-" + component.getName();
+            // Host and service go into the connect descriptor and the session
+            // user into the login, and all are checked: letters, digits and an
+            // underscore pass all three
+            return "x_" + component.getName();
         }
         if (type.isEnum()) {
             return Arrays.stream(type.getEnumConstants()).filter(c -> c != fallback)

@@ -314,6 +314,75 @@ public final class TtcLogin {
     }
 
     /**
+     * A new session for {@code sessionUser}, opened through the session this
+     * connection logged in with - Oracle's proxy authentication.
+     *
+     * <p>One call, and no credential in it: the server takes the session
+     * named by {@code sessionId} and {@code serialNumber} - the ones the
+     * login's answer gave, see NsChannel.sessionId - as the proof, and
+     * opens the new one if that session's user may connect through to
+     * {@code sessionUser} ({@code ALTER USER ... GRANT CONNECT THROUGH}).
+     * Every call after it runs in the new session. Without the two numbers
+     * the server refuses (ORA-01017). The reference driver sends the login's
+     * {@code AUTH_SESSKEY} along; the server does not need it, and it is not
+     * kept - it is what an offline guess at the password starts from.
+     *
+     * <p>The answer carries no proof of the password, and needs none: it
+     * comes over the connection whose server proved itself at the login.
+     *
+     * @param sequence the call's sequence number
+     */
+    public static void sessionThrough(NsChannel channel, int sequence, String sessionUser,
+                                      String sessionId, String serialNumber,
+                                      String connectString)
+            throws IOException, SQLException {
+        if (sessionId == null || serialNumber == null) {
+            throw new SQLException("the login's answer named no session, so no session can be "
+                    + "opened through it", "08003");
+        }
+        WireBuffer out = channel.beginData();
+        out.putByte((byte) TtcMessage.TYPE_FUNCTION);
+        out.putByte((byte) TtcMessage.FUNC_AUTH_PHASE_TWO);
+        out.putByte((byte) sequence);
+        TtcParameters.putNumber(out, 0);                   // token number
+        out.putByte((byte) 1);                             // a user follows
+        TtcParameters.putNumber(out, sessionUser.length());
+        TtcParameters.putNumber(out, AUTH_MODE_THROUGH);
+        out.putByte((byte) 1);
+        TtcParameters.putNumber(out, THROUGH_PAIR_COUNT);
+        TtcParameters.putNumber(out, 1);
+        TtcParameters.putText(out, sessionUser);
+        TtcParameters.putPair(out, "AUTH_TERMINAL", "unknown", 0);
+        TtcParameters.putPair(out, "AUTH_PROGRAM_NM", "seclume", 0);
+        TtcParameters.putPair(out, "AUTH_MACHINE", "seclume", 0);
+        TtcParameters.putPair(out, "AUTH_PID", "1", 0);
+        TtcParameters.putPair(out, "AUTH_SESSION_ID", sessionId, 0);
+        TtcParameters.putPair(out, "AUTH_SERIAL_NUM", serialNumber, 0);
+        putSessionPairs(out, connectString);
+        channel.sendData();
+        // The answer names the new session; the one it was opened through is
+        // what the next one is opened through as well, so it is kept.
+        readAnswerKeeping(channel, sessionId, serialNumber);
+    }
+
+    /** Logon (0x0001) of a session opened through the current one (0x0400). */
+    static final int AUTH_MODE_THROUGH = 0x0401;
+
+    /** Six pairs of its own, five of putSessionPairs. */
+    private static final int THROUGH_PAIR_COUNT = 11;
+
+    /** Reads a login's answer and leaves the session the channel names as it was. */
+    private static void readAnswerKeeping(NsChannel channel, String sessionId,
+                                          String serialNumber)
+            throws IOException, SQLException {
+        try {
+            readAnswer(channel);
+        } finally {
+            channel.keepSession(sessionId, serialNumber);
+        }
+    }
+
+    /**
      * The second stage for a login the negotiation already authenticated -
      * Kerberos: no user, no password, no session key; the server knows who
      * this is from the ticket.
@@ -525,6 +594,7 @@ public final class TtcLogin {
                             TtcAuth.parametersAt(in, at, MOST_ANSWER_PAIRS);
                     channel.instance(pairs == null ? null
                             : space.seclume.oracle.OracleInstance.of(pairs));
+                    channel.loggedIn(pairs);
                     return;
                 }
                 // The same message the login has always taken for the
@@ -541,6 +611,7 @@ public final class TtcLogin {
                 }
                 checkServerProof(pairs, comboKey, keyLength);
                 channel.instance(space.seclume.oracle.OracleInstance.of(pairs));
+                channel.loggedIn(pairs);
                 return;
             }
         }

@@ -373,6 +373,12 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Performance
 
+- **Oracle: `sessionUser` - the session reset without a login.** With `sessionUser=app` the connection logs in
+  as `user` once and each session runs as `app`, opened through that login (proxy authentication; the database
+  needs `ALTER USER app GRANT CONNECT THROUGH user`). The pool's reset logs the session off and opens the next
+  through the login in one call without a credential: 4.2 to 4.8 ms instead of 10 to 10.6 on Oracle Free 23.26,
+  and the password is read once per connection, not once per reset. A user the login may not connect through to
+  is refused (`28000`); nothing runs in the login's own session. Off by default. `LocalSessionThroughTest`.
 - **SQL Server: a batch whose rows mix nulls and values no longer compiles the statement again at every
   change.** A compiled statement was reused only for a row whose declaration was the same text, and a null
   declares differently from a value (`decimal(38,10)` for a null decimal, `datetime2` against

@@ -2503,10 +2503,14 @@ jobs:
           exit 1
       # LocalLogInAgainTest proves the reset clears an application context;
       # creating one needs this privilege, which APP_USER does not get.
-      - name: Grant create any context
+      # LocalSessionThroughTest needs a user the login may connect through to.
+      - name: Grant create any context, a user to connect through to
         run: |
           echo 'alter session set container=FREEPDB1;
           grant create any context to seclume_test;
+          create user seclume_through no authentication;
+          grant create session to seclume_through;
+          alter user seclume_through grant connect through seclume_test;
           exit' | docker exec -i oracle sqlplus -s / as sysdba
       # The Spring application's own schema: its Flyway wants an empty one,
       # not the one the driver tests have filled.

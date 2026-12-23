@@ -76,14 +76,40 @@ public final class OracleSession implements AutoCloseable {
                            space.seclume.internal.jdbc.TlsStack tlsStack,
                            space.seclume.tls.ClientIdentity identity,
                            space.seclume.oracle.net.AdvancedNegotiation.Mode nativeEncryption,
-                           boolean legacyVerifier11g) {
+                           boolean legacyVerifier11g, String sessionUser) {
+
+        /**
+         * Without a session user - every session runs as {@code user}, what
+         * almost every connection is.
+         */
+        public Settings(String host, int port, String service, String user,
+                        SecretProvider secret, int connectTimeoutMillis, HostList hosts,
+                        ResultLimit resultLimit, TlsMode tls,
+                        space.seclume.internal.jdbc.TlsStack tlsStack,
+                        space.seclume.tls.ClientIdentity identity,
+                        space.seclume.oracle.net.AdvancedNegotiation.Mode nativeEncryption,
+                        boolean legacyVerifier11g) {
+            this(host, port, service, user, secret, connectTimeoutMillis, hosts, resultLimit,
+                    tls, tlsStack, identity, nativeEncryption, legacyVerifier11g, null);
+        }
+
+        /**
+         * The same settings with {@code sessionUser}: the connection logs in
+         * as {@code user}, and every session on it runs as this user, opened
+         * through the first - see {@link OracleSession#logInAgain}.
+         */
+        public Settings withSessionUser(String sessionUser) {
+            return new Settings(host, port, service, user, secret, connectTimeoutMillis, hosts,
+                    resultLimit, tls, tlsStack, identity, nativeEncryption, legacyVerifier11g,
+                    sessionUser);
+        }
 
         /**
          * The same settings with TLS mode {@code mode} - for a caller that
          * talks to a server it knows has no certificate to check, and says so.
          */
         public Settings withTls(TlsMode mode) {
-            return new Settings(host, port, service, user, secret, connectTimeoutMillis, hosts, resultLimit, mode, tlsStack, identity, nativeEncryption, legacyVerifier11g);
+            return new Settings(host, port, service, user, secret, connectTimeoutMillis, hosts, resultLimit, mode, tlsStack, identity, nativeEncryption, legacyVerifier11g, sessionUser);
         }
 
         /**
@@ -97,6 +123,13 @@ public final class OracleSession implements AutoCloseable {
             }
             if (host != null && !host.matches("[A-Za-z0-9._\\-:\\[\\]]+")) {
                 throw new IllegalArgumentException("not a host name: '" + host + "'");
+            }
+            // It goes into the login message as a name, unquoted: the server
+            // folds it to upper case, as it does the user's. A quoted name
+            // with other characters is not supported here.
+            if (sessionUser != null && !sessionUser.matches("[A-Za-z][A-Za-z0-9_$#]{0,127}")) {
+                throw new IllegalArgumentException("a session user is a plain Oracle name - "
+                        + "a letter, then letters, digits, _ $ # - not '" + sessionUser + "'");
             }
         }
 
@@ -182,7 +215,7 @@ public final class OracleSession implements AutoCloseable {
         Settings at(HostList.Host server) {
             return new Settings(server.host(), server.port(), service, user, secret,
                     connectTimeoutMillis, hosts, resultLimit, tls, tlsStack, identity,
-                    nativeEncryption, legacyVerifier11g);
+                    nativeEncryption, legacyVerifier11g, sessionUser);
         }
 
 
@@ -850,6 +883,16 @@ public final class OracleSession implements AutoCloseable {
                 session.setResultLimit(settings.resultLimit());
                 if (osLogin == null) {
                     session.loginSettings = settings;
+                }
+                if (settings.sessionUser() != null) {
+                    // Nothing runs in the session the login made: the first
+                    // statement already runs in one opened through it.
+                    session.sessionUser = settings.sessionUser();
+                    session.throughId = channel.sessionId();
+                    session.throughSerial = channel.serialNumber();
+                    session.connectString = settings.connectString();
+                    session.loginTarget = settings.host() + ":" + settings.port();
+                    session.openSessionThrough();
                 }
                 loggedIn = true;
                 return session;
@@ -1619,7 +1662,36 @@ public final class OracleSession implements AutoCloseable {
 
     /** Whether {@link #logInAgain} can give this connection a new session. */
     public boolean canLogInAgain() {
-        return loginSettings != null && channel.isOpen() && !pipelining;
+        return (loginSettings != null || sessionUser != null) && channel.isOpen() && !pipelining;
+    }
+
+    /**
+     * The user every session on this connection runs as, opened through the
+     * one the login made - or null, where the sessions are the login's own.
+     * See {@link #logInAgain}.
+     */
+    private String sessionUser;
+
+    /**
+     * The session the login made, by its id and serial number: what a
+     * session for {@link #sessionUser} is opened through. Numbers, not a
+     * credential - but only the server's answer to this connection's login
+     * gave them.
+     */
+    private String throughId;
+    private String throughSerial;
+
+    /** The (DESCRIPTION=...) of the login, sent again with each session opened through it. */
+    private String connectString;
+
+    /** host:port of the login, for the authentication event. */
+    private String loginTarget;
+
+    /** A new session for {@link #sessionUser}; every call after it runs there. */
+    private void openSessionThrough() throws IOException, SQLException {
+        space.seclume.oracle.net.TtcLogin.sessionThrough(channel, sequence++, sessionUser,
+                throughId, throughSerial, connectString);
+        channel.answerRead();
     }
 
     /**
@@ -1668,6 +1740,22 @@ public final class OracleSession implements AutoCloseable {
                         result.errorNumber());
             }
             forgetTheSession();
+            if (sessionUser != null) {
+                // The logoff ended the session for sessionUser; the one the
+                // login made is still there, and the next is opened through
+                // it - no credential, no key derivation.
+                space.seclume.jfr.SeclumeEvents.Authentication event =
+                        space.seclume.jfr.Observed.beginLogin();
+                boolean opened = false;
+                try {
+                    openSessionThrough();
+                    opened = true;
+                } finally {
+                    space.seclume.jfr.Observed.endLogin(event, "oracle",
+                            loginTarget, "session-through", opened);
+                }
+                return;
+            }
             space.seclume.jfr.SeclumeEvents.Authentication event =
                     space.seclume.jfr.Observed.beginLogin();
             boolean loggedIn = false;

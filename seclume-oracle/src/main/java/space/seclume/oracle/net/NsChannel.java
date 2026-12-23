@@ -301,6 +301,48 @@ public final class NsChannel implements AutoCloseable {
         instance = named;
     }
 
+    /**
+     * The session the last login answer named: {@code AUTH_SESSION_ID} and
+     * {@code AUTH_SERIAL_NUM}, as the server wrote them, or null. A session
+     * opened through this one names it by these two - see
+     * TtcLogin.sessionThrough. Numbers, not secrets.
+     */
+    private String sessionId;
+    private String serialNumber;
+
+    /** The session id of the last login answer, or null. */
+    public String sessionId() {
+        return sessionId;
+    }
+
+    /** The serial number of the last login answer, or null. */
+    public String serialNumber() {
+        return serialNumber;
+    }
+
+    /** Names the session again - after a login whose answer named another. */
+    void keepSession(String id, String serial) {
+        sessionId = id;
+        serialNumber = serial;
+    }
+
+    /** Taken from a login's answer. */
+    void loggedIn(java.util.List<TtcParameters.Pair> pairs) {
+        String id = null;
+        String serial = null;
+        if (pairs != null) {
+            for (TtcParameters.Pair pair : pairs) {
+                switch (pair.name()) {
+                    case "AUTH_SESSION_ID" -> id = pair.value();
+                    case "AUTH_SERIAL_NUM" -> serial = pair.value();
+                    default -> { }
+                }
+            }
+        }
+        sessionId = id;
+        serialNumber = serial;
+    }
+
     /** Takes the server's field version; ours is never raised by it. */
     public void serverFieldVersion(int server) {
         ttcFieldVersion = Math.min(TtcDataTypes.FIELD_VERSION, server);
