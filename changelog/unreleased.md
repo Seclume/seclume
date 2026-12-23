@@ -498,6 +498,11 @@ Everything merged since the last release, in full - each pull request adds its e
   generated keys. `InsertBenchmark`'s `rewrite` row now sets it on SQL Server, against mssql-jdbc's
   `useBulkCopyForBatchInsert`. `InsertBatchTest`, `LocalRewrittenBatchTest`.
 
+- **`SeclumePool.partIdle()` and `adoptIdle(connection, age)`**: a free, reset connection taken out of a pool,
+  and one taken in among the free ones - `detach` and `adopt` for a connection nobody has borrowed. The lifetime
+  counts from the login, not from the adoption; a login from before the pool's last rotation is refused, and so
+  is every one where the credential ends. While a pool gives connections up it opens none ahead. `IdlePartingTest`.
+
 ## Observability
 
 - **The N+1 in Spring Boot with one property.** `seclume.query-storms=true` installs `QueryStorms` -

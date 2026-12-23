@@ -258,7 +258,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         if (!permits.tryAcquire()) {
             return false;
         }
-        if (suspended) {
+        if (suspended || parting) {
             permits.release();
             return false;
         }
@@ -1594,6 +1594,173 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
     }
 
+    /**
+     * A free connection taken out of a pool, and how long ago it logged in.
+     *
+     * @param connection the driver's connection, reset and unlent
+     * @param age        since its login, for the lifetime in the pool it goes to
+     */
+    public record Parted(Connection connection, Duration age) {
+    }
+
+    /**
+     * Takes a free connection out of the pool for good and hands it to the
+     * caller - {@link #detach} for a connection nobody has borrowed. For an
+     * application that stops and whose logged-in connections another instance
+     * of it can still use, through {@link #adoptIdle}.
+     *
+     * <p>Given is what this pool would lend: its reset answered, within
+     * {@code maxLifetime}, not marked by a rotation. One that is not is closed
+     * and the next looked at. A pool whose credential ends at some moment, or
+     * whose source cannot say, gives nothing: such a user is often dropped
+     * when the instance it was issued to stops, and its sessions with it.
+     *
+     * <p>From the first call on the pool opens no connection ahead of a
+     * borrower: housekeeping would otherwise log in anew for each one that
+     * leaves. A borrower still gets one. {@link #resume} ends that.
+     *
+     * @return the connection, the caller's from here on - or null when none is
+     *         free that may go
+     * @throws SQLException when the pool is closed
+     */
+    public Parted partIdle() throws SQLException {
+        if (closed) {
+            throw new SQLException("this pool is closed", "08003");
+        }
+        if (credentialEnds()) {
+            return null;
+        }
+        parting = true;
+        for (PoolEntry entry; (entry = claimIdle()) != null; ) {
+            long now = System.nanoTime();
+            Connection connection;
+            try {
+                boolean tooOld = !settings.getMaxLifetime().isZero()
+                        && entry.ageNanos(now) > settings.getMaxLifetime().toNanos();
+                if (tooOld || entry.isRetiringOnReturn()
+                        || entry.credentialDeadline() != Long.MAX_VALUE || !settle(entry)) {
+                    retire(entry);
+                    continue;
+                }
+                entry.closeStatements();
+                connection = entry.connection();
+            } catch (Throwable failure) {
+                retire(entry);
+                throw failure;
+            }
+            entry.set(PoolEntry.State.CLOSED);
+            if (!entries.remove(entry)) {
+                continue;                        // close() retired it meanwhile
+            }
+            permits.release();
+            detached.increment();
+            signal();
+            space.seclume.jfr.Observed.poolHandover(settings.getName(), "detach", true);
+            return new Parted(connection, Duration.ofNanos(entry.ageNanos(now)));
+        }
+        return null;
+    }
+
+    /**
+     * Takes a connection {@link #partIdle} gave - by this pool or by the same
+     * pool of another instance - in among the free ones.
+     *
+     * <p>It is lent like any other from then on, so it has to pass for one:
+     * its lifetime counts from its login, and a login from before this pool's
+     * last rotation is refused, as is any where the credential ends. It is
+     * asked whether it answers before it is parked. That it leads to the same
+     * database as the same user is for the caller to know.
+     *
+     * @param age since its login, as {@link Parted#age} said, plus whatever
+     *            passed since then
+     * @return whether it is the pool's now; if not, it is still the caller's
+     *         to close
+     */
+    public boolean adoptIdle(Connection connection, Duration age) {
+        java.util.Objects.requireNonNull(connection, "connection");
+        boolean taken = takeIdle(connection, age);
+        space.seclume.jfr.Observed.poolHandover(settings.getName(), "adopt", taken);
+        return taken;
+    }
+
+    private boolean takeIdle(Connection connection, Duration age) {
+        if (closed || suspended || age.isNegative() || credentialEnds()
+                || !settings.getMaxLifetime().isZero()
+                        && age.compareTo(settings.getMaxLifetime()) >= 0) {
+            return false;
+        }
+        long generation = rotation.get();
+        if (generation != 0 && age.compareTo(Duration.ofNanos(System.nanoTime() - rotatedAt)) >= 0) {
+            return false;                        // logged in with the password before
+        }
+        if (!permits.tryAcquire()) {
+            return false;
+        }
+        PoolEntry entry = null;
+        try {
+            entry = new PoolEntry(connection, age.toNanos());
+            if (!connection.isValid((int) Math.max(1,
+                    settings.getValidationTimeout().toSeconds()))) {
+                permits.release();
+                return false;
+            }
+            if (!settings.getLeakDetectionThreshold().isZero()) {
+                traceStatements(connection);
+            }
+        } catch (SQLException | RuntimeException cannotSay) {
+            permits.release();
+            return false;
+        } catch (Error e) {
+            permits.release();
+            throw e;
+        }
+        entries.add(entry);
+        // Added first and checked after, as for a login - see newEntry.
+        if (rotation.get() != generation || closed) {
+            if (entries.remove(entry)) {
+                entry.set(PoolEntry.State.CLOSED);
+                permits.release();
+                return false;
+            }
+            return true;                         // close() saw it, and closed it
+        }
+        adopted.increment();
+        park(entry);
+        if (closed) {
+            // close() may have swept the slots just before it was parked.
+            for (int i = 0; i < free.length(); i++) {
+                if (free.get(i) == entry && free.compareAndSet(i, entry, null)) {
+                    retire(entry);
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether a login of this pool stops being good at some moment, or might.
+     * Asked of the source each time: {@link #credentialTimes} answers never
+     * for a source that cannot say while a maxLifetime bounds the connection,
+     * which is right for a pool's own and not for one that goes elsewhere.
+     */
+    private boolean credentialEnds() {
+        Supplier<Instant> expiry = settings.getCredentialExpiry();
+        if (expiry == null) {
+            return false;
+        }
+        try {
+            return expiry.get() != null;
+        } catch (RuntimeException cannotSay) {
+            return true;
+        }
+    }
+
+    /** Set by partIdle, cleared by resume: nothing is opened ahead meanwhile. */
+    private volatile boolean parting;
+
+    /** When the last rotation began, on the {@code nanoTime} scale; meaningless before one. */
+    private volatile long rotatedAt;
+
     /** Closes a connection for good and removes it from the inventory. */
     private void retire(PoolEntry entry) {
         changing.incrementAndGet();
@@ -2050,6 +2217,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         if (closeIdleNow) {
             closingRotations.incrementAndGet();          // before the count: see newEntry
         }
+        rotatedAt = System.nanoTime();                   // before the count: see adoptIdle
         rotation.incrementAndGet();
         int closed = 0;
         if (closeIdleNow) {
@@ -2328,6 +2496,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     /** After a restore: housekeeping fills the pool again, from new logins. */
     public void resume() {
         suspended = false;
+        parting = false;
     }
 
     /** Connections lent out right now. */
