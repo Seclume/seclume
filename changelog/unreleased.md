@@ -91,6 +91,12 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **Pool: a request past its deadline gets no connection on the immediate path either, and lane waits count as
+  timeouts.** `getConnectionIfReady` lent a free connection after the request's deadline had passed. The time a lane
+  supplier takes now comes out of the borrow's budget, and a borrow whose budget ran out in the lane is refused rather
+  than given at least a nanosecond. A lane that stays full until the deadline counts in `statistics().timeouts()` and
+  says it was the request's deadline; an interrupted lane wait is no longer reported as timed out.
+  `RequestDeadlineWaitTest`.
 - **PostgreSQL: batches and pipeline blocks keep to the request's deadline and the query timeout.** A single execute
   past a `RequestDeadline` was refused with `HYT00`, but `executeBatch` sent its rows anyway, and a batch ran past
   `setQueryTimeout`. Batches now run under the same clock as a single statement. A pipeline block queues nothing once

@@ -325,13 +325,49 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                     "08003");
         }
         boolean byRequest = left < wait;
-        PoolLanes.Lane lane = lanes == null ? null : lanes.current();
-        if (lane == null) {
+        if (lanes == null) {
             return borrow(now, left, byRequest, null);
         }
-        long waited = lanes.enter(lane, left);
-        long from = waited == 0 ? now : System.nanoTime(); // mutation-equivalent: where nothing was waited, the clock read again says the same; PoolLaneTest shows the wait counted
-        return borrow(from, Math.max(1, left - waited), byRequest, lane);
+        // The lane comes from the application's supplier, which may take its
+        // time: the budget is what is left after it, not before.
+        PoolLanes.Lane lane = lanes.current();
+        if (lane == null) {
+            long after = System.nanoTime();
+            long rest = left - (after - now);
+            if (rest <= 0) {
+                throw pastTheDeadline(byRequest);
+            }
+            return borrow(after, rest, byRequest, null);
+        }
+        long entering = System.nanoTime();
+        long rest = left - (entering - now);
+        if (rest <= 0) {
+            throw pastTheDeadline(byRequest);
+        }
+        try {
+            lanes.enter(lane, rest);
+        } catch (PoolLanes.LaneTimedOut full) {
+            timeouts.increment();
+            throw byRequest ? new SQLTransientConnectionException(settings.getName()
+                    + " - the request's deadline passed while waiting in lane " + lane.name
+                    + "; no connection was handed out", "08003", full) : full;
+        }
+        long entered = System.nanoTime();
+        rest = left - (entered - now);
+        if (rest <= 0) {
+            lane.free.release();
+            throw pastTheDeadline(byRequest);
+        }
+        return borrow(entered, rest, byRequest, lane);
+    }
+
+    /** The borrow's time ran out before a connection was taken. */
+    private SQLTransientConnectionException pastTheDeadline(boolean byRequest) {
+        timeouts.increment();
+        return new SQLTransientConnectionException(settings.getName() + (byRequest
+                ? " - the request's deadline passed before a connection was taken"
+                : " - the connection timeout passed before a connection was taken")
+                + "; no connection was handed out", "08003");
     }
 
     private Connection borrow(long now, long left, boolean byRequest, PoolLanes.Lane lane)
@@ -411,6 +447,15 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             return null;                    // a lane may have to wait: an ordinary borrow
         }
         long now = System.nanoTime();
+        // A request past its deadline is given nothing here either - the rule
+        // is getConnection's, whichever way the connection is asked for.
+        if (space.seclume.RequestDeadline.isSet()
+                && space.seclume.RequestDeadline.nanosLeft(now, Long.MAX_VALUE) <= 0) {
+            timeouts.increment();
+            throw new SQLTransientConnectionException(settings.getName()
+                    + " - the request's deadline had passed; no connection was handed out",
+                    "08003");
+        }
         // Every free connection is looked at, not only the first: the first
         // is usually the one this thread just gave back, whose reset answer
         // is still on its way. Those passed over go back afterwards.

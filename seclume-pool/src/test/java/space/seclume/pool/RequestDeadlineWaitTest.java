@@ -52,4 +52,63 @@ class RequestDeadlineWaitTest {
             }
         }
     }
+
+    /** The immediate borrow keeps the same rule: a request past its deadline gets nothing. */
+    @Test
+    void theImmediateBorrowGivesNothingPastTheDeadline() throws Exception {
+        try (SeclumePool pool = new SeclumePool(new StubDataSource(), oneConnection())) {
+            pool.getConnection().close();               // a free, warm one is there
+            assertThrows(SQLTransientConnectionException.class, () -> RequestDeadline.call(
+                    Duration.ZERO, pool::getConnectionIfReady));
+            assertEquals(1, pool.statistics().timeouts());
+            try (Connection after = pool.getConnectionIfReady()) {
+                assertTrue(after != null, "without a deadline it lends as before");
+            }
+        }
+    }
+
+    /** The lane supplier's own time comes out of the budget. */
+    @Test
+    void aSlowLaneSupplierSpendsTheBudget() throws Exception {
+        PoolSettings settings = oneConnection();
+        settings.setMaximumPoolSize(2);
+        settings.setLanes(java.util.Map.of("report", 1));
+        settings.setLane(() -> {
+            try {
+                Thread.sleep(150);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return "report";
+        });
+        try (SeclumePool pool = new SeclumePool(new StubDataSource(), settings)) {
+            assertThrows(SQLTransientConnectionException.class, () -> RequestDeadline.call(
+                    Duration.ofMillis(40), pool::getConnection));
+            assertEquals(java.util.Map.of("report", 0), pool.lanesInUse(), "no place kept");
+            assertEquals(0, pool.statistics().active());
+            try (Connection after = pool.getConnection()) {
+                assertTrue(after.isValid(1));
+            }
+        }
+    }
+
+    /** A full lane until the deadline is a timeout, counted as one and named as the request's. */
+    @Test
+    @SuppressWarnings("try")
+    void aFullLaneUntilTheDeadlineIsCountedAsATimeout() throws Exception {
+        PoolSettings settings = oneConnection();
+        settings.setMaximumPoolSize(2);
+        settings.setConnectionTimeout(Duration.ofMillis(750));
+        settings.setLanes(java.util.Map.of("report", 1));
+        settings.setLane(() -> "report");
+        try (SeclumePool pool = new SeclumePool(new StubDataSource(), settings);
+             Connection held = pool.getConnection()) {
+            long before = pool.statistics().timeouts();
+            SQLTransientConnectionException full = assertThrows(SQLTransientConnectionException.class,
+                    () -> RequestDeadline.call(Duration.ofMillis(50), pool::getConnection));
+            assertTrue(full.getMessage().contains("request's deadline"), full.getMessage());
+            assertEquals(before + 1, pool.statistics().timeouts());
+            assertEquals(java.util.Map.of("report", 1), pool.lanesInUse());
+        }
+    }
 }

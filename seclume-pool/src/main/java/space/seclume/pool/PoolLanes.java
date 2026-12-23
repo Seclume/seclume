@@ -115,21 +115,33 @@ final class PoolLanes {
         long began = System.nanoTime();
         PoolEvents.LaneWait waiting = PoolEvents.beginLaneWait();
         boolean entered = false;
+        boolean interrupted = false;
         try {
             entered = lane.free.tryAcquire(Math.max(0, nanos), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
+            interrupted = true;
             Thread.currentThread().interrupt();
             throw new SQLTransientConnectionException(pool + " - interrupted while waiting "
                     + "in lane " + lane.name, "08003", e);
         } finally {
-            PoolEvents.endLaneWait(waiting, pool, lane.name, lane.inUse(), !entered);
+            // Timed out only when the time ran out - not when interrupted.
+            PoolEvents.endLaneWait(waiting, pool, lane.name, lane.inUse(),
+                    !entered && !interrupted);
         }
         if (!entered) {
-            throw new SQLTransientConnectionException(pool + " - lane " + lane.name
-                    + " had all its " + lane.limit + " connections in use for the whole wait",
-                    "08003");
+            throw new LaneTimedOut(pool + " - lane " + lane.name
+                    + " had all its " + lane.limit + " connections in use for the whole wait");
         }
         return System.nanoTime() - began; // mutation-equivalent: the borrow ends at the same instant whichever way the wait is counted; it makes the clock be read again
+    }
+
+    /** A lane that stayed full for the whole wait - a timeout, counted as one. */
+    static final class LaneTimedOut extends SQLTransientConnectionException {
+        private static final long serialVersionUID = 1L;
+
+        LaneTimedOut(String message) {
+            super(message, "08003");
+        }
     }
 
     /** What each lane has borrowed now. */
