@@ -58,10 +58,21 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
 
     /** @param whole all the rows are in the block: nothing more is fetched */
     PgResultSet(ResultBlock block, Statement statement, boolean whole) {
+        this(block, statement, whole, null);
+    }
+
+    /**
+     * @param released what frees the block once this result is closed - for a
+     *                 block of its own; {@code null} when the statement reuses it
+     */
+    PgResultSet(ResultBlock block, Statement statement, boolean whole, Runnable released) {
         super(statement);
         this.block = block;
         this.owner = !whole && statement instanceof PgStatement pg ? pg : null;
+        this.released = released;
     }
+
+    private final Runnable released;
 
     /**
      * Asks the statement for the next block.
@@ -496,11 +507,14 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
     }
 
     /**
-     * Nothing to free here: the block belongs to the statement and is reused
-     * by the next execution. Closing it here would pull the memory out from
-     * under the statement.
+     * A block the statement reuses stays: closing it here would pull the
+     * memory out from under the statement's next execution. A block of this
+     * result's own - a pipelined query's - goes now.
      */
     @Override
     protected void release() {
+        if (released != null) {
+            released.run();
+        }
     }
 }

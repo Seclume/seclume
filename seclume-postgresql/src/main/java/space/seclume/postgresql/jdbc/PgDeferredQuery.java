@@ -132,7 +132,18 @@ final class PgDeferredQuery implements PgSession.RowHandler, Pipeline.Deferred {
             throw new SQLException("the statement returned no result set - query() is for "
                     + "statements that do", "07000");
         }
-        result = new PgResultSet(block, statement, true);
+        result = new PgResultSet(block, statement, true, this::released);
         return result;
+    }
+
+    /**
+     * The caller closed the result: its rows go now, not when the statement
+     * closes - a statement that runs many blocks held every result's buffer.
+     */
+    private void released() {
+        if (block != null) {
+            block.close();
+        }
+        statement.forgetDeferred(this);
     }
 }

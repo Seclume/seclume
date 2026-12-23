@@ -238,4 +238,43 @@ class LocalRequestDeadlineTest {
         }
         return ids;
     }
+
+    /**
+     * A pipelined query's result frees its rows when it is closed, not when
+     * its statement is: a statement run in many blocks held every one.
+     */
+    @Test
+    void aClosedPipelinedResultLetsGoOfItsRows() throws Exception {
+        try (Connection c = DriverManager.getConnection(url);
+             java.sql.PreparedStatement one = c.prepareStatement("select ?::int")) {
+            c.setAutoCommit(false);
+            PgStatement held = one.unwrap(PgPreparedStatement.class);
+            for (int i = 0; i < 64; i++) {
+                try (space.seclume.Pipeline pipeline = space.seclume.Pipeline.open(c)) {
+                    one.setInt(1, i);
+                    try (ResultSet rows = pipeline.query(one).get()) {
+                        rows.next();
+                        assertEquals(i, rows.getInt(1));
+                    }
+                }
+            }
+            assertEquals(0, held.deferredHeld(), "closed results hold nothing");
+
+            ResultSet kept;
+            try (space.seclume.Pipeline pipeline = space.seclume.Pipeline.open(c)) {
+                one.setInt(1, 1);
+                space.seclume.Pipeline.Deferred first = pipeline.query(one);
+                one.setInt(1, 2);
+                space.seclume.Pipeline.Deferred second = pipeline.query(one);
+                first.get().close();
+                kept = second.get();
+            }
+            assertEquals(1, held.deferredHeld(), "the open one is still held");
+            assertTrue(kept.next(), "another query's open result stays readable");
+            assertEquals(2, kept.getInt(1));
+            kept.close();
+            assertEquals(0, held.deferredHeld());
+            c.rollback();
+        }
+    }
 }
