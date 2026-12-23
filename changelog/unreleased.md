@@ -322,11 +322,18 @@ Everything merged since the last release, in full - each pull request adds its e
   in a control packet ahead of the next answer) that it is to end; the answer was refused as "expected a DATA
   packet, got CONTROL". It is now read past the notice, and the connection reports `isValid() == false` so that
   a pool does not lend it again. `InbandNotificationTest`, `LocalOracleFanTest`.
-- **SQL Server Always Encrypted, read.** `columnEncryptionSetting=Enabled` with the column master key from a secret
-  provider (`columnMasterKey-provider=...`) reads encrypted columns as their plain values and real types. The
-  master key and the column keys stay in native memory; a column key is used only if its wrapping is signed by the
-  master key, and a value only after its MAC. The RSA keys of the key backends (OpenSSL, CNG) can now decrypt
-  RSA-OAEP. `AlwaysEncryptedTest`, `ColumnEncryptionTest`, `OaepDecryptTest`.
+- **SQL Server Always Encrypted.** `columnEncryptionSetting=Enabled` with the column master key from a secret
+  provider (`columnMasterKey-provider=...`) reads encrypted columns as their plain values and real types, and
+  sends parameters for encrypted columns encrypted: plain Java values, no vendor types, in every statement, batch
+  and procedure call. Which parameters those are is asked once per statement text
+  (`sp_describe_parameter_encryption`); where a value's own type does not fit the column - a `decimal`, a `char`
+  column, a `datetime` - the server's answer names the column's type and that is used. The question cannot roll
+  back the caller's transaction, under `XACT_ABORT ON` either. A value the column cannot hold exactly is refused
+  before it is sent, not rounded. The master key and the column keys stay in native memory, and so does each
+  value while it is encrypted; a column key is used only if its wrapping is signed by the master key, and a value
+  only after its MAC. The RSA keys of the key backends (OpenSSL, CNG) can now decrypt RSA-OAEP.
+  `AlwaysEncryptedTest` (mssql-jdbc reads what seclume wrote, and the other way round), `ColumnEncryptionTest`,
+  `ParameterEncryptionTest`, `AlwaysEncryptedFuzzTest`, `OaepDecryptTest`.
 - **PostgreSQL logical replication.** `replication=database` opens a replication connection, and
   `PgConnection.startLogicalReplication(slot, from, options)` streams the slot's changes as its output plugin sends
   them (`pgoutput`, `test_decoding`, `wal2json`), with `acknowledge(lsn)` moving the slot. `LocalLogicalReplicationTest`.

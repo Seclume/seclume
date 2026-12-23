@@ -1041,6 +1041,7 @@ public final class TdsSession implements AutoCloseable {
                 }
                 session.columnKeys = settings.columnEncryption().open();
             }
+            session.collation = response.collation();
             byte[] acknowledged = response.recoveryAcknowledged();
             if (acknowledged != null) {
                 try {
@@ -2197,6 +2198,9 @@ public final class TdsSession implements AutoCloseable {
             throw new IOException("expected a result, got type 0x" + Integer.toHexString(type));
         }
         tokens.finish();
+        if (tokens.collation() != null) {
+            collation = tokens.collation();
+        }
         if (recovery != null) {
             if (resetAsked) {
                 recovery.reset();            // the request that carried it has been answered
@@ -2390,6 +2394,22 @@ public final class TdsSession implements AutoCloseable {
 
     /** The column encryption keys this session unwrapped; null without Always Encrypted. */
     private ColumnEncryption.Session columnKeys;
+
+    /** The session's Always Encrypted keys - null when it does not decrypt or encrypt. */
+    public ColumnEncryption.Session columnKeys() {
+        return columnKeys;
+    }
+
+    /** The database's collation, as the server last named it: five bytes, or null. */
+    private byte[] collation;
+
+    /**
+     * The database's collation - what an encrypted text parameter says it was
+     * encoded in, as mssql-jdbc says; the server refuses one that names none.
+     */
+    public byte[] collation() {
+        return collation == null ? null : collation.clone();
+    }
 
     @Override
     public void close() {

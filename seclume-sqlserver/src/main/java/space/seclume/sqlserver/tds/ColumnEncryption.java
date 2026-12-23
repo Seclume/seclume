@@ -23,9 +23,9 @@ import space.seclume.secret.SecretProviders;
 import space.seclume.secret.SecretScope;
 
 /**
- * SQL Server's Always Encrypted, the reading half: the values of an encrypted
- * column are decrypted here, in the driver, and the server never sees them in
- * the clear.
+ * SQL Server's Always Encrypted: the values of an encrypted column are
+ * decrypted and encrypted here, in the driver, and the server never sees them
+ * in the clear.
  *
  * <p>Three keys stand between a value and its plaintext:
  *
@@ -40,15 +40,13 @@ import space.seclume.secret.SecretScope;
  *       taken only when its signature, made with the master key, checks out -
  *       a server cannot hand the client a key of its own choosing - and is
  *       unwrapped into secret memory;</li>
- *   <li>the <b>cell keys</b> derived from it: one for AES-256-CBC and one for
- *       HMAC-SHA256. Every value's MAC is checked, in constant time, before a
- *       byte of it is decrypted.</li>
+ *   <li>the <b>cell keys</b> derived from it: one for AES-256-CBC, one for
+ *       HMAC-SHA256 and one for the IV of a deterministic value. Every value's
+ *       MAC is checked, in constant time, before a byte of it is decrypted.</li>
  * </ul>
  *
- * <p>Writing to encrypted columns - parameters, which need
- * {@code sp_describe_parameter_encryption} - and the secure enclaves are not
- * done here; an encrypted parameter is refused by the server, not sent in the
- * clear.
+ * <p>Parameters for encrypted columns are encrypted with the same keys - see
+ * {@link ParameterEncryption}. The secure enclaves are not done here.
  */
 public final class ColumnEncryption {
 
@@ -282,21 +280,24 @@ public final class ColumnEncryption {
         }
     }
 
-    /** The two keys a value is protected with. */
+    /** The three keys a value is protected with. */
     static final class CellKey implements AutoCloseable {
 
         private final AesKey encryption;
         private final SecretScope mac;
+        private final SecretScope iv;
 
-        CellKey(AesKey encryption, SecretScope mac) {
+        CellKey(AesKey encryption, SecretScope mac, SecretScope iv) {
             this.encryption = encryption;
             this.mac = mac;
+            this.iv = iv;
         }
 
         @Override
         public void close() {
             encryption.close();
             mac.close();
+            iv.close();
         }
     }
 
@@ -305,6 +306,8 @@ public final class ColumnEncryption {
     private static final byte[] ENCRYPTION_LABEL = ("Microsoft SQL Server cell encryption key "
             + ALGORITHM_TEXT).getBytes(StandardCharsets.UTF_16LE); // seclume-allow: a fixed, public label of the key derivation
     private static final byte[] MAC_LABEL = ("Microsoft SQL Server cell MAC key "
+            + ALGORITHM_TEXT).getBytes(StandardCharsets.UTF_16LE); // seclume-allow: a fixed, public label of the key derivation
+    private static final byte[] IV_LABEL = ("Microsoft SQL Server cell IV key "
             + ALGORITHM_TEXT).getBytes(StandardCharsets.UTF_16LE); // seclume-allow: a fixed, public label of the key derivation
 
     /**
@@ -399,14 +402,18 @@ public final class ColumnEncryption {
         try (Arena arena = Arena.ofConfined();
              SecretScope encryption = SecretScope.allocate(32)) {
             SecretScope mac = SecretScope.allocate(32);
+            SecretScope iv = SecretScope.allocate(32);
             try {
                 label(root, ENCRYPTION_LABEL, encryption.segment(), arena);
                 label(root, MAC_LABEL, mac.segment(), arena);
+                label(root, IV_LABEL, iv.segment(), arena);
                 encryption.length(32); // mutation-equivalent: what the scope says of itself; the keys are read from the segment
                 mac.length(32); // mutation-equivalent: what the scope says of itself; the keys are read from the segment
-                return new CellKey(new AesKey(encryption.segment(), 0, 32), mac);
+                iv.length(32); // mutation-equivalent: what the scope says of itself; the keys are read from the segment
+                return new CellKey(new AesKey(encryption.segment(), 0, 32), mac, iv);
             } catch (RuntimeException e) {
                 mac.close();
+                iv.close();
                 throw e;
             }
         }
@@ -423,6 +430,60 @@ public final class ColumnEncryption {
 
     /** Version, MAC and IV in front of every encrypted value. */
     private static final int HEADER = 1 + 32 + 16;
+
+    /** The IVs of randomized values. */
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
+
+    /** How long the encrypted form of {@code length} bytes of plaintext is. */
+    static int encryptedLength(int length) {
+        return HEADER + (length / Aes.BLOCK + 1) * Aes.BLOCK;
+    }
+
+    /**
+     * Encrypts {@code length} bytes of {@code plain} into {@code out}, which
+     * has room for {@link #encryptedLength}, and returns how long that is:
+     * version 1, the MAC, the IV, and the plaintext under AES-256-CBC with
+     * PKCS#7 padding - what {@link #decrypt} reads.
+     *
+     * <p>{@code kind} 1 is deterministic: the IV is the HMAC of the plaintext
+     * under the IV key, so the same value is the same ciphertext and the
+     * server can compare it. Anything else is randomized: a fresh IV for
+     * every value. The plaintext is copied into {@code out} and encrypted in
+     * place there, so {@code out} must be native memory the caller clears if
+     * this throws.
+     */
+    static int encrypt(CellKey key, int kind, MemorySegment plain, int length, MemorySegment out) {
+        int padded = (length / Aes.BLOCK + 1) * Aes.BLOCK;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment iv = arena.allocate(32);
+            if (kind == 1) {
+                try (Hmac hmac = new Hmac(HashAlgorithm.SHA_256, key.iv.segment(), 0, 32)) {
+                    hmac.update(plain, 0, length);
+                    hmac.doFinal(iv, 0);
+                }
+            } else {
+                byte[] fresh = new byte[16]; // seclume-allow: an IV, public and sent in front of the value
+                RANDOM.nextBytes(fresh);
+                MemorySegment.copy(fresh, 0, iv, ValueLayout.JAVA_BYTE, 0, 16);
+            }
+            MemorySegment.copy(plain, 0, out, HEADER, length);
+            byte pad = (byte) (padded - length);
+            out.asSlice(HEADER + length, padded - length).fill(pad);
+            Aes.cbcEncrypt(key.encryption, iv, out, HEADER, out, HEADER, padded);
+            out.set(ValueLayout.JAVA_BYTE, 0, (byte) 1);
+            MemorySegment.copy(iv, 0, out, 33, 16);
+            MemorySegment one = arena.allocate(1);
+            one.set(ValueLayout.JAVA_BYTE, 0, (byte) 1);
+            try (Hmac hmac = new Hmac(HashAlgorithm.SHA_256, key.mac.segment(), 0, 32)) {
+                hmac.update(out, 0, 1);                             // the version
+                hmac.update(out, 33, 16 + padded);                  // IV and ciphertext
+                hmac.update(one, 0, 1);                             // the version's length
+                hmac.doFinal(out, 1);
+            }
+            iv.fill((byte) 0);
+            return HEADER + padded;
+        }
+    }
 
     /**
      * Decrypts the value of {@code length} bytes at {@code at} into

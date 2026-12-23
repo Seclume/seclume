@@ -217,16 +217,31 @@ providers each have a page of their own: [TLS.md](TLS.md),
   (2022 and earlier, or a session taken over from elsewhere) is sent no `float[]`: binding one
   is refused with `0A000`. Bind the text form instead.
 
-- **Always Encrypted, read.** With `columnEncryptionSetting=Enabled` and the column master key
+- **Always Encrypted.** With `columnEncryptionSetting=Enabled` and the column master key
   from a secret provider (`columnMasterKey-provider=file&columnMasterKey-path=...`), encrypted
   columns read as their plain values and report their real types, deterministic and randomized,
   every type Always Encrypted takes but the large-value types it refuses. The master key is read into
   native memory and stays there. A column encryption key is unwrapped there with RSA-OAEP only
   if its wrapping is signed by that key; a value's MAC is checked, in constant time, before
   anything is decrypted. The cell keys never reach the heap; the plain values do, as every value
-  a query reads does. Writing to encrypted columns (parameters) and secure enclaves are not
-  there yet: a statement that would need them is refused by the server. Shown against SQL Server
-  2022 with the values written by mssql-jdbc (`AlwaysEncryptedTest`).
+  a query reads does.
+
+  Parameters for encrypted columns are sent encrypted, from plain Java values: `setString`,
+  `setBigDecimal`, `setTimestamp`, `setObject` and the rest, in statements, batches and procedure
+  calls. The driver asks the server once per statement text which parameters go to encrypted
+  columns (`sp_describe_parameter_encryption`, one round trip, remembered for the process).
+  Each value is declared as narrowly as it allows; where the column wants its own type - a
+  `decimal` has to match exactly, a `char` column takes no `nvarchar`, a `datetime` is not a
+  `datetime2` - the server names that type when it refuses, and it is used from then on. The
+  question turns `XACT_ABORT` off within its own call, so a refused declaration never rolls back
+  the caller's transaction. A value is put into its column's form in native memory and encrypted
+  there; one the column cannot hold exactly (more decimal places, too long, non-ASCII text for a
+  `char` or `varchar` column) is refused before it is sent rather than rounded. Deterministic
+  values are the same ciphertext as mssql-jdbc's, so lookups and joins on them work across both.
+  A statement the server cannot describe is refused, not sent with its parameters in the clear.
+  A batch for encrypted columns goes one call per row, not as a multi-row insert. Secure enclaves
+  are not there. Shown against SQL Server 2022 both ways: seclume reads what mssql-jdbc wrote and
+  mssql-jdbc reads what seclume wrote (`AlwaysEncryptedTest`).
 
 - **Table-valued parameters.** `setObject(i, TableValue.of("dbo.order_lines", rows))` sends a
   whole table as one parameter, for a statement or a procedure's `readonly` argument.
