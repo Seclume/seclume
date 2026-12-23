@@ -129,6 +129,11 @@ Everything merged since the last release, in full - each pull request adds its e
   next `executeUpdate` sent the batch's last row again - even after `setInt` or `clearParameters`. Mutable values
   are now copied at `addBatch`, and the batch is sent through parameters of its own. Also in 0.18.0.
   `LocalBatchBindingTest`.
+- **R2DBC: `contains` finds a column by the same rule as `get` and `getColumnMetadata`.** It lower-cased both names,
+  while the others compared ignoring case, so a column `İD` was found by `get("id")` and missed by `contains("id")`.
+  All three use one rule now, and a result wider than sixteen columns looks names up in an index made at the first
+  lookup instead of walking the columns each time. A null name is refused with `IllegalArgumentException`.
+  `RowMetadataTest`.
 - **R2DBC: a positive timeout is never rounded down to none.** `setStatementTimeout` and `setLockWaitTimeout` cut to
   whole milliseconds before rounding up, so a timeout under a millisecond became no timeout at all (PostgreSQL's
   `lock_timeout = 0`), and `Long.MAX_VALUE` milliseconds overflowed to one second. They now round up from the
