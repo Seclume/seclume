@@ -1711,8 +1711,9 @@ public final class TdsSession implements AutoCloseable {
                     out.putShortLe((short) PROC_SP_EXECUTE);
                     out.putShortLe((short) 0);        // no options
                     TdsParameters.writeInt(out, "", prepared.handle());
-                    sensitive = parameters.sensitive();
                     try {
+                        sensitive = space.seclume.internal.jdbc.NativeValue.both(sensitive,
+                                parameters.sensitive());
                         parameters.writeAll(out);
                     } catch (SQLException refused) {
                         endBehindTheLastRow(out, before, sent, refused);
@@ -1775,8 +1776,8 @@ public final class TdsSession implements AutoCloseable {
                     TdsParameters.writeStatementText(out, declarations.get(at));
                     // Every block's, not the last one's: the answer to any of
                     // them may echo a value.
-                    group.addAll(values.get(at).sensitive());
                     try {
+                        group.addAll(values.get(at).sensitive());
                         values.get(at).writeAll(out);
                     } catch (SQLException refused) {
                         sensitive = java.util.List.copyOf(group);

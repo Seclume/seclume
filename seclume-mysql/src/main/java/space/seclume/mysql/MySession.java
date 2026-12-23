@@ -1665,7 +1665,7 @@ public final class MySession implements AutoCloseable {
             confirmPending();
             WireBuffer out = command(COM_QUERY);
             out.putText(sql);
-            channel.end();
+            endCommand();
             channel.flush();
             readResult(handler, false);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
@@ -1702,7 +1702,7 @@ public final class MySession implements AutoCloseable {
             confirmPending();
             WireBuffer out = command(COM_QUERY);
             out.putText(sql);
-            channel.end();
+            endCommand();
             channel.flush();
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
@@ -1915,7 +1915,7 @@ public final class MySession implements AutoCloseable {
             confirmPending();
             WireBuffer out = command(COM_STMT_PREPARE);
             out.putText(sql);
-            channel.end();
+            endCommand();
             channel.flush();
             Prepared prepared = readPrepared();
             this.fields = prepared.fields();
@@ -1951,15 +1951,16 @@ public final class MySession implements AutoCloseable {
     public void executePrepared(Prepared statement, MyParameters parameters, RowHandler handler)
             throws SQLException {
         flushPipeline();
+        java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
         try {
             confirmPending();
+            sensitive = values;
             WireBuffer out = command(COM_STMT_EXECUTE);
             out.putIntLe(statement.statementId());
             out.putByte((byte) 0);                   // no cursor
             out.putIntLe(1);                         // iterations, always 1
-            sensitive = parameters.sensitive();
             parameters.write(out, statement.parameterCount());
-            channel.end();
+            endCommand();
             channel.flush();
             readResult(handler, true);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
@@ -2118,16 +2119,18 @@ public final class MySession implements AutoCloseable {
         if (!pending.isEmpty()) {
             flushPipeline();
         }
+        java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
         if (pipelineGroup == 0) {
             confirmPending();
+            sensitive = java.util.List.of();
         }
+        sensitive = space.seclume.internal.jdbc.NativeValue.both(sensitive, values);
         WireBuffer out = pipelinedCommand(COM_STMT_EXECUTE);
         out.putIntLe(statement.statementId());
         out.putByte((byte) 0);                    // no cursor
         out.putIntLe(1);                          // one repetition
-        sensitive = parameters.sensitive();
         parameters.write(out, statement.parameterCount());
-        channel.end();
+        endCommand();
         pipelineGroup++;
         pipelineSql.add(sql);
         // Bounded for the same reason the batch is: if both sides keep
@@ -2226,15 +2229,16 @@ public final class MySession implements AutoCloseable {
     public void executePreparedWithCursor(Prepared statement, MyParameters parameters)
             throws SQLException {
         flushPipeline();
+        java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
         try {
             confirmPending();
+            sensitive = values;
             WireBuffer out = command(COM_STMT_EXECUTE);
             out.putIntLe(statement.statementId());
             out.putByte(CURSOR_TYPE_READ_ONLY);
             out.putIntLe(1);                         // one repetition
-            sensitive = parameters.sensitive();
             parameters.write(out, statement.parameterCount());
-            channel.end();
+            endCommand();
             channel.flush();
             readResult(null, true);
             // The execute answered with the descriptions and an EOF; whether
@@ -2324,24 +2328,39 @@ public final class MySession implements AutoCloseable {
         long[] counts = new long[count]; // seclume-allow: update counts, not a secret
         int at = 0;
         SQLException failure = null;
+        SQLException refused = null;
         try {
             // Even the first row must wait for SET autocommit=0 to succeed.
             confirmPending();
-            while (at < count) {
+            while (at < count && refused == null) {
                 int start = at;
                 int sent = 0;
+                sensitive = java.util.List.of();
                 while (at < count && sent < PIPELINE_ROWS
                         && channel.pending() < PIPELINE_BYTES) {
-                    binder.bind(at);
+                    try {
+                        binder.bind(at);
+                        sensitive = space.seclume.internal.jdbc.NativeValue.both(sensitive,
+                                parameters.sensitive());
+                    } catch (SQLException e) {
+                        refused = e;
+                        break;
+                    }
                     WireBuffer out = command(COM_STMT_EXECUTE);
                     out.putIntLe(statement.statementId());
                     out.putByte((byte) 0);               // no cursor
                     out.putIntLe(1);                     // iterations, always 1
-                    sensitive = parameters.sensitive();
                     parameters.write(out, statement.parameterCount());
+                    refused = dropIfTooLong();
+                    if (refused != null) {
+                        break;
+                    }
                     channel.end();
                     at++;
                     sent++;
+                }
+                if (sent == 0) {
+                    break;                           // refused, and nothing is in the buffer
                 }
                 channel.flush();
                 for (int i = 0; i < sent; i++) {
@@ -2358,6 +2377,18 @@ public final class MySession implements AutoCloseable {
             }
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
+        }
+        if (refused != null) {
+            // A row this driver refused. The ones ahead of it were in the send buffer
+            // already, and went out and were answered; it and the ones behind did not.
+            java.sql.BatchUpdateException stopped = new java.sql.BatchUpdateException(
+                    "row " + (at + 1) + " of the batch: " + refused.getMessage(),
+                    refused.getSQLState(), refused.getErrorCode(),
+                    java.util.Arrays.copyOf(counts, at), refused);
+            if (failure != null) {
+                stopped.addSuppressed(failure);
+            }
+            throw stopped;
         }
         if (failure != null) {
             // With the counts: the rows pipelined after the failing one ran
@@ -2502,6 +2533,30 @@ public final class MySession implements AutoCloseable {
         // was prepared inside the block. A site added later cannot forget it.
         flushPipeline();
         return channel.beginCommand(command);
+    }
+
+    /** Ends the command being written, or takes it back out of the buffer and refuses it. */
+    private void endCommand() throws SQLException {
+        SQLException refused = dropIfTooLong();
+        if (refused != null) {
+            throw refused;
+        }
+        channel.end();
+    }
+
+    /**
+     * A command longer than one packet is not sent, and must not stay in the send buffer
+     * either: it went out ahead of the next statement, and the server ended the connection.
+     */
+    private SQLException dropIfTooLong() {
+        int length = channel.payload();
+        if (length < MyPackets.MAX_PAYLOAD) {
+            return null;
+        }
+        channel.drop();
+        return new java.sql.SQLNonTransientException("the statement and its values take "
+                + length + " bytes, and seclume sends at most " + (MyPackets.MAX_PAYLOAD - 1)
+                + " in one command - nothing of it was sent", "54000");
     }
 
     /**

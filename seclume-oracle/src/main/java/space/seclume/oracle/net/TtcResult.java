@@ -119,6 +119,15 @@ public final class TtcResult {
         return trial ? row.dry() : row;
     }
 
+    /** The values the call bound natively: masked in an error before it is decoded. */
+    private List<space.seclume.internal.jdbc.NativeValue> sensitive = List.of();
+
+    /** Sets the values to mask in an error - see {@link space.seclume.internal.jdbc.SensitiveEcho}. */
+    public TtcResult sensitive(List<space.seclume.internal.jdbc.NativeValue> values) {
+        this.sensitive = values;
+        return this;
+    }
+
     /** Sets the field version the answer is read with. */
     public TtcResult fieldVersion(int version) {
         this.fieldVersion = version;
@@ -505,7 +514,7 @@ public final class TtcResult {
      * and leaves the number to speak: an error must never turn into a second
      * error while it is being read.
      */
-    private static String readErrorText(WireBuffer in, int at, int skipped) {
+    private String readErrorText(WireBuffer in, int at, int skipped) {
         try {
             int p = at;
             for (int i = 0; i < skipped; i++) {
@@ -514,6 +523,11 @@ public final class TtcResult {
             int length = in.getByte(p) & 0xff;
             if (length == 0 || length > 0xfd || p + 1 + length > in.limit()) {
                 return null;
+            }
+            if (!sensitive.isEmpty()) {
+                // From 23ai on the text quotes the row: ORA-03301, with column values (K:'...').
+                space.seclume.internal.jdbc.SensitiveEcho.mask(in.segment(), p + 1,
+                        p + 1 + length, sensitive);
             }
             int keep = in.position();
             in.position(p + 1);

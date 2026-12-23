@@ -307,32 +307,10 @@ class PgPreparedStatement extends PgStatement
         }
         Object[] snapshot = new Object[parameters.count()];
         for (int i = 0; i < snapshot.length; i++) {
-            snapshot[i] = detached(parameters.get(i + 1));
+            snapshot[i] = space.seclume.internal.jdbc.BatchValues.detached(
+                    parameters.get(i + 1));
         }
         batch.add(snapshot);
-    }
-
-    /**
-     * A value of the row as it is now, not as the caller's object will be
-     * when the batch is sent.
-     *
-     * <p>The setters keep the caller's object, and the row is encoded only at
-     * {@code executeBatch}: a loop that reuses one {@code byte[]} or one
-     * {@code Timestamp} for every row changed the rows already added. The
-     * mutable types are copied; the immutable ones are shared.
-     */
-    private static Object detached(Object value) {
-        return switch (value) {
-            case byte[] bytes -> bytes.clone();
-            case java.sql.Timestamp t -> {
-                java.sql.Timestamp copy = new java.sql.Timestamp(t.getTime());
-                copy.setNanos(t.getNanos());
-                yield copy;
-            }
-            case java.sql.Date d -> new java.sql.Date(d.getTime());
-            case java.sql.Time t -> new java.sql.Time(t.getTime());
-            case null, default -> value;
-        };
     }
 
     @Override

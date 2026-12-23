@@ -205,7 +205,8 @@ final class MyPreparedStatement extends MyStatement
         }
         Object[] snapshot = new Object[parameters.count()];
         for (int i = 0; i < snapshot.length; i++) {
-            snapshot[i] = parameters.get(i + 1);
+            snapshot[i] = space.seclume.internal.jdbc.BatchValues.detached(
+                    parameters.get(i + 1));
         }
         batch.add(snapshot);
     }
@@ -227,21 +228,32 @@ final class MyPreparedStatement extends MyStatement
         connection.sessionState().note(sql);
         closeResult();
         List<Object[]> rows = batch;
+        batch = null;           // also when it fails: kept, the next batch sent these rows again
+        // The rows go out through the statement's own parameters; what the caller set behind
+        // the last addBatch belongs to the next execution and is put back.
+        Object[] own = new Object[parameters.count()]; // seclume-allow: statement parameters, user payload and never a secret
+        for (int i = 0; i < own.length; i++) {
+            own[i] = parameters.get(i + 1);
+        }
+        try {
+            return sendBatch(rows);
+        } finally {
+            parameters.clear();
+            for (int i = 0; i < own.length; i++) {
+                parameters.set(i + 1, own[i]);
+            }
+        }
+    }
+
+    private long[] sendBatch(List<Object[]> rows) throws SQLException {
         if (connection.rewriteBatchedInserts() && rows.size() > 1 && lists == null) {
             InsertBatch shape = InsertBatch.parse(sql);
             if (shape != null) {
-                long[] counts;
                 try {
-                    counts = executeRewritten(shape, rows);
+                    return executeRewritten(shape, rows);
                 } catch (SQLException failure) {
                     throw inDoubt(failure, null);
-                } finally {
-                    // The blocks bound many rows' worth; the next row the
-                    // caller sets must start from one row's width again.
-                    parameters.clear();
                 }
-                batch = null;
-                return counts;
             }
         }
         MySession.Prepared statement = prepare();
@@ -264,7 +276,6 @@ final class MyPreparedStatement extends MyStatement
         } catch (SQLException failure) {
             throw inDoubt(failure, null);
         }
-        batch = null;
         return counts;
     }
 
@@ -325,6 +336,7 @@ final class MyPreparedStatement extends MyStatement
                 failed = blockFailed;
                 affected = blockFailed.getLargeUpdateCounts();
             }
+            blocks = affected.length;              // fewer than asked for: one was refused here
             for (int block = 0; block < blocks; block++) {
                 long each = affected[block] == java.sql.Statement.EXECUTE_FAILED
                         ? java.sql.Statement.EXECUTE_FAILED

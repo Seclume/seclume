@@ -180,7 +180,8 @@ final class OraPreparedStatement extends OraStatement implements ParameterSetter
         }
         Object[] snapshot = new Object[parameters.count()]; // seclume-allow: statement parameters, user payload and never a secret
         for (int i = 0; i < snapshot.length; i++) {
-            snapshot[i] = parameters.get(i + 1);
+            snapshot[i] = space.seclume.internal.jdbc.BatchValues.detached(
+                    parameters.get(i + 1));
         }
         batch.add(snapshot);
     }
@@ -235,7 +236,18 @@ final class OraPreparedStatement extends OraStatement implements ParameterSetter
 
     private long runBatch(List<Object[]> values) throws SQLException {
         checkOpen();
-        return runArray(sql, parameters, values.size(), row -> parameters.setAll(values.get(row)));
+        // The rows go out through the statement's own parameters; what the caller set behind
+        // the last addBatch belongs to the next execution and is put back.
+        Object[] own = new Object[parameters.count()]; // seclume-allow: statement parameters, user payload and never a secret
+        for (int i = 0; i < own.length; i++) {
+            own[i] = parameters.get(i + 1);
+        }
+        try {
+            return runArray(sql, parameters, values.size(),
+                    row -> parameters.setAll(values.get(row)));
+        } finally {
+            parameters.setAll(own);
+        }
     }
 
     @Override

@@ -130,6 +130,20 @@ public final class TtcBinds {
     /** The same in both kinds of locator bind; not decoded further. */
     private static final long LOCATOR_CONTINUATION = 0x02000000L;
 
+    /** The values bound natively - setSensitive's - of every row written so far. */
+    private java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive =
+            java.util.List.of();
+
+    /**
+     * The values this call wrote natively, for a server error that quotes one, and none
+     * from then on.
+     */
+    public java.util.List<space.seclume.internal.jdbc.NativeValue> takeSensitive() {
+        java.util.List<space.seclume.internal.jdbc.NativeValue> written = sensitive;
+        sensitive = java.util.List.of();
+        return written;
+    }
+
     /** A fresh, empty list of bind variables. */
     public TtcBinds() {
     }
@@ -587,7 +601,9 @@ public final class TtcBinds {
      * {@link space.seclume.SensitiveParameters}.
      */
     private void putNative(WireBuffer out,
-            space.seclume.internal.jdbc.NativeValue value) {
+            space.seclume.internal.jdbc.NativeValue value) throws SQLException {
+        sensitive = space.seclume.internal.jdbc.NativeValue.both(sensitive,
+                java.util.List.of(value.readable()));
         int length = value.length();
         if (length <= SHORT_LENGTH) {
             out.putByte((byte) length);

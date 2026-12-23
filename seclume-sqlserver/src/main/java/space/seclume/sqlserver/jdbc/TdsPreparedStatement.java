@@ -354,7 +354,8 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         }
         Object[] snapshot = new Object[parameters.count()]; // seclume-allow: statement parameters, user payload and never a secret
         for (int i = 0; i < snapshot.length; i++) {
-            snapshot[i] = parameters.get(i + 1);
+            snapshot[i] = space.seclume.internal.jdbc.BatchValues.detached(
+                    parameters.get(i + 1));
         }
         batch.add(snapshot);
     }
@@ -387,6 +388,23 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         }
         List<Object[]> rows = batch;
         batch = null;
+        // The rows go out through the statement's own parameters; what the caller set behind
+        // the last addBatch belongs to the next execution and is put back.
+        Object[] own = new Object[parameters.count()]; // seclume-allow: statement parameters, user payload and never a secret
+        for (int i = 0; i < own.length; i++) {
+            own[i] = parameters.get(i + 1);
+        }
+        try {
+            return sendBatch(rows);
+        } finally {
+            parameters.clear();
+            for (int i = 0; i < own.length; i++) {
+                parameters.set(i + 1, own[i]);
+            }
+        }
+    }
+
+    private long[] sendBatch(List<Object[]> rows) throws SQLException {
         TdsSession session = connection.session();
         // Noted like every statement that runs - see collect.
         connection.sessionState().note(sql);

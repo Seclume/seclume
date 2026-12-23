@@ -21,6 +21,12 @@ public final class SensitiveEcho {
     /** Shorter values are not looked for: two or three bytes are found anywhere. */
     static final int SHORTEST = 4;
 
+    /**
+     * This much of a value's beginning is masked where the rest is missing: a server cuts a
+     * long value short when it quotes it - MySQL and PostgreSQL after 64 characters.
+     */
+    static final int CUT_SHORT = 16;
+
     private SensitiveEcho() {
     }
 
@@ -39,7 +45,7 @@ public final class SensitiveEcho {
             } catch (IllegalStateException released) {
                 continue;                     // the caller's memory is gone; nothing to find
             }
-            if (length < SHORTEST || length > to - from) {
+            if (length < SHORTEST) {
                 continue;
             }
             byte first;
@@ -48,14 +54,19 @@ public final class SensitiveEcho {
             } catch (IllegalStateException released) {
                 continue;
             }
-            for (long at = from; at + length <= to; at++) {
+            for (long at = from; at < to; at++) {
                 if (buffer.get(ValueLayout.JAVA_BYTE, at) != first) {
                     continue;
                 }
-                if (MemorySegment.mismatch(buffer, at, at + length, needle, 0, length) == -1) {
-                    buffer.asSlice(at, length).fill((byte) '*');
+                long most = Math.min(length, to - at);
+                long same = MemorySegment.mismatch(buffer, at, at + most, needle, 0, most);
+                if (same < 0) {
+                    same = most;
+                }
+                if (same == length || same >= CUT_SHORT) {
+                    buffer.asSlice(at, same).fill((byte) '*');
                     masked++;
-                    at += length - 1;
+                    at += same - 1;
                 }
             }
         }
@@ -78,24 +89,26 @@ public final class SensitiveEcho {
             } catch (IllegalStateException | IndexOutOfBoundsException released) {
                 continue;                     // gone, or empty: nothing to find
             }
-            if (length < SHORTEST || length * 2 > to - from) {
+            if (length < SHORTEST) {
                 continue;
             }
             // Compared where it lies, byte for byte: no copy of it on the heap.
-            outer:
-            for (long at = from; at + length * 2 <= to; at++) {
-                for (long i = 0; i < length; i++) {
-                    if (buffer.get(ValueLayout.JAVA_BYTE, at + 2 * i)
-                            != needle.get(ValueLayout.JAVA_BYTE, i)
-                            || buffer.get(ValueLayout.JAVA_BYTE, at + 2 * i + 1) != 0) {
-                        continue outer;
-                    }
+            for (long at = from; at < to; at++) {
+                long same = 0;
+                while (same < length && at + 2 * same + 1 < to
+                        && buffer.get(ValueLayout.JAVA_BYTE, at + 2 * same)
+                                == needle.get(ValueLayout.JAVA_BYTE, same)
+                        && buffer.get(ValueLayout.JAVA_BYTE, at + 2 * same + 1) == 0) {
+                    same++;
                 }
-                for (long i = 0; i < length; i++) {
+                if (same < length && same < CUT_SHORT) {
+                    continue;
+                }
+                for (long i = 0; i < same; i++) {
                     buffer.set(ValueLayout.JAVA_BYTE, at + 2 * i, (byte) '*');
                 }
                 masked++;
-                at += length * 2 - 1;
+                at += same * 2 - 1;
             }
         }
         return masked;

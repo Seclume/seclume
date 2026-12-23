@@ -65,11 +65,12 @@ public final class TdsParameters {
     private Object[] values = new Object[8]; // seclume-allow: statement parameters, user payload and never a secret
 
     /** The values bound natively - setSensitive's - for a server message that quotes one. */
-    java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive() {
+    java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive()
+            throws SQLException {
         java.util.List<space.seclume.internal.jdbc.NativeValue> found = new java.util.ArrayList<>();
         for (Object value : values) {
             if (value instanceof space.seclume.internal.jdbc.NativeValue nativeValue) {
-                found.add(nativeValue);
+                found.add(nativeValue.readable());
             }
         }
         return found;

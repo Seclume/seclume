@@ -1802,13 +1802,14 @@ public final class PgSession implements AutoCloseable {
         // is the promise of the pipeline: it saves round trips nobody waited
         // for, never a value somebody asked for.
         flushPipeline();
+        java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
         try {
             startExtended();
+            sensitive = values;
             writePendingParse(statement);
             WireBuffer out = command(PgProtocol.BIND);
             out.putCString("");                       // the unnamed portal
             out.putCString(statement);
-            sensitive = parameters.sensitive();
             parameters.write(out);
             List<Field> asked = writeResultFormats(out, known);
             channel.end();
@@ -2249,7 +2250,9 @@ public final class PgSession implements AutoCloseable {
         if (!pending.isEmpty()) {
             flushPipeline();
         }
+        parameters.sensitive();                   // refuses before anything is written
         if (pipelineGroup == 0) {
+            sensitive = java.util.List.of();
             startExtended();
         }
         writePendingParse(statement);
@@ -2276,14 +2279,16 @@ public final class PgSession implements AutoCloseable {
         if (!pending.isEmpty()) {
             flushPipeline();
         }
+        java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
         if (pipelineGroup == 0) {
+            sensitive = java.util.List.of();
             startExtended();
         }
+        alsoSensitive(values);
         writePendingParse(statement);
         WireBuffer out = command(PgProtocol.BIND);
         out.putCString("");                       // the unnamed portal
         out.putCString(statement);
-        sensitive = parameters.sensitive();
         parameters.write(out);
         out.putShort((short) 0);                  // the result in text format
         channel.end();
@@ -2552,27 +2557,35 @@ public final class PgSession implements AutoCloseable {
         flushPipeline();
         long[] counts = new long[count]; // seclume-allow: update counts, not a secret
         int at = 0;
+        SQLException refused = null;
         try {
-            while (at < count) {
+            while (at < count && refused == null) {
                 int start = at;
                 int sent = 0;
-                if (at == 0) {
-                    startExtended();
-                    writePendingParse(statement);
-                }
+                sensitive = java.util.List.of();
                 while (at < count && sent < PIPELINE_ROWS
                         && channel.pending() < PIPELINE_BYTES) {
-                    binder.bind(at);
+                    refused = bind(binder, at, parameters);
+                    if (refused != null) {
+                        break;
+                    }
+                    if (at == 0) {
+                        startExtended();
+                        writePendingParse(statement);
+                    }
                     writeBindAndExecute(statement, parameters);
                     at++;
                     sent++;
+                }
+                if (sent == 0) {
+                    break;                        // refused, and nothing of the group is written
                 }
                 command(PgProtocol.SYNC);
                 channel.end();
                 channel.flush();
                 try {
                     readBatchAnswers(counts, start, sent);
-                } catch (SQLException refused) {
+                } catch (SQLException failed) {
                     // The server rolled the whole group back - its implicit
                     // transaction ends at the Sync - and ran nothing after the
                     // failing row. The groups before it stand. Say exactly
@@ -2581,12 +2594,15 @@ public final class PgSession implements AutoCloseable {
                     long[] sentCounts = java.util.Arrays.copyOf(counts, start + sent);
                     java.util.Arrays.fill(sentCounts, start, start + sent,
                             java.sql.Statement.EXECUTE_FAILED);
-                    throw new java.sql.BatchUpdateException(refused.getMessage(),
-                            refused.getSQLState(), refused.getErrorCode(), sentCounts, refused);
+                    throw new java.sql.BatchUpdateException(failed.getMessage(),
+                            failed.getSQLState(), failed.getErrorCode(), sentCounts, failed);
                 }
             }
         } catch (IOException | WireBuffer.Truncated e) {
             throw brokenConnection("the connection broke while running a batch", e);
+        }
+        if (refused != null) {
+            throw rowRefused(counts, at, refused);
         }
         return counts;
     }
@@ -2617,38 +2633,73 @@ public final class PgSession implements AutoCloseable {
         int count = statements.length;
         long[] counts = new long[count]; // seclume-allow: update counts, not a secret
         int at = 0;
+        SQLException refused = null;
         try {
-            while (at < count) {
+            while (at < count && refused == null) {
                 int start = at;
                 int sent = 0;
-                if (at == 0) {
-                    startExtended();
-                }
+                sensitive = java.util.List.of();
                 while (at < count && sent < PIPELINE_ROWS
                         && (sent == 0 || channel.pending() < PIPELINE_BYTES)) {
+                    refused = bind(binder, at, parameters[at]);
+                    if (refused != null) {
+                        break;
+                    }
+                    if (at == 0) {
+                        startExtended();
+                    }
                     writePendingParse(statements[at]);
-                    binder.bind(at);
                     writeBindAndExecute(statements[at], parameters[at]);
                     at++;
                     sent++;
+                }
+                if (sent == 0) {
+                    break;                        // refused, and nothing of the group is written
                 }
                 command(PgProtocol.SYNC);
                 channel.end();
                 channel.flush();
                 try {
                     readBatchAnswers(counts, start, sent);
-                } catch (SQLException refused) {
+                } catch (SQLException failed) {
                     long[] sentCounts = java.util.Arrays.copyOf(counts, start + sent);
                     java.util.Arrays.fill(sentCounts, start, start + sent,
                             java.sql.Statement.EXECUTE_FAILED);
-                    throw new java.sql.BatchUpdateException(refused.getMessage(),
-                            refused.getSQLState(), refused.getErrorCode(), sentCounts, refused);
+                    throw new java.sql.BatchUpdateException(failed.getMessage(),
+                            failed.getSQLState(), failed.getErrorCode(), sentCounts, failed);
                 }
             }
         } catch (IOException | WireBuffer.Truncated e) {
             throw brokenConnection("the connection broke while running a batch", e);
         }
+        if (refused != null) {
+            throw rowRefused(counts, at, refused);
+        }
         return counts;
+    }
+
+    /**
+     * Fills in the values of one row; what refuses it comes back rather than being thrown.
+     * The rows ahead of it are in the send buffer by then, and they have to go out and be
+     * answered: left there, they went out ahead of the next statement, whose answer was
+     * then read from theirs.
+     */
+    private static SQLException bind(BatchBinder binder, int row, PgParameters parameters) {
+        try {
+            binder.bind(row);
+            parameters.sensitive();
+            return null;
+        } catch (SQLException refused) {
+            return refused;
+        }
+    }
+
+    /** A row this driver refused: the ones ahead of it ran, it and the ones behind did not. */
+    private static java.sql.BatchUpdateException rowRefused(long[] counts, int row,
+                                                            SQLException refused) {
+        return new java.sql.BatchUpdateException("row " + (row + 1) + " of the batch: "
+                + refused.getMessage(), refused.getSQLState(), refused.getErrorCode(),
+                java.util.Arrays.copyOf(counts, row), refused);
     }
 
     /** Bind and Execute for one row - without the Sync that would end the group. */
@@ -2657,7 +2708,7 @@ public final class PgSession implements AutoCloseable {
         WireBuffer out = command(PgProtocol.BIND);
         out.putCString("");                       // the unnamed portal
         out.putCString(statement);
-        sensitive = parameters.sensitive();
+        alsoSensitive(parameters.sensitive());
         parameters.write(out);
         out.putShort((short) 0);                  // the result in text format
         channel.end();
@@ -3540,6 +3591,11 @@ public final class PgSession implements AutoCloseable {
      * ErrorResponse before it is decoded; see {@link space.seclume.internal.jdbc.SensitiveEcho}.
      */
     private java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive = java.util.List.of();
+
+    /** One more execution of the same group: the server may quote a value of any of them. */
+    private void alsoSensitive(java.util.List<space.seclume.internal.jdbc.NativeValue> more) {
+        sensitive = space.seclume.internal.jdbc.NativeValue.both(sensitive, more);
+    }
 
     /** Reads an ErrorResponse into a {@link PgException}. */
     private PgException readError() {

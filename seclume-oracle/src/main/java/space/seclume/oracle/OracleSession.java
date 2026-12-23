@@ -1143,6 +1143,8 @@ public final class OracleSession implements AutoCloseable {
                 TtcQuery.send(channel, nextCall(), sql, query ? PREFETCH_ROWS : 0, query, binds,
                         cursorId, iterations, batch, autoCommit, plsql);
             }
+            // Until the next call: a fetch of its rows can fail on a value as well.
+            sensitive = binds == null ? java.util.List.of() : binds.takeSensitive();
             TtcResult result = readAnswer(handler, known, returningCount);
             rememberShape(cursorId, result, again ? -1 : shape, again);
             returningCount = 0;
@@ -1190,6 +1192,8 @@ public final class OracleSession implements AutoCloseable {
             }
             moreRows = false;
             return result;
+        } catch (IllegalArgumentException e) {
+            throw unsent(e);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             // 08006, like every other broken connection here. Without a
             // SQLState this failure is invisible to everything that reacts to
@@ -1502,6 +1506,21 @@ public final class OracleSession implements AutoCloseable {
     }
 
     /**
+     * A value refused while the call was being written: what refused it, as the caller of
+     * JDBC expects it. Nothing of the call was sent, and the next one is written over it.
+     */
+    private static SQLException unsent(IllegalArgumentException wrapped) {
+        if (wrapped.getCause() instanceof SQLException refused) {
+            return refused;
+        }
+        throw wrapped;
+    }
+
+    /** The values the call under way bound with setSensitive. */
+    private java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive =
+            java.util.List.of();
+
+    /**
      * Reads one answer.
      *
      * <p>One packet: the server puts the description, the rows and the
@@ -1528,7 +1547,8 @@ public final class OracleSession implements AutoCloseable {
         if (type != NsPacket.TYPE_DATA) {
             throw new SQLException("expected a DATA packet, got " + NsPacket.typeName(type));
         }
-        TtcResult result = new TtcResult(columns, carried).fieldVersion(channel.ttcFieldVersion());
+        TtcResult result = new TtcResult(columns, carried).fieldVersion(channel.ttcFieldVersion())
+                .sensitive(sensitive);
         result.expectReturned(returning, returningFromCall, returningCursors);
 
         if ((channel.dataFlags() & END_OF_ANSWER) != 0) {
@@ -1542,6 +1562,7 @@ public final class OracleSession implements AutoCloseable {
             final int expected = returning;
             try (WireBuffer whole = collectAnswer(() -> new TtcResult(columns, null)
                     .fieldVersion(channel.ttcFieldVersion())
+                    .sensitive(sensitive)
                     .expectingReturned(expected, returningFromCall, returningCursors))) {
                 result.read(whole, 0, whole.position(), handler);
                 keep(result);
@@ -2460,6 +2481,9 @@ public final class OracleSession implements AutoCloseable {
             int reuse = cursorFor(sql);
             TtcQuery.send(channel, newCallNumber(), sql, 0, false, binds, reuse, 1, null,
                     autoCommit, isPlsqlBlock(sql));
+            sensitive = space.seclume.internal.jdbc.NativeValue.both(
+                    pipelineGroup == 0 ? java.util.List.of() : sensitive,
+                    binds == null ? java.util.List.of() : binds.takeSensitive());
             pipelineCursors[pipelineGroup] = reuse;
             pipelineGroup++;
             pipelineSql.add(sql);
@@ -2467,6 +2491,8 @@ public final class OracleSession implements AutoCloseable {
                 flushPipeline();
             }
             return java.sql.Statement.SUCCESS_NO_INFO;
+        } catch (IllegalArgumentException e) {
+            throw unsent(e);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection("the connection to the server broke: " + e.getMessage(), e);
         }

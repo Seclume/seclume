@@ -91,6 +91,24 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **Security: a server's error no longer carries a value bound with `setSensitive`, on any driver and for any row.**
+  From 23ai on Oracle quotes the row of a duplicate key (`ORA-03301 ... with column values (K:'...')`), and the Oracle
+  driver masked nothing: the value was in the exception's message. The other drivers masked it, but in a batch only the
+  values of the last row they wrote. MySQL's message for a row before it carried the value; PostgreSQL's `detail()`
+  was open to the same. And a value the server cut short in its quote was not recognised. All values of a call are
+  masked now before the error is decoded, and a shortened one from sixteen bytes on. Also in 0.18.0. If you bind
+  secrets with `setSensitive`, look for them in logs of refused inserts. `RefusedValueTest`, `SensitiveEchoTest`.
+- **PostgreSQL and MySQL: a value the driver refuses no longer costs the connection.** A value of an unknown type,
+  sensitive memory closed too early, or a MySQL command of 16 MB or more was refused with half the message in the send
+  buffer. The next statement went out behind it and the server ended the connection. A type is now refused when bound
+  (`HY004`), closed memory before anything is written (`HY010`), and a MySQL command that is too long is taken out of
+  the buffer (`54000`). In a batch the rows ahead of the refused one run, and the `BatchUpdateException` counts them.
+  On Oracle the refusal is an `SQLException` now rather than an `IllegalArgumentException`. Also in 0.18.0.
+- **MySQL, SQL Server and Oracle batches: a row keeps the values it was added with, and the statement keeps what was
+  set after it.** A loop reusing one `byte[]`, `Date` or `Timestamp` wrote the last row's value into every row, and
+  the next `executeUpdate` sent the batch's last row again. As for PostgreSQL below. Also in 0.18.0.
+- **MySQL batches: a failed batch is not sent again with the next one.** Its rows stayed in the statement, so the next
+  `executeBatch` on it sent them once more. Also in 0.18.0.
 - **Log masking: a checkpoint's wipe no longer breaks a line being masked.** A line's scan read the masking key after
   the index, so a wipe that closed the key in between ended the line with an exception on the logging thread, and a
   restore's new key under the old index could miss a secret. Masking now runs under an optimistic read that every

@@ -338,6 +338,18 @@ public final class MyChannel implements AutoCloseable {
         return out;
     }
 
+    /** How long the packet being written is by now. */
+    public int payload() {
+        return out.position() - headerAt - HEADER;
+    }
+
+    /** Takes the packet being written out of the buffer again; what is ahead of it stays. */
+    public void drop() {
+        out.position(headerAt);
+        headerAt = -1;
+        writing = -1;
+    }
+
     /** Fills in length and sequence number afterwards. */
     public void end() {
         if (headerAt < 0) {
