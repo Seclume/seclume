@@ -163,7 +163,9 @@ class UnconditionalSessionResetTest {
                 Piping piping = new Piping();
                 piping.open = left;
                 physical.sessionReset = piping;
-                borrowed.createStatement().close();
+                try (Statement statement = borrowed.createStatement()) {
+                    assertFalse(statement.isClosed());
+                }
                 borrowed.close();
                 assertEquals(left, physical.closed.get());
             }
