@@ -273,6 +273,7 @@ class ProtocolTest {
                 org.junit.jupiter.api.Assertions.assertFalse(session.isOpen(),
                         "a session whose reset failed stays usable");
             }
+            server.awaitDone();              // the SET ROLE arrived behind the refusal
             // Nothing of the next borrower's: the roles' line was written with
             // the reset, before anybody could have asked for anything.
             assertEquals(List.of("<reset>", "SET ROLE NONE"), server.received());

@@ -199,7 +199,9 @@ class IdlePartingTest {
             Runnable whenClosed) throws SQLException {
         try (Connection lent = pool.getConnection()) {
             source.handedOut().get(0).cacheable = true;
-            lent.prepareStatement("select 1").close();
+            try (java.sql.PreparedStatement used = lent.prepareStatement("select 1")) {
+                assertNotNull(used);
+            }
         }
         FakePreparedStatement statement = source.handedOut().get(0).prepared.get(0);
         assertFalse(statement.closed, "not kept");
@@ -332,8 +334,9 @@ class IdlePartingTest {
             }
         });
         try (SeclumePool from = new SeclumePool(source, settings())) {
-            try (Connection lent = from.getConnection()) {
-                lent.createStatement().close();
+            try (Connection lent = from.getConnection();
+                 java.sql.Statement used = lent.createStatement()) {
+                assertNotNull(used);
             }
             assertNull(from.partIdle());
             assertEquals(0, from.totalCount());
