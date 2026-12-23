@@ -805,8 +805,13 @@ with Jedis directly.
 that makes seclume what it is - the protocols, its own TLS, the secret providers, the
 password never on the heap, the session reset on every return - is in the JDBC drivers and
 the pool, and a reactive application gets all of it. Each connection runs its calls one
-after the other on a virtual thread: a blocked read costs a virtual thread, never one of the
-few threads a reactive application has.
+after the other, in order, off the application's own threads: a blocked read never holds one
+of the few threads a reactive application has. Which thread runs a call is a separate matter.
+By default the lanes share up to 128 platform threads (`-Dseclume.r2dbc.platformThreads`),
+started on demand and gone after a minute idle; a call that finds every one of them busy runs
+on a virtual thread at once instead of waiting, so 128 is no limit on connections at work.
+`-Dseclume.r2dbc.platformThreads=0` runs every call on a virtual thread. One connection's
+calls may run on different threads from one call to the next, never two at a time.
 
 ```
 r2dbc:seclume:postgresql://app@db.internal/orders?provider=file&path=/run/secrets/db
