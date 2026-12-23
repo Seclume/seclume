@@ -53,7 +53,7 @@ groups require their matching servers. The `core` group also runs in
 **Logging.** On Linux x64, `core` checks `SecretMaskerTest`, `LogbackCoverageTest`
 and `LogbackRedactionTest` in `seclume-logging`. The `postgresql` job checks
 `LogRedactionTest` in `seclume-spring-boot-starter`. The manifest requires all
-22 methods, including the text, JSON and stack trace checks on written output.
+24 methods, including the text, JSON and stack trace checks on written output.
 The [security regressions](.github/workflows/security.yml) job checks class
 execution separately. The method checks run in the regular jobs.
 
