@@ -65,6 +65,67 @@ class BulkTextTest {
         }
     }
 
+    /**
+     * A read fills what it is given with as many rows as fit - not one row a read, which made
+     * a flush of a few dozen bytes each - and breaks a row only at the end of the space:
+     * exactly full, larger than the space, Unicode and nulls alike.
+     */
+    @Test
+    void aReadTakesAsManyRowsAsFit() throws IOException {
+        List<Object[]> rows = new java.util.ArrayList<>();
+        for (int i = 0; i < 1000; i++) {
+            rows.add(new Object[] {i, i % 7 == 0 ? null : "zeile-\u00e4\u20ac\ud83d\ude00-" + i});
+        }
+        String whole = text(BulkText.Dialect.POSTGRESQL_CSV, rows.toArray(new Object[0][]));
+        byte[] expected = whole.getBytes(StandardCharsets.UTF_8);
+        for (int size : new int[] {1, 7, 64, 65536, expected.length, expected.length + 1}) {
+            try (BulkText stream = new BulkText(rows.iterator(), 2, BulkText.Dialect.POSTGRESQL_CSV)) {
+                java.io.ByteArrayOutputStream got = new java.io.ByteArrayOutputStream();
+                byte[] block = new byte[size];
+                int reads = 0;
+                for (int n; (n = stream.read(block, 0, size)) >= 0; ) {
+                    assertTrue(n > 0, "an empty read");
+                    got.write(block, 0, n);
+                    reads++;
+                }
+                assertEquals(whole, got.toString(StandardCharsets.UTF_8), "size " + size);
+                assertEquals(1000, stream.rows());
+                assertEquals((expected.length + size - 1) / size, reads, "size " + size
+                        + ": every read but the last full");
+            }
+        }
+    }
+
+    /**
+     * A row refused after rows went out in the same read: the read gives the rows before it,
+     * whole, and the next one ends the stream with the refusal - none after it is read.
+     */
+    @Test
+    void aRefusalAfterSomeRowsEndsTheNextRead() throws IOException {
+        java.util.concurrent.atomic.AtomicInteger taken = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.Iterator<Object[]> rows = new java.util.Iterator<>() {
+            @Override
+            public boolean hasNext() {
+                return true;
+            }
+
+            @Override
+            public Object[] next() {
+                int i = taken.incrementAndGet();
+                return new Object[] {i, i == 3 ? new Object() : "r" + i};
+            }
+        };
+        BulkText stream = new BulkText(rows, 2, BulkText.Dialect.MYSQL_LOAD_DATA);
+        byte[] block = new byte[4096];
+        int n = stream.read(block, 0, block.length);
+        String given = new String(block, 0, n, StandardCharsets.UTF_8);
+        assertTrue(given.endsWith("\n") && given.split("\n").length == 2, given);
+        assertThrows(IOException.class, () -> stream.read(block, 0, block.length));
+        assertEquals(3, taken.get(), "rows read after the refusal");
+        assertTrue(stream.explain(new SQLException("the load failed")).getMessage()
+                .startsWith("column 2"));
+    }
+
     /** The refusal says which column, and what the load takes instead. */
     @Test
     void aRefusalNamesTheColumnAndTheLoad() {

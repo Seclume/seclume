@@ -73,25 +73,61 @@ public final class BulkText extends InputStream {
 
     @Override
     public int read() throws IOException {
+        if (pending != null) {
+            IOException failure = pending;
+            pending = null;
+            throw failure;
+        }
         if (!fill()) {
             return -1;
         }
         return line[at++] & 0xff;
     }
 
+    /**
+     * As many rows as fit, not one: a driver flushes what each read gives it, and a row a
+     * read made a write of a few dozen bytes each (review, 23.12.2026: 100,000 rows,
+     * 100,000 flushes, where 45 full blocks carry the same bytes). A row that fails after
+     * some bytes went out in this call ends the next one: the bytes given are the rows
+     * before it, whole.
+     */
     @Override
     public int read(byte[] into, int offset, int length) throws IOException {
+        java.util.Objects.checkFromIndexSize(offset, length, into.length);
+        if (pending != null) {
+            IOException failure = pending;
+            pending = null;
+            throw failure;
+        }
         if (length == 0) {
             return 0;
         }
         if (!fill()) {
             return -1;
         }
-        int n = Math.min(length, line.length - at);
-        System.arraycopy(line, at, into, offset, n);
-        at += n;
+        int n = 0;
+        while (n < length) {
+            int piece = Math.min(length - n, line.length - at);
+            System.arraycopy(line, at, into, offset + n, piece);
+            at += piece;
+            n += piece;
+            if (n == length) {
+                break;
+            }
+            try {
+                if (!fill()) {
+                    break;
+                }
+            } catch (IOException failed) {
+                pending = failed;
+                break;
+            }
+        }
         return n;
     }
+
+    /** A row's failure met after bytes went out: thrown by the next read. */
+    private IOException pending;
 
     private boolean fill() throws IOException {
         while (at >= line.length) {

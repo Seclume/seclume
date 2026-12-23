@@ -464,6 +464,10 @@ Everything merged since the last release, in full - each pull request adds its e
   through the login in one call without a credential: 4.2 to 4.8 ms instead of 10 to 10.6 on Oracle Free 23.26,
   and the password is read once per connection, not once per reset. A user the login may not connect through to
   is refused (`28000`); nothing runs in the login's own session. Off by default. `LocalSessionThroughTest`.
+- **PostgreSQL and MySQL bulk load: a write a block, not a write a row.** The rows of `Bulk.insert` were
+  read one row at a time, and the driver flushed each: 100,000 short rows made 100,000 writes where 45 full
+  64 KiB blocks carry the same bytes. A read now takes as many rows as fit. A row refused after earlier ones
+  went out in the same read ends the next read, and no row after it is read. `BulkTextTest`.
 - **SQL Server: a batch whose rows mix nulls and values no longer compiles the statement again at every
   change.** A compiled statement was reused only for a row whose declaration was the same text, and a null
   declares differently from a value (`decimal(38,10)` for a null decimal, `datetime2` against
