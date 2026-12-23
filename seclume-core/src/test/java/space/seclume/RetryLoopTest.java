@@ -148,6 +148,36 @@ class RetryLoopTest {
                 db.calls);
     }
 
+    /** The longest wait bounds the wait itself, after the jitter, and the first one too. */
+    @Test
+    void theLongestWaitHoldsAfterTheJitter() {
+        long most = 1_000_000L;
+        assertEquals(most, Retry.jittered(most, most, 0.999), "1.5 times the wait is cut to the longest");
+        assertEquals(most / 2, Retry.jittered(most, most, 0.0));
+        assertEquals(0, Retry.jittered(60_000_000L, 0, 0.5), "a longest wait of zero waits not at all");
+        for (double r = 0; r < 1; r += 0.01) {
+            long wait = Retry.jittered(40_000_000L, 50_000_000L, r);
+            assertTrue(wait >= 20_000_000L && wait <= 50_000_000L, String.valueOf(wait));
+        }
+    }
+
+    @Test
+    void aFirstWaitLongerThanTheLongestIsCut() throws Exception {
+        Recording db = new Recording();
+        AtomicInteger runs = new AtomicInteger();
+        long began = System.nanoTime();
+        Retry.standard().backingOff(Duration.ofSeconds(20), 1.0, Duration.ofMillis(1))
+                .run(db.connection(), c -> {
+                    if (runs.incrementAndGet() == 1) {
+                        throw new SQLException("could not serialize", "40001");
+                    }
+                    return null;
+                });
+        long tookMillis = (System.nanoTime() - began) / 1_000_000L;
+        assertEquals(2, runs.get());
+        assertTrue(tookMillis < 5_000, "waited " + tookMillis + " ms, not at most about 1 ms");
+    }
+
     @Test
     void aSerializationFailureIsStillRunAgain() throws Exception {
         Recording db = new Recording();

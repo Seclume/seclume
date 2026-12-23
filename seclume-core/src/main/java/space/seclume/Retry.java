@@ -218,7 +218,7 @@ public final class Retry {
 
     private <T> T attempt(Connection connection, Work<T> work, Attempts state)
             throws SQLException {
-        Duration wait = firstWait;
+        Duration wait = firstWait.compareTo(cap) > 0 ? cap : firstWait;
         SQLException last = null;
         for (int attempt = 1; attempt <= attempts; attempt++) {
             state.ended = false;
@@ -344,19 +344,31 @@ public final class Retry {
         }
     }
 
+    /**
+     * Half to one and a half times the wait, and never past the longest
+     * wait: two transactions that deadlocked and retry on the same schedule
+     * deadlock again on the same schedule.
+     *
+     * @param random in [0, 1)
+     */
+    static long jittered(long nanos, long mostNanos, double random) {
+        long jittered = nanos / 2 + (long) (random * nanos);
+        return Math.min(jittered, mostNanos);
+    }
+
     private Duration grow(Duration wait) {
         Duration next = Duration.ofNanos((long) (wait.toNanos() * factor));
         return next.compareTo(cap) > 0 ? cap : next;
     }
 
-    private static void sleep(Duration wait) throws SQLException {
+    private void sleep(Duration wait) throws SQLException {
         if (wait.isZero() || wait.isNegative()) {
             return;
         }
-        // Jittered: two transactions that deadlocked and retry on the same
-        // schedule deadlock again on the same schedule.
-        long nanos = wait.toNanos();
-        long jittered = nanos / 2 + (long) (Math.random() * nanos);
+        long jittered = jittered(wait.toNanos(), cap.toNanos(), Math.random());
+        if (jittered <= 0) {
+            return;
+        }
         try {
             Thread.sleep(jittered / 1_000_000L, (int) (jittered % 1_000_000L));
         } catch (InterruptedException stopped) {
