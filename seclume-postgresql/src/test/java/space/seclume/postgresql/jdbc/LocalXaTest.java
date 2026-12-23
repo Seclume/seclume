@@ -256,7 +256,7 @@ class LocalXaTest {
 
     private static Path locatePasswordFile() {
         for (Path candidate : List.of(Path.of(TestHosts.postgresPasswordFile()),
-                Path.of("..", TestHosts.postgresPasswordFile()))) {
+                TestHosts.inParent(TestHosts.postgresPasswordFile()))) {
             if (Files.exists(candidate)) {
                 return candidate.toAbsolutePath().normalize();
             }

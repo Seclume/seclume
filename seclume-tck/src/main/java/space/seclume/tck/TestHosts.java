@@ -79,6 +79,17 @@ public final class TestHosts {
         return Integer.getInteger("seclume.pg.port", 5432);
     }
 
+    /**
+     * The password file in the directory above, where a module's tests look
+     * second - or the file itself when its name is absolute already.
+     * {@code Path.of("..", "C:/...")} is no path on Windows, and a test that
+     * built it failed before it looked for anything.
+     */
+    public static java.nio.file.Path inParent(String passwordFile) {
+        java.nio.file.Path named = java.nio.file.Path.of(passwordFile);
+        return named.isAbsolute() ? named : java.nio.file.Path.of("..", passwordFile);
+    }
+
     /** The name of the file the PostgreSQL password is in - never its content. */
     public static String postgresPasswordFile() {
         return System.getProperty("seclume.pg.passwordFile", ".local-pg-password");

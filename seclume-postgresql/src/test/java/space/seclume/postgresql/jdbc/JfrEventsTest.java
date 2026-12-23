@@ -62,7 +62,7 @@ class JfrEventsTest {
     private static Path fixture() {
         Path password = null;
         for (Path candidate : List.of(Path.of(TestHosts.postgresPasswordFile()),
-                Path.of("..", TestHosts.postgresPasswordFile()))) {
+                TestHosts.inParent(TestHosts.postgresPasswordFile()))) {
             if (Files.exists(candidate)) {
                 password = candidate.toAbsolutePath().normalize();
             }
