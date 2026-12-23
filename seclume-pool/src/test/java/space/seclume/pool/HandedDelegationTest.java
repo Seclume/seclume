@@ -112,7 +112,14 @@ class HandedDelegationTest {
                         return rows;
                     };
                 });
-        PreparedStatement own = (PreparedStatement) answer(PreparedStatement.class, true);
+        PreparedStatement own = (PreparedStatement) Proxy.newProxyInstance(
+                PreparedStatement.class.getClassLoader(), new Class<?>[] {PreparedStatement.class},
+                (self, method, arguments) -> switch (method.getName()) {
+                    case "isClosed" -> false;          // asked before a result is handed
+                    case "hashCode" -> System.identityHashCode(self);
+                    case "equals" -> self == arguments[0];
+                    default -> null;
+                });
         PoolSettings settings = new PoolSettings();
         settings.setMinimumIdle(0);
         settings.setMaximumPoolSize(1);

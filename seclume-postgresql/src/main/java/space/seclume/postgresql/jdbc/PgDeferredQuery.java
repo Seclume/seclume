@@ -103,7 +103,9 @@ final class PgDeferredQuery implements PgSession.RowHandler, Pipeline.Deferred {
 
     @Override
     public ResultSet get() throws SQLException {
-        if (discarded) {
+        // A query whose result was closed is no longer the statement's to
+        // discard: its statement's own state says whether it is closed.
+        if (discarded || statement.isClosed()) {
             throw new SQLException("the statement of this query is closed, and its result "
                     + "with it", "HY010");
         }
