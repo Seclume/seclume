@@ -55,11 +55,11 @@ public final class PgReplicationStream implements AutoCloseable {
          * @param data the plugin's message, copied
          */
         public Change(long lsn, long end, byte[] data) {
-            this(lsn, end, data.clone(), true);
+            this(data.clone(), lsn, end);
         }
 
         /** Takes {@code data} as it is: the driver's own array, nobody else holds it. */
-        private Change(long lsn, long end, byte[] data, boolean owned) {
+        private Change(byte[] data, long lsn, long end) {
             this.lsn = lsn;
             this.end = end;
             this.data = data;
@@ -67,7 +67,7 @@ public final class PgReplicationStream implements AutoCloseable {
 
         /** A message read off the wire - its array is handed over, not copied again. */
         static Change received(long lsn, long end, byte[] data) {
-            return new Change(lsn, end, data, true);
+            return new Change(data, lsn, end);
         }
 
         /** The position it starts at - what {@link #acknowledge} takes. */

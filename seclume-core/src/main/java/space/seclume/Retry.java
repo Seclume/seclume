@@ -349,11 +349,13 @@ public final class Retry {
      * wait: two transactions that deadlocked and retry on the same schedule
      * deadlock again on the same schedule.
      *
-     * @param random in [0, 1)
+     * @param between a number from the first to below the second
      */
-    static long jittered(long nanos, long mostNanos, double random) {
-        long jittered = nanos / 2 + (long) (random * nanos);
-        return Math.min(jittered, mostNanos);
+    static long jittered(long nanos, long mostNanos,
+                         java.util.function.LongBinaryOperator between) {
+        long low = Math.min(nanos / 2, mostNanos);
+        long high = nanos / 2 >= mostNanos - nanos ? mostNanos : nanos + nanos / 2;
+        return high > low ? between.applyAsLong(low, high) : high;
     }
 
     private Duration grow(Duration wait) {
@@ -365,7 +367,8 @@ public final class Retry {
         if (wait.isZero() || wait.isNegative()) {
             return;
         }
-        long jittered = jittered(wait.toNanos(), cap.toNanos(), Math.random());
+        long jittered = jittered(wait.toNanos(), cap.toNanos(),
+                java.util.concurrent.ThreadLocalRandom.current()::nextLong);
         if (jittered <= 0) {
             return;
         }

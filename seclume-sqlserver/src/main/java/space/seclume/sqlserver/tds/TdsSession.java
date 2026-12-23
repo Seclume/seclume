@@ -1934,21 +1934,36 @@ public final class TdsSession implements AutoCloseable {
         if (answerOwed) {
             throw stillOwed();
         }
+        // Asked before anything is written: it refuses a value whose memory is gone.
+        java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
+        int before = 0;
         if (!pipelineOpen) {
             flushPending();
             out = channel.begin();
             putAllHeaders(out);
             pipelineOpen = true;
+            sensitive = java.util.List.of();
         } else {
             out = channel.buffer();
+            before = out.position();
             out.putByte((byte) RPC_SEPARATOR);
         }
         out.putShortLe((short) 0xffff);
         out.putShortLe((short) PROC_SP_EXECUTE);
         out.putShortLe((short) 0);                // no options
         TdsParameters.writeInt(out, "", prepared.handle());
-        sensitive = parameters.sensitive();
-        parameters.writeAll(out);
+        // The answer to the block may quote a value of any statement in it.
+        sensitive = space.seclume.internal.jdbc.NativeValue.both(sensitive, values);
+        try {
+            parameters.writeAll(out);
+        } catch (SQLException refused) {
+            if (pipelineGroup == 0) {
+                pipelineOpen = false;                 // the next one begins the message anew
+            } else {
+                out.position(before);                 // the ones ahead of it stay
+            }
+            throw refused;
+        }
         pipelineGroup++;
         pipelineSql.add(sql);
         // Bounded for the reason the batch is bounded: if both sides keep
@@ -2007,8 +2022,13 @@ public final class TdsSession implements AutoCloseable {
      * @return one count per execution, in the order they were written
      */
     public long[] endPipeline() throws SQLException {
-        flushPipeline();
-        pipelining = false;
+        try {
+            flushPipeline();
+        } finally {
+            // A refused statement ends the block too: left open, every later
+            // executeUpdate on the connection would go on being buffered.
+            pipelining = false;
+        }
         long[] counts = java.util.Arrays.copyOf(pipelineCounts, pipelineCount);
         pipelineCount = 0;
         pipelineSql.clear();

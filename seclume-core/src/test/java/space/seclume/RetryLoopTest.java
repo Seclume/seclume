@@ -152,11 +152,16 @@ class RetryLoopTest {
     @Test
     void theLongestWaitHoldsAfterTheJitter() {
         long most = 1_000_000L;
-        assertEquals(most, Retry.jittered(most, most, 0.999), "1.5 times the wait is cut to the longest");
-        assertEquals(most / 2, Retry.jittered(most, most, 0.0));
-        assertEquals(0, Retry.jittered(60_000_000L, 0, 0.5), "a longest wait of zero waits not at all");
-        for (double r = 0; r < 1; r += 0.01) {
-            long wait = Retry.jittered(40_000_000L, 50_000_000L, r);
+        assertEquals(most, Retry.jittered(most, most, (low, high) -> high),
+                "1.5 times the wait is cut to the longest");
+        assertEquals(most / 2, Retry.jittered(most, most, (low, high) -> low));
+        assertEquals(1500, Retry.jittered(1000, most, (low, high) -> high));
+        assertEquals(Long.MAX_VALUE, Retry.jittered(Long.MAX_VALUE - 1, Long.MAX_VALUE,
+                (low, high) -> high), "no overflow");
+        assertEquals(0, Retry.jittered(60_000_000L, 0, (low, high) -> high), "a longest wait of zero waits not at all");
+        for (int i = 0; i < 100; i++) {
+            long wait = Retry.jittered(40_000_000L, 50_000_000L,
+                    java.util.concurrent.ThreadLocalRandom.current()::nextLong);
             assertTrue(wait >= 20_000_000L && wait <= 50_000_000L, String.valueOf(wait));
         }
     }

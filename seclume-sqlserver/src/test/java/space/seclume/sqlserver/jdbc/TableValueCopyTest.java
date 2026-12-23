@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -38,7 +37,6 @@ class TableValueCopyTest {
     void oneArrayReusedForEveryRow() throws SQLException {
         Object[] reused = new Object[2];
         byte[] buffer = new byte[1];
-        List<Object[]> rows = new ArrayList<>();
         Iterable<Object[]> source = () -> new java.util.Iterator<>() {
             private int n;
 
@@ -56,7 +54,6 @@ class TableValueCopyTest {
                 return reused;
             }
         };
-        source.forEach(r -> rows.add(r));
         TableValue value = TableValue.of("dbo.lines", source);
         assertEquals(1001, value.size());
         assertEquals(1, value.rows().get(0)[0]);

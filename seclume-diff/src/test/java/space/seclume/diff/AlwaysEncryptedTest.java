@@ -644,7 +644,12 @@ class AlwaysEncryptedTest {
         try (Connection c = DriverManager.getConnection(vendorUrl(DATABASE), vendorProps());
              Statement s = c.createStatement()) {
             s.execute(clean);
-            s.execute("create login ae_other with password = '" + password + "'");
+            try (PreparedStatement login = c.prepareStatement("declare @s nvarchar(400) = "
+                    + "N'create login ae_other with password = ' + quotename(?, ''''); "
+                    + "exec (@s)")) {
+                login.setString(1, password);
+                login.execute();
+            }
             s.execute("create schema ae_s");
             s.execute("create user ae_other for login ae_other with default_schema = ae_s");
             s.execute("alter role db_owner add member ae_other");

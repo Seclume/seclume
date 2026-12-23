@@ -120,7 +120,7 @@ class BulkTextTest {
         int n = stream.read(block, 0, block.length);
         String given = new String(block, 0, n, StandardCharsets.UTF_8);
         assertTrue(given.endsWith("\n") && given.split("\n").length == 2, given);
-        assertThrows(IOException.class, () -> stream.read(block, 0, block.length));
+        assertThrows(IOException.class, () -> assertEquals(-1, stream.read(block, 0, block.length)));
         assertEquals(3, taken.get(), "rows read after the refusal");
         assertTrue(stream.explain(new SQLException("the load failed")).getMessage()
                 .startsWith("column 2"));

@@ -94,8 +94,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Security: a server's error no longer carries a value bound with `setSensitive`, on any driver and for any row.**
   From 23ai on Oracle quotes the row of a duplicate key (`ORA-03301 ... with column values (K:'...')`), and the Oracle
   driver masked nothing: the value was in the exception's message. The other drivers masked it, but in a batch only the
-  values of the last row they wrote. MySQL's message for a row before it carried the value; PostgreSQL's `detail()`
-  was open to the same. And a value the server cut short in its quote was not recognised. All values of a call are
+  values of the last row they wrote, and so did SQL Server in a pipeline block. MySQL's message for a row before it
+  and SQL Server's for a statement before it carried the value; PostgreSQL's `detail()` was open to the same. And a value the server cut short in its quote was not recognised. All values of a call are
   masked now before the error is decoded, and a shortened one from sixteen bytes on. Also in 0.18.0. If you bind
   secrets with `setSensitive`, look for them in logs of refused inserts. `RefusedValueTest`, `SensitiveEchoTest`.
 - **PostgreSQL and MySQL: a value the driver refuses no longer costs the connection.** A value of an unknown type,
@@ -107,6 +107,12 @@ Everything merged since the last release, in full - each pull request adds its e
 - **MySQL, SQL Server and Oracle batches: a row keeps the values it was added with, and the statement keeps what was
   set after it.** A loop reusing one `byte[]`, `Date` or `Timestamp` wrote the last row's value into every row, and
   the next `executeUpdate` sent the batch's last row again. As for PostgreSQL below. Also in 0.18.0.
+- **SQL Server: a pipeline block that failed is closed.** The connection stayed in the block when its last flush
+  failed. Later updates on it were only buffered, and no new block could be opened. Also in 0.18.0.
+  `RefusedValueTest`.
+- **Pool: a connection returned with its pipeline block still open is closed.** It was lent again in that mode, on
+  every driver: the next borrower's updates were only buffered, and sent when something asked for an answer or never.
+  Also in 0.18.0. `PipelineBlockLeftOpenTest`.
 - **MySQL batches: a failed batch is not sent again with the next one.** Its rows stayed in the statement, so the next
   `executeBatch` on it sent them once more. Also in 0.18.0.
 - **Log masking: a checkpoint's wipe no longer breaks a line being masked.** A line's scan read the masking key after

@@ -282,8 +282,9 @@ final class EncryptedParameters {
             String name = result.getString("parameter_name");
             int index = -1;
             if (name != null && name.startsWith("@P") && name.length() > 2
-                    && name.length() <= 6 && name.substring(2).chars().allMatch(Character::isDigit)) {
-                index = Integer.parseInt(name.substring(2));
+                    && name.length() <= 6
+                    && name.substring(2).chars().allMatch(c -> c >= '0' && c <= '9')) {
+                index = ParameterEncryption.number(name.substring(2));
             }
             if (index < 0 || index >= targets.length) {
                 throw new SQLException("sp_describe_parameter_encryption named a parameter the "

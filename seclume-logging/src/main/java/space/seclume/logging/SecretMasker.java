@@ -618,7 +618,7 @@ public final class SecretMasker implements AutoCloseable {
                 // trusted - and not let through as it was.
                 continue;
             }
-            if (masked == CLOSED || masked == WITHHELD) {
+            if (CLOSED.equals(masked) || WITHHELD.equals(masked)) {
                 return masked;
             }
             if (stamp != 0 && wiping.validate(stamp)) {

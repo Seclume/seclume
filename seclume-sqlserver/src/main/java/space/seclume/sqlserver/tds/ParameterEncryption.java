@@ -118,6 +118,15 @@ public final class ParameterEncryption {
     private static final Pattern SIZED = Pattern.compile(
             "(char|varchar|nchar|nvarchar|binary|varbinary)\\((\\d{1,4}|max)\\)");
 
+    /** The number a few digits 0 to 9 stand for; the caller has checked that they are. */
+    public static int number(String digits) {
+        int number = 0;
+        for (int i = 0; i < digits.length(); i++) {
+            number = number * 10 + digits.charAt(i) - '0';
+        }
+        return number;
+    }
+
     /**
      * The type {@code text} names, or null for anything this does not
      * encrypt - and for anything that is not a type at all: it comes from a
@@ -130,8 +139,8 @@ public final class ParameterEncryption {
         }
         m = EXACT.matcher(text);
         if (m.matches()) {
-            int precision = Integer.parseInt(m.group(2));
-            int scale = Integer.parseInt(m.group(3));
+            int precision = number(m.group(2));
+            int scale = number(m.group(3));
             if (precision < 1 || precision > 38 || scale > precision) {
                 return null;
             }
@@ -151,7 +160,7 @@ public final class ParameterEncryption {
             if (m.group(2).equals("max")) {
                 return fixed ? null : new Spec(kind, MAX, 0, 0);
             }
-            int length = Integer.parseInt(m.group(2));
+            int length = number(m.group(2));
             if (length < 1 || length > (wide ? 4000 : 8000)) {
                 return null;
             }
@@ -375,6 +384,7 @@ public final class ParameterEncryption {
                     spec.length() == MAX ? MAX : spec.length() * 2, collation);
             case BINARY -> text(out, TdsTypes.BIGBINARY, spec.length(), null);
             case VARBINARY -> text(out, TdsTypes.BIGVARBINARY, spec.length(), null);
+            default -> throw new IllegalStateException("no TYPE_INFO for " + spec.kind());
         }
     }
 

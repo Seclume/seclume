@@ -31,6 +31,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import space.seclume.Pipeline;
 import space.seclume.SensitiveParameters;
 import space.seclume.tck.TestHosts;
 
@@ -199,6 +200,54 @@ class RefusedValueTest {
         }
     }
 
+    /** The same two in a pipeline block, whose statements wait in the send buffer together. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("databases")
+    void aPipelineBlockKeepsBothAsWell(Database database) throws Exception {
+        String secret = "DECOY_block_7f3a";
+        try (Table table = new Table(database, false); Arena arena = Arena.ofConfined();
+             PreparedStatement insert = table.insert(false)) {
+            SensitiveParameters values = insert.unwrap(SensitiveParameters.class);
+            insert.setInt(1, 0);
+            values.setSensitive(2, in(arena, secret));
+            insert.executeUpdate();
+            table.connection.setAutoCommit(false);
+            says(secret, assertThrows(SQLException.class, () -> {
+                try (Pipeline block = Pipeline.open(table.connection)) {
+                    for (int row = 1; row < 7; row++) {
+                        insert.setInt(1, row);
+                        values.setSensitive(2, in(arena, row == 3 ? secret : "DECOY_row_" + row));
+                        insert.executeUpdate();
+                    }
+                    assertEquals(0, block.counts().length, "known only when the block has ended");
+                }
+            }));
+            table.connection.rollback();
+            assertEquals(1, table.works());
+
+            MemorySegment gone;
+            try (Arena closed = Arena.ofConfined()) {
+                gone = in(closed, "DECOY_closed_too_early");
+            }
+            try (Pipeline block = Pipeline.open(table.connection)) {
+                for (int row = 1; row < 7; row++) {
+                    insert.setInt(1, row);
+                    values.setSensitive(2, row == 3 ? gone : in(arena, "in order " + row));
+                    if (row == 3) {
+                        assertEquals("HY010", assertThrows(SQLException.class,
+                                insert::executeUpdate).getSQLState());
+                    } else {
+                        insert.executeUpdate();
+                    }
+                }
+                block.flush();
+            }
+            table.connection.commit();
+            assertEquals(6, table.works());
+            table.connection.setAutoCommit(true);
+        }
+    }
+
     /** One array for every row of the loop, as a caller that spares allocations writes it. */
     @ParameterizedTest(name = "{0}, rewritten {1}")
     @MethodSource("shapes")
@@ -259,9 +308,12 @@ class RefusedValueTest {
             int stand = rewritten ? 0 : 2;         // rewritten, the four rows are one statement
             assertEquals(stand, batch.getUpdateCounts().length);
             assertEquals(stand, table.works());
+            char[] select = new char[17_000_000];
+            java.util.Arrays.fill(select, ' ');
+            "select 1".getChars(0, 8, select, 0);
             try (Statement statement = table.connection.createStatement()) {
                 SQLException text = assertThrows(SQLException.class,
-                        () -> statement.execute("select '" + tooLong + "'"));
+                        () -> statement.execute(new String(select)));
                 assertEquals("54000", text.getSQLState(), text.getMessage());
             }
             assertEquals(stand, table.works());
