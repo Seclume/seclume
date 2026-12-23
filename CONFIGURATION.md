@@ -96,7 +96,7 @@ switch it as the vendor's option does ([MIGRATING.md](MIGRATING.md) lists every 
 | `replication` | `false` | PostgreSQL: `database` opens a connection for logical replication, read with `PgConnection.startLogicalReplication` (see [FEATURES.md](FEATURES.md#postgresql-only)). `true`, physical replication, is refused. |
 | `stringtype` | `unspecified` | PostgreSQL: string parameters leave their type to the server; `varchar` is refused. |
 | `statementCacheSize` | `32` | PostgreSQL: prepared statements kept per connection. `0` turns the cache off. |
-| `rewriteBatchedInserts` | `false` | PostgreSQL, MySQL and SQL Server: a batch of inserts as multi-row inserts, as pgjdbc's and Connector/J's option. On SQL Server blocks of up to 1000 rows and 2098 parameters; each block succeeds, fails and commits as a whole. |
+| `rewriteBatchedInserts` | `false` | PostgreSQL, MySQL and SQL Server: a batch of inserts as one or more multi-row inserts, as pgjdbc's and Connector/J's option. PostgreSQL splits a batch into inserts of up to 128 rows (fewer for a wide row) and the rest in falling powers of two, so a statement has few plans, and pipelines them together; on SQL Server blocks of up to 1000 rows and 2098 parameters, each of which succeeds, fails and commits as a whole. A statement-level trigger runs once per insert sent, so more than once for one batch. A statement that cannot be rewritten takes the regular batch path. |
 | `useAffectedRows` | `false` | MySQL: an `UPDATE` counts the rows changed instead of the rows matched. |
 | `tinyInt1isBit` | `true` | MySQL: `TINYINT(1)` reads as a boolean. |
 | `zeroDateTimeBehavior` | `EXCEPTION` | MySQL: `CONVERT_TO_NULL` or `ROUND` for `0000-00-00`. |
