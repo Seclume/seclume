@@ -866,6 +866,9 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         long[] counts = new long[batch.size()];
         batch = null;
         SQLException failed = null;
+        // Ahead of the batch, not in it: a waiting setting is answered like a statement and
+        // would take the first places in the counts.
+        connection.session().flushPending();
         try {
             execute(text.toString(), ResultOrder.Method.BATCH);
         } catch (SQLException failure) {

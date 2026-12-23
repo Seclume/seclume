@@ -114,7 +114,17 @@ Everything merged since the last release, in full - each pull request adds its e
   every driver: the next borrower's updates were only buffered, and sent when something asked for an answer or never.
   Also in 0.18.0. `PipelineBlockLeftOpenTest`.
 - **MySQL batches: a failed batch is not sent again with the next one.** Its rows stayed in the statement, so the next
-  `executeBatch` on it sent them once more. Also in 0.18.0.
+  `executeBatch` on it sent them once more. The same for a batch of statement texts (`addBatch(String)`), on Oracle
+  too. Also in 0.18.0. `BatchContractTest`.
+- **A batch of statement texts that fails says how far it came.** PostgreSQL, MySQL and Oracle threw a plain
+  `SQLException`; it is a `BatchUpdateException` with the counts of the statements ahead of the refused one now.
+- **SQL Server: the counts of the first batch of statement texts in a transaction are its own.** The setting that opens
+  the transaction was counted as its first statements, so every count stood two places late and a failed statement was
+  reported as done. Also in 0.18.0.
+- **A batch row with too few values is refused before anything is sent** (`07001`). On Oracle a later row that was too
+  short left the connection waiting for good; on MySQL the missing value was written as NULL. Also in 0.18.0.
+- **Oracle: `clearParameters()` after the last `addBatch()` leaves the batch as it is.** `executeBatch` failed with
+  ORA-01008. Also in 0.18.0.
 - **Log masking: a checkpoint's wipe no longer breaks a line being masked.** A line's scan read the masking key after
   the index, so a wipe that closed the key in between ended the line with an exception on the logging thread, and a
   restore's new key under the old index could miss a secret. Masking now runs under an optimistic read that every

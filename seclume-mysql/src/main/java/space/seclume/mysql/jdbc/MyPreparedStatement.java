@@ -257,6 +257,13 @@ final class MyPreparedStatement extends MyStatement
             }
         }
         MySession.Prepared statement = prepare();
+        // Before anything is sent: a value that was never set would go out as NULL.
+        for (int row = 0; row < rows.size(); row++) {
+            if (rows.get(row).length < statement.parameterCount()) {
+                throw new SQLException("batch row " + (row + 1) + " has " + rows.get(row).length
+                        + " values, the statement takes " + statement.parameterCount(), "07001");
+            }
+        }
         // Pipelined, not one round trip per row - see
         // MySession.executePreparedBatch. Connector/J sends them one by one
         // unless it is told otherwise, so this is where the difference is a

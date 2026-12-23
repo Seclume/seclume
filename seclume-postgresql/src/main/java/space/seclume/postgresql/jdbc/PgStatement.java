@@ -740,7 +740,11 @@ class PgStatement implements Statement, PgSession.RowHandler {
         batch = null;
         long[] counts = new long[pending.size()];
         for (int i = 0; i < counts.length; i++) {
-            counts[i] = executeLargeUpdate(pending.get(i));
+            try {
+                counts[i] = executeLargeUpdate(pending.get(i));
+            } catch (SQLException failure) {
+                throw space.seclume.internal.jdbc.BatchStopped.at(i, counts, failure);
+            }
         }
         return counts;
     }

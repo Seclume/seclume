@@ -236,6 +236,13 @@ final class OraPreparedStatement extends OraStatement implements ParameterSetter
 
     private long runBatch(List<Object[]> values) throws SQLException {
         checkOpen();
+        // Before anything is sent: the server waits for the rest of a row that is too short.
+        for (int row = 0; row < values.size(); row++) {
+            if (values.get(row).length < parameterCount) {
+                throw new SQLException("batch row " + (row + 1) + " has " + values.get(row).length
+                        + " values, the statement takes " + parameterCount, "07001");
+            }
+        }
         // The rows go out through the statement's own parameters; what the caller set behind
         // the last addBatch belongs to the next execution and is put back.
         Object[] own = new Object[parameters.count()]; // seclume-allow: statement parameters, user payload and never a secret
@@ -243,6 +250,8 @@ final class OraPreparedStatement extends OraStatement implements ParameterSetter
             own[i] = parameters.get(i + 1);
         }
         try {
+            // Described from the first row, also when the caller cleared its own values.
+            parameters.setAll(values.get(0));
             return runArray(sql, parameters, values.size(),
                     row -> parameters.setAll(values.get(row)));
         } finally {

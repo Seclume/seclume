@@ -328,7 +328,7 @@ class RefusedValueTest {
     }
 
     /** A table of its own, with its connection; dropped at the end. */
-    private static final class Table implements AutoCloseable {
+    static final class Table implements AutoCloseable {
 
         final Connection connection;
         final String name = "refused_" + Long.toString(System.nanoTime(), 36);
@@ -365,7 +365,7 @@ class RefusedValueTest {
             }
         }
 
-        private void run(String sql) throws SQLException {
+        void run(String sql) throws SQLException {
             try (Statement statement = connection.createStatement()) {
                 statement.execute(sql);
             }
