@@ -277,7 +277,15 @@ public final class OracleSession implements AutoCloseable {
      */
     public record Detached(space.seclume.internal.Transport stream, int protocolVersion,
                            int sequence, boolean inTransaction,
-                           space.seclume.internal.TlsLayer tls, int ttcFieldVersion) {
+                           space.seclume.internal.TlsLayer tls, int ttcFieldVersion,
+                           boolean answerOwed) {
+
+        /** Nothing owed: a session handed over between calls. */
+        public Detached(space.seclume.internal.Transport stream, int protocolVersion,
+                        int sequence, boolean inTransaction,
+                        space.seclume.internal.TlsLayer tls, int ttcFieldVersion) {
+            this(stream, protocolVersion, sequence, inTransaction, tls, ttcFieldVersion, false);
+        }
 
         /**
          * Without the TTC field version: a session of 23ai, which speaks the
@@ -365,7 +373,7 @@ public final class OracleSession implements AutoCloseable {
         }
         space.seclume.internal.TlsLayer tls = channel.tlsLayer();
         Detached detached = new Detached(channel.transport(), channel.protocolVersion(),
-                sequence, inTransaction, tls, channel.ttcFieldVersion());
+                sequence, inTransaction, tls, channel.ttcFieldVersion(), answerOwed);
         channel.release(tls != null);
         return detached;
     }
@@ -397,7 +405,7 @@ public final class OracleSession implements AutoCloseable {
                     + "back - releaseCursors() first", "25000");
         }
         return new Detached(channel.transport(), channel.protocolVersion(), sequence,
-                inTransaction, channel.tlsLayer(), channel.ttcFieldVersion());
+                inTransaction, channel.tlsLayer(), channel.ttcFieldVersion(), answerOwed);
     }
 
     /**
@@ -444,6 +452,20 @@ public final class OracleSession implements AutoCloseable {
                                        boolean inTransaction,
                                        space.seclume.internal.TlsLayer tls,
                                        int ttcFieldVersion) {
+        return resume(stream, protocolVersion, sequence, inTransaction, tls, ttcFieldVersion,
+                false);
+    }
+
+    /**
+     * The same, for a session handed over with the answer of a {@link #sendForLater}
+     * statement still owed ({@link Detached#answerOwed}): this session reads it, with
+     * {@link #readLaterAnswer}, before it makes another call.
+     */
+    public static OracleSession resume(space.seclume.internal.Transport stream,
+                                       int protocolVersion, int sequence,
+                                       boolean inTransaction,
+                                       space.seclume.internal.TlsLayer tls,
+                                       int ttcFieldVersion, boolean answerOwed) {
         OracleSession session = new OracleSession(tls == null
                 ? NsChannel.over(stream, protocolVersion)
                 : NsChannel.over(stream, protocolVersion, tls));
@@ -451,6 +473,7 @@ public final class OracleSession implements AutoCloseable {
         session.sequence = sequence;
         session.inTransaction = inTransaction;
         session.autoCommit = !inTransaction;
+        session.answerOwed = answerOwed;
         return session;
     }
 
@@ -932,6 +955,101 @@ public final class OracleSession implements AutoCloseable {
      */
     public TtcResult query(String sql, TtcResult.RowHandler handler) throws SQLException {
         return query(sql, null, handler);
+    }
+
+    // ---- a statement whose answer is read later --------------------------
+
+    /** Whether the answer to {@link #sendForLater} is still to be read. */
+    private boolean answerOwed;
+
+    /**
+     * Sends {@code sql} and returns without reading its answer: for a statement that runs for
+     * minutes or hours, while whoever waits for it can do something else meanwhile - and can
+     * hand the session over to another session object with the answer still owed
+     * ({@link #detach()}, {@link #resume}), which reads it there with {@link #readLaterAnswer}.
+     *
+     * <p>The cursors this session holds are given back first, a round trip only when it holds
+     * any: a session with an answer owed is handed over as it is, with no call in between to
+     * carry them. Until the answer is read the session takes no other call - the server
+     * answers calls in order, and the next one would read this one's answer.
+     */
+    public void sendForLater(String sql) throws SQLException {
+        refuseWhenClosed();
+        if (answerOwed) {
+            throw stillOwed();
+        }
+        beginReadOnlyIfAsked();
+        releaseCursors();
+        releaseCarried();
+        boolean query = returnsRows(sql);
+        boolean plsql = isPlsqlBlock(sql);
+        if (!autoCommit && !query) {
+            inTransaction = true;
+        }
+        try {
+            TtcQuery.send(channel, nextCall(), sql, 0, query, null, 0, 1, null, autoCommit,
+                    plsql);
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection("the connection to the server broke: " + e.getMessage(), e);
+        }
+        answerOwed = true;
+    }
+
+    /** Whether the answer to {@link #sendForLater} is still to be read. */
+    public boolean answerOwed() {
+        return answerOwed;
+    }
+
+    /**
+     * Whether that answer has begun to arrive, looked at without reading or waiting. The
+     * server sends nothing else meanwhile, so anything that arrived is the answer. True when
+     * nothing is owed, and on a transport that cannot tell.
+     */
+    public boolean answerArrived() {
+        return !answerOwed || channel.hasInput();
+    }
+
+    /**
+     * Reads the answer {@link #sendForLater} left owed, waiting for it as long as it takes - in
+     * this session object or in one it was handed to. Rows are dropped; the cursor the
+     * statement opened is given back with the next call.
+     *
+     * @return the rows the statement changed, -1 for none
+     * @throws SQLException the statement's own error ({@code getErrorCode()} is the ORA
+     *         number) - the answer is read either way, and the session takes calls again
+     */
+    public long readLaterAnswer() throws SQLException {
+        if (!answerOwed) {
+            throw new SQLException("no statement's answer is owed on this session", "HY010");
+        }
+        answerOwed = false;                      // read to its end below, or the connection goes
+        TtcResult result;
+        try {
+            result = readAnswer(null, java.util.List.of());
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection("the connection to the server broke: " + e.getMessage(), e);
+        }
+        giveCursorBack(result.cursorId());       // nobody fetches from it
+        for (TtcResult.Cursor cursor : result.implicitResults()) {
+            giveCursorBack(cursor.id());
+        }
+        openCursor = 0;
+        moreRows = false;
+        if (result.isFailure()) {
+            String text = result.errorText();
+            String number = "ORA-" + String.format(java.util.Locale.ROOT, "%05d",
+                    result.errorNumber());
+            throw new SQLException(text == null || text.isBlank()
+                    ? "the server rejected the statement (" + number + ")"
+                    : "the server rejected the statement: " + text, "HY000",
+                    result.errorNumber());
+        }
+        return result.affectedRows();
+    }
+
+    private SQLException stillOwed() {
+        return new SQLException("this session waits for the answer of a statement sent "
+                + "earlier - read it with readLaterAnswer() first", "55000");
     }
 
     /**
@@ -1720,6 +1838,9 @@ public final class OracleSession implements AutoCloseable {
      * connection is closed; it is not to be used again.
      */
     public void logInAgain() throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
         Settings settings = loginSettings;
         if (!canLogInAgain()) {
             throw new SQLException("this session cannot log in again on its connection",
@@ -1805,6 +1926,9 @@ public final class OracleSession implements AutoCloseable {
     }
 
     private void endTransaction(int function, String what) throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
         inTransaction = false;
         try {
             WireBuffer out = channel.beginData();
@@ -2033,6 +2157,9 @@ public final class OracleSession implements AutoCloseable {
      * the kinder version.
      */
     private int nextCall() throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
         flushPipeline();
         return newCallNumber();
     }
@@ -2248,6 +2375,9 @@ public final class OracleSession implements AutoCloseable {
      * nothing else is due.
      */
     private void call(int function, String what) throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
         try {
             WireBuffer out = channel.beginData();
             out.putByte((byte) TtcMessage.TYPE_FUNCTION);

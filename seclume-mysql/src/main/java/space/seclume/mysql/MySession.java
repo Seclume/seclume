@@ -321,10 +321,17 @@ public final class MySession implements AutoCloseable {
      */
     public record Detached(space.seclume.internal.Transport stream, int capabilities,
                            long connectionId, space.seclume.internal.TlsLayer tls,
-                           java.util.List<Integer> plans) {
+                           java.util.List<Integer> plans, boolean answerOwed) {
 
         public Detached {
             plans = plans == null ? java.util.List.of() : java.util.List.copyOf(plans);
+        }
+
+        /** Nothing owed: a session handed over between statements. */
+        public Detached(space.seclume.internal.Transport stream, int capabilities,
+                        long connectionId, space.seclume.internal.TlsLayer tls,
+                        java.util.List<Integer> plans) {
+            this(stream, capabilities, connectionId, tls, plans, false);
         }
 
         /** Without plans: a session that prepared nothing, or a caller that keeps none. */
@@ -382,10 +389,12 @@ public final class MySession implements AutoCloseable {
         // that rolls back nothing. Found by handing a JDBC connection over
         // straight after setAutoCommit(false). One round trip, and only when
         // something waits.
-        flushPending();
+        if (!answerOwed) {
+            flushPending();                      // sendForLater sent it already
+        }
         space.seclume.internal.TlsLayer tls = channel.tlsLayer();
         Detached detached = new Detached(channel.transport(), capabilities, connectionId, tls,
-                heldPlans());
+                heldPlans(), answerOwed);
         channel.release(tls != null);
         return detached;
     }
@@ -411,9 +420,11 @@ public final class MySession implements AutoCloseable {
             throw new SQLException("this session is encrypted on the JDK's TLS, whose keys "
                     + "cannot leave the SSLEngine that holds them", "0A000");
         }
-        flushPending();
+        if (!answerOwed) {
+            flushPending();
+        }
         return new Detached(channel.transport(), capabilities, connectionId,
-                channel.tlsLayer(), heldPlans());
+                channel.tlsLayer(), heldPlans(), answerOwed);
     }
 
     /**
@@ -457,10 +468,27 @@ public final class MySession implements AutoCloseable {
                                    int capabilities, long connectionId,
                                    space.seclume.internal.TlsLayer tls,
                                    java.util.List<Integer> plans) {
+        return resume(stream, capabilities, connectionId, tls, plans, false);
+    }
+
+    /**
+     * The same, for a session handed over with the answer of a {@link #sendForLater}
+     * statement still owed ({@link Detached#answerOwed}): this session reads it, with
+     * {@link #readLaterAnswer}, before it takes another statement - and the statements to
+     * close go out after that.
+     */
+    public static MySession resume(space.seclume.internal.Transport stream,
+                                   int capabilities, long connectionId,
+                                   space.seclume.internal.TlsLayer tls,
+                                   java.util.List<Integer> plans, boolean answerOwed) {
         MySession session = new MySession(tls == null
                 ? MyChannel.over(stream)
                 : MyChannel.over(stream, tls), capabilities, "resumed", connectionId, null);
         session.pendingClose.addAll(plans);
+        session.answerOwed = answerOwed;
+        if (answerOwed) {
+            session.channel.answerStillExpected();   // a cancel reaches the statement
+        }
         return session;
     }
 
@@ -1650,6 +1678,87 @@ public final class MySession implements AutoCloseable {
         query(sql, null);
     }
 
+    // ---- a statement whose answer is read later --------------------------
+
+    /** Whether the answer to {@link #sendForLater} is still to be read. */
+    private boolean answerOwed;
+
+    /**
+     * Sends {@code sql} and returns without reading its answer: for a statement that runs for
+     * minutes or hours, while whoever waits for it can do something else meanwhile - and can
+     * hand the session over to another session object with the answer still owed
+     * ({@link #detach()}, {@link #resume}), which reads it there with {@link #readLaterAnswer}.
+     *
+     * <p>Settings waiting for the next statement go first and are answered here, so that what
+     * is owed is the answer to {@code sql} alone. Until it is read the session takes no other
+     * statement: one sent now would read the long statement's answer as its own.
+     */
+    public void sendForLater(String sql) throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
+        flushPipeline();
+        try {
+            confirmPending();
+            WireBuffer out = command(COM_QUERY);
+            out.putText(sql);
+            channel.end();
+            channel.flush();
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection(e);
+        }
+        answerOwed = true;
+    }
+
+    /** Whether the answer to {@link #sendForLater} is still to be read. */
+    public boolean answerOwed() {
+        return answerOwed;
+    }
+
+    /**
+     * Whether that answer has begun to arrive, looked at without reading or waiting. MySQL
+     * sends nothing else while a statement runs, so anything that arrived is the answer. True
+     * when nothing is owed, and on a transport that cannot tell.
+     */
+    public boolean answerArrived() {
+        return !answerOwed || channel.hasInput();
+    }
+
+    /**
+     * Reads the answer {@link #sendForLater} left owed, waiting for it as long as it takes - in
+     * this session object or in one it was handed to. Rows are read and dropped; so are the
+     * further results a procedure's call sends.
+     *
+     * @return the rows the last result changed, or -1 for a result of rows
+     * @throws SQLException the statement's own error - the answer is read either way, and the
+     *         session takes statements again
+     */
+    public long readLaterAnswer() throws SQLException {
+        if (!answerOwed) {
+            throw new SQLException("no statement's answer is owed on this session", "HY010");
+        }
+        answerOwed = false;                      // read to its end below, or the connection goes
+        try {
+            long count;
+            do {
+                affectedRows = -1;
+                readResult(null, false);
+                count = fields.isEmpty() ? affectedRows : -1;
+            } while ((statusFlags & SERVER_MORE_RESULTS_EXIST) != 0);
+            return count;
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection(e);
+        }
+    }
+
+    /** The server's status flag for another result after this one. */
+    private static final int SERVER_MORE_RESULTS_EXIST = 0x0008;
+
+    private SQLException stillOwed() {
+        return new SQLException("this session waits for the answer of a statement sent "
+                + "earlier - read it with readLaterAnswer() first", "55000");
+    }
+
     // ---- LOAD DATA LOCAL -------------------------------------------------
 
     /** Set around opening a session that may answer LOCAL INFILE - see allowingLocalData. */
@@ -2380,6 +2489,9 @@ public final class MySession implements AutoCloseable {
      * ever reaches a session whose reset was not confirmed.
      */
     private WireBuffer command(byte command) throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
         settleReset();
         // Inside a pipeline block every request that has an answer reads the
         // buffered answers first, or it reads the first of them as its own.
@@ -2397,6 +2509,9 @@ public final class MySession implements AutoCloseable {
      * what the block is made of.
      */
     private WireBuffer pipelinedCommand(byte command) throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
         settleReset();
         return channel.beginCommand(command);
     }

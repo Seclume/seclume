@@ -144,6 +144,16 @@ public final class TdsChannel implements AutoCloseable {
     }
 
     /**
+     * Whether bytes of an answer have arrived and wait to be read - in TLS or on the
+     * transport - looked at without reading. Between answers the receive buffer holds the
+     * tail of the last message, which is not input; unknown counts as yes.
+     */
+    public boolean hasInput() {
+        int waiting = tls != null ? tls.bytesWaiting() : channel.bytesWaiting();
+        return waiting != 0;
+    }
+
+    /**
      * Whether nothing is half-written on this side.
      *
      * <p>Only half the question, and in TDS the other half is not the

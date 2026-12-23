@@ -1376,6 +1376,17 @@ public final class NsChannel implements AutoCloseable {
         return tls != null;
     }
 
+    /**
+     * Whether bytes of an answer have arrived and wait to be read - in TLS or on the
+     * transport - looked at without reading. Between calls the receive buffer may hold the
+     * second marker of a pair, which belongs to the call before and is not input; unknown
+     * counts as yes.
+     */
+    public boolean hasInput() {
+        int waiting = tls != null ? tls.bytesWaiting() : channel.bytesWaiting();
+        return waiting != 0;
+    }
+
     /** The transport carrying this channel - for whoever has to hand it on. */
     public space.seclume.internal.Transport transport() {
         return channel;

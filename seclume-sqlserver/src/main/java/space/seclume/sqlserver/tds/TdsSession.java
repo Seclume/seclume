@@ -482,10 +482,20 @@ public final class TdsSession implements AutoCloseable {
     public record Detached(space.seclume.internal.Transport stream, int packetSize,
                            String database, String serverName, int serverVersion,
                            space.seclume.internal.TlsLayer tls, long transactionDescriptor,
-                           int[] cursors, boolean enlisted, boolean resetOwed) {
+                           int[] cursors, boolean enlisted, boolean resetOwed,
+                           boolean answerOwed) {
 
         public Detached {
             cursors = cursors == null ? new int[0] : cursors.clone();
+        }
+
+        /** Nothing owed: a session handed over between requests. */
+        public Detached(space.seclume.internal.Transport stream, int packetSize,
+                        String database, String serverName, int serverVersion,
+                        space.seclume.internal.TlsLayer tls, long transactionDescriptor,
+                        int[] cursors, boolean enlisted, boolean resetOwed) {
+            this(stream, packetSize, database, serverName, serverVersion, tls,
+                    transactionDescriptor, cursors, enlisted, resetOwed, false);
         }
 
         /** No reset owed. */
@@ -593,11 +603,14 @@ public final class TdsSession implements AutoCloseable {
         // as on the other three drivers. This used to refuse the hand-over
         // instead - safe, but it made setTransactionIsolation() just before a
         // hand-over an error on this driver alone.
-        flushPending();
+        if (!answerOwed) {
+            flushPending();                      // sendForLater sent it already
+        }
         space.seclume.internal.TlsLayer tls = channel.tlsLayer();
+        // A reset asked for went out with the owed request, if there is one.
         Detached detached = new Detached(channel.transport(), channel.packetSize(),
                 database, serverName, serverVersion, tls, transactionDescriptor, openCursors(),
-                enlisted, resetAsked);
+                enlisted, resetAsked && !answerOwed, answerOwed);
         channel.release(tls != null);
         return detached;
     }
@@ -638,10 +651,12 @@ public final class TdsSession implements AutoCloseable {
             throw new SQLException("this session is enlisted in a distributed transaction, "
                     + "whose coordinator talks to this process", "25000");
         }
-        flushPending();
+        if (!answerOwed) {
+            flushPending();
+        }
         return new Detached(channel.transport(), channel.packetSize(), database, serverName,
                 serverVersion, channel.tlsLayer(), transactionDescriptor, openCursors(), enlisted,
-                resetAsked);
+                resetAsked && !answerOwed, answerOwed);
     }
 
     /**
@@ -688,6 +703,7 @@ public final class TdsSession implements AutoCloseable {
                 detached.serverName(), detached.serverVersion(), detached.tls());
         session.transactionDescriptor = detached.transactionDescriptor();
         session.enlisted = detached.enlisted();
+        session.answerOwed = detached.answerOwed();      // read with readLaterAnswer first
         if (detached.resetOwed()) {
             // Owed by the end of the last borrow, not caused by the move: it is
             // paid where the session goes on, with its first request.
@@ -1876,6 +1892,9 @@ public final class TdsSession implements AutoCloseable {
         // fail, and the only call that can - flushPipeline, at the bound
         // below - reports for itself.
         WireBuffer out;
+        if (answerOwed) {
+            throw stillOwed();
+        }
         if (!pipelineOpen) {
             flushPending();
             out = channel.begin();
@@ -1988,6 +2007,9 @@ public final class TdsSession implements AutoCloseable {
      * built differently. A single entry point cannot be missed that way.
      */
     private WireBuffer beginMessage() throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
         drainPending();                      // a paused answer first - see resume
         flushPipeline();
         closeCursorsLeft();
@@ -2083,6 +2105,86 @@ public final class TdsSession implements AutoCloseable {
     public long execute(String sql) throws SQLException {
         sqlBatch(sql, null);
         return updateCount;
+    }
+
+    // ---- a statement whose answer is read later --------------------------
+
+    /** Whether the answer to {@link #sendForLater} is still to be read. */
+    private boolean answerOwed;
+
+    /**
+     * Sends {@code sql} as a batch and returns without reading its answer: for a statement
+     * that runs for minutes or hours, while whoever waits for it can do something else
+     * meanwhile - and can hand the session over to another session object with the answer
+     * still owed ({@link #detach()}, {@link #resume(Detached)}), which reads it there with
+     * {@link #readLaterAnswer}.
+     *
+     * <p>A setting waiting for the next statement goes in the same batch, as with any other,
+     * and its answer is part of the one owed. Until that is read the session takes no other
+     * request: TDS is one answer after the other.
+     */
+    public void sendForLater(String sql) throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
+        if (hasPending() && opensItsBatch(sql)) {
+            flushPending();
+        }
+        try {
+            WireBuffer out = beginMessage();
+            putAllHeaders(out);
+            String waiting = takePending();
+            if (waiting != null) {
+                putUtf16(out, waiting);
+                putUtf16(out, THEN);
+            }
+            putUtf16(out, sql);
+            channel.send(Tds.TYPE_SQL_BATCH);
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection(e);
+        }
+        answerOwed = true;
+    }
+
+    /** Whether the answer to {@link #sendForLater} is still to be read. */
+    public boolean answerOwed() {
+        return answerOwed;
+    }
+
+    /**
+     * Whether that answer has begun to arrive, looked at without reading or waiting. The
+     * server sends nothing else meanwhile, so anything that arrived is the answer. True when
+     * nothing is owed, and on a transport that cannot tell.
+     */
+    public boolean answerArrived() {
+        return !answerOwed || channel.hasInput();
+    }
+
+    /**
+     * Reads the answer {@link #sendForLater} left owed, waiting for it as long as it takes - in
+     * this session object or in one it was handed to. Rows are read and dropped; a transaction
+     * the batch opened or closed is taken from the answer, as after any other.
+     *
+     * @return the rows the batch changed, as its last count says; -1 for none
+     * @throws SQLException the batch's own error - the answer is read either way, and the
+     *         session takes requests again
+     */
+    public long readLaterAnswer() throws SQLException {
+        if (!answerOwed) {
+            throw new SQLException("no statement's answer is owed on this session", "HY010");
+        }
+        answerOwed = false;                      // read to its end below, or the connection goes
+        try {
+            readAnswer(null);
+            return updateCount;
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            throw brokenConnection(e);
+        }
+    }
+
+    private SQLException stillOwed() {
+        return new SQLException("this session waits for the answer of a statement sent "
+                + "earlier - read it with readLaterAnswer() first", "55000");
     }
 
     /** The values the statement under way bound with setSensitive. */

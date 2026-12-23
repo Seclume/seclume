@@ -460,12 +460,25 @@ public final class PgSession implements AutoCloseable {
                                    java.util.Map<String, String> parameters,
                                    int backendProcessId, int backendSecretKey,
                                    space.seclume.internal.TlsLayer tls) {
+        return resume(stream, parameters, backendProcessId, backendSecretKey, tls, false);
+    }
+
+    /**
+     * The same, for a session handed over with the answer of a {@link #sendForLater}
+     * statement still owed ({@link Detached#answerOwed}): this session reads it, with
+     * {@link #readLaterAnswer}, before it takes another statement.
+     */
+    public static PgSession resume(space.seclume.internal.Transport stream,
+                                   java.util.Map<String, String> parameters,
+                                   int backendProcessId, int backendSecretKey,
+                                   space.seclume.internal.TlsLayer tls, boolean answerOwed) {
         PgSession session = new PgSession(tls == null
                 ? PgChannel.over(stream)
                 : PgChannel.over(stream, tls));
         session.parameters.putAll(parameters);
         session.backendProcessId = backendProcessId;
         session.backendSecretKey = backendSecretKey;
+        session.answerOwed = answerOwed;
         return session;
     }
 
@@ -2093,6 +2106,11 @@ public final class PgSession implements AutoCloseable {
 
     /** Keep BEGIN's and the savepoint's answers out of the plan queue and the update counts. */
     private byte nextExecutionMessage() throws IOException {
+        if (heldTag != 0) {
+            byte held = heldTag;                  // read by answerArrived, its body still current
+            heldTag = 0;
+            return held;
+        }
         byte tag = channel.nextMessage();
         while (openingCommands > 0) {
             switch (tag) {
@@ -2920,6 +2938,9 @@ public final class PgSession implements AutoCloseable {
      * ever reaches a session whose reset was not confirmed.
      */
     private WireBuffer command(byte tag) throws SQLException {
+        if (answerOwed) {
+            throw stillOwed();
+        }
         if (replicating && tag != PgProtocol.COPY_DATA && tag != PgProtocol.COPY_DONE) {
             throw new SQLException("this connection is streaming changes - close the "
                     + "PgReplicationStream before anything else", "55000");
@@ -3250,6 +3271,140 @@ public final class PgSession implements AutoCloseable {
         } catch (IOException | WireBuffer.Truncated e) {
             throw brokenConnection("the connection broke while resetting the session", e);
         }
+    }
+
+    // ---- a statement whose answer is read later --------------------------
+
+    /** Whether the answer to {@link #sendForLater} is still to be read. */
+    private boolean answerOwed;
+    /**
+     * The first message of that answer, when {@link #answerArrived} has read it - its body
+     * still current in the channel, and the answer begun. 0 while nothing of it was read.
+     */
+    private byte heldTag;
+    /** Messages read while the answer was owed that were not part of it - see {@link #asidesRead}. */
+    private long asidesRead;
+
+    /**
+     * Sends {@code sql} and returns without reading its answer: for a statement that runs for
+     * minutes or hours, while whoever waits for it can do something else meanwhile - and can
+     * hand the session over to another session object with the answer still owed
+     * ({@link #detach()}, {@link #resume}), which reads it there with {@link #readLaterAnswer}.
+     *
+     * <p>Settings waiting for the next statement go first and are answered here, so that what
+     * is owed is the answer to {@code sql} alone. Until it is read the session takes no other
+     * statement: one sent now would read the long statement's answer as its own.
+     */
+    public void sendForLater(String sql) throws SQLException {
+        noNul(sql);
+        if (answerOwed) {
+            throw stillOwed();
+        }
+        flushPipeline();
+        settleDiscard();
+        try {
+            beforeStatement();
+            WireBuffer out = command(PgProtocol.QUERY);
+            out.putCString(sql);
+            channel.end();
+            channel.flush();
+        } catch (IOException | WireBuffer.Truncated e) {
+            throw brokenConnection("the connection broke while sending a statement", e);
+        }
+        answerOwed = true;
+        heldTag = 0;
+        lastCommandTag = "";
+    }
+
+    /** Whether the answer to {@link #sendForLater} is still to be read. */
+    public boolean answerOwed() {
+        return answerOwed;
+    }
+
+    /**
+     * Whether that answer has begun to arrive, looked at without waiting for it. Messages the
+     * server sends on its own while the statement runs - a notice, a parameter, a notification
+     * - are read and set aside here, and the answer is still owed after them; they are counted
+     * in {@link #asidesRead}. Once the answer's first message is read the session is no longer
+     * at a point it can be handed over from, and {@link #readLaterAnswer} reads the rest.
+     *
+     * <p>True when nothing is owed. A transport that cannot tell whether bytes wait counts as
+     * one where they do: the answer is then read, and waited for, at once.
+     */
+    public boolean answerArrived() throws SQLException {
+        if (!answerOwed || heldTag != 0) {
+            return true;
+        }
+        try {
+            while (channel.hasInput()) {
+                byte tag = nextExecutionMessage();
+                if (tag == PgProtocol.NOTICE_RESPONSE || tag == PgProtocol.PARAMETER_STATUS
+                        || tag == PgProtocol.NOTIFICATION_RESPONSE) {
+                    handleAsynchronous(tag);
+                    asidesRead++;
+                    continue;
+                }
+                heldTag = tag;
+                return true;
+            }
+            return false;
+        } catch (IOException | WireBuffer.Truncated e) {
+            throw brokenConnection("the connection broke while a statement ran", e);
+        }
+    }
+
+    /**
+     * How many messages {@link #answerArrived} read beside the answer. A description of this
+     * session taken before the number changed is behind its stream; one taken after is not.
+     */
+    public long asidesRead() {
+        return asidesRead;
+    }
+
+    /**
+     * Reads the answer {@link #sendForLater} left owed, waiting for it as long as it takes - in
+     * this session object or in one it was handed to. Rows are read and dropped.
+     *
+     * @return the rows the statement changed, as its command tag says; -1 when the tag says
+     *         none (a CALL, DDL)
+     * @throws SQLException the statement's own error - the answer is read either way, and the
+     *         session takes statements again
+     */
+    public long readLaterAnswer() throws SQLException {
+        if (!answerOwed) {
+            throw new SQLException("no statement's answer is owed on this session", "HY010");
+        }
+        try {
+            runUntilReady(null);
+        } catch (IOException | WireBuffer.Truncated e) {
+            throw brokenConnection("the connection broke while reading a statement's answer", e);
+        } finally {
+            answerOwed = false;                  // read to its end, or the connection is gone
+        }
+        return countOf(lastCommandTag);
+    }
+
+    /** The count at the end of a command tag ({@code UPDATE 5}, {@code INSERT 0 5}), or -1. */
+    public static long countOf(String tag) {
+        int space = tag.lastIndexOf(' ');
+        if (space < 0 || space == tag.length() - 1) {
+            return -1;
+        }
+        String verb = tag.substring(0, tag.indexOf(' '));
+        if (!java.util.Set.of("INSERT", "UPDATE", "DELETE", "MERGE", "SELECT", "MOVE", "FETCH",
+                "COPY").contains(verb)) {
+            return -1;
+        }
+        try {
+            return Long.parseLong(tag.substring(space + 1));
+        } catch (NumberFormatException notANumber) {
+            return -1;
+        }
+    }
+
+    private SQLException stillOwed() {
+        return new SQLException("this session waits for the answer of a statement sent "
+                + "earlier - read it with readLaterAnswer() first", "55000");
     }
 
     /** Short form for statements without a result. */
@@ -3697,7 +3852,15 @@ public final class PgSession implements AutoCloseable {
     public record Detached(space.seclume.internal.Transport stream,
                            java.util.Map<String, String> parameters,
                            int backendProcessId, int backendSecretKey,
-                           space.seclume.internal.TlsLayer tls) {
+                           space.seclume.internal.TlsLayer tls, boolean answerOwed) {
+
+        /** Nothing owed: a session handed over between statements. */
+        public Detached(space.seclume.internal.Transport stream,
+                        java.util.Map<String, String> parameters,
+                        int backendProcessId, int backendSecretKey,
+                        space.seclume.internal.TlsLayer tls) {
+            this(stream, parameters, backendProcessId, backendSecretKey, tls, false);
+        }
 
         /** A stream that was in the clear, and therefore carries no encryption. */
         public Detached(space.seclume.internal.Transport stream,
@@ -3739,7 +3902,7 @@ public final class PgSession implements AutoCloseable {
      */
     public Detached detach() throws SQLException {
         settleDiscard();                         // its answer may still be on the way
-        if (!channel.isIdle()) {
+        if (!channel.isIdle() || heldTag != 0) {
             throw new SQLException("this session has work in flight - a stream can only be "
                     + "handed over at a quiescent point", "25000");
         }
@@ -3756,12 +3919,15 @@ public final class PgSession implements AutoCloseable {
         // that rolls back nothing. Found by handing a JDBC connection over
         // straight after setAutoCommit(false). One round trip, and only when
         // something waits.
-        flushPending();
+        if (!answerOwed) {
+            flushPending();                      // sendForLater sent it already
+        }
         space.seclume.internal.Transport stream = channel.transport();
         java.util.Map<String, String> snapshot = java.util.Map.copyOf(parameters);
         space.seclume.internal.TlsLayer tls = channel.tlsLayer();
         channel.release(tls != null);
-        return new Detached(stream, snapshot, backendProcessId, backendSecretKey, tls);
+        return new Detached(stream, snapshot, backendProcessId, backendSecretKey, tls,
+                answerOwed);
     }
 
     /**
@@ -3777,7 +3943,7 @@ public final class PgSession implements AutoCloseable {
      */
     public Detached snapshot() throws SQLException {
         settleDiscard();                         // its answer may still be on the way
-        if (!channel.isIdle()) {
+        if (!channel.isIdle() || heldTag != 0) {
             throw new SQLException("this session has work in flight - it can only be "
                     + "described at a quiescent point", "25000");
         }
@@ -3785,9 +3951,11 @@ public final class PgSession implements AutoCloseable {
             throw new SQLException("this session is encrypted on the JDK's TLS, whose keys "
                     + "cannot leave the SSLEngine that holds them", "0A000");
         }
-        flushPending();
+        if (!answerOwed) {
+            flushPending();
+        }
         return new Detached(channel.transport(), java.util.Map.copyOf(parameters),
-                backendProcessId, backendSecretKey, channel.tlsLayer());
+                backendProcessId, backendSecretKey, channel.tlsLayer(), answerOwed);
     }
 
     /**

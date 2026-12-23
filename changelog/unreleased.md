@@ -455,6 +455,18 @@ Everything merged since the last release, in full - each pull request adds its e
   - Without `EXECUTE` on `DBMS_APP_CONT` nothing changes: `08007`, and the message names the grant that would
     help.
   - On by default; `commitOutcome=off` only reports. `LocalCommitOutcomeTest`.
+- **A statement whose answer is read later, also in another session object.** All four drivers' sessions
+  (`PgSession`, `MySession`, `TdsSession`, `OracleSession`) have `sendForLater(sql)`, `answerArrived()` and
+  `readLaterAnswer()`. The statement runs on the server while the caller does something else. `answerArrived()`
+  looks without reading or waiting. `readLaterAnswer()` returns the update count or -1, or throws the statement's
+  own error.
+  - Until the answer is read the session takes no other request (`55000`).
+  - `detach()` and `snapshot()` carry `Detached.answerOwed()`, and the session resumed from them reads the answer.
+    The open transaction goes along, as with any hand-over.
+  - PostgreSQL sets notices and parameter changes that arrive meanwhile aside as usual (`asidesRead()`). Once the
+    first message of the answer has been looked at, the session cannot be handed over before the answer is read.
+  - Oracle gives the session's cursors back before sending, so that nothing has to ride along later.
+  - `LaterAnswerTest` (PostgreSQL), `LocalLaterAnswerTest` (MySQL, SQL Server, Oracle).
 
 ## Performance
 
