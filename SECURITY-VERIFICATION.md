@@ -147,7 +147,7 @@ What the protection is on each platform. "Supported" means the gate runs there i
 | Locked pages | `mlock` | `mlock` | `VirtualLock` | `mlock` |
 | Excluded from crash dumps | `MADV_DONTDUMP` | `MADV_DONTDUMP` | `WerRegisterExcludedMemoryBlock` (WER reports) | **not done** |
 | Private keys outside the JVM | OpenSSL | OpenSSL | CNG | OpenSSL when available |
-| Gated in CI | `core` job and the database jobs | `security-platforms`; the PostgreSQL 18, MySQL 8.4 and Oracle jobs | `security-platforms` | `security-platforms`, `postgresql-platforms`, `mysql-platforms` |
+| Gated in CI | `core` job and the database jobs | `security-platforms`; the PostgreSQL 18, MySQL 8.4 and Oracle jobs | `security-platforms`, `postgresql-platforms`, `mysql-platforms` | `security-platforms`, `postgresql-platforms`, `mysql-platforms` |
 
 On macOS ARM64 the core gate runs with three class-level skip allowances.
 `MemoryLockRegressionTest` cannot inspect Linux `/proc/self/smaps`.

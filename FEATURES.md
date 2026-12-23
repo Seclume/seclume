@@ -341,17 +341,20 @@ providers each have a page of their own: [TLS.md](TLS.md),
   Oracle's 1000 list entries do not apply. Whole numbers, decimals, strings and UUIDs;
   `not in (?)` and empty lists work too.
 
-- **`Pipeline`**: one round trip for a whole unit of work. Inside the block, writes are
+- **`Pipeline`**: the statements of a unit of work share round trips instead of taking one
+  each. A driver sends a group when an answer is needed or when the group is full - on
+  PostgreSQL at 256 statements or 64 KiB written - so a long block takes a round trip per
+  group, not one in all; the commit is its own. Inside the block, writes are
   buffered and answer with `SUCCESS_NO_INFO`, the value JDBC already uses for "done, count
   unknown". Anything that really needs an answer flushes them first: a query, a commit, or a
   requested count. The block only works inside a transaction, so a failure cannot leave half a
   unit of work behind.
   Reads can share the round trip too: `unit.query(preparedStatement)` answers with a
   `Pipeline.Deferred`. On PostgreSQL the query is written into the group like a write, and its
-  rows come back with the group's other answers. Three lookups and a write cost one round trip,
+  rows come back with the group's other answers. Three lookups and a write share one round trip,
   and `get()` sends the group if it has not gone yet. A failure before the query is the query's
-  answer too, and it names the statement that failed. The result holds all its rows until its
-  statement is closed. On MySQL, SQL Server and Oracle the query runs at once, after what is
+  answer too, and it names the statement that failed. The result holds all its rows until it
+  is closed. On MySQL, SQL Server and Oracle the query runs at once, after what is
   buffered.
 - **`Retry`**: runs a transaction again when the server says it has to be, and not otherwise.
   The classification is the point and it is public:
