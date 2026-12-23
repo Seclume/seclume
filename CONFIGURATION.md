@@ -122,7 +122,7 @@ Options of `OracleFan.subscribe(options, pool::drain)`, not of the URL.
 | Option | Default | What it does |
 |---|---|---|
 | `onsNodes` | - | The cluster's ONS daemons, `host:port` separated by commas (the `remoteport` of `ons.config`, usually 6200). Each is followed on its own and dialled again when it drops. |
-| `onsTlsPin` | - | `sha256/<base64>` of the key of the ONS certificate, which the nodes share. Required unless `onsTls=off`: the certificate names no host, so its key is what is checked, before anything is sent. |
+| `onsTlsPin` | - | `sha256/<base64>` of the key of the cluster's CA, which signs the ONS certificate of every node (the last certificate the ONS sends; `OracleFan`'s documentation shows how to read it). Required unless `onsTls=off`: the certificate names no host, so a key is what is checked, before anything is sent. The key of the ONS certificate itself is taken too, but the ONS makes a new one at each start. |
 | `onsTls` | `verify` | `off` subscribes in the clear (weakened: a forged event can close pooled connections, nothing more), for a cluster with `allowunsecuresubscriber`. |
 
 ## JVM options

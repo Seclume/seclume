@@ -379,7 +379,8 @@ Everything merged since the last release, in full - each pull request adds its e
   it already is of the class asked for. `LocalJsonVectorTest`, `TdsVectorTest`.
 - **Oracle Fast Application Notification.** `OracleFan.subscribe(options, pool::drain)` follows a RAC cluster's
   ONS (`onsNodes`) over TLS with the key of the cluster's CA pinned (`onsTlsPin`; the ONS makes a new certificate
-  at each start, so the CA's key is the pin that outlives an ONS restart; `onsTls=off` for the clear) and
+  at each start, so the CA's key is the pin that outlives an ONS restart - with the node's key pinned, no event
+  arrived after one; a refused certificate is logged as a warning; `onsTls=off` for the clear) and
   drains the connections of a service, instance, database or node that went down. `SeclumePool.drain(which)`
   closes the free ones at once and the lent ones on their return; `OraConnection.instance()` names a
   connection's instance, service and host from the login answer. `LocalOracleFanTest` (Oracle RAC 23ai),

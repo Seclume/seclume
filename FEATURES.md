@@ -73,9 +73,13 @@ providers each have a page of their own: [TLS.md](TLS.md),
   stopped on an instance, an instance or a database went down, or a node failed, the pool drains the
   connections it concerns: the free ones close at once, the lent ones when they come back, never under
   their borrower. Each connection knows its instance, service and host from the login's answer, without
-  a round trip (`OraConnection.instance()`). The ONS is reached over TLS with the key of its certificate
-  pinned (`onsTlsPin`): the cluster's certificate names no host, so its key is what is checked, before
-  anything is sent. `onsTls=off` subscribes in the clear instead, on purpose only. ONS messages are
+  a round trip (`OraConnection.instance()`). The ONS is reached over TLS with a key pinned (`onsTlsPin`):
+  the cluster's certificate names no host, so a key is what is checked, before anything is sent. Pin the
+  key of the cluster's CA: the ONS makes a new certificate with a new key each time it starts, signed by
+  that CA, so a pin of the node's own key stops matching at the next ONS restart - measured on a RAC
+  cluster, where from then on no event arrived. The CA's pin holds only along signatures that verify, and
+  a refused certificate is logged as a warning. `onsTls=off` subscribes in the clear instead, on purpose
+  only. ONS messages are
   network input: read within limits, refused when malformed, fuzzed (`OnsFuzzTest`). `LocalOracleFanTest`,
   `OracleFanTest`, `FanEventTest`.
 

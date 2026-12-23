@@ -43,11 +43,20 @@ import space.seclume.tls.TlsConnection;
  * with a certificate from the cluster's own wallet that names no host, so a
  * check by CA and host name has nothing to hold on to; {@code onsTlsPin}
  * pins the key of that certificate instead, as {@code tlsPin} does for a
- * database. Nothing is sent before the key matched. The pin, from any node -
- * they share the wallet:
- * {@code openssl s_client -connect rac1:6200 </dev/null | openssl x509 -pubkey -noout
- * | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64},
- * prefixed with {@code sha256/}. {@code onsTls=off} subscribes in the clear
+ * database. Nothing is sent before the key matched.
+ *
+ * <p><b>Pin the cluster's CA, not the node.</b> The ONS makes a new
+ * certificate with a new key each time it starts, signed by the CA in the
+ * cluster's wallet - so a pin of the node's key stops matching at the next
+ * ONS restart, and from then on no event arrives (a warning says so). The
+ * CA's key stays: pinned, it holds along a chain whose signatures verify up
+ * to that CA. Its pin, from any node - they share the wallet - is that of the
+ * last certificate the ONS sends:
+ * {@code openssl s_client -connect rac1:6200 -showcerts </dev/null
+ * | awk '/BEGIN CERT/{c=""} {c=c $0 "\n"} /END CERT/{last=c} END{printf "%s", last}'
+ * | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der
+ * | openssl dgst -sha256 -binary | base64}, prefixed with {@code sha256/}.
+ * The node's own key is still taken as a pin. {@code onsTls=off} subscribes in the clear
  * instead, which a cluster allows with {@code allowunsecuresubscriber}; what
  * a forged event could do then is close connections - availability, never a
  * secret - and it is still an explicit choice, not a fallback.
@@ -250,15 +259,71 @@ public final class OracleFan implements AutoCloseable {
         // The check is the pin, below, before a byte is sent: the
         // certificate names no host for a chain check to bind.
         TlsConnection tls = ClientHandshake.connectWithoutAuthenticating(transport, node.host());
-        String presented = tls.peerCertificate() == null ? null
-                : TrustChoice.pinOf(tls.peerCertificate());
-        if (!pin.equals(presented)) {
+        String refused = pinned(tls.peerChain(), pin);
+        if (refused != null) {
             tls.close();
-            throw new IOException("the ONS key is not the pinned one - " + PIN + " is "
-                    + pin + ", " + node.host() + ":" + node.port() + " presented "
-                    + presented);
+            String message = "the ONS's certificate does not match the pin - " + PIN + " is "
+                    + pin + ", " + node.host() + ":" + node.port() + " " + refused;
+            // Loud, and once per answer: a pin that no longer matches - after
+            // an ONS restart, with the node's key pinned - is no events at
+            // all, and nobody looks at a debug log for that.
+            if (!message.equals(lastRefusal.put(node, message))) {
+                LOG.log(System.Logger.Level.WARNING, "seclume: no FAN events from "
+                        + node.host() + ":" + node.port() + ": " + message);
+            }
+            throw new IOException(message);
         }
+        lastRefusal.remove(node);
         return new Stream(transport, tls);
+    }
+
+    private final Map<Node, String> lastRefusal = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Whether the chain the ONS sent matches the pin: null if it does, what
+     * it presented if not.
+     *
+     * <p>The pin is the key of the node's own certificate, or the key of the
+     * cluster's CA that signed it. The ONS makes a new certificate, with a new
+     * key, each time it starts - signed by the CA of the cluster's wallet,
+     * which stays - so the CA's key is the pin that outlives an ONS restart.
+     * A CA's pin holds only along signatures that verify, from the node's
+     * certificate up to a certificate that is a CA, each within its dates; the
+     * handshake has already checked that the node holds the key of its own
+     * certificate.
+     */
+    static String pinned(List<java.security.cert.X509Certificate> chain, String pin) {
+        if (chain.isEmpty()) {
+            return "presented no certificate";
+        }
+        if (pin.equals(TrustChoice.pinOf(chain.get(0)))) {
+            return null;
+        }
+        java.util.Date now = new java.util.Date();
+        for (int ca = 1; ca < chain.size(); ca++) {
+            if (!pin.equals(TrustChoice.pinOf(chain.get(ca)))) {
+                continue;
+            }
+            if (chain.get(ca).getBasicConstraints() < 0) {
+                return "presented the pinned key in a certificate that is not a CA";
+            }
+            try {
+                for (int i = 0; i < ca; i++) {
+                    chain.get(i).checkValidity(now);
+                    chain.get(i).verify(chain.get(i + 1).getPublicKey());
+                }
+                chain.get(ca).checkValidity(now);
+                return null;
+            } catch (java.security.GeneralSecurityException broken) {
+                return "presented a chain to the pinned CA that does not hold: "
+                        + broken.getMessage();
+            }
+        }
+        StringBuilder presented = new StringBuilder("presented ");
+        for (int i = 0; i < chain.size(); i++) {
+            presented.append(i == 0 ? "" : ", its CA ").append(TrustChoice.pinOf(chain.get(i)));
+        }
+        return presented.toString();
     }
 
     private static byte[] connectMessage() {

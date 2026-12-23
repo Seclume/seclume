@@ -498,7 +498,7 @@ public final class ClientHandshake {
             // after the handshake that checked it - and for the preflight
             // report, which has to be able to say what was actually agreed
             // rather than what was offered.
-            connection.describe(serverChain.isEmpty() ? null : serverChain.get(0), "TLSv1.3",
+            connection.describe(serverChain, "TLSv1.3",
                     facts.cipherSuite());
             space.seclume.inventory.CryptoInventory.tls(host, "seclume",
                     connection.description(), connection.peerCertificate());
@@ -665,7 +665,7 @@ public final class ClientHandshake {
         }
         records.established();
         TlsConnection connection = new TlsConnection(records.transport(), records);
-        connection.describe(serverChain.isEmpty() ? null : serverChain.get(0), "TLSv1.2",
+        connection.describe(serverChain, "TLSv1.2",
                 outcome.cipherSuite());
         space.seclume.inventory.CryptoInventory.tls(host, "seclume", connection.description(),
                 connection.peerCertificate());

@@ -143,9 +143,22 @@ public final class TlsConnection implements Transport {
     }
 
     /** What the handshake settled on - filled in by {@link ClientHandshake}. */
-    void describe(java.security.cert.X509Certificate leaf, String version, String cipherSuite) {
-        this.peerCertificate = leaf;
+    void describe(java.util.List<java.security.cert.X509Certificate> chain, String version,
+            String cipherSuite) {
+        this.peerChain = java.util.List.copyOf(chain);
+        this.peerCertificate = chain.isEmpty() ? null : chain.get(0);
         this.description = version + " / " + cipherSuite;
+    }
+
+    private java.util.List<java.security.cert.X509Certificate> peerChain = java.util.List.of();
+
+    /**
+     * The certificates the server sent, its own first - empty where
+     * {@link #peerCertificate()} is null. Public material, as the server sent
+     * it: what it proves is up to whoever checks it.
+     */
+    public java.util.List<java.security.cert.X509Certificate> peerChain() {
+        return peerChain;
     }
 
     /**
