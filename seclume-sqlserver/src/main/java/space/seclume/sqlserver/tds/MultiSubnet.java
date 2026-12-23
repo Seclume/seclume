@@ -38,18 +38,37 @@ final class MultiSubnet {
         }
         int count = Math.min(addresses.length, MOST_ADDRESSES);
         String transport = space.seclume.internal.Transports.chosen();
+        List<String> dialled = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            dialled.add(addresses[i].getHostAddress());
+        }
+        return race(host, port, dialled,
+                address -> TdsChannel.connect(address, port, connectTimeoutMillis, transport));
+    }
+
+    /** Opens the TCP connection to one address. */
+    @FunctionalInterface
+    interface Dial {
+        TdsChannel dial(String address) throws IOException;
+    }
+
+    /**
+     * Dials every address at once: the first to connect wins and the rest are
+     * closed; only when every one has failed is that the answer.
+     */
+    static TdsChannel race(String host, int port, List<String> addresses, Dial dial)
+            throws IOException {
+        int count = addresses.size();
         AtomicReference<Object> won = new AtomicReference<>();
         AtomicInteger left = new AtomicInteger(count);
         CountDownLatch decided = new CountDownLatch(1);
         List<Exception> failures = new ArrayList<>();
-        for (int i = 0; i < count; i++) {
-            String address = addresses[i].getHostAddress();
+        for (String address : addresses) {
             Thread.ofVirtual().name("seclume-multisubnet-connect").start(() -> {
                 try {
-                    TdsChannel channel = TdsChannel.connect(address, port, connectTimeoutMillis,
-                            transport);
+                    TdsChannel channel = dial.dial(address);
                     if (won.compareAndSet(null, channel)) {
-                        decided.countDown(); // mutation-equivalent: the last address's end decides as well - later, where one hangs, and a test has no address that does
+                        decided.countDown();
                     } else {
                         channel.close();
                     }
