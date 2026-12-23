@@ -992,7 +992,7 @@ jobs:
         run: '"$(command -v python3 || command -v python)" "${SECURITY_GATE:-.github/scripts/security_gate.py}" --manifest "${SECURITY_GATE_MANIFEST:-.github/security-gate.json}" --group postgresql --platform ${{ matrix.platform }}'
       - name: No test skipped for want of this job's server
         if: success() || failure()
-        run: '"$(command -v python3 || command -v python)" .github/scripts/require_servers.py postgresql seclume-postgresql'
+        run: '"$(command -v python3 || command -v python)" .github/scripts/require_servers.py postgresql seclume-postgresql,seclume-spring-boot-starter'
       - if: failure()
         run: |
           "$(command -v python3 || command -v python)" - <<'PY'
@@ -1959,7 +1959,7 @@ jobs:
         run: python3 .github/scripts/require_framework_tests.py Postgres
       - name: No test skipped for want of this job's server
         if: success() || failure()
-        run: python3 .github/scripts/require_servers.py postgresql seclume-postgresql,seclume-spring-test
+        run: python3 .github/scripts/require_servers.py postgresql seclume-postgresql,seclume-pool,seclume-spring-boot-starter,seclume-jasperreports-proof,seclume-spring-test
       - name: Verify pool isolation against PostgreSQL
         run: .github/scripts/mvnw-retry.sh -B -pl seclume-pool -am test -Dtest=SessionResetTest,UnwrapAfterReturnTest,PoolHandOnSeamTest -Dsurefire.failIfNoSpecifiedTests=false
       - name: Require executed database regression tests
