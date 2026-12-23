@@ -91,6 +91,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **R2DBC: a transaction whose begin failed half way no longer leaves its settings behind.** A definition's isolation
+  level and read-only setting were applied before auto-commit was turned off; when that last step failed, they stayed,
+  and the next transaction on the connection ran read-only under the other level. A failed begin now puts back what it
+  changed, and where that fails too the connection is closed. Also in 0.18.0. `ConnectionTest`.
 - **MySQL `LOAD DATA` bulk loads: the application's savepoint survives, and a failed undo commits nothing.** A load
   inside a transaction used the savepoint name `seclume_bulk`, and MySQL replaces a savepoint of the same name, so an
   application's own was lost; each load now has a name of its own and releases it. Where taking a refused load back

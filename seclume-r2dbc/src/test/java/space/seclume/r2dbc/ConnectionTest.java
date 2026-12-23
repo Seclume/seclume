@@ -37,7 +37,7 @@ class ConnectionTest {
 
     private static final Duration WAIT = Duration.ofSeconds(30);
 
-    private final FakeJdbc jdbc = new FakeJdbc();
+    private FakeJdbc jdbc = new FakeJdbc();
 
     private SeclumeConnection connection(Placeholders.Dialect dialect) throws SQLException {
         return new SeclumeConnection(jdbc.connection(), new Lane(), dialect);
@@ -223,6 +223,50 @@ class ConnectionTest {
                 return (T) attributes.get(option);
             }
         };
+    }
+
+    /**
+     * A begin that fails at any step leaves the connection as it found it:
+     * the next transaction, begun without a definition, runs under the
+     * connection's own settings and not under those of the one that failed.
+     */
+    @Test
+    void aBeginThatFailsPutsBackWhatItChanged() throws Exception {
+        String repeatable = "setTransactionIsolation " + java.sql.Connection.TRANSACTION_REPEATABLE_READ;
+        for (String step : List.of(repeatable, "setReadOnly true", "setAutoCommit false")) {
+            jdbc = new FakeJdbc();
+            SeclumeConnection connection = connection();
+            jdbc.failOnce.put(step, new java.sql.SQLException("not now", "HY008"));
+            Throwable failed = org.junit.jupiter.api.Assertions.assertThrows(Throwable.class,
+                    () -> connection.beginTransaction(definition(Map.of(
+                            TransactionDefinition.ISOLATION_LEVEL, IsolationLevel.REPEATABLE_READ,
+                            TransactionDefinition.READ_ONLY, true))).block(WAIT));
+            assertTrue(String.valueOf(failed).contains("not now")
+                    || String.valueOf(failed.getCause()).contains("not now"), String.valueOf(failed));
+            assertTrue(connection.isAutoCommit(), step);
+            assertEquals(java.sql.Connection.TRANSACTION_READ_COMMITTED, jdbc.isolation, step);
+            assertFalse(jdbc.readOnly, step);
+            assertEquals(IsolationLevel.READ_COMMITTED, connection.getTransactionIsolationLevel(), step);
+            connection.rollbackTransaction().block(WAIT);
+            connection.beginTransaction().block(WAIT);
+            assertFalse(jdbc.readOnly, "the next transaction can write (" + step + ")");
+            assertEquals(java.sql.Connection.TRANSACTION_READ_COMMITTED, jdbc.isolation, step);
+            connection.rollbackTransaction().block(WAIT);
+            assertFalse(jdbc.closed(), step);
+            connection.close().block(WAIT);
+        }
+    }
+
+    /** And where putting it back fails too, the connection is closed rather than lent on. */
+    @Test
+    void aBeginWhoseUndoFailsClosesTheConnection() throws Exception {
+        SeclumeConnection connection = connection();
+        jdbc.failOnce.put("setAutoCommit false", new java.sql.SQLException("not now", "HY008"));
+        jdbc.failOnce.put("setReadOnly false", new java.sql.SQLException("gone", "08006"));
+        org.junit.jupiter.api.Assertions.assertThrows(Throwable.class,
+                () -> connection.beginTransaction(definition(Map.of(
+                        TransactionDefinition.READ_ONLY, true))).block(WAIT));
+        assertTrue(jdbc.closed(), jdbc.calls.toString());
     }
 
     @Test

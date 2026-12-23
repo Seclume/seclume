@@ -99,23 +99,57 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
             IsolationLevel asked = definition.getAttribute(TransactionDefinition.ISOLATION_LEVEL);
             // Before anything changes: a level that cannot be mapped fails the begin.
             IsolationLevel level = asked == null ? null : standard(asked);
-            if (level != null && !level.equals(isolation)) {
-                IsolationLevel before = isolation;
-                jdbc.setTransactionIsolation(jdbcIsolation(level));
-                isolationBefore = before;
-                isolation = level;
-            }
             Boolean readOnly = definition.getAttribute(TransactionDefinition.READ_ONLY);
-            if (readOnly != null) {
-                boolean before = jdbc.isReadOnly();
-                if (readOnly != before) {
-                    jdbc.setReadOnly(readOnly);
-                    readOnlyBefore = before;
+            try {
+                if (level != null && !level.equals(isolation)) {
+                    IsolationLevel before = isolation;
+                    jdbc.setTransactionIsolation(jdbcIsolation(level));
+                    isolationBefore = before;
+                    isolation = level;
                 }
+                if (readOnly != null) {
+                    boolean before = jdbc.isReadOnly();
+                    if (readOnly != before) {
+                        jdbc.setReadOnly(readOnly);
+                        readOnlyBefore = before;
+                    }
+                }
+                jdbc.setAutoCommit(false);
+                autoCommit = false;
+            } catch (java.sql.SQLException | RuntimeException failed) {
+                undoTheBegin(failed);
+                throw failed;
             }
-            jdbc.setAutoCommit(false);
-            autoCommit = false;
         });
+    }
+
+    /**
+     * A begin that failed half way puts back what it had changed.
+     *
+     * <p>Otherwise the next transaction on this connection - begun without a
+     * definition - ran under the isolation and read-only setting of the one
+     * that never started. Where putting it back fails as well, the connection
+     * is closed: nobody can say what it would run the next transaction under.
+     */
+    private void undoTheBegin(Exception failed) {
+        try {
+            if (!jdbc.getAutoCommit()) {
+                // The switch went through after all: nothing ran in it yet.
+                jdbc.rollback();
+                jdbc.setAutoCommit(true);
+            }
+            autoCommit = true;
+            restoreAfterTransaction();
+        } catch (java.sql.SQLException | RuntimeException undo) {
+            failed.addSuppressed(undo);
+            isolationBefore = null;
+            readOnlyBefore = null;
+            try {
+                jdbc.close();
+            } catch (java.sql.SQLException | RuntimeException closing) {
+                failed.addSuppressed(closing);
+            }
+        }
     }
 
     @Override
