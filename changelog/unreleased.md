@@ -91,6 +91,11 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **Log masking: a checkpoint's wipe no longer breaks a line being masked.** A line's scan read the masking key after
+  the index, so a wipe that closed the key in between ended the line with an exception on the logging thread, and a
+  restore's new key under the old index could miss a secret. Masking now runs under an optimistic read that every
+  wipe, key change and close invalidates; a line a wipe overtook is masked again or withheld, never let through.
+  `WipeUnderLoggingTest`, now among the security regressions.
 - **SQL Server bulk loads and table values: a date the type cannot hold is refused, and kept rows are copies.** A
   `DATE`/`DATETIME2` past year 9999 wrapped round to another date in the three bytes of days, and a `DATETIMEOFFSET`
   lost the seconds of its offset; each is now refused with `22008`, naming the row and the column. A table value and

@@ -132,6 +132,17 @@ public final class SecretMasker implements AutoCloseable {
     private volatile Index index = Index.EMPTY;
     private volatile boolean closed;
     /**
+     * Taken for writing by everything that closes or replaces the key - a
+     * wipe, the new key of a restore, close. A line is masked under an
+     * optimistic read of it: a scan that a wipe overtook - one that met the
+     * closed key, or that fingerprinted with a key the index was not made
+     * with - is not trusted, and the line is masked again or withheld.
+     * Optimistic, so that a line costs no write to a shared counter and a
+     * checkpoint does not wait for the lines being logged.
+     */
+    private final java.util.concurrent.locks.StampedLock wiping =
+            new java.util.concurrent.locks.StampedLock();
+    /**
      * Counts the wipes: a reading after a restore that a later wipe overtook
      * publishes nothing. Guarded by the masker's lock.
      */
@@ -204,12 +215,17 @@ public final class SecretMasker implements AutoCloseable {
         if (closed) {
             return;
         }
-        generation++;
-        index = Index.FORGOTTEN;
-        byLabel = new LinkedHashMap<>();
-        retiring.clear();
-        restoring = null;
-        key.close();
+        long stamp = wiping.writeLock();
+        try {
+            generation++;
+            index = Index.FORGOTTEN;
+            byLabel = new LinkedHashMap<>();
+            retiring.clear();
+            restoring = null;
+            key.close();
+        } finally {
+            wiping.unlockWrite(stamp);
+        }
     }
 
     /** How long a line waits for the secrets to be read again after a restore. */
@@ -237,7 +253,12 @@ public final class SecretMasker implements AutoCloseable {
         if (index != Index.FORGOTTEN || closed) {
             return null;
         }
-        key = newKey();
+        long stamp = wiping.writeLock();
+        try {
+            key = newKey();
+        } finally {
+            wiping.unlockWrite(stamp);
+        }
         long wipe = generation;
         java.util.concurrent.CompletableFuture<Void> done = new java.util.concurrent.CompletableFuture<>();
         restoring = done;
@@ -587,6 +608,28 @@ public final class SecretMasker implements AutoCloseable {
         if (text == null) {
             return null;
         }
+        for (int attempt = 0; attempt < 3; attempt++) {
+            long stamp = wiping.tryOptimisticRead();
+            String masked;
+            try {
+                masked = maskOnce(text);
+            } catch (IllegalStateException wiped) {
+                // The key was closed under the scan: a wipe or a close. Not
+                // trusted - and not let through as it was.
+                continue;
+            }
+            if (masked == CLOSED || masked == WITHHELD) {
+                return masked;
+            }
+            if (stamp != 0 && wiping.validate(stamp)) {
+                return masked;
+            }
+        }
+        return closed ? CLOSED : WITHHELD;
+    }
+
+    /** One masking of {@code text}, trusted only if no wipe overtook it - see mask. */
+    private String maskOnce(String text) {
         if (closed) {
             return CLOSED;
         }
@@ -1128,9 +1171,14 @@ public final class SecretMasker implements AutoCloseable {
         if (closed) {
             return;
         }
-        closed = true;
-        generation++;
-        index = Index.EMPTY;
-        key.close();
+        long stamp = wiping.writeLock();
+        try {
+            closed = true;
+            generation++;
+            index = Index.EMPTY;
+            key.close();
+        } finally {
+            wiping.unlockWrite(stamp);
+        }
     }
 }

@@ -5,6 +5,7 @@
 # secrets on the heap, masking, redaction
 seclume-logging:SecretMaskerRefreshTest
 seclume-logging:RestoreOffTheLogThreadTest
+seclume-logging:WipeUnderLoggingTest
 seclume-logging:LinearMaskingTest
 seclume-spring-boot-starter:RedactionSecretsTest
 seclume-logging:SecretMaskerTest
