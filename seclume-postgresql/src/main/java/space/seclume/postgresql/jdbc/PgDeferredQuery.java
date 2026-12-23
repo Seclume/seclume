@@ -25,12 +25,18 @@ final class PgDeferredQuery implements PgSession.RowHandler, Pipeline.Deferred {
     private ResultSet result;
 
     PgDeferredQuery(PgPreparedStatement statement, PgConnection connection, PgSession session,
-            String sql) {
+            String sql) throws SQLException {
         this.statement = statement;
         this.connection = connection;
         this.session = session;
         this.sql = sql;
+        // The statement's limit as it is now: changed later, it is another
+        // query's; 0 is none, as JDBC has it.
+        this.maxRows = statement.getMaxRows();
     }
+
+    /** {@code setMaxRows} when the query was queued: rows past it are read, not kept. */
+    private final int maxRows;
 
     /** Closed with its statement: the result and the block go together. */
     private boolean discarded;
@@ -70,6 +76,9 @@ final class PgDeferredQuery implements PgSession.RowHandler, Pipeline.Deferred {
         if (block == null) {
             throw new SQLException("the server sent a row for a result it never described",
                     "08P01");
+        }
+        if (maxRows > 0 && rows >= maxRows) {
+            return;                      // read off the wire, as a direct query does, and dropped
         }
         block.appendCopy(row);
         rows++;

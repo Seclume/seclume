@@ -201,4 +201,41 @@ class LocalRequestDeadlineTest {
             c.rollback();
         }
     }
+
+    /** A queued query keeps the row limit its statement had when it was queued. */
+    @Test
+    void aDeferredQueryKeepsItsMaxRows() throws Exception {
+        try (Connection c = DriverManager.getConnection(url);
+             java.sql.PreparedStatement two = c.prepareStatement(
+                     "select n from generate_series(1, 5) as n");
+             java.sql.PreparedStatement all = c.prepareStatement(
+                     "select n, n * 10 from generate_series(1, 4) as n")) {
+            c.setAutoCommit(false);
+            two.setMaxRows(2);
+            space.seclume.Pipeline.Deferred first;
+            space.seclume.Pipeline.Deferred second;
+            try (space.seclume.Pipeline pipeline = space.seclume.Pipeline.open(c)) {
+                first = pipeline.query(two);
+                second = pipeline.query(all);
+                two.setMaxRows(0);                  // changed after queueing: not this query's
+            }
+            assertEquals(List.of(1, 2), ids(first.get()));
+            ResultSet rest = second.get();
+            int n = 0;
+            while (rest.next()) {
+                n++;
+                assertEquals(n * 10, rest.getInt(2), "the second query keeps its own columns");
+            }
+            assertEquals(4, n);
+            c.rollback();
+        }
+    }
+
+    private static List<Integer> ids(ResultSet rows) throws java.sql.SQLException {
+        List<Integer> ids = new java.util.ArrayList<>();
+        while (rows.next()) {
+            ids.add(rows.getInt(1));
+        }
+        return ids;
+    }
 }
