@@ -91,6 +91,12 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **SQL Server bulk loads and table values: a date the type cannot hold is refused, and kept rows are copies.** A
+  `DATE`/`DATETIME2` past year 9999 wrapped round to another date in the three bytes of days, and a `DATETIMEOFFSET`
+  lost the seconds of its offset; each is now refused with `22008`, naming the row and the column. A table value and
+  the rows a bulk load samples kept the caller's `byte[]`, `Date` and `Timestamp`, so reusing one for the next row
+  changed rows not yet sent; they are copied now, and a null row is refused with its number. Also in 0.18.0.
+  `TdsBulkTest`, `TableValueCopyTest`.
 - **Pool: closing it ends the waits in its lanes.** A borrower waiting in a full lane went on waiting for its whole
   timeout after `close()`. Now it is let through at once and told the pool is closed. `PoolLaneTest`.
 - **Pool: a request past its deadline gets no connection on the immediate path either, and lane waits count as

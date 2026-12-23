@@ -162,6 +162,84 @@ public final class TdsBulk {
     }
 
     /**
+     * A row as it is now, for one that is kept before it is written - a table
+     * value, the rows a bulk load samples to decide its columns.
+     *
+     * <p>Kept as the caller's objects, a {@code byte[]} or a {@code Timestamp}
+     * the caller reuses for the next row would change this one before it is
+     * sent. The mutable types are copied; the others are immutable and shared.
+     */
+    public static Object[] detached(Object[] row) {
+        if (row == null) {
+            return null;
+        }
+        Object[] copy = row.clone();
+        for (int i = 0; i < copy.length; i++) {
+            copy[i] = switch (copy[i]) {
+                case byte[] bytes -> bytes.clone();
+                case java.sql.Timestamp t -> {
+                    java.sql.Timestamp kept = new java.sql.Timestamp(t.getTime());
+                    kept.setNanos(t.getNanos());
+                    yield kept;
+                }
+                case java.sql.Date d -> new java.sql.Date(d.getTime());
+                case java.sql.Time t -> new java.sql.Time(t.getTime());
+                case null, default -> copy[i];
+            };
+        }
+        return copy;
+    }
+
+    /** SQL Server's DATE, DATETIME2 and DATETIMEOFFSET: years 1 to 9999. */
+    private static final int FIRST_YEAR = 1;
+    private static final int LAST_YEAR = 9999;
+    /** DATETIMEOFFSET's offset: whole minutes, at most fourteen hours either way. */
+    private static final int MOST_OFFSET_SECONDS = 14 * 3600;
+
+    /**
+     * Whether the column's type can hold the value as it is.
+     *
+     * <p>The wire has three bytes of days and whole minutes of offset: a date
+     * past 9999 wrapped round to another date, and the seconds of an offset
+     * were dropped, each without a word. Refused instead, naming the row and
+     * the column. Below the type's 100 ns the fraction is cut, not rounded -
+     * as SQL Server itself converts a longer fraction to DATETIME2(7).
+     */
+    private static boolean representable(Object value, long number, Column column)
+            throws SQLException {
+        String why = switch (value) {
+            case java.sql.Timestamp t -> year(t.toLocalDateTime().getYear());
+            case java.sql.Date d -> year(d.toLocalDate().getYear());
+            case LocalDateTime t -> year(t.getYear());
+            case LocalDate d -> year(d.getYear());
+            case OffsetDateTime t -> {
+                int offset = t.getOffset().getTotalSeconds();
+                if (offset % 60 != 0) {
+                    yield "an offset of " + t.getOffset() + " has seconds, and the type keeps "
+                            + "whole minutes";
+                }
+                if (Math.abs(offset) > MOST_OFFSET_SECONDS) {
+                    yield "an offset of " + t.getOffset() + " is past the type's fourteen hours";
+                }
+                String local = year(t.getYear());
+                yield local != null ? local : year(t.withOffsetSameInstant(
+                        java.time.ZoneOffset.UTC).getYear());
+            }
+            default -> null;
+        };
+        if (why != null) {
+            throw new SQLException("row " + number + ", column " + column.name() + ": " + why
+                    + " - it would arrive as a different value", "22008");
+        }
+        return true;
+    }
+
+    private static String year(int year) {
+        return year < FIRST_YEAR || year > LAST_YEAR
+                ? "the year " + year + " is outside the type's 1 to 9999" : null;
+    }
+
+    /**
      * Refuses a row that the columns cannot carry - before a byte of it is
      * written, because a bulk load cannot be broken off halfway through a
      * message.
@@ -204,11 +282,14 @@ public final class TdsBulk {
                 case VARBINARY -> value instanceof byte[] bytes
                         && bytes.length <= MAX_VARBINARY_BYTES;
                 case VARBINARY_MAX -> value instanceof byte[];
-                case DATE -> value instanceof LocalDate || value instanceof java.sql.Date;
+                case DATE -> (value instanceof LocalDate || value instanceof java.sql.Date)
+                        && representable(value, number, column);
                 case TIME -> value instanceof LocalTime || value instanceof java.sql.Time;
-                case DATETIME2 -> value instanceof LocalDateTime
-                        || value instanceof java.sql.Timestamp;
-                case DATETIMEOFFSET -> value instanceof OffsetDateTime;
+                case DATETIME2 -> (value instanceof LocalDateTime
+                        || value instanceof java.sql.Timestamp)
+                        && representable(value, number, column);
+                case DATETIMEOFFSET -> value instanceof OffsetDateTime
+                        && representable(value, number, column);
                 case GUID -> value instanceof UUID;
             };
             if (!fits) {

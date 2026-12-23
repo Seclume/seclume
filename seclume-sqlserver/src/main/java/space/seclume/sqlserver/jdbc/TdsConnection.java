@@ -258,7 +258,8 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         java.util.Iterator<Object[]> source = rows.iterator();
         java.util.List<Object[]> sample = new java.util.ArrayList<>();
         while (sample.size() < 1000 && source.hasNext()) {
-            sample.add(source.next());
+            // Kept until the rows are written: as they are now.
+            sample.add(space.seclume.sqlserver.tds.TdsBulk.detached(source.next()));
         }
         // Which target columns take NULL - a NOT NULL one is described with the
         // fixed-length type; see TdsBulk.Column.
