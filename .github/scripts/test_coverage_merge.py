@@ -59,7 +59,7 @@ class CoverageMergeTest(unittest.TestCase):
         (report,) = steps["seclume-postgresql"]
         self.assertEqual(destination, report[4], "the report reads the merge of everything")
         self.assertIn("--classfiles", report)
-        self.assertTrue(report[report.index("--xml") + 1].endswith(
+        self.assertTrue(Path(report[report.index("--xml") + 1]).as_posix().endswith(
             "seclume-postgresql/target/site/jacoco/jacoco.xml"))
 
     def test_nothing_recorded_means_no_report(self):

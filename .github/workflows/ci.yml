@@ -2785,9 +2785,22 @@ jobs:
           if-no-files-found: warn
       # The floors in .github/coverage-floors.json: the whole, each module and
       # each security-critical package. A failure is annotated with the module
-      # or package it is about. Only a complete measurement is held to them -
-      # with a test job failed or cancelled its share of the data is missing,
-      # and that job's own failure is the one to read.
+      # or package it is about. Only a complete measurement is held to them,
+      # and only a complete one is green: with a test job failed, cancelled or
+      # never given a runner its share of the data is missing - the report
+      # above is kept for diagnosis, and this step names the jobs it lacks.
+      - name: Every test job's data is here
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          missing = [f"{job}: {need['result']}" for job, need in json.loads(os.environ["NEEDS"]).items()
+                     if job != "dependencies" and need["result"] != "success"]
+          for job in missing:
+              print(f"::error title=incomplete coverage::no data from {job}")
+          sys.exit(1 if missing else 0)
+          PY
       # On a pull request, the floors and their gate as the base branch has
       # them - a change cannot lower a floor and drop its tests in one go.
       - name: Coverage floors as the base branch has them
@@ -2796,10 +2809,6 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: .github/scripts/trusted_coverage_floors.sh
       - name: Coverage floors
-        if: >-
-          needs.core.result == 'success' && needs.postgresql.result == 'success'
-          && needs.mysql.result == 'success' && needs.sqlserver.result == 'success'
-          && needs.oracle.result == 'success'
         run: python3 "$COVERAGE_GATE" coverage-merged.json "$COVERAGE_FLOORS"
 
   # Mutation testing (mutation.yml), on every pull request that touches the
