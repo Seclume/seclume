@@ -22,11 +22,15 @@ reader deciding whether to rely on it needs both. The audit guide
 The commonest leak: `-XX:+HeapDumpOnOutOfMemoryError`, `/actuator/heapdump`, a dump
 attached to a support ticket, a profiler snapshot.
 
-- **Defence:** no secret is ever on the Java heap, so no heap dump has one. The rule is enforced
+- **Defence:** no secret seclume handles - a password, key or token it reads from a provider and
+  sends - is ever on the Java heap, so no heap dump has one of them. The rule is enforced
   by `ForbiddenApiTest` over every module's production source. `new String(`, `getBytes`,
   `char[]`, `BigInteger`, readers and JCA `byte[]` APIs need a marked reason.
 - **Proof:** `HeapDumpTest` and `NoCredentialOnTheHeapTest` dump the heap after real logins and
-  search it in every encoding, each with a negative control that must find the secret.
+  search it as UTF-8, as UTF-16 in both byte orders, as Base64 and, where it applies, as
+  Latin-1 - binary secrets as they are and as Base64 - each with a negative control that must
+  find the secret. A search that finds nothing holds for that dump and those encodings; what
+  else a dump carries - the application's data, its own secrets - is the residual below.
   `ProcessMemoryTest` searches all of the process's readable memory on Linux.
 - **For other people's code:** `seclume-heapcheck` proves the same for any JVM. `--redact`,
   `--watch`, the starter's folder watch and the admission webhook overwrite what a dump or a

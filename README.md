@@ -31,8 +31,9 @@ FOUND - the secret is in the heap of process 4711, 2 time(s):
   byte[] 30308835136: UTF-8 match of 31 bytes at 132
 ```
 
-It attaches to the JVM, takes a dump, searches it for the secret in every encoding it could be
-in, and deletes the dump again. The secret is read from a file, never from the command line,
+It attaches to the JVM, takes a dump, searches it for the secret - as UTF-8, UTF-16 in both byte
+orders, Base64 and, where it applies, Latin-1 - and deletes the dump again. Nothing found holds
+for that dump and those encodings. The secret is read from a file, never from the command line,
 and never printed. The same tool audits existing dumps, finds secrets nobody named by their
 shape (`--discover`), writes a redacted copy of a dump that has to leave the house
 (`--redact`), runs inside a Kubernetes pod (`kubectl seclume heapcheck <pod>`) and reports as
