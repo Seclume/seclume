@@ -61,9 +61,13 @@ class SensitiveEchoTest {
     }
 
     private static void both(String message, String masked) {
+        both(SECRET, message, masked);
+    }
+
+    private static void both(String value, String message, String masked) {
         try (Arena arena = Arena.ofConfined()) {
             List<NativeValue> values =
-                    List.of(new NativeValue(in(arena, SECRET, StandardCharsets.UTF_8)));
+                    List.of(new NativeValue(in(arena, value, StandardCharsets.UTF_8)));
             MemorySegment narrow = in(arena, message, StandardCharsets.UTF_8);
             SensitiveEcho.mask(narrow, 0, narrow.byteSize(), values);
             assertEquals(masked, read(narrow, StandardCharsets.UTF_8));
@@ -82,5 +86,51 @@ class SensitiveEchoTest {
 
     private static String read(MemorySegment segment, Charset charset) {
         return new String(segment.toArray(ValueLayout.JAVA_BYTE), charset);
+    }
+
+    /** The shortest value looked for, the shortest piece of a long one, and one less of each. */
+    @Test
+    void theShortestThatIsMasked() {
+        both("abcd", "(abcd) (abc)", "(****) (abc)");
+        both("abc", "(abc)", "(abc)");
+        both(SECRET, SECRET.substring(0, 16) + "!", "*".repeat(16) + "!");
+    }
+
+    /** The search goes on behind what it masked, and ends where it was told to. */
+    @Test
+    void theSearchCountsEachOnceAndStaysInItsRange() {
+        try (Arena arena = Arena.ofConfined()) {
+            List<NativeValue> stars =
+                    List.of(new NativeValue(in(arena, "****", StandardCharsets.UTF_8)));
+            MemorySegment narrow = in(arena, "********", StandardCharsets.UTF_8);
+            assertEquals(2, SensitiveEcho.mask(narrow, 0, 8, stars));
+            MemorySegment wide = in(arena, "********", StandardCharsets.UTF_16LE);
+            assertEquals(2, SensitiveEcho.maskWide(wide, 0, 16, stars));
+
+            List<NativeValue> value =
+                    List.of(new NativeValue(in(arena, "abcd", StandardCharsets.UTF_8)));
+            MemorySegment cut = in(arena, "abcd", StandardCharsets.UTF_16LE);
+            assertEquals(0, SensitiveEcho.maskWide(cut, 0, 7, value), "half a character");
+            assertEquals("abcd", read(cut, StandardCharsets.UTF_16LE));
+            assertEquals(1, SensitiveEcho.maskWide(cut, 0, 8, value));
+        }
+    }
+
+    @Test
+    void aRefusalSaysWhichOfTheTwoItWas() throws Exception {
+        NativeValue gone;
+        try (Arena arena = Arena.ofConfined()) {
+            gone = new NativeValue(arena.allocate(8));
+        }
+        String closed = assertThrows(SQLException.class, gone::readable).getMessage();
+        assertEquals(true, closed.contains("was closed before"), closed);
+        try (Arena arena = Arena.ofConfined()) {
+            NativeValue here = new NativeValue(arena.allocate(8));
+            java.util.concurrent.FutureTask<String> elsewhere = new java.util.concurrent.FutureTask<>(
+                    () -> assertThrows(SQLException.class, here::readable).getMessage());
+            Thread.ofPlatform().start(elsewhere).join();
+            assertEquals(true, elsewhere.get().contains("belongs to another thread"),
+                    elsewhere.get());
+        }
     }
 }

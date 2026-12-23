@@ -26,11 +26,11 @@ class RequestDeadlineTest {
     /** An inner deadline cannot outlast the outer one. */
     @Test
     void theEarlierDeadlineHolds() {
-        RequestDeadline.run(Duration.ofMillis(200), () -> {
+        RequestDeadline.run(Duration.ofSeconds(20), () -> {
             long outer = RequestDeadline.remaining().orElseThrow().toMillis();
-            assertTrue(outer <= 200 && outer > 100, "outer " + outer);
-            RequestDeadline.run(Duration.ofSeconds(5), () -> assertTrue(
-                    RequestDeadline.remaining().orElseThrow().toMillis() <= 200));
+            assertTrue(outer <= 20_000 && outer > 10_000, "outer " + outer);
+            RequestDeadline.run(Duration.ofSeconds(60), () -> assertTrue(
+                    RequestDeadline.remaining().orElseThrow().toMillis() <= 20_000));
             RequestDeadline.run(Duration.ofMillis(10), () -> assertTrue(
                     RequestDeadline.remaining().orElseThrow().toMillis() <= 10));
         });

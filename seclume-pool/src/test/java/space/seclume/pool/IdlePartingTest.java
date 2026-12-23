@@ -193,4 +193,191 @@ class IdlePartingTest {
                             }
                         });
     }
+
+    /** A pool of one whose free connection keeps a prepared statement, run {@code whenClosed}. */
+    private static FakePreparedStatement kept(SeclumePool pool, StubDataSource source,
+            Runnable whenClosed) throws SQLException {
+        try (Connection lent = pool.getConnection()) {
+            source.handedOut().get(0).cacheable = true;
+            lent.prepareStatement("select 1").close();
+        }
+        FakePreparedStatement statement = source.handedOut().get(0).prepared.get(0);
+        assertFalse(statement.closed, "not kept");
+        statement.whenClosed = whenClosed;
+        return statement;
+    }
+
+    private static PoolSettings one() {
+        PoolSettings one = settings();
+        one.setMaximumPoolSize(1);
+        one.setStatementCacheSize(4);
+        return one;
+    }
+
+    @Test
+    void whatIsGivenTakesNoStatementAlongAndLeavesItsPlace() throws Exception {
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool from = new SeclumePool(source, one())) {
+            FakePreparedStatement statement = kept(from, source, () -> { });
+            SeclumePool.Parted parted = from.partIdle();
+            assertTrue(statement.closed, "the next pool cannot know of it");
+            assertFalse(parted.connection().isClosed());
+            assertTrue(from.report().contains("handed on 1, taken in 0"), from.report());
+            from.getConnection().close();                         // a place for another
+            assertEquals(2, source.openedCount());
+            assertNotNull(from.partIdle());
+            assertTrue(from.adoptIdle(parted.connection(), parted.age()));
+            assertTrue(from.report().contains("handed on 2, taken in 1"), from.report());
+        }
+    }
+
+    /** Someone who began to wait while a connection was leaving opens one in its place. */
+    @Test
+    void whoeverWaitsIsToldOfThePlace() throws Exception {
+        PoolSettings patient = one();
+        patient.setConnectionTimeout(Duration.ofSeconds(20));
+        StubDataSource source = new StubDataSource();
+        long parks = SeclumePool.PARK_NANOS;
+        SeclumePool.PARK_NANOS = Duration.ofSeconds(60).toNanos();   // no look without a signal
+        try (SeclumePool from = new SeclumePool(source, patient)) {
+            java.util.concurrent.FutureTask<Boolean> waits = new java.util.concurrent.FutureTask<>(
+                    () -> {
+                        try (Connection lent = from.getConnection()) {
+                            return lent.isValid(1);
+                        }
+                    });
+            kept(from, source, () -> {
+                Thread borrower = Thread.ofPlatform().daemon().start(waits);
+                while (borrower.getState() != Thread.State.TIMED_WAITING) {
+                    Thread.onSpinWait();
+                }
+            });
+            assertNotNull(from.partIdle());
+            assertTrue(waits.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            SeclumePool.PARK_NANOS = parks;
+        }
+    }
+
+    @Test
+    void aPoolClosedMeanwhileGivesNothing() throws Exception {
+        StubDataSource source = new StubDataSource();
+        SeclumePool from = new SeclumePool(source, one());
+        FakePreparedStatement[] statement = new FakePreparedStatement[1];
+        statement[0] = kept(from, source, () -> {
+            statement[0].whenClosed = null;
+            from.close(Duration.ZERO);
+        });
+        assertNull(from.partIdle(), "it is close()'s, which closed it");
+        assertTrue(source.handedOut().get(0).closed.get());
+    }
+
+    @Test
+    void aPoolWithoutALifetimeGivesAndOneWithItGivesNothingTooOld() throws Exception {
+        PoolSettings endless = settings();
+        endless.setMaxLifetime(Duration.ZERO);
+        try (SeclumePool from = new SeclumePool(source(), endless)) {
+            from.getConnection().close();
+            assertNotNull(from.partIdle());
+        }
+        PoolSettings bounded = settings();
+        bounded.setMaxLifetime(Duration.ofMinutes(30));
+        try (SeclumePool from = new SeclumePool(source(), bounded)) {
+            assertTrue(from.adoptIdle(connection(true),
+                    Duration.ofMinutes(30).minusMillis(200)));
+            Thread.sleep(250);
+            assertNull(from.partIdle());
+            assertEquals(0, from.totalCount());
+        }
+    }
+
+    /** The login's own end counts, whatever the source says by now. */
+    @Test
+    void aLoginThatEndsIsNotGivenAndOneThatNeverDoesIs() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<Instant> ends =
+                new java.util.concurrent.atomic.AtomicReference<>(Instant.now().plusSeconds(3600));
+        PoolSettings expiring = settings();
+        expiring.setCredentialExpiry(ends::get);
+        try (SeclumePool from = new SeclumePool(source(), expiring)) {
+            from.getConnection().close();
+            ends.set(null);
+            assertNull(from.partIdle());
+            from.getConnection().close();
+            assertNotNull(from.partIdle());
+        }
+    }
+
+    @Test
+    void aSessionWhoseResetWasRefusedIsNotGiven() throws Exception {
+        StubDataSource source = new StubDataSource();
+        source.beforeReturn(connection -> connection.sessionReset = new space.seclume.SessionReset() {
+            @Override
+            public boolean sessionStateChanged() {
+                return true;
+            }
+
+            @Override
+            public boolean resetSessionState() {
+                return true;
+            }
+
+            @Override
+            public boolean resetOwed() {
+                return true;
+            }
+
+            @Override
+            public void settleReset() throws SQLException {
+                throw new SQLException("refused (decoy)");
+            }
+        });
+        try (SeclumePool from = new SeclumePool(source, settings())) {
+            try (Connection lent = from.getConnection()) {
+                lent.createStatement().close();
+            }
+            assertNull(from.partIdle());
+            assertEquals(0, from.totalCount());
+        }
+    }
+
+    /** A stand-in that answers isValid after {@code meanwhile}, and notes what it is asked for. */
+    private static Connection asked(Runnable meanwhile, java.util.List<Object> types) {
+        Connection plain = connection(true);
+        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("isValid")) {
+                        meanwhile.run();
+                    }
+                    if (method.getName().equals("isWrapperFor")) {
+                        types.add(args[0]);
+                    }
+                    return method.invoke(plain, args);
+                });
+    }
+
+    @Test
+    void whatHappensToThePoolWhileItAsksCounts() throws Exception {
+        java.util.List<Object> types = new java.util.ArrayList<>();
+        try (SeclumePool to = new SeclumePool(noDatabase(), settings())) {
+            assertFalse(to.adoptIdle(asked(() -> to.rotateSecret(false), types), Duration.ZERO));
+            assertEquals(0, to.totalCount());
+            assertFalse(to.adoptIdle(asked(to::close, types), Duration.ZERO));
+            assertEquals(0, to.totalCount());
+        }
+    }
+
+    /** A pool that looks for leaks has the statements of an adopted connection traced too. */
+    @Test
+    void theLeakDetectionReachesWhatWasAdopted() throws Exception {
+        for (Duration threshold : new Duration[] {Duration.ZERO, Duration.ofMinutes(5)}) {
+            PoolSettings settings = settings();
+            settings.setLeakDetectionThreshold(threshold);
+            java.util.List<Object> types = new java.util.ArrayList<>();
+            try (SeclumePool to = new SeclumePool(noDatabase(), settings)) {
+                assertTrue(to.adoptIdle(asked(() -> { }, types), Duration.ZERO));
+                assertEquals(!threshold.isZero(),
+                        types.contains(space.seclume.OpenStatements.class));
+            }
+        }
+    }
 }

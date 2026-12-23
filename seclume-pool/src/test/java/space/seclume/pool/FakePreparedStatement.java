@@ -32,6 +32,8 @@ final class FakePreparedStatement {
     volatile boolean closeOnCompletion;
     volatile boolean closed;
     final AtomicInteger closes = new AtomicInteger();
+    /** Run when it is closed. */
+    volatile Runnable whenClosed;
     /** The thread that closed it last, or null. */
     volatile Thread closedBy;
     final AtomicInteger clearParameters = new AtomicInteger();
@@ -111,6 +113,10 @@ final class FakePreparedStatement {
                             closedBy = Thread.currentThread();
                             closes.incrementAndGet();
                             closed = true;
+                            Runnable hook = whenClosed;
+                            if (hook != null) {
+                                hook.run();
+                            }
                             yield null;
                         }
                         case "isClosed" -> closed;

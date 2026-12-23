@@ -1,5 +1,6 @@
 package space.seclume.mysql.wire;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -98,6 +99,41 @@ class MyChannelCloseTest {
                 assertFalse(client.isOpen(), "the socket outlived close()");
                 assertTrue(server.isOpen(), "the test closed its own end");
             }
+        }
+    }
+
+    /** A packet's length is its own: neither its header nor what waits ahead of it counts. */
+    @Test
+    void aPacketsLengthIsItsOwn() throws Exception {
+        space.seclume.internal.Transport nowhere = new space.seclume.internal.Transport() {
+            @Override
+            public int read(ByteBuffer into) {
+                return -1;
+            }
+
+            @Override
+            public int write(ByteBuffer from) {
+                return from.remaining();
+            }
+
+            @Override
+            public boolean isOpen() {
+                return true;
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        MyChannel channel = MyChannel.over(nowhere);
+        try {
+            channel.beginPacket().putZeroes(5);
+            assertEquals(5, channel.payload());
+            channel.beginPacket().putZeroes(3);
+            assertEquals(3, channel.payload());
+            assertEquals(2 * 4 + 5 + 3, channel.pending());
+        } finally {
+            channel.close();
         }
     }
 }

@@ -106,7 +106,7 @@ public final class BulkText extends InputStream {
             return -1;
         }
         int n = 0;
-        while (n < length) {
+        while (n < length) { // mutation-equivalent: full, it leaves by the break below
             int piece = Math.min(length - n, line.length - at);
             System.arraycopy(line, at, into, offset + n, piece);
             at += piece;

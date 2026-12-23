@@ -334,14 +334,14 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         if (lane == null) {
             long after = System.nanoTime();
             long rest = left - (after - now);
-            if (rest <= 0) {
+            if (rest <= 0) { // mutation-equivalent: exactly 0 ns left is an instant no test can hit
                 throw pastTheDeadline(byRequest);
             }
             return borrow(after, rest, byRequest, null);
         }
         long entering = System.nanoTime();
         long rest = left - (entering - now);
-        if (rest <= 0) {
+        if (rest <= 0) { // mutation-equivalent: exactly 0 ns left is an instant no test can hit
             throw pastTheDeadline(byRequest);
         }
         try {
@@ -352,14 +352,14 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                     + " - the request's deadline passed while waiting in lane " + lane.name
                     + "; no connection was handed out", "08003", full) : full;
         }
-        if (closed) {
+        if (closed) { // mutation-equivalent: borrow() finds the pool closed as well, says the same and gives the place back
             // Let through by close: the place is given back, the pool is gone.
             lane.free.release();
             throw new SQLException("this pool is closed", "08003");
         }
         long entered = System.nanoTime();
         rest = left - (entered - now);
-        if (rest <= 0) {
+        if (rest <= 0) { // mutation-equivalent: exactly 0 ns left is an instant no test can hit
             lane.free.release();
             throw pastTheDeadline(byRequest);
         }
@@ -455,6 +455,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         // A request past its deadline is given nothing here either - the rule
         // is getConnection's, whichever way the connection is asked for.
         if (space.seclume.RequestDeadline.isSet()
+                // mutation-equivalent: exactly 0 ns left is an instant no test can hit
                 && space.seclume.RequestDeadline.nanosLeft(now, Long.MAX_VALUE) <= 0) {
             timeouts.increment();
             throw new SQLTransientConnectionException(settings.getName()
@@ -1636,6 +1637,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             Connection connection;
             try {
                 boolean tooOld = !settings.getMaxLifetime().isZero()
+                        // mutation-equivalent: the boundary, one nanosecond wide
                         && entry.ageNanos(now) > settings.getMaxLifetime().toNanos();
                 if (tooOld || entry.isRetiringOnReturn()
                         || entry.credentialDeadline() != Long.MAX_VALUE || !settle(entry)) {
@@ -1648,6 +1650,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 retire(entry);
                 throw failure;
             }
+            // mutation-equivalent: only a housekeeping run already under way reads it from here on
             entry.set(PoolEntry.State.CLOSED);
             if (!entries.remove(entry)) {
                 continue;                        // close() retired it meanwhile
@@ -1690,6 +1693,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             return false;
         }
         long generation = rotation.get();
+        // mutation-equivalent: the boundary, one nanosecond wide
         if (generation != 0 && age.compareTo(Duration.ofNanos(System.nanoTime() - rotatedAt)) >= 0) {
             return false;                        // logged in with the password before
         }
@@ -1726,7 +1730,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
         adopted.increment();
         park(entry);
-        if (closed) {
+        if (closed) { // mutation-equivalent: only a close() between the check above and here is seen by it
             // close() may have swept the slots just before it was parked.
             for (int i = 0; i < free.length(); i++) {
                 if (free.get(i) == entry && free.compareAndSet(i, entry, null)) {

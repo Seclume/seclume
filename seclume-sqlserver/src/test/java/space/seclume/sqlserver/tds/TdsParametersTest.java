@@ -156,4 +156,29 @@ class TdsParametersTest {
         SQLException failure = assertThrows(SQLException.class, parameters::declaration);
         assertEquals("22005", failure.getSQLState());
     }
+
+    /** Text goes as varchar where that was asked for, it is ASCII, and nothing encrypts it. */
+    @Test
+    void onlyPlainTextAskedForGoesAsVarchar() throws SQLException {
+        TdsParameters parameters = new TdsParameters();
+        parameters.set(1, "a");
+        parameters.set(2, "\u00e4");
+        parameters.set(3, 1);
+        parameters.set(4, "b");
+        parameters.set(5, "c");
+        String wide = "@P0 nvarchar(4000),@P1 nvarchar(4000),@P2 int,@P3 nvarchar(4000),"
+                + "@P4 nvarchar(4000)";
+        assertEquals(wide, parameters.declaration());
+        parameters.preferVarchar(new boolean[] {true, true, true, false});
+        assertEquals(wide.replace("@P0 nvarchar(4000)", "@P0 varchar(8000)"),
+                parameters.declaration());
+        assertEquals("00" + "00" + "a7" + "401f", hex(parameters).substring(0, 10));
+
+        ParameterEncryption.Target target = new ParameterEncryption.Target(null, 2, 1,
+                ParameterEncryption.parse("nvarchar(20)"), true);
+        parameters.encrypt(new ParameterEncryption.Plan(
+                new ParameterEncryption.Target[] {target}, null, null));
+        assertEquals(wide.replace("@P0 nvarchar(4000)", "@P0 nvarchar(20)"),
+                parameters.declaration());
+    }
 }

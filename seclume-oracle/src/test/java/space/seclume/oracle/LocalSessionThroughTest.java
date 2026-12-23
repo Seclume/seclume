@@ -112,7 +112,19 @@ class LocalSessionThroughTest {
     }
 
     private static OracleSession openThrough(SecretProvider secret) throws Exception {
-        return OracleSession.open(settings(secret).withSessionUser(THROUGH));
+        // The listener counts the sessions the tests before this one closed until the database
+        // tells it otherwise, and refuses meanwhile: waited out, as a pool does.
+        long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        while (true) {
+            try {
+                return OracleSession.open(settings(secret).withSessionUser(THROUGH));
+            } catch (java.sql.SQLTransientException full) {
+                if (System.nanoTime() - until > 0) {
+                    throw full;
+                }
+                Thread.sleep(500);
+            }
+        }
     }
 
     private static void run(OracleSession session, String sql) throws SQLException {

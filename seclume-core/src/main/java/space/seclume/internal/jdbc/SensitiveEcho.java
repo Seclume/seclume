@@ -60,7 +60,7 @@ public final class SensitiveEcho {
                 }
                 long most = Math.min(length, to - at);
                 long same = MemorySegment.mismatch(buffer, at, at + most, needle, 0, most);
-                if (same < 0) {
+                if (same < 0) { // mutation-equivalent: never 0, the first byte is the same
                     same = most;
                 }
                 if (same == length || same >= CUT_SHORT) {
@@ -93,6 +93,7 @@ public final class SensitiveEcho {
                 continue;
             }
             // Compared where it lies, byte for byte: no copy of it on the heap.
+            // mutation-equivalent: at the end itself no character fits any more
             for (long at = from; at < to; at++) {
                 long same = 0;
                 while (same < length && at + 2 * same + 1 < to

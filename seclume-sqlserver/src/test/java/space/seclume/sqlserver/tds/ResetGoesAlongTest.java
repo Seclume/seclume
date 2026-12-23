@@ -113,4 +113,32 @@ class ResetGoesAlongTest {
 
         assertEquals(0, stream.packets().get(0)[1] & RESET);
     }
+
+    /** A setting that waits for the next statement is sent before the session goes. */
+    @Test
+    void aWaitingSettingIsSentBeforeTheSessionGoes() throws Exception {
+        Recording stream = new Recording(answers(2));
+        TdsSession session = TdsSession.resume(detached(stream));
+        session.runLater("set lock_timeout 5");
+        session.snapshot();
+        assertEquals(1, stream.packets().size(), "a copy would run without the setting");
+        assertFalse(session.hasPending());
+
+        session.runLater("set lock_timeout 6");
+        assertFalse(session.detach().answerOwed());
+        assertEquals(2, stream.packets().size(), "the setting stayed behind");
+    }
+
+    /** The collation stays the one the server named last, whatever later answers leave out. */
+    @Test
+    void theCollationIsTheLastOneTheServerNamed() throws Exception {
+        byte[] named = java.util.HexFormat.of().parseHex("e3080007050904d0003400");
+        Recording stream = new Recording(join(
+                packet(END_OF_MESSAGE, join(named, done(0))), answers(1)));
+        TdsSession session = TdsSession.resume(detached(stream));
+        session.execute("use other");
+        assertEquals("0904d00034", java.util.HexFormat.of().formatHex(session.collation()));
+        session.execute("select 1");
+        assertEquals("0904d00034", java.util.HexFormat.of().formatHex(session.collation()));
+    }
 }

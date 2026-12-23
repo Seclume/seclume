@@ -202,8 +202,10 @@ class ParameterEncryptionTest {
     /** {@code value} normalized as {@code type}, in hex. */
     private static String normalized(Object value, String type) throws SQLException {
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment plain = arena.allocate(64);
+            MemorySegment plain = arena.allocate(64).fill((byte) 0xa5);
             int n = ParameterEncryption.normalize(value, ParameterEncryption.parse(type), plain);
+            assertEquals(-1, plain.asSlice(n).mismatch(arena.allocate(64 - n).fill((byte) 0xa5)),
+                    type + " wrote behind its own bytes");
             return HexFormat.of().formatHex(plain.asSlice(0, n).toArray(ValueLayout.JAVA_BYTE));
         }
     }
@@ -271,6 +273,97 @@ class ParameterEncryptionTest {
         assertEquals("22005", refused(1.5d, "decimal(18,4)"));
         assertEquals("22005", refused(1.1d, "real"));
         assertEquals("22018", refused("not a guid", "uniqueidentifier"));
+    }
+
+    /** The last value each type takes, and the first it does not. */
+    @Test
+    void theLimitsOfATypeAreTheServers() throws SQLException {
+        Object[][] whole = {
+            {"tinyint", 0L, 255L}, {"smallint", -32768L, 32767L},
+            {"int", -2147483648L, 2147483647L}};
+        for (Object[] one : whole) {
+            String type = (String) one[0];
+            for (int i = 1; i <= 2; i++) {
+                long limit = (Long) one[i];
+                assertEquals(HexFormat.of().toHexDigits(Long.reverseBytes(limit)),
+                        normalized(limit, type));
+                assertEquals(type, ParameterEncryption.derive(limit).declaration());
+                long beyond = i == 1 ? limit - 1 : limit + 1;
+                assertEquals("22003", refused(beyond, type));
+                assertFalse(type.equals(ParameterEncryption.derive(beyond).declaration()));
+            }
+        }
+        assertEquals("bigint", ParameterEncryption.derive(2147483648L).declaration());
+        assertEquals("nvarchar(4000)", ParameterEncryption.derive("x".repeat(4000)).declaration());
+        assertEquals("varbinary(8000)", ParameterEncryption.derive(new byte[8000]).declaration());
+        assertEquals("decimal(5,5)", ParameterEncryption.parse("decimal(5,5)").declaration());
+
+        assertEquals("00000000" + "ffffff7f", normalized(new BigDecimal("214748.3647"), "smallmoney"));
+        assertEquals("ffffffff" + "00000080", normalized(new BigDecimal("-214748.3648"), "smallmoney"));
+        assertEquals("22003", refused(new BigDecimal("-214748.3649"), "smallmoney"));
+
+        assertEquals("0000c03f", normalized(1.5d, "real"));
+        assertEquals("22001", refused("abc", "nvarchar(2)"));
+        assertEquals("7f", normalized("\u007f", "varchar(1)"));
+        assertEquals("22018", refused("\u0080", "varchar(1)"));
+    }
+
+    @Test
+    void theFirstAndTheLastDayOfATypeAreTaken() throws SQLException {
+        assertEquals("000000", normalized(java.time.LocalDate.of(1, 1, 1), "date"));
+        assertEquals("dab937", normalized(java.time.LocalDate.of(9999, 12, 31), "date"));
+        assertEquals("462effff" + "00000000",
+                normalized(LocalDateTime.parse("1753-01-01T00:00:00"), "datetime"));
+        assertEquals("22008", refused(LocalDateTime.parse("1752-12-31T23:59:59"), "datetime"));
+        assertEquals("7f242d00" + "00000000",
+                normalized(LocalDateTime.parse("9999-12-31T00:00:00"), "datetime"));
+        // Rounded up it would be the year 10000.
+        assertEquals("22008", refused(LocalDateTime.parse("9999-12-31T23:59:59.999"), "datetime"));
+        assertEquals("ffff" + "0000",
+                normalized(LocalDateTime.parse("2079-06-06T00:00:00"), "smalldatetime"));
+        assertEquals("0000" + "0000",
+                normalized(LocalDateTime.parse("1900-01-01T00:00:00"), "smalldatetime"));
+        assertEquals("22008", refused(LocalDateTime.parse("1899-12-31T00:00:00"), "smalldatetime"));
+    }
+
+    @Test
+    void aTimeKeepsItsDigitsBesideItsDate() throws SQLException {
+        assertEquals("87e6bed153" + "844a0b",
+                normalized(LocalDateTime.parse("2026-12-23T10:00:00.1234567"), "datetime2(7)"));
+        // The time in UTC, then the offset in minutes, to fourteen hours either way.
+        assertEquals("87e6bed153" + "844a0b" + "4803",
+                normalized(OffsetDateTime.parse("2026-12-24T00:00:00.1234567+14:00"),
+                        "datetimeoffset(7)"));
+        assertEquals("87e6bed153" + "844a0b" + "b8fc",
+                normalized(OffsetDateTime.parse("2026-12-22T20:00:00.1234567-14:00"),
+                        "datetimeoffset(7)"));
+    }
+
+    @Test
+    void aDecimalFillsItsPrecisionAndAllItsBytes() throws SQLException {
+        String none = "00".repeat(16);
+        assertEquals("01" + none, normalized(BigDecimal.ZERO, "decimal(1,0)"));
+        assertEquals("01" + none, normalized(new BigDecimal("0E+50"), "decimal(5,0)"));
+        assertEquals("01" + "e7030000" + "00".repeat(12), normalized(999, "decimal(3,0)"));
+        assertEquals("22003", refused(1000, "decimal(3,0)"));
+        // A zero before the point is no digit of it.
+        assertEquals("01" + "01000000" + "00".repeat(12),
+                normalized(new BigDecimal("0.0001"), "decimal(4,4)"));
+        // 2 to the 64th: into the third four bytes, by two carries.
+        assertEquals("01" + "00".repeat(8) + "01000000" + "00".repeat(4),
+                normalized(new BigDecimal("18446744073709551616"), "decimal(38,0)"));
+        assertEquals("00" + "ffffffff3f228a097ac4865aa84c3b4b",
+                normalized(new BigDecimal("-" + "9".repeat(38)), "decimal(38,0)"));
+        assertEquals("01" + "d20a1feb8ca954ab0000000000000000",
+                normalized(new BigDecimal("0.12345678901234567890"), "decimal(38,20)"));
+    }
+
+    @Test
+    void aRefusalNamesWhatCameAndNotItsValue() {
+        assertEquals("a null does not go to an encrypted real column",
+                assertThrows(SQLException.class, () -> normalized(null, "real")).getMessage());
+        assertEquals("a String does not go to an encrypted real column",
+                assertThrows(SQLException.class, () -> normalized("secret", "real")).getMessage());
     }
 
     private static String refused(Object value, String type) {
