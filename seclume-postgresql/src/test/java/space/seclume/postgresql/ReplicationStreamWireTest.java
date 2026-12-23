@@ -155,6 +155,8 @@ class ReplicationStreamWireTest {
                 assertArrayEquals("second stream, first change".getBytes(StandardCharsets.US_ASCII),
                         change.data());
                 assertEquals(0x1D, second.read().lsn());
+                assertArrayEquals("second stream, first change".getBytes(StandardCharsets.US_ASCII),
+                        change.data(), "an earlier change keeps its bytes after later reads");
                 second.acknowledge(0x1D);
                 second.close();
             } finally {

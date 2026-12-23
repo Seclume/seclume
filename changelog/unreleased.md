@@ -409,7 +409,9 @@ Everything merged since the last release, in full - each pull request adds its e
   `ParameterEncryptionTest`, `AlwaysEncryptedFuzzTest`, `OaepDecryptTest`.
 - **PostgreSQL logical replication.** `replication=database` opens a replication connection, and
   `PgConnection.startLogicalReplication(slot, from, options)` streams the slot's changes as its output plugin sends
-  them (`pgoutput`, `test_decoding`, `wal2json`), with `acknowledge(lsn)` moving the slot. `LocalLogicalReplicationTest`.
+  them (`pgoutput`, `test_decoding`, `wal2json`), with `acknowledge(lsn)` moving the slot. A message is copied off the
+  wire once; `Change.copyTo(ByteBuffer)` writes it into a buffer the caller keeps. `LocalLogicalReplicationTest`,
+  `ReplicationStreamWireTest`.
 - **Reads in a pipeline block: `Pipeline.query(statement)`.** On PostgreSQL a query is buffered like a write and its
   rows come back with the group, so several lookups and writes cost one round trip; `Deferred.get()` sends the
   group if needed. Elsewhere the query runs at once, after what is buffered. `PipelineTest`.

@@ -3042,7 +3042,7 @@ public final class PgSession implements AutoCloseable {
                                 // now - not at the next read, however late.
                                 sendReplicationStatus(false);
                             }
-                            return new PgReplicationStream.Change(start, end, data);
+                            return PgReplicationStream.Change.received(start, end, data);
                         }
                         if (kind == 'k') {
                             long end = longOf(in);

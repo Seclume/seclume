@@ -40,23 +40,85 @@ public final class PgReplicationStream implements AutoCloseable {
     /**
      * One message of the slot's plugin.
      *
-     * @param lsn the position it starts at - what {@link #acknowledge} takes
-     * @param end where the server's WAL ended when it sent it
-     * @param data the plugin's message, as it sent it
+     * <p>Its bytes are its own: what {@link #data} hands out is a copy, and
+     * {@link #copyTo} writes them into a buffer the caller keeps.
      */
-    public record Change(long lsn, long end, byte[] data) {
-        public Change {
-            data = data.clone();
+    public static final class Change {
+
+        private final long lsn;
+        private final long end;
+        private final byte[] data;
+
+        /**
+         * @param lsn the position it starts at - what {@link #acknowledge} takes
+         * @param end where the server's WAL ended when it sent it
+         * @param data the plugin's message, copied
+         */
+        public Change(long lsn, long end, byte[] data) {
+            this(lsn, end, data.clone(), true);
         }
 
-        @Override
+        /** Takes {@code data} as it is: the driver's own array, nobody else holds it. */
+        private Change(long lsn, long end, byte[] data, boolean owned) {
+            this.lsn = lsn;
+            this.end = end;
+            this.data = data;
+        }
+
+        /** A message read off the wire - its array is handed over, not copied again. */
+        static Change received(long lsn, long end, byte[] data) {
+            return new Change(lsn, end, data, true);
+        }
+
+        /** The position it starts at - what {@link #acknowledge} takes. */
+        public long lsn() {
+            return lsn;
+        }
+
+        /** Where the server's WAL ended when it sent it. */
+        public long end() {
+            return end;
+        }
+
+        /** The plugin's message, as it sent it - a copy each time. */
         public byte[] data() {
             return data.clone();
+        }
+
+        /** How many bytes the message has. */
+        public int size() {
+            return data.length;
+        }
+
+        /**
+         * Writes the message into {@code target} at its position, which moves
+         * past it - without a copy of its own.
+         *
+         * @throws java.nio.BufferOverflowException if it does not fit
+         */
+        public void copyTo(java.nio.ByteBuffer target) {
+            target.put(data);
         }
 
         /** The position as PostgreSQL writes it, {@code 16/B374D848}. */
         public String position() {
             return PgReplicationStream.lsn(lsn);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Change that && lsn == that.lsn && end == that.end
+                    && java.util.Arrays.equals(data, that.data);
+        }
+
+        @Override
+        public int hashCode() {
+            return (Long.hashCode(lsn) * 31 + Long.hashCode(end)) * 31 + java.util.Arrays.hashCode(data);
+        }
+
+        @Override
+        public String toString() {
+            return "Change[" + position() + ", " + data.length + " bytes]";
         }
     }
 

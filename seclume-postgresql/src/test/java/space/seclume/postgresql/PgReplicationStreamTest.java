@@ -52,4 +52,25 @@ class PgReplicationStreamTest {
         assertEquals(above, space.seclume.postgresql.PgSession.later(above, 5L),
                 "an older acknowledgement does not move the position back");
     }
+
+    /** A change's bytes are its own, whoever made it and whatever is done with a copy. */
+    @Test
+    void aChangeKeepsItsBytes() {
+        byte[] given = {1, 2, 3};
+        PgReplicationStream.Change made = new PgReplicationStream.Change(7, 9, given);
+        given[0] = 42;
+        byte[] handedOut = made.data();
+        handedOut[1] = 42;
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] {1, 2, 3}, made.data());
+        java.nio.ByteBuffer target = java.nio.ByteBuffer.allocate(5);
+        target.put((byte) 9);
+        made.copyTo(target);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] {9, 1, 2, 3, 0}, target.array());
+        assertEquals(4, target.position());
+        assertEquals(3, made.size());
+        assertEquals(new PgReplicationStream.Change(7, 9, new byte[] {1, 2, 3}), made);
+        assertEquals("Change[0/7, 3 bytes]", made.toString());
+        assertThrows(java.nio.BufferOverflowException.class,
+                () -> made.copyTo(java.nio.ByteBuffer.allocate(2)));
+    }
 }
