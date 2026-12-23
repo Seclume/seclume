@@ -1703,6 +1703,7 @@ public final class TdsSession implements AutoCloseable {
                         // compile again for the rest.
                         break;
                     }
+                    int before = out.position();
                     if (sent > 0) {
                         out.putByte((byte) RPC_SEPARATOR);
                     }
@@ -1711,7 +1712,12 @@ public final class TdsSession implements AutoCloseable {
                     out.putShortLe((short) 0);        // no options
                     TdsParameters.writeInt(out, "", prepared.handle());
                     sensitive = parameters.sensitive();
-                    parameters.writeAll(out);
+                    try {
+                        parameters.writeAll(out);
+                    } catch (SQLException refused) {
+                        endBehindTheLastRow(out, before, sent, refused);
+                        throw refused;
+                    }
                     channel.sendFull(Tds.TYPE_RPC);   // full packets leave now
                     at++;
                     sent++;
@@ -1758,6 +1764,7 @@ public final class TdsSession implements AutoCloseable {
                 WireBuffer out = beginMessage();
                 putAllHeaders(out);
                 while (at < count && (at == start || out.position() < BATCH_BYTES)) {
+                    int before = out.position();
                     if (at > start) {
                         out.putByte((byte) RPC_SEPARATOR);
                     }
@@ -1769,7 +1776,13 @@ public final class TdsSession implements AutoCloseable {
                     // Every block's, not the last one's: the answer to any of
                     // them may echo a value.
                     group.addAll(values.get(at).sensitive());
-                    values.get(at).writeAll(out);
+                    try {
+                        values.get(at).writeAll(out);
+                    } catch (SQLException refused) {
+                        sensitive = java.util.List.copyOf(group);
+                        endBehindTheLastRow(out, before, at - start, refused);
+                        throw refused;
+                    }
                     channel.sendFull(Tds.TYPE_RPC);   // full packets leave now
                     at++;
                 }
@@ -1786,6 +1799,31 @@ public final class TdsSession implements AutoCloseable {
             throw brokenConnection(e);
         }
         return counts;
+    }
+
+    /**
+     * A row was refused here, in the driver, with the rows before it partly at the server:
+     * the message ends behind the last whole one, and its answer is read. Left open, the next
+     * request would go out as the rest of it, and the server ends the connection. When
+     * nothing of the message is out yet, nothing is sent: it is written over.
+     *
+     * @param before where the refused row began
+     * @param whole how many rows are ahead of it in this message
+     */
+    private void endBehindTheLastRow(WireBuffer out, int before, int whole,
+                                     SQLException refused) {
+        if (!channel.partlySent()) {
+            return;
+        }
+        try {
+            out.position(before);
+            channel.send(Tds.TYPE_RPC);
+            readAnswer(null, whole);
+        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+            refused.addSuppressed(brokenConnection(e));
+        } catch (SQLException early) {
+            refused.addSuppressed(early);        // a row before it failed at the server
+        }
     }
 
     /**

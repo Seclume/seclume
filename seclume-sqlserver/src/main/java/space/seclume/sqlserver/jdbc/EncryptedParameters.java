@@ -39,8 +39,8 @@ import space.seclume.sqlserver.tds.TdsParameters;
  * one of them may be meant for an encrypted column, and the server would see
  * it. mssql-jdbc does the same.
  *
- * <p>An answer is kept per server, database and statement text, for every
- * connection of the process, and dropped when a statement it was used for
+ * <p>An answer is kept per server, database, default schema and statement text,
+ * for every connection of the process, and dropped when a statement it was used for
  * fails - a column encrypted since, a key rotated - so the next execution asks
  * again.
  */
@@ -79,7 +79,7 @@ final class EncryptedParameters {
         if (keys == null || parameters.count() == 0) {
             return null;
         }
-        String key = connection.serverKey() + "\n" + sql;
+        String key = key(connection, sql);
         ParameterEncryption.Target[] known;
         synchronized (KNOWN) {
             known = KNOWN.get(key);
@@ -94,6 +94,15 @@ final class EncryptedParameters {
                 : new ParameterEncryption.Plan(known, keys, connection.session().collation());
     }
 
+    /**
+     * What an answer is kept under. With the default schema: {@code insert into t} of two
+     * users can be two tables, one encrypted and one not, and the answer for the other would
+     * send the value in the clear.
+     */
+    private static String key(TdsConnection connection, String sql) throws SQLException {
+        return connection.serverKey() + "|" + connection.defaultSchema() + "\n" + sql;
+    }
+
     /** Drops the answer for {@code sql}: a statement it was used for failed. */
     static void forget(TdsConnection connection, String sql) {
         String key;
@@ -101,7 +110,7 @@ final class EncryptedParameters {
             if (connection.session().columnKeys() == null) {
                 return;
             }
-            key = connection.serverKey() + "\n" + sql;
+            key = key(connection, sql);
         } catch (SQLException closed) {
             return;
         }

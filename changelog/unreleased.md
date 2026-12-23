@@ -102,6 +102,10 @@ Everything merged since the last release, in full - each pull request adds its e
   the rows a bulk load samples kept the caller's `byte[]`, `Date` and `Timestamp`, so reusing one for the next row
   changed rows not yet sent; they are copied now, and a null row is refused with its number. Also in 0.18.0.
   `TdsBulkTest`, `TableValueCopyTest`.
+- **SQL Server batches: a row refused in the driver no longer costs the connection.** A large batch is sent as its
+  packets fill. When a later row could not be sent - a `decimal` of more than 38 digits - the message stayed open, the
+  next statement went out as the rest of it, and the server ended the connection. The message now ends behind the last
+  whole row, and the connection goes on. Also in 0.18.0. `LocalRefusedBatchRowTest`.
 - **Pool: closing it ends the waits in its lanes.** A borrower waiting in a full lane went on waiting for its whole
   timeout after `close()`. Now it is let through at once and told the pool is closed. `PoolLaneTest`.
 - **Pool: a request past its deadline gets no connection on the immediate path either, and lane waits count as
@@ -408,11 +412,12 @@ Everything merged since the last release, in full - each pull request adds its e
 - **SQL Server Always Encrypted.** `columnEncryptionSetting=Enabled` with the column master key from a secret
   provider (`columnMasterKey-provider=...`) reads encrypted columns as their plain values and real types, and
   sends parameters for encrypted columns encrypted: plain Java values, no vendor types, in every statement, batch
-  and procedure call. Which parameters those are is asked once per statement text
+  and procedure call. Which parameters those are is asked once per statement text and default schema
   (`sp_describe_parameter_encryption`); where a value's own type does not fit the column - a `decimal`, a `char`
   column, a `datetime` - the server's answer names the column's type and that is used. The question cannot roll
   back the caller's transaction, under `XACT_ABORT ON` either. A value the column cannot hold exactly is refused
-  before it is sent, not rounded. The master key and the column keys stay in native memory, and so does each
+  before it is sent, not rounded - the server cannot check what it cannot read, so a year past 9999, an offset past
+  fourteen hours and NaN are refused as well. The master key and the column keys stay in native memory, and so does each
   value while it is encrypted; a column key is used only if its wrapping is signed by the master key, and a value
   only after its MAC. The RSA keys of the key backends (OpenSSL, CNG) can now decrypt RSA-OAEP.
   `AlwaysEncryptedTest` (mssql-jdbc reads what seclume wrote, and the other way round), `ColumnEncryptionTest`,

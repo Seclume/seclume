@@ -385,6 +385,12 @@ public final class TdsChannel implements AutoCloseable {
 
     /** Whether packets of the message being written have gone out already. */
     private boolean partial;
+
+    /** Whether the server has part of the message being written: it has to be ended then. */
+    public boolean partlySent() {
+        return partial;
+    }
+
     /** How many payload bytes of it, for the recording. */
     private long sentBefore;
 

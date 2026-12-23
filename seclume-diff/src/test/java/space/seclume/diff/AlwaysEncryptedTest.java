@@ -628,6 +628,59 @@ class AlwaysEncryptedTest {
         }
     }
 
+    /**
+     * One statement text, two users, two tables: the first user's table is not encrypted, the
+     * second one's is. The answer for the first is not used for the second.
+     */
+    @Test
+    void anotherUsersTableOfTheSameNameIsAskedAbout() throws Exception {
+        String password = "Aa1-" + HexFormat.of().formatHex(RANDOM.generateSeed(12));
+        Path file = dir.resolve("other-user");
+        Files.writeString(file, password);
+        String clean = "drop table if exists dbo.ae_two; drop table if exists ae_s.ae_two; "
+                + "drop schema if exists ae_s; drop user if exists ae_other; "
+                + "if exists (select 1 from sys.server_principals where name = 'ae_other') "
+                + "drop login ae_other";
+        try (Connection c = DriverManager.getConnection(vendorUrl(DATABASE), vendorProps());
+             Statement s = c.createStatement()) {
+            s.execute(clean);
+            s.execute("create login ae_other with password = '" + password + "'");
+            s.execute("create schema ae_s");
+            s.execute("create user ae_other for login ae_other with default_schema = ae_s");
+            s.execute("alter role db_owner add member ae_other");
+            s.execute("create table dbo.ae_two (id int, v nvarchar(20))");
+            s.execute("create table ae_s.ae_two (id int, v nvarchar(20) collate "
+                    + "Latin1_General_BIN2 encrypted with (column_encryption_key = CEK_SECLUME, "
+                    + "encryption_type = Deterministic, "
+                    + "algorithm = 'AEAD_AES_256_CBC_HMAC_SHA_256'))");
+        }
+        try {
+            String first = ourUrl(pem);
+            String second = first.replaceFirst("user=[^&]*", "user=ae_other").replaceFirst(
+                    "&path=[^&]*", "&path=" + java.util.regex.Matcher.quoteReplacement(
+                            file.toString().replace('\\', '/')));
+            for (String url : List.of(first, second)) {
+                try (Connection c = DriverManager.getConnection(url);
+                     PreparedStatement p = c.prepareStatement("insert into ae_two values (?, ?)")) {
+                    p.setInt(1, 1);
+                    p.setString(2, "for whom");
+                    p.executeUpdate();
+                }
+            }
+            try (Connection c = DriverManager.getConnection(second);
+                 Statement s = c.createStatement();
+                 ResultSet r = s.executeQuery("select v from ae_two")) {
+                assertTrue(r.next());
+                assertEquals("for whom", r.getString(1));
+            }
+        } finally {
+            try (Connection c = DriverManager.getConnection(vendorUrl(DATABASE), vendorProps());
+                 Statement s = c.createStatement()) {
+                s.execute(clean);
+            }
+        }
+    }
+
     /** A value the column cannot hold exactly is refused before anything is sent. */
     @Test
     void aValueTheColumnCannotHoldIsRefused() throws Exception {

@@ -450,6 +450,7 @@ public final class ParameterEncryption {
                 } else {
                     throw refused(value, type);
                 }
+                finite(number, type);
                 plain.set(INT_LE, 0, Float.floatToIntBits(number));
                 return 4;
             }
@@ -457,6 +458,7 @@ public final class ParameterEncryption {
                 if (!(value instanceof Double) && !(value instanceof Float)) {
                     throw refused(value, type);
                 }
+                finite(((Number) value).doubleValue(), type);
                 plain.set(LONG_LE, 0, Double.doubleToLongBits(((Number) value).doubleValue()));
                 return 8;
             }
@@ -513,6 +515,12 @@ public final class ParameterEncryption {
             case DATETIMEOFFSET -> {
                 if (!(value instanceof OffsetDateTime stamp)) {
                     throw refused(value, type);
+                }
+                int offset = stamp.getOffset().getTotalSeconds();
+                if (offset % 60 != 0 || Math.abs(offset) > 14 * 3600) {
+                    throw new SQLException("the offset is not whole minutes of at most fourteen "
+                            + "hours, which is all the encrypted column's " + type + " holds",
+                            "22008");
                 }
                 LocalDateTime utc = stamp.withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime();
                 putTicks(plain, utc.toLocalTime().toNanoOfDay(), spec.scale(), type);
@@ -668,6 +676,11 @@ public final class ParameterEncryption {
             case Long n -> BigDecimal.valueOf(n);
             default -> throw refused(value, type);
         };
+        // Asked first: a number of a billion zeroes would be written out below.
+        if (number.signum() != 0 && (long) number.precision() - number.scale() > 38) {
+            throw new SQLException("the value has more digits than the encrypted column's "
+                    + type, "22003");
+        }
         try {
             return number.setScale(scale, RoundingMode.UNNECESSARY);
         } catch (ArithmeticException e) {
@@ -732,7 +745,24 @@ public final class ParameterEncryption {
         }
     }
 
-    private static void putDays(MemorySegment plain, int at, LocalDate date) {
+    /** SQL Server's own check for a value it can read: no NaN, no infinity. */
+    private static void finite(double number, String type) throws SQLException {
+        if (!Double.isFinite(number)) {
+            throw new SQLException("NaN and infinity do not go to an encrypted " + type
+                    + " column", "22003");
+        }
+    }
+
+    /**
+     * Three bytes of days - for the years 1 to 9999 the types have. Another date would wrap
+     * round, and the server, which cannot read the value, would store it.
+     */
+    private static void putDays(MemorySegment plain, int at, LocalDate date)
+            throws SQLException {
+        if (date.getYear() < 1 || date.getYear() > 9999) {
+            throw new SQLException("the year " + date.getYear() + " is outside the 1 to 9999 "
+                    + "of SQL Server's date types", "22008");
+        }
         long days = date.toEpochDay() + DAYS_1970;
         for (int i = 0; i < 3; i++) {
             plain.set(ValueLayout.JAVA_BYTE, at + i, (byte) (days >>> (8 * i)));

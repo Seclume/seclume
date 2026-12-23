@@ -357,6 +357,29 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         return (options < 0 ? url : url.substring(0, options)) + "|" + session().database();
     }
 
+    private String schema;
+    private String schemaOf;
+
+    /**
+     * The schema a name without one means here, asked once per database: it is the user's.
+     * Two users of one server, each with a table of the same name, are not answered for one
+     * another - see EncryptedParameters.
+     */
+    String defaultSchema() throws SQLException {
+        String database = session().database();
+        if (schema == null || !java.util.Objects.equals(database, schemaOf)) {
+            try (TdsStatement question = (TdsStatement) createStatement()) {
+                question.internal = true;
+                try (java.sql.ResultSet answer = question.executeQuery("select schema_name()")) {
+                    String name = answer.next() ? answer.getString(1) : null;
+                    schema = name == null ? "" : name;
+                    schemaOf = database;
+                }
+            }
+        }
+        return schema;
+    }
+
     void forget(TdsStatement statement) {
         open.remove(statement);
     }

@@ -402,7 +402,13 @@ public final class ColumnEncryption {
         try (Arena arena = Arena.ofConfined();
              SecretScope encryption = SecretScope.allocate(32)) {
             SecretScope mac = SecretScope.allocate(32);
-            SecretScope iv = SecretScope.allocate(32);
+            SecretScope iv;
+            try {
+                iv = SecretScope.allocate(32);
+            } catch (RuntimeException e) {
+                mac.close();
+                throw e;
+            }
             try {
                 label(root, ENCRYPTION_LABEL, encryption.segment(), arena);
                 label(root, MAC_LABEL, mac.segment(), arena);

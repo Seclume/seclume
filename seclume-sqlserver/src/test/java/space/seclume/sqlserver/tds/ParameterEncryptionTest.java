@@ -253,6 +253,20 @@ class ParameterEncryptionTest {
         assertEquals("22008", refused(LocalTime.of(1, 2, 3, 1_000_000), "time(2)"));
         assertEquals("22008", refused(LocalDateTime.parse("2079-06-07T00:00:00"),
                 "smalldatetime"));
+        // The server checks nothing it cannot read: what does not fit is refused here.
+        assertEquals("22008", refused(java.time.LocalDate.of(10000, 1, 1), "date"));
+        assertEquals("22008", refused(java.time.LocalDate.of(0, 12, 31), "date"));
+        assertEquals("22008", refused(LocalDateTime.of(10000, 1, 1, 0, 0), "datetime2(0)"));
+        assertEquals("22008", refused(OffsetDateTime.parse("9999-12-31T23:30:00-01:00"),
+                "datetimeoffset(0)"));
+        assertEquals("22008", refused(OffsetDateTime.parse("2026-12-23T00:00:00+14:01"),
+                "datetimeoffset(0)"));
+        assertEquals("22008", refused(OffsetDateTime.parse("2026-12-23T00:00:00+01:00:30"),
+                "datetimeoffset(0)"));
+        assertEquals("22003", refused(Double.NaN, "float"));
+        assertEquals("22003", refused(Double.POSITIVE_INFINITY, "float"));
+        assertEquals("22003", refused(Float.NaN, "real"));
+        assertEquals("22003", refused(new BigDecimal("1E+1000000000"), "decimal(38,0)"));
         assertEquals("22005", refused("text", "int"));
         assertEquals("22005", refused(1.5d, "decimal(18,4)"));
         assertEquals("22005", refused(1.1d, "real"));
