@@ -1,6 +1,7 @@
 package space.seclume.internal.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -118,5 +119,30 @@ class HostListTest {
         Object token = new Object();
         assertSame(token, list.open(host -> token));
         assertEquals(1, list.size());
+    }
+
+    /**
+     * Another vendor's URL behind our prefix has its password where a port or the rest of a
+     * host is, and what is refused is logged - with its cause.
+     */
+    @Test
+    void whatIsRefusedIsNotQuotedBeyondTheHost() {
+        for (String text : new String[] {"db;password=hunter2", "db:1433;password=hunter2",
+            "db:hunter2", "db1,db2;password=hunter2", "(host=db,password=hunter2)", "db 1;x=hunter2",
+            "app:hunter2@db:5432", "db:99999hunter2", "[::1;password=hunter2]", "db:\u0661"}) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> HostList.parse(text, 5432), text);
+            for (Throwable t = refused; t != null; t = t.getCause()) {
+                assertFalse(t.toString().contains("hunter2"), t.toString());
+            }
+        }
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> HostList.parse("db.example;password=x", 5432)).getMessage()
+                .contains("\"db.example...\""), "as far as it is a host");
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> HostList.parse("db1:5432,db2:0", 5432)).getMessage().contains("db2"));
+        assertEquals(65535, HostList.parse("db:65535", 1).first().port());
+        assertThrows(IllegalArgumentException.class, () -> HostList.parse("db:65536", 1));
+        assertThrows(IllegalArgumentException.class, () -> HostList.parse("db:", 1));
     }
 }

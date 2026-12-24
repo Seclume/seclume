@@ -142,6 +142,13 @@ public final class JdbcUrl {
 
         space.seclume.internal.jdbc.DriverOptions.warnOfMisspelt(options.keySet());
 
+        // jdbc:sqlserver://host:1433;databaseName=db;password=... is how another driver's URL
+        // looks. Taken apart as ours, the password was part of a port or of the database.
+        int semicolon = rest.indexOf(';');
+        if (semicolon >= 0 && rest.indexOf('=', semicolon) > 0) {
+            throw new IllegalArgumentException("a seclume URL has its options behind a ?, with & "
+                    + "between them, and not behind a ;: " + redact(url));
+        }
         String hostPort = rest;
         String database = "";
         int slash = rest.indexOf('/');

@@ -167,4 +167,19 @@ class VerifyTest {
                 "the network advice would send somebody checking three things that are "
                         + "fine: " + text);
     }
+
+    /** The line goes into a ticket, whichever driver's URL it is. */
+    @Test
+    void thePasswordOfAnotherDriversUrlIsNotShown() {
+        for (String url : new String[] {
+            "jdbc:seclume:sqlserver://db:1433;databaseName=app;user=sa;password=hunter2",
+            "jdbc:seclume:sqlserver://db:1433;password=hunter2?tls=require",
+            "jdbc:seclume:oracle:thin:scott/hunter2@db:1521/app",
+            "jdbc:seclume:mysql://(host=db,password=hunter2)/app",
+            "jdbc:seclume:postgresql://app:hunter2@db/app?user=app"}) {
+            String shown = Verify.withoutSecrets(url);
+            assertFalse(shown.contains("hunter2"), shown);
+            assertTrue(shown.contains("db"), shown);
+        }
+    }
 }

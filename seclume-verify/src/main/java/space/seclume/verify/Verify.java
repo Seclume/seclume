@@ -594,10 +594,15 @@ public final class Verify {
     static String withoutSecrets(String url) {
         String masked = withoutUserInfoPassword(url);
         int question = masked.indexOf('?');
-        if (question < 0) {
-            return masked;
+        String place = question < 0 ? masked : masked.substring(0, question);
+        if (place.indexOf('=') >= 0 || place.indexOf('@') >= 0 && masked.equals(url)) {
+            // Another driver's: ";password=", "(host=db,password=)", "thin:scott/tiger@db".
+            place = space.seclume.internal.JdbcUrl.redact(place);
         }
-        StringBuilder text = new StringBuilder(masked.substring(0, question + 1)); // seclume-allow: a URL, and the secret is taken out of it here
+        if (question < 0) {
+            return place;
+        }
+        StringBuilder text = new StringBuilder(place + "?"); // seclume-allow: a URL, and the secret is taken out of it here
         String[] options = masked.substring(question + 1).split("&");
         for (int i = 0; i < options.length; i++) {
             if (i > 0) {

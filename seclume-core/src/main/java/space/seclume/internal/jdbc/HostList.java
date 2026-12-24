@@ -56,6 +56,10 @@ public final class HostList {
                 throw new IllegalArgumentException("no usable host name: "
                         + (host == null ? "none" : host.isEmpty() ? "empty" : "too long"));
             }
+            if (host.indexOf('@') >= 0) {
+                throw new IllegalArgumentException("a host has nothing before it - no user@ and "
+                        + "no user:password@");
+            }
             boolean bracketed = host.startsWith("[") && host.endsWith("]");
             String inner = bracketed ? host.substring(1, host.length() - 1) : host;
             boolean v6 = inner.indexOf(':') >= 0;
@@ -66,15 +70,16 @@ public final class HostList {
                         || (!v6 && c == '_')                     // _service names in DNS
                         || (v6 && (c == ':' || c == '%'));        // fe80::1%eth0
                 if (!fine) {
-                    throw new IllegalArgumentException("the host \""
-                            + space.seclume.internal.ServerText.printable(host)
-                            + "\" is not a host name or an address - character " + (i + 1)
+                    // As far as it is a host: behind that may stand what a URL of another
+                    // driver has there, "db;password=...", and messages are logged.
+                    throw new IllegalArgumentException("the host \"" + inner.substring(0, i)
+                            + "...\" is not a host name or an address - character " + (i + 1)
                             + " is not one a host has");
                 }
             }
             if (bracketed && !v6) {
-                throw new IllegalArgumentException("brackets are for an IPv6 address, not \""
-                        + host + "\"");
+                throw new IllegalArgumentException("brackets are for an IPv6 address, not "
+                        + host);
             }
             return host;
         }
@@ -229,26 +234,27 @@ public final class HostList {
             if (colon > bracket) {
                 String host = entry.substring(0, colon).strip();
                 String port = entry.substring(colon + 1).strip();
-                found.add(new Host(host, parsePort(port, entry)));
+                found.add(new Host(host, parsePort(port, host)));
             } else {
                 found.add(new Host(entry, defaultPort));
             }
         }
         if (found.isEmpty()) {
-            throw new IllegalArgumentException("no server in the host list: \"" + text + "\"");
+            throw new IllegalArgumentException("no server in the host list");
         }
         return new HostList(found, TargetServer.ANY);
     }
 
-    private static int parsePort(String text, String entry) {
-        int port;
-        try {
+    /** The host is named and what stands for the port is not: it may be a password. */
+    private static int parsePort(String text, String host) {
+        int port = 0;
+        if (text.length() <= 5 && text.chars().allMatch(c -> c >= '0' && c <= '9')
+                && !text.isEmpty()) {
             port = Integer.parseInt(text);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("\"" + entry + "\" has no usable port", e);
         }
         if (port < 1 || port > 65535) {
-            throw new IllegalArgumentException("\"" + entry + "\" has no usable port");
+            throw new IllegalArgumentException("what follows the host "
+                    + new Host(host, 1).host() + " is no port - one is a number up to 65535");
         }
         return port;
     }

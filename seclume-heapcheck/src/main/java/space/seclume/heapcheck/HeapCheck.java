@@ -387,10 +387,13 @@ public final class HeapCheck {
                     + "s: a finished heap dump or recording is redacted next to itself "
                     + "and deleted");
             // Read again for every dump: a secret is rotated while this runs, and the dump of
-            // that hour may hold the old one, the new one or both. A file that cannot be read
-            // at the moment is said, and looked for as it was.
+            // that hour may hold the old one, the new one or both. While a file cannot be read
+            // the dump waits: looked for as it was, a secret that had been rotated stayed in the
+            // copy, and the original was deleted.
             DumpFolder.Watch watching = DumpFolder.watch(folder, name -> false, () -> {
-                readInto(secrets, secretFiles);
+                if (!readInto(secrets, secretFiles)) {
+                    throw new IllegalStateException("a secret file cannot be read");
+                }
                 return new DumpFolder.Settings(needles(secrets), discover, ignore,
                         deleteUnredactable);
             }, interval,
@@ -410,6 +413,11 @@ public final class HeapCheck {
                 System.out.println("no finished heap dump or recording in " + folder);
             }
             boolean failed = false;
+            for (Path unfinished : DumpFolder.unfinished(folder)) {
+                System.err.println(unfinished + " NOT redacted - it has no end: it is being "
+                        + "written, or what wrote it was stopped. It is kept, with its secrets");
+                failed = true;
+            }
             for (DumpFolder.Outcome outcome : outcomes) {
                 (outcome.ok() ? System.out : System.err).println(outcome.describe());
                 failed |= !outcome.ok();
@@ -686,6 +694,16 @@ public final class HeapCheck {
                 }
             } else {
                 size = Files.size(dump);
+            }
+            String packed;
+            try (FileChannel open = FileChannel.open(dump)) {
+                packed = DumpFolder.packedAs(open);
+            }
+            if (packed != null) {
+                // Searched as it is, it holds nothing anybody looks for, and that was exit 0.
+                System.err.println((named == null ? dump : named) + " is packed with " + packed
+                        + " - unpack it first: nothing is found in a packed file");
+                return 2;
             }
             // A recording holds the environment, the system properties and the
             // command line: what is named secret there is looked for as well.

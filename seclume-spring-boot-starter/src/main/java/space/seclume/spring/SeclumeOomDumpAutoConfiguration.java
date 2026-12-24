@@ -45,9 +45,14 @@ public class SeclumeOomDumpAutoConfiguration {
         }
         Duration interval = binder.bind("seclume.heapdump.oom.interval", Duration.class)
                 .orElse(Duration.ofSeconds(30));
+        OomDumpRedaction.VmOptions vm = OomDumpRedaction.VmOptions.current();
+        String unredactable = OomDumpRedaction.unredactable(vm);
+        if (unredactable != null) {
+            System.getLogger(OomDumpRedaction.class.getName())
+                    .log(System.Logger.Level.WARNING, "seclume: " + unredactable);
+        }
         return OomDumpRedaction.start(OomDumpRedaction.places(
-                environment.getProperty("seclume.heapdump.oom.folder"),
-                OomDumpRedaction.VmOptions.current()), ignore, interval,
+                environment.getProperty("seclume.heapdump.oom.folder"), vm), ignore, interval,
                 secrets);
     }
 }

@@ -411,4 +411,86 @@ class DumpFolderTest {
             assertEquals(0, told.getCount());
         }
     }
+
+    /** {@code HeapDumpGzipLevel} packs the dump: it was never taken on, and nobody was told. */
+    @Test
+    void aPackedDumpIsSaidNotToBeRedacted(@TempDir Path folder) throws Exception {
+        byte[] whole = dump("ghp_" + alnum(36), true);
+        java.io.ByteArrayOutputStream packed = new java.io.ByteArrayOutputStream();
+        try (var gzip = new java.util.zip.GZIPOutputStream(packed)) {
+            gzip.write(whole);
+        }
+        Files.write(folder.resolve("java_pid1.hprof.gz"), packed.toByteArray());
+        Files.write(folder.resolve("java_pid2.hprof"), packed.toByteArray());
+        List<DumpFolder.Outcome> outcomes = DumpFolder.redactAll(folder,
+                DumpFolder.Settings.discovery(Set.of()));
+        assertEquals(2, outcomes.size());
+        for (DumpFolder.Outcome outcome : outcomes) {
+            assertFalse(outcome.ok());
+            assertTrue(outcome.describe().contains("packed with gzip"), outcome.describe());
+            assertTrue(Files.exists(outcome.original()));
+        }
+        DumpFolder.Settings strict = new DumpFolder.Settings(List.of(), true, Set.of(), true);
+        assertTrue(DumpFolder.redactAll(folder, strict).stream()
+                .allMatch(DumpFolder.Outcome::deleted));
+        assertEquals(List.of(), names(folder));
+        String[][] formats = {{"zip", "504b0304"}, {"zstd", "28b52ffd"}, {"xz", "fd377a585a00"},
+            {"lz4", "04224d18"}, {"bzip2", "425a6839"}, {null, "4a415641"}, {null, "1f"}, {null, ""}};
+        for (String[] format : formats) {
+            assertEquals(format[0], DumpFolder.packedAs(Files.write(folder.resolve("x"),
+                    java.util.HexFormat.of().parseHex(format[1]))));
+        }
+    }
+
+    /** A JVM killed over its dump leaves one without an end, and what is in it stays. */
+    @Test
+    void aDumpThatIsNeverFinishedIsSaid(@TempDir Path folder) throws Exception {
+        byte[] whole = dump("ghp_" + alnum(36), true);
+        Path cut = Files.write(folder.resolve("java_pid1.hprof"),
+                Arrays.copyOf(whole, whole.length - 9));
+        assertEquals(List.of(cut), DumpFolder.unfinished(folder));
+        List<DumpFolder.Outcome> told = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder,
+                DumpFolder.Settings.discovery(Set.of()), java.time.Duration.ofSeconds(20),
+                told::add)) {
+            for (int look = 0; look < 3; look++) {
+                watch.checkNow();
+            }
+            assertEquals(0, told.size(), "it may be being written");
+            for (int look = 0; look < 5; look++) {
+                watch.checkNow();
+            }
+            assertEquals(1, told.size());
+            assertTrue(told.get(0).describe().contains("not grown for a minute"),
+                    told.get(0).describe());
+            Files.write(cut, whole);
+            watch.checkNow();
+            assertEquals(1, watch.checkNow());
+            assertTrue(told.get(1).ok(), told.get(1).describe());
+        }
+        assertEquals(List.of(), DumpFolder.unfinished(folder));
+    }
+
+    /** While what to look for cannot be read, a dump waits: a copy with a rotated secret is none. */
+    @Test
+    void aDumpWaitsForWhatIsToBeLookedFor(@TempDir Path folder) throws Exception {
+        boolean[] known = {false};
+        List<DumpFolder.Outcome> told = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder, name -> false, () -> {
+            if (!known[0]) {
+                throw new IllegalStateException("a secret file cannot be read");
+            }
+            return DumpFolder.Settings.discovery(Set.of());
+        }, java.time.Duration.ofHours(1), told::add)) {
+            Files.write(folder.resolve("java_pid1.hprof"), dump("ghp_" + alnum(36), true));
+            for (int look = 0; look < 4; look++) {
+                assertEquals(0, watch.checkNow());
+            }
+            assertEquals(1, told.size());
+            assertTrue(told.get(0).describe().contains("cannot be read"), told.get(0).describe());
+            known[0] = true;
+            assertEquals(1, watch.checkNow());
+            assertTrue(told.get(1).ok());
+        }
+    }
 }

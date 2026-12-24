@@ -49,6 +49,9 @@ final class Policy {
         if (assets == null) {
             return 2;
         }
+        if (nothing(assets, err)) {
+            return 2;
+        }
         List<CryptoPolicy.Finding> findings = policy.check(assets, Instant.now());
         out.print(json ? CryptoPolicy.json(findings) : CryptoPolicy.markdown(findings));
         return CryptoPolicy.fails(findings) ? 1 : 0;
@@ -65,6 +68,9 @@ final class Policy {
         }
         List<Asset> assets = assets(rest.get(0), err, connect);
         if (assets == null) {
+            return 2;
+        }
+        if (nothing(assets, err)) {
             return 2;
         }
         QuantumReadiness.Report report = QuantumReadiness.assess(assets);
@@ -86,6 +92,15 @@ final class Policy {
         List<CbomDiff.Difference> differences = CbomDiff.diff(before, after);
         out.print(CbomDiff.markdown(differences));
         return CbomDiff.regresses(differences) ? 1 : 0;
+    }
+
+    /** An inventory of nothing meets every policy, and says nothing about anything. */
+    private static boolean nothing(List<Asset> assets, PrintStream err) {
+        if (assets.isEmpty()) {
+            err.println("there is no cryptographic asset in it, so nothing was checked - is it the "
+                    + "inventory of an application that had connected?");
+        }
+        return assets.isEmpty();
     }
 
     private static List<Asset> assets(String input, PrintStream err,

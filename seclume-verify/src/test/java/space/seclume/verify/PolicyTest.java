@@ -99,11 +99,24 @@ class PolicyTest {
     @Test
     void aJdbcUrlIsConnectedToAFileIsRead() {
         boolean[] connected = {false};
-        assertEquals(0, Policy.quantum(List.of("jdbc:seclume:postgresql://db/app"), out(), err(), url -> {
+        assertEquals(2, Policy.quantum(List.of("jdbc:seclume:postgresql://db/app"), out(), err(), url -> {
             connected[0] = true;
             return List.of();
         }));
         assertTrue(connected[0]);
+    }
+
+    /** An inventory of nothing met every policy, and was a hundred percent quantum-safe. */
+    @Test
+    void anEmptyInventoryPassesNothing() throws Exception {
+        Path policy = Files.writeString(directory.resolve("empty.properties"), "tls.min-version=1.3\n");
+        Path cbom = Files.writeString(directory.resolve("empty.json"),
+                "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.6\",\"components\":[]}");
+        assertEquals(2, Policy.policy(List.of(policy.toString(), cbom.toString()), out(), err(),
+                PolicyTest::noConnection));
+        assertEquals(2, Policy.quantum(List.of(cbom.toString()), out(), err(),
+                PolicyTest::noConnection));
+        assertTrue(err.toString(StandardCharsets.UTF_8).contains("nothing was checked"));
     }
 
     /** A CBOM past the limit is refused by its size, before a byte of it is read. */

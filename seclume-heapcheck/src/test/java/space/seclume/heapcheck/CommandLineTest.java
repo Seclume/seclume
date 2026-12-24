@@ -355,4 +355,34 @@ class CommandLineTest {
         assertEquals(0, discovered.exitCode(), "discovery is something to look for: "
                 + discovered.output());
     }
+
+    /** A packed or cut-off dump holds nothing anybody finds: that was a clean heap, exit 0. */
+    @Test
+    void aPackedOrCutOffDumpIsNotAPass(@org.junit.jupiter.api.io.TempDir
+            java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path folder = java.nio.file.Files.createDirectory(dir.resolve("dumps"));
+        java.nio.file.Path packed = dir.resolve("java_pid1.hprof.gz");
+        try (var out = new java.util.zip.GZIPOutputStream(
+                java.nio.file.Files.newOutputStream(packed))) {
+            out.write("JAVA PROFILE 1.0.2".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        }
+        ChildJvm.Result one = ChildJvm.run(HeapCheck.class,
+                List.of("--dump", packed.toString(), "--discover"), 60);
+        assertEquals(2, one.exitCode(), one.output());
+        assertTrue(one.output().contains("packed with gzip"), one.output());
+
+        java.nio.file.Files.copy(packed, folder.resolve("java_pid1.hprof.gz"));
+        ChildJvm.Result all = ChildJvm.run(HeapCheck.class,
+                List.of("--redact-dir", folder.toString(), "--discover"), 60);
+        assertEquals(2, all.exitCode(), all.output());
+        assertTrue(all.output().contains("packed with gzip"), all.output());
+
+        java.nio.file.Files.delete(folder.resolve("java_pid1.hprof.gz"));
+        java.nio.file.Files.writeString(folder.resolve("java_pid2.hprof"),
+                "JAVA PROFILE 1.0.2\0\0\0\0\10cut off");
+        ChildJvm.Result cut = ChildJvm.run(HeapCheck.class,
+                List.of("--redact-dir", folder.toString(), "--discover"), 60);
+        assertEquals(2, cut.exitCode(), cut.output());
+        assertTrue(cut.output().contains("it has no end"), cut.output());
+    }
 }
