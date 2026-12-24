@@ -285,6 +285,9 @@ public final class SecretScope implements AutoCloseable {
 
     private static SecretScope read(SecretProvider provider) {
         SecretScope scope = allocate(provider.maxSecretLength());
+        // An interrupt from before is kept for afterwards: a file channel closes itself under
+        // an interrupted thread, and the password file "could not be read".
+        boolean interrupted = Thread.interrupted();
         try {
             int written = provider.writeSecret(scope.segment);
             if (written < 0 || written > scope.segment.byteSize()) {
@@ -299,6 +302,10 @@ public final class SecretScope implements AutoCloseable {
             // secret already written, and needs the wipe as much as anything.
             closeQuietly(scope, failure);
             throw failure;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

@@ -67,6 +67,7 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
     public static SocketTransport connect(String host, int port, int connectTimeoutMillis)
             throws IOException {
         SocketChannel channel = SocketChannel.open();
+        boolean interrupted = Thread.interrupted();             // as read() has it
         try {
             channel.socket().connect(new InetSocketAddress(host, port), connectTimeoutMillis);
             channel.configureBlocking(true);
@@ -76,6 +77,10 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
         } catch (IOException e) {
             channel.close();
             throw e;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -131,8 +136,27 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
         }
     }
 
+    /**
+     * Sets aside an interrupt from before this call; the thread has it back at the end. A
+     * {@code SocketChannel} closes itself under a thread that was interrupted already, so the
+     * rollback in a {@code finally} after an {@code InterruptedException} broke the connection
+     * instead of rolling back - the drivers on {@code java.net.Socket} do not know this. An
+     * interrupt that arrives while the call waits still ends it, and the connection with it:
+     * a wait somebody gave up on.
+     */
     @Override
     public int read(ByteBuffer into) throws IOException {
+        boolean interrupted = Thread.interrupted();
+        try {
+            return reading(into);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private int reading(ByteBuffer into) throws IOException {
         long quiet = System.nanoTime() - lastTraffic;
         int read;
         if (timeoutMillis == 0) {
@@ -164,8 +188,20 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
         return read;
     }
 
+    /** With an interrupt from before set aside, as {@link #read} does. */
     @Override
     public int write(ByteBuffer from) throws IOException {
+        boolean interrupted = Thread.interrupted();
+        try {
+            return writing(from);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private int writing(ByteBuffer from) throws IOException {
         long quiet = System.nanoTime() - lastTraffic;
         int written;
         if (timeoutMillis == 0) {

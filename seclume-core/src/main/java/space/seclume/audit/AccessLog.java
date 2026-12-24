@@ -1,12 +1,14 @@
 package space.seclume.audit;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -21,6 +23,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -90,10 +93,16 @@ public final class AccessLog implements AutoCloseable {
             String prev, String hash, String line) {
     }
 
+    private static final System.Logger LOG = System.getLogger(AccessLog.class.getName());
+
     private static final AtomicReference<AccessLog> INSTALLED = new AtomicReference<>();
 
     private final Path file;
-    private final FileChannel channel;
+    /**
+     * Not a {@code FileChannel}: that closes itself when the thread that writes has been
+     * interrupted, and one login from such a thread ended the log for good, without a word.
+     */
+    private final RandomAccessFile out;
     private final FileChannel lockChannel;
     private final FileLock lock;
     private final PrivateSigningKey signer;
@@ -101,6 +110,7 @@ public final class AccessLog implements AutoCloseable {
     private final String signerKey;
     private final List<Consumer<Entry>> sinks = new CopyOnWriteArrayList<>();
     private final ScheduledExecutorService timer;
+    private final AtomicBoolean missing = new AtomicBoolean();
     private long seq;
     private String head;
     private long sinceCheckpoint;
@@ -146,20 +156,19 @@ public final class AccessLog implements AutoCloseable {
             throw new IOException(file + " is being written by another process - one log, one writer");
         }
         this.lock = taken;
-        FileChannel opened;
+        RandomAccessFile opened;
         String[] last;
         long vouched;
         try {
             last = lastEntry(file);
             vouched = last == null || signer == null ? 0 : lastVouched(file, signer.publicKey(), signerKey);
-            opened = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-                    StandardOpenOption.APPEND);
+            opened = new RandomAccessFile(file.toFile(), "rw");
         } catch (IOException | RuntimeException e) {
             lock.release();
             lockChannel.close();
             throw e;
         }
-        this.channel = opened;
+        this.out = opened;
         this.seq = last == null ? 0 : Long.parseLong(last[0]);
         this.head = last == null ? ZERO : last[1];
         Map<String, String> start = new LinkedHashMap<>();
@@ -241,8 +250,8 @@ public final class AccessLog implements AutoCloseable {
                 fields.put("error", failure.getClass().getName());
             }
             log.append("secret.read", fields);
-        } catch (IOException | RuntimeException ignored) {
-            // the log never stands in the way of a login
+        } catch (IOException | RuntimeException e) {
+            log.missed(e);              // the log never stands in the way of a login
         }
     }
 
@@ -256,8 +265,16 @@ public final class AccessLog implements AutoCloseable {
             Map<String, String> all = new LinkedHashMap<>(fields);
             all.putIfAbsent("thread", Thread.currentThread().getName());
             log.append(event, all);
-        } catch (IOException | RuntimeException ignored) {
-            // best effort
+        } catch (IOException | RuntimeException e) {
+            log.missed(e);
+        }
+    }
+
+    /** Said once, until an entry can be written again: a log that ends must not end in silence. */
+    private void missed(Exception e) {
+        if (missing.compareAndSet(false, true)) {
+            LOG.log(System.Logger.Level.WARNING, "the access log " + file + " does not take "
+                    + "entries - what is read from now on is not in it: " + e);
         }
     }
 
@@ -294,6 +311,7 @@ public final class AccessLog implements AutoCloseable {
         String hash = sha256(body + "}");
         String line = body + ",\"hash\":" + string(hash) + "}\n";
         write(line);
+        missing.set(false);
         seq = next;
         head = hash;
         sinceCheckpoint++;
@@ -362,7 +380,7 @@ public final class AccessLog implements AutoCloseable {
             try {
                 write(Instant.now().truncatedTo(ChronoUnit.MILLIS), "checkpoint", fields);
                 sinceCheckpoint = 0;
-                channel.force(false); // mutation-equivalent: what it adds is seen only after a power cut
+                out.getFD().sync(); // mutation-equivalent: what it adds is seen only after a power cut
             } catch (IOException e) {
                 failed = e;
             }
@@ -398,7 +416,9 @@ public final class AccessLog implements AutoCloseable {
         }
         INSTALLED.compareAndSet(this, null);
         if (timer != null) {
-            timer.shutdownNow();
+            // Without interrupting it: it may be asking a key service for a signature, and
+            // what came in meanwhile waits for that. checkpoint() below waits for its turn.
+            timer.shutdown();
         }
         try {
             checkpoint();
@@ -413,7 +433,7 @@ public final class AccessLog implements AutoCloseable {
         if (!closed) {
             closed = true;
             try {
-                channel.close();
+                out.close();
             } finally {
                 try {
                     lock.release();
@@ -425,18 +445,15 @@ public final class AccessLog implements AutoCloseable {
     }
 
     private void write(String line) throws IOException {
-        long before = channel.size();
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment bytes = ascii(arena, line);
-            ByteBuffer view = bytes.asByteBuffer();
-            while (view.hasRemaining()) {
-                channel.write(view);
-            }
+        long before = out.length();
+        try {
+            out.seek(before);
+            out.write(line.getBytes(StandardCharsets.US_ASCII)); // seclume-allow: a log line, which names no secret
         } catch (IOException | RuntimeException full) {
             // Half a line on a full disk: the next entry would go on in it, and the log not
             // verify from there on, though nobody touched it.
             try {
-                channel.truncate(before);
+                out.setLength(before);
             } catch (IOException e) {
                 full.addSuppressed(e);
             }

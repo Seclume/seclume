@@ -568,6 +568,86 @@ class AccessLogTest {
         }
     }
 
+    /** A login from a thread that had been interrupted closed the file for everyone after it. */
+    @Test
+    void anInterruptedThreadsEntryDoesNotEndTheLog() throws Exception {
+        Path file = directory.resolve("interrupted.log");
+        try (AccessLog log = AccessLog.open(file, null, null)) {
+            AccessLog.install(log);
+            Thread interrupted = Thread.ofPlatform().start(() -> {
+                Thread.currentThread().interrupt();
+                AccessLog.event("while.interrupted", Map.of());
+            });
+            interrupted.join();
+            AccessLog.event("after", Map.of());
+        }
+        List<String> lines = Files.readAllLines(file);
+        assertEquals(3, lines.size(), lines.toString());
+        assertTrue(lines.get(1).contains("while.interrupted") && lines.get(2).contains("after"),
+                lines.toString());
+    }
+
+    /**
+     * Closed while a checkpoint is being signed: what came in meanwhile and the checkpoint are
+     * in the file. The timer's thread was interrupted, which closed the file under it.
+     */
+    @Test
+    void closingWaitsForTheCheckpointUnderWay() throws Exception {
+        java.util.concurrent.CountDownLatch asked = new java.util.concurrent.CountDownLatch(1);
+        PrivateSigningKey slow = asking(key(), () -> {
+            asked.countDown();
+            try {
+                Thread.sleep(300);                      // a key service's round trip
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        Path file = directory.resolve("closing.log");
+        AccessLog log = AccessLog.open(file, slow, Duration.ofMillis(50));
+        AccessLog.install(log);
+        asked.await();
+        AccessLog.event("while.signing", Map.of());
+        log.close();
+        String written = Files.readString(file);
+        assertTrue(written.contains("while.signing"), written);
+        List<String> lines = Files.readAllLines(file);
+        assertTrue(lines.get(lines.size() - 1).contains("\"checkpoint\""), written);
+    }
+
+    /** A log that cannot be written says so once, and again after it could be in between. */
+    @Test
+    void aLogThatTakesNoEntriesSaysSoOnce() throws Exception {
+        List<String> said = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger(
+                AccessLog.class.getName());
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                said.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.addHandler(handler);
+        try {
+            AccessLog log = AccessLog.open(directory.resolve("closed.log"), null, null);
+            log.close();
+            AccessLog.install(log);
+            AccessLog.event("one", Map.of());
+            AccessLog.secretRead(provider("another"), null);
+            assertEquals(1, said.size(), said.toString());
+            assertTrue(said.get(0).contains("closed.log"), said.toString());
+        } finally {
+            logger.removeHandler(handler);
+        }
+    }
+
     @Test
     void withoutAnInstalledLogNothingIsWrittenAndNothingBreaks() {
         assertNull(AccessLog.installed());
