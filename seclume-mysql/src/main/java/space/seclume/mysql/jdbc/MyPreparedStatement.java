@@ -29,6 +29,7 @@ final class MyPreparedStatement extends MyStatement
 
     private final String sql;
     private final MyParameters parameters = new MyParameters(8);
+    private final space.seclume.internal.jdbc.Given given = new space.seclume.internal.jdbc.Given();
     private List<Object[]> batch;
     private boolean released;
     /** Lists bound to {@code in (?)}, by parameter index - see InLists; null for none. */
@@ -104,10 +105,7 @@ final class MyPreparedStatement extends MyStatement
             // SUCCESS_NO_INFO because the count really is not known yet - see
             // space.seclume.Pipeline.
             MySession.Prepared statement = session.prepareCached(text(), parameters);
-            if (parameters.count() < statement.parameterCount()) {
-                throw new SQLException("the statement has " + statement.parameterCount()
-                        + " parameters but only " + parameters.count() + " were set");
-            }
+            given.all(statement.parameterCount());
             connection.sessionState().note(sql);
             return session.pipelineExecute(statement, parameters, sql);
         }
@@ -123,10 +121,7 @@ final class MyPreparedStatement extends MyStatement
         checkOpen();
         String text = text();
         MySession.Prepared statement = connection.session().prepareCached(text, parameters);
-        if (parameters.count() < statement.parameterCount()) {
-            throw new SQLException("the statement has " + statement.parameterCount()
-                    + " parameters but only " + parameters.count() + " were set");
-        }
+        given.all(statement.parameterCount());
         executePrepared(connection.session(), statement, parameters, text);
     }
 
@@ -139,6 +134,7 @@ final class MyPreparedStatement extends MyStatement
                 value, space.seclume.internal.jdbc.InLists.Dialect.MYSQL);
         lists = space.seclume.internal.jdbc.InLists.note(lists, index, list);
         parameters.set(index, list == null ? inZone(value) : list.payload());
+        given.at(index);
     }
 
     /**
@@ -194,6 +190,7 @@ final class MyPreparedStatement extends MyStatement
     public void clearParameters() throws SQLException {
         checkOpen();
         parameters.clear();
+        given.clear();
         lists = null;
     }
 
@@ -206,6 +203,7 @@ final class MyPreparedStatement extends MyStatement
         if (batch == null) {
             batch = new ArrayList<>();
         }
+        given.all(parameters.count());
         Object[] snapshot = new Object[parameters.count()];
         for (int i = 0; i < snapshot.length; i++) {
             snapshot[i] = space.seclume.internal.jdbc.BatchValues.detached(

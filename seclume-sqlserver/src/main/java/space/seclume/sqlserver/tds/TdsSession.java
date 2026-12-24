@@ -585,6 +585,9 @@ public final class TdsSession implements AutoCloseable {
                     "0A000");
         }
         drainPending();                      // a paused answer is read in first
+        if (transactionLost != null) {
+            throw transactionLost;           // the application is to hear of it, and it is here
+        }
         if (!channel.isIdle()) {
             throw new SQLException("this session has work in flight - a stream can only be "
                     + "handed over at a quiescent point (" + channel.inFlight() + ")", "25000");
@@ -619,6 +622,7 @@ public final class TdsSession implements AutoCloseable {
     public void resetBeforeNextRequest() {
         channel.resetBeforeNextRequest();
         resetAsked = true;
+        transactionLost = null;              // the one before's
     }
 
     /**
@@ -1977,6 +1981,7 @@ public final class TdsSession implements AutoCloseable {
         int before = 0;
         if (!pipelineOpen) {
             drainPending();                  // or its rows are read as this block's answers
+            tellTransactionLost();
             flushPending();
             out = channel.begin();
             putAllHeaders(out);
@@ -2109,6 +2114,7 @@ public final class TdsSession implements AutoCloseable {
             throw stillOwed();
         }
         drainPending();                      // a paused answer first - see resume
+        tellTransactionLost();
         flushPipeline();
         closeCursorsLeft();
         recoverIfGone();
@@ -2383,6 +2389,7 @@ public final class TdsSession implements AutoCloseable {
             return;
         }
         TokenStream.RowHandler reader = pendingHandler;
+        boolean inTransaction = transactionDescriptor != 0;
         try {
             pump(pendingTokens, reader, false);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
@@ -2396,10 +2403,33 @@ public final class TdsSession implements AutoCloseable {
             if (reader == null || !reader.keepFailure(failure)) {
                 throw failure;
             }
+            if (inTransaction && transactionDescriptor == 0) {
+                // It took the transaction with it - a deadlock's victim - and whoever closed
+                // that result early, or never read on, would not hear of it: the next statement
+                // ran on its own, and commit() returned as if the ones before were safe.
+                transactionLost = failure;
+            }
         } finally {
             pendingTokens = null;
             pendingHandler = null;
         }
+    }
+
+    /** The error that ended the transaction while nobody was asking; told to the next request. */
+    private SQLException transactionLost;
+
+    private void tellTransactionLost() throws SQLException {
+        SQLException lost = transactionLost;
+        if (lost != null) {
+            transactionLost = null;
+            throw lost;
+        }
+    }
+
+    /** Before a rollback: a transaction the server has rolled back is what is asked for. */
+    public void rollingBack() throws SQLException {
+        drainPending();
+        transactionLost = null;
     }
 
     /** What the end of an answer settles: counts, database, transaction, errors. */

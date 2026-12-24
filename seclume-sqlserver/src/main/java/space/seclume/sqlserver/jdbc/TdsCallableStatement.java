@@ -12,7 +12,6 @@ import java.util.Map;
 import space.seclume.internal.jdbc.CallSyntax;
 import space.seclume.internal.jdbc.OutParameters;
 import space.seclume.internal.jdbc.ParameterNames;
-import space.seclume.internal.jdbc.ParameterSetters;
 
 /**
  * {@code {call p(?, ?)}} on SQL Server, as one batch.
@@ -43,7 +42,7 @@ import space.seclume.internal.jdbc.ParameterSetters;
  * who needs more says so with {@code registerOutParameter(i, VARCHAR,
  * "nvarchar(max)")} - the type name is passed through as written.
  */
-final class TdsCallableStatement extends TdsStatement implements ParameterSetters, OutParameters {
+final class TdsCallableStatement extends TdsStatement implements TdsSetters, OutParameters {
 
     private final CallSyntax call;
     private final Map<Integer, Object> inputs = new HashMap<>();

@@ -8,7 +8,6 @@ import java.sql.SQLFeatureNotSupportedException;
 import java.util.ArrayList;
 import java.util.List;
 
-import space.seclume.internal.jdbc.ParameterSetters;
 import space.seclume.sqlserver.tds.TdsParameters;
 import space.seclume.sqlserver.tds.TdsSession;
 
@@ -27,13 +26,14 @@ import space.seclume.sqlserver.tds.TdsSession;
  * <p>Parameters travel as parameters, never as text inside the SQL. SQL
  * injection is not a danger warded off here, it does not exist on this path.
  */
-final class TdsPreparedStatement extends TdsStatement implements ParameterSetters,
+final class TdsPreparedStatement extends TdsStatement implements TdsSetters,
         space.seclume.SensitiveParameters {
 
     private final String originalSql;
     private final String sql;
     private final int parameterCount;
     private final TdsParameters parameters = new TdsParameters();
+    private final space.seclume.internal.jdbc.Given given = new space.seclume.internal.jdbc.Given();
     /**
      * The handle the server gave this statement, once it has one.
      *
@@ -177,10 +177,7 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
             // need an answer of their own, and a block that quietly sent them
             // anyway would be a block that sometimes saves a round trip and
             // sometimes does not, which is worse than one that never does.
-            if (parameters.count() < parameterCount) {
-                throw new SQLException("the statement has " + parameterCount
-                        + " parameters but only " + parameters.count() + " were set");
-            }
+            given.all(parameterCount);
             String text = currentSql();
             connection.sessionState().note(text);
             if (!encrypting(text)) {
@@ -202,10 +199,7 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
 
     private void runNow() throws SQLException {
         checkOpen();
-        if (parameters.count() < parameterCount) {
-            throw new SQLException("the statement has " + parameterCount
-                    + " parameters but only " + parameters.count() + " were set");
-        }
+        given.all(parameterCount);
         TdsSession session = connection.session();
         String sql = currentSql();
         // The driver's own question about another statement's parameters is not asked
@@ -315,31 +309,14 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
                 value, space.seclume.internal.jdbc.InLists.Dialect.SQLSERVER);
         lists = space.seclume.internal.jdbc.InLists.note(lists, index, list);
         parameters.set(index, list == null ? connection.bindable(value) : list.payload());
-    }
-
-    /**
-     * A null with its type, because SQL Server declares every parameter.
-     *
-     * <p>The shared default throws the type away, which is right where the
-     * server infers it from the statement. An RPC does not: the parameter
-     * list says {@code @P1 nvarchar(1)}, and the server then refuses to put
-     * that into a {@code varbinary} column.
-     */
-    @Override
-    public void setNull(int index, int sqlType) throws SQLException {
-        setParameter(index, new space.seclume.sqlserver.tds
-                .TdsParameters.TypedNull(sqlType));
-    }
-
-    @Override
-    public void setNull(int index, int sqlType, String typeName) throws SQLException {
-        setNull(index, sqlType);
+        given.at(index);
     }
 
     @Override
     public void clearParameters() throws SQLException {
         checkOpen();
         parameters.clear();
+        given.clear();
         lists = null;
     }
 
@@ -352,6 +329,7 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         if (batch == null) {
             batch = new ArrayList<>();
         }
+        given.all(parameterCount);
         Object[] snapshot = new Object[parameters.count()]; // seclume-allow: statement parameters, user payload and never a secret
         for (int i = 0; i < snapshot.length; i++) {
             snapshot[i] = space.seclume.internal.jdbc.BatchValues.detached(
@@ -450,35 +428,6 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         } catch (SQLException failure) {
             EncryptedParameters.forget(connection, sql);
             throw inDoubt(failure, null);
-        }
-    }
-
-    // A null without a type goes as nvarchar, and the server converts no nvarchar to a
-    // varbinary, a null one neither: what the caller said of the type goes with it.
-
-    @Override
-    public void setBytes(int index, byte[] value) throws SQLException { // seclume-allow: a parameter of the caller's
-        if (value == null) {
-            setNull(index, java.sql.Types.VARBINARY);
-        } else {
-            setParameter(index, value);
-        }
-    }
-
-    @Override
-    public void setBinaryStream(int index, java.io.InputStream stream, long length)
-            throws SQLException {
-        setBytes(index, stream == null ? null
-                : space.seclume.internal.jdbc.StreamValues.bytes(stream, length));
-    }
-
-    @Override
-    public void setObject(int index, Object value, int targetSqlType) throws SQLException {
-        if (value == null) {
-            setNull(index, targetSqlType);
-        } else {
-            space.seclume.internal.jdbc.ParameterSetters.super.setObject(index, value,
-                    targetSqlType);
         }
     }
 

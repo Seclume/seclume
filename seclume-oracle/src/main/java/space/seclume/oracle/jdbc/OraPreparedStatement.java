@@ -30,6 +30,7 @@ final class OraPreparedStatement extends OraStatement implements ParameterSetter
     private final String sql;
     private final int parameterCount;
     private final TtcBinds parameters = new TtcBinds();
+    private final space.seclume.internal.jdbc.Given given = new space.seclume.internal.jdbc.Given();
     private List<Object[]> batch;
 
     OraPreparedStatement(OraConnection connection, String sql) throws SQLException {
@@ -72,10 +73,7 @@ final class OraPreparedStatement extends OraStatement implements ParameterSetter
             // Oracle returns them through output binds, which have to be read
             // before the next call: a block that sent them anyway would hand
             // one statement's keys to another.
-            if (parameters.count() < parameterCount) {
-                throw new SQLException("the statement has " + parameterCount
-                        + " parameters but only " + parameters.count() + " were set");
-            }
+            given.all(parameterCount);
             return connection.session().pipelineExecute(currentSql(), parameters);
         }
         run();
@@ -84,10 +82,7 @@ final class OraPreparedStatement extends OraStatement implements ParameterSetter
 
     private boolean run() throws SQLException {
         checkOpen();
-        if (parameters.count() < parameterCount) {
-            throw new SQLException("the statement has " + parameterCount
-                    + " parameters but only " + parameters.count() + " were set");
-        }
+        given.all(parameterCount);
         if (keyColumns != null) {
             // Oracle hands the keys back through the into binds, so the
             // statement text and the bind list both grow by the columns asked
@@ -160,12 +155,14 @@ final class OraPreparedStatement extends OraStatement implements ParameterSetter
         space.seclume.oracle.net.TtcBinds.check(bound);
         lists = space.seclume.internal.jdbc.InLists.note(lists, index, list);
         parameters.set(index, bound);
+        given.at(index);
     }
 
     @Override
     public void clearParameters() throws SQLException {
         checkOpen();
         parameters.clear();
+        given.clear();
         lists = null;
     }
 
@@ -178,6 +175,7 @@ final class OraPreparedStatement extends OraStatement implements ParameterSetter
         if (batch == null) {
             batch = new ArrayList<>();
         }
+        given.all(parameterCount);
         Object[] snapshot = new Object[parameters.count()]; // seclume-allow: statement parameters, user payload and never a secret
         for (int i = 0; i < snapshot.length; i++) {
             snapshot[i] = space.seclume.internal.jdbc.BatchValues.detached(

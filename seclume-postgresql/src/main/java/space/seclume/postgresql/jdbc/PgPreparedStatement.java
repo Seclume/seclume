@@ -61,6 +61,7 @@ class PgPreparedStatement extends PgStatement
     private String name;
     private final PgParameters parameters;
     private final int expectedParameters;
+    private final space.seclume.internal.jdbc.Given given = new space.seclume.internal.jdbc.Given();
     private List<PgSession.Field> described;
     private List<Object[]> batch;
     private boolean prepared;
@@ -220,10 +221,7 @@ class PgPreparedStatement extends PgStatement
         PgSession session = connection.session();
         space.seclume.internal.jdbc.Deadline.refuseWhenPassed();
         prepare();
-        if (parameters.count() < expectedParameters) {
-            throw new SQLException("the statement has " + expectedParameters
-                    + " parameters but only " + parameters.count() + " were set");
-        }
+        given.all(expectedParameters);
         connection.sessionState().note(originalSql);
         PgDeferredQuery later = new PgDeferredQuery(this, connection, session, originalSql);
         keepDeferred(later);
@@ -235,10 +233,7 @@ class PgPreparedStatement extends PgStatement
     private long buffered(PgSession session) throws SQLException {
         space.seclume.internal.jdbc.Deadline.refuseWhenPassed();
         prepare();
-        if (parameters.count() < expectedParameters) {
-            throw new SQLException("the statement has " + expectedParameters
-                    + " parameters but only " + parameters.count() + " were set");
-        }
+        given.all(expectedParameters);
         connection.sessionState().note(originalSql);
         return session.pipelineBindAndExecute(name, parameters, sql);
     }
@@ -250,10 +245,7 @@ class PgPreparedStatement extends PgStatement
     private void runPreparedNow() throws SQLException {
         checkOpen();
         prepare();
-        if (parameters.count() < expectedParameters) {
-            throw new SQLException("the statement has " + expectedParameters
-                    + " parameters but only " + parameters.count() + " were set");
-        }
+        given.all(expectedParameters);
         PgSession session = connection.session();
         decideStreaming(true);
         // The first execution asks the server what the result looks like; every
@@ -305,6 +297,7 @@ class PgPreparedStatement extends PgStatement
         if (batch == null) {
             batch = new ArrayList<>();
         }
+        given.all(expectedParameters);
         Object[] snapshot = new Object[parameters.count()];
         for (int i = 0; i < snapshot.length; i++) {
             snapshot[i] = space.seclume.internal.jdbc.BatchValues.detached(
@@ -529,6 +522,7 @@ class PgPreparedStatement extends PgStatement
     public void clearParameters() throws SQLException {
         checkOpen();
         parameters.clear();
+        given.clear();
         lists = null;
     }
 
@@ -708,6 +702,7 @@ class PgPreparedStatement extends PgStatement
                 value, space.seclume.internal.jdbc.InLists.Dialect.POSTGRESQL);
         lists = space.seclume.internal.jdbc.InLists.note(lists, index, list);
         parameters.set(index, list == null ? value : list.payload());
+        given.at(index);
     }
 
     /** What has been bound so far - the callable checks its outputs against it. */

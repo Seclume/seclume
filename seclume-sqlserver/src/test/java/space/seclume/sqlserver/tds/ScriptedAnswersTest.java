@@ -274,6 +274,119 @@ class ScriptedAnswersTest {
         }
     }
 
+    /**
+     * An error in the rest of a result that ends the transaction with it - the deadlock's
+     * victim - was kept for a result nobody read any more. The next statement ran on its own,
+     * commit() returned, and what had been written before was gone.
+     */
+    @Test
+    void aTransactionTheServerEndedIsNotCommittedInSilence() throws Exception {
+        for (String then : new String[] {"insert", "commit", "rollback"}) {
+            for (boolean closed : new boolean[] {true, false}) {
+                long[] open = {0};
+                java.util.List<String> kept = new java.util.ArrayList<>();
+                ScriptedSqlServer server = new ScriptedSqlServer(request -> {
+                    String sql = request.text();
+                    if (sql.contains("insert")) {
+                        Answer answer = new Answer();
+                        if (open[0] == 0) {
+                            open[0] = 7;
+                            answer.begun(open[0]);
+                        }
+                        kept.add(sql.substring(sql.indexOf("insert")));
+                        return answer.done(COUNT, INSERT, 1).bytes();
+                    }
+                    if (sql.contains("select")) {
+                        open[0] = 0;
+                        kept.clear();
+                        return numbers(1, 2000).error(1205, "chosen as the deadlock victim")
+                                .ended(10, 7).done(ERROR, SELECT, 0).bytes();
+                    }
+                    return new Answer().done(0, 0, 0).bytes();
+                });
+                try (Connection connection = server.connect();
+                     Statement writes = connection.createStatement();
+                     Statement reads = connection.createStatement()) {
+                    connection.setAutoCommit(false);
+                    writes.executeUpdate("insert into t values (1)");
+                    ResultSet rows = reads.executeQuery("select n from large");
+                    assertTrue(rows.next());
+                    if (closed) {
+                        rows.close();
+                    }
+                    if (then.equals("rollback")) {
+                        connection.rollback();             // is what the server has done
+                    } else {
+                        SQLException lost = assertThrows(SQLException.class, () -> {
+                            if (then.equals("insert")) {
+                                writes.executeUpdate("insert into t values (2)");
+                            } else {
+                                connection.commit();
+                            }
+                        }, then);
+                        assertEquals(1205, lost.getErrorCode());
+                        assertEquals(java.util.List.of(), kept, "it ran all the same");
+                        connection.rollback();
+                    }
+                    writes.executeUpdate("insert into t values (3)");
+                    assertEquals(java.util.List.of("insert into t values (3)"), kept,
+                            "told once, and the connection goes on");
+                }
+            }
+        }
+    }
+
+    /** SQL Server converts no nvarchar into a varbinary, a null one neither. */
+    @Test
+    void aBinaryNullIsDeclaredAsOneByEverySetterAndInCalls() throws Exception {
+        record Setter(String name, Setting setting) {
+        }
+        for (Setter setter : java.util.List.of(
+                new Setter("setBytes", s -> s.setBytes(1, null)),
+                new Setter("setNull", s -> s.setNull(1, java.sql.Types.VARBINARY)),
+                new Setter("setNull with a name", s -> s.setNull(1, java.sql.Types.BLOB, "x")),
+                new Setter("setObject", s -> s.setObject(1, null, java.sql.Types.VARBINARY)),
+                new Setter("setObject with a scale",
+                        s -> s.setObject(1, null, java.sql.Types.VARBINARY, 0)),
+                new Setter("setBinaryStream", s -> s.setBinaryStream(1, null, 0L)),
+                new Setter("setBlob", s -> s.setBlob(1, (java.sql.Blob) null)))) {
+            for (String sql : new String[] {"insert into t values (?)", "{call store(?)}"}) {
+                ScriptedSqlServer server = new ScriptedSqlServer(request -> new Answer()
+                        .doneInCall(0x11, INSERT, 1).returned(0).doneCall(0).bytes());
+                try (Connection connection = server.connect();
+                     PreparedStatement statement = sql.startsWith("{")
+                             ? connection.prepareCall(sql) : connection.prepareStatement(sql)) {
+                    setter.setting().on(statement);
+                    statement.execute();
+                    String sent = server.requests().get(0).text();
+                    assertTrue(sent.contains("varbinary("), setter.name() + " " + sql + ": " + sent);
+                }
+            }
+        }
+    }
+
+    /** What is done to a statement before it runs. */
+    @FunctionalInterface
+    private interface Setting {
+        void on(PreparedStatement statement) throws SQLException;
+    }
+
+    @Test
+    void aParameterNobodySetIsNotSent() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request ->
+                new Answer().done(0, 0, 0).bytes());
+        try (Connection connection = server.connect(); PreparedStatement insert =
+                connection.prepareStatement("insert into t values (?, ?, ?)")) {
+            insert.setInt(1, 1);
+            insert.setInt(3, 3);
+            assertEquals("07001", assertThrows(SQLException.class, insert::executeUpdate)
+                    .getSQLState());
+            assertEquals("07001", assertThrows(SQLException.class, insert::addBatch)
+                    .getSQLState());
+            assertEquals(0, server.requests().size());
+        }
+    }
+
     @Test
     void outputsAreWhatTheyWere() throws Exception {
         ScriptedSqlServer server = new ScriptedSqlServer(request -> new Answer()

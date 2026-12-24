@@ -640,6 +640,7 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "rollback()");
         checkOpen();
         requireManualCommit("rollback");
+        session.rollingBack();
         session.execute("if @@trancount > 0 rollback tran");
     }
 
