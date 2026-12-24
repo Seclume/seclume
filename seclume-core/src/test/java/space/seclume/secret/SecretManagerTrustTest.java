@@ -349,6 +349,31 @@ class SecretManagerTrustTest {
         assertFalse(said.contains("secret-tlsRootCert"), said);
     }
 
+    /** A handshake that breaks off for another reason is not put down to the CA either. */
+    @ParameterizedTest
+    @ValueSource(strings = {"jsse", "seclume"})
+    void aVaultThatHangsUpIsNotToldAboutCertificates(String stack) throws Exception {
+        System.setProperty(STACK, stack);
+        try (java.net.ServerSocket hangsUp = new java.net.ServerSocket(0, 4,
+                java.net.InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                try {
+                    while (true) {
+                        hangsUp.accept().close();
+                    }
+                } catch (IOException closed) {
+                    // the end of the test
+                }
+            });
+            Map<String, String> settings = new LinkedHashMap<>(Map.of("provider", "vault",
+                    "address", "https://127.0.0.1:" + hangsUp.getLocalPort(), "path",
+                    "secret/data/db", "token-provider", "file", "token-path", token,
+                    "tlsRootCert", databaseCaFile));
+            String said = refusal(settings);
+            assertFalse(said.contains("secret-tlsRootCert"), said);
+        }
+    }
+
     /** What a pool asks a provider beside the secret is asked through the wrapper as well. */
     @Test
     void theLeasedUserAndTheExpiryComeThrough() throws Exception {

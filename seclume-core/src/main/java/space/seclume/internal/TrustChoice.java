@@ -479,8 +479,7 @@ public final class TrustChoice {
         CertificateTrust trust = CertificateTrust.of(store(path));
         if (shipped) {
             READ.put(path, new Anchors(trust, null, 0, null));
-        } else if (System.currentTimeMillis() - now.lastModifiedTime().toMillis() // seclume-allow: compared with a file's time stamp
-                > SETTLED_MILLIS) { // mutation-equivalent: the boundary is one millisecond of the wall clock
+        } else if (System.currentTimeMillis() - now.lastModifiedTime().toMillis() > SETTLED_MILLIS) { // seclume-allow: compared with a file's time stamp; mutation-equivalent: the boundary is one millisecond of the wall clock
             READ.put(path, new Anchors(trust, now.lastModifiedTime(), now.size(), now.fileKey()));
         }
         return trust;
