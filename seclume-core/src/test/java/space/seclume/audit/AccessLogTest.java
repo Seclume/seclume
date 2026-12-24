@@ -594,24 +594,26 @@ class AccessLogTest {
     @Test
     void closingWaitsForTheCheckpointUnderWay() throws Exception {
         java.util.concurrent.CountDownLatch asked = new java.util.concurrent.CountDownLatch(1);
-        PrivateSigningKey slow = asking(key(), () -> {
-            asked.countDown();
-            try {
-                Thread.sleep(300);                      // a key service's round trip
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        });
-        Path file = directory.resolve("closing.log");
-        AccessLog log = AccessLog.open(file, slow, Duration.ofMillis(50));
-        AccessLog.install(log);
-        asked.await();
-        AccessLog.event("while.signing", Map.of());
-        log.close();
-        String written = Files.readString(file);
-        assertTrue(written.contains("while.signing"), written);
-        List<String> lines = Files.readAllLines(file);
-        assertTrue(lines.get(lines.size() - 1).contains("\"checkpoint\""), written);
+        try (PrivateSigningKey held = key()) {
+            PrivateSigningKey slow = asking(held, () -> {
+                asked.countDown();
+                try {
+                    Thread.sleep(300);                      // a key service's round trip
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            Path file = directory.resolve("closing.log");
+            AccessLog log = AccessLog.open(file, slow, Duration.ofMillis(50));
+            AccessLog.install(log);
+            asked.await();
+            AccessLog.event("while.signing", Map.of());
+            log.close();
+            String written = Files.readString(file);
+            assertTrue(written.contains("while.signing"), written);
+            List<String> lines = Files.readAllLines(file);
+            assertTrue(lines.get(lines.size() - 1).contains("\"checkpoint\""), written);
+        }
     }
 
     /** A log that cannot be written says so once, and again after it could be in between. */
