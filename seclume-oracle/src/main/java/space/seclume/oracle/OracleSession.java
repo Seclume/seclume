@@ -362,7 +362,7 @@ public final class OracleSession implements AutoCloseable {
                     + "terminate TLS where the login happens", "0A000");
         }
         refuseUnderNativeEncryption();
-        if (openCursor != 0 || !cursors.isEmpty() || closingCount > 0) {
+        if (openCursor != 0 || !cursors.isEmpty() || closingCount > 0 || !readings.isEmpty()) {
             // Those waiting to be given back count too: they ride on the next
             // call, which a successor never makes for them - it was not told
             // their numbers (the plans a handed-over session left behind, found
@@ -400,7 +400,7 @@ public final class OracleSession implements AutoCloseable {
                     + "cannot leave the SSLEngine that holds them", "0A000");
         }
         refuseUnderNativeEncryption();
-        if (openCursor != 0 || !cursors.isEmpty() || closingCount > 0) {
+        if (openCursor != 0 || !cursors.isEmpty() || closingCount > 0 || !readings.isEmpty()) {
             throw new SQLException("cursors are open on this session, or waiting to be given "
                     + "back - releaseCursors() first", "25000");
         }
@@ -983,7 +983,7 @@ public final class OracleSession implements AutoCloseable {
         releaseCarried();
         boolean query = returnsRows(sql);
         boolean plsql = isPlsqlBlock(sql);
-        if (!autoCommit && !query) {
+        if (!autoCommit && !inTransaction && (!query || opensTransaction(sql))) {
             inTransaction = true;
         }
         try {
@@ -1123,12 +1123,14 @@ public final class OracleSession implements AutoCloseable {
                            java.util.List<space.seclume.oracle.net.OracleColumn> known,
                            boolean oneBlock) throws SQLException {
         beginReadOnlyIfAsked();
+        int wanted = rowsWanted;
+        rowsWanted = 0;
         try {
             rows = 0;
             releaseCarried();
             boolean query = returnsRows(sql);
             boolean plsql = isPlsqlBlock(sql);
-            if (!autoCommit && !query) {
+            if (!autoCommit && !inTransaction && (!query || opensTransaction(sql))) {
                 inTransaction = true;
             }
             long answerStart = channel.bytesReceived();
@@ -1147,9 +1149,6 @@ public final class OracleSession implements AutoCloseable {
             sensitive = binds == null ? java.util.List.of() : binds.takeSensitive();
             TtcResult result = readAnswer(handler, known, returningCount);
             rememberShape(cursorId, result, again ? -1 : shape, again);
-            returningCount = 0;
-            returningFromCall = false;
-            returningCursors = null;
             rows = result.rowCount();
             java.util.List<space.seclume.oracle.net.OracleColumn> columns =
                     result.columns();
@@ -1173,7 +1172,8 @@ public final class OracleSession implements AutoCloseable {
             int fetchRows = PREFETCH_ROWS;
             long before = answerStart;
             long rowsBefore = 0;
-            while (query && !result.isExhausted() && !result.isFailure() && cursor != 0) {
+            while (query && !result.isExhausted() && !result.isFailure() && cursor != 0
+                    && (wanted == 0 || rows < wanted)) {
                 fetchRows = nextFetch(fetchRows, channel.bytesReceived() - before,
                         rows - rowsBefore);
                 before = channel.bytesReceived();
@@ -1202,9 +1202,46 @@ public final class OracleSession implements AutoCloseable {
             // error. It was the only place in the driver missing it.
             throw brokenConnection("the connection to the server broke: "
                     + e.getMessage(), e);
+        } catch (SQLException refused) {
+            // The reader refused a row - more than the configured limit, a value it cannot
+            // take - and nobody will fetch the rest: the cursor goes back, unless it is the
+            // cache's. Left standing, each such query cost one of open_cursors.
+            if (refusedCursor != 0 && !isCached(refusedCursor)) {
+                giveCursorBack(refusedCursor);
+            }
+            throw refused;
+        } finally {
+            refusedCursor = 0;
+            // Of this call alone, also when a value refused to be written and the call
+            // never went out: the next statement's answer was read as if it carried what
+            // this one had asked for.
+            returningCount = 0;
+            returningFromCall = false;
+            returningCursors = null;
         }
     }
 
+    /**
+     * Says that the next query needs no more rows than these: it stops fetching there. The
+     * server used to be asked for all of them, whatever {@code setMaxRows} said.
+     */
+    public void expectAtMost(int rows) {
+        this.rowsWanted = rows;
+    }
+
+    private int rowsWanted;
+
+    /** The cursor of the call under way, for when one of its rows is refused. */
+    private int refusedCursor;
+
+    private boolean isCached(int cursor) {
+        for (OpenCursor open : cursors.values()) {
+            if (open.id() == cursor) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * The flag on the last packet of an answer.
@@ -1474,6 +1511,124 @@ public final class OracleSession implements AutoCloseable {
         return moreRows;
     }
 
+    /**
+     * A query being read block by block: its cursor, whether the server has more of its rows,
+     * and the last row it sent.
+     *
+     * <p>Of the result and not of the session: an inner query per row of an outer one ended
+     * the outer result after its first block, without a word, and two results read in turns
+     * got each other's rows.
+     */
+    public final class Reading {
+
+        private int cursor;
+        private boolean more;
+        private boolean givenBack;
+        private boolean returnOwed;
+        private space.seclume.oracle.net.TtcRow last;
+
+        private Reading() {
+        }
+
+        /** Whether the server still has rows of it, or had when the cursor was given back. */
+        public boolean hasMore() {
+            return more;
+        }
+
+        /** The result is closed, or read to its end. */
+        public void end() {
+            endReading(this);
+        }
+    }
+
+    /** What is being read block by block at the moment; almost always none or one. */
+    private final java.util.ArrayList<Reading> readings = new java.util.ArrayList<>(2);
+
+    /**
+     * Takes what the last query left in its cursor, for the result that reads it on.
+     *
+     * @return {@code null} when all rows have come
+     */
+    public Reading takeReading() {
+        if (!moreRows) {
+            return null;
+        }
+        Reading reading = new Reading();
+        reading.cursor = openCursor;
+        reading.more = true;
+        reading.last = carried;
+        carried = null;
+        carriedCursor = 0;
+        moreRows = false;
+        readings.add(reading);
+        return reading;
+    }
+
+    /** Reads the next block of a query being read. */
+    public TtcResult fetchMore(Reading reading, int rows, TtcResult.RowHandler handler,
+                               java.util.List<space.seclume.oracle.net.OracleColumn> columns)
+            throws SQLException {
+        if (reading.givenBack) {
+            throw new SQLException("the rest of this result is gone: its cursor was given back "
+                    + "when the session was handed over", "24000");
+        }
+        releaseCarried();
+        carried = reading.last;
+        carriedCursor = reading.cursor;
+        reading.last = null;
+        reading.more = false;
+        try {
+            TtcResult more = fetchMore(reading.cursor, rows, handler, columns);
+            reading.more = moreRows;
+            return more;
+        } finally {
+            moreRows = false;
+            if (reading.more) {
+                reading.last = carried;
+                carried = null;
+                carriedCursor = 0;
+            } else {
+                endReading(reading);
+            }
+        }
+    }
+
+    private void endReading(Reading reading) {
+        if (!readings.remove(reading)) {
+            return;
+        }
+        reading.more = false;
+        dropLast(reading);
+        if (reading.returnOwed) {
+            giveCursorBack(reading.cursor);
+        }
+    }
+
+    private void dropLast(Reading reading) {
+        if (reading.last != null) {
+            retire(reading.last);
+            reading.last = null;
+        }
+    }
+
+    private Reading readingOf(int cursor) {
+        for (int i = 0; i < readings.size(); i++) {
+            if (readings.get(i).cursor == cursor) {
+                return readings.get(i);
+            }
+        }
+        return null;
+    }
+
+    /** The cursors go, and with them the rest of what was being read. */
+    private void giveReadingsUp() {
+        for (Reading reading : readings) {
+            reading.givenBack = true;
+            dropLast(reading);
+        }
+        readings.clear();
+    }
+
     /** The cursor the last query left open, or 0. */
     public int openCursor() {
         return openCursor;
@@ -1555,7 +1710,7 @@ public final class OracleSession implements AutoCloseable {
             // The common case: the whole answer is in this packet, and it is
             // parsed where it lies - no copy on the hot path.
             WireBuffer in = channel.packet();
-            result.read(in, in.position(), in.limit(), handler);
+            readInto(result, in, in.position(), in.limit(), handler);
             keep(result);
             noteLtxid(result);
         } else {
@@ -1564,7 +1719,7 @@ public final class OracleSession implements AutoCloseable {
                     .fieldVersion(channel.ttcFieldVersion())
                     .sensitive(sensitive)
                     .expectingReturned(expected, returningFromCall, returningCursors))) {
-                result.read(whole, 0, whole.position(), handler);
+                readInto(result, whole, 0, whole.position(), handler);
                 keep(result);
                 noteLtxid(result);
             }
@@ -1577,6 +1732,17 @@ public final class OracleSession implements AutoCloseable {
             return readAnswer(handler, columns, 0);
         }
         return result;
+    }
+
+    private void readInto(TtcResult result, WireBuffer in, int from, int to,
+                          TtcResult.RowHandler handler) throws SQLException {
+        try {
+            result.read(in, from, to, handler);
+        } finally {
+            if (result.cursorId() != 0) {
+                refusedCursor = result.cursorId();
+            }
+        }
     }
 
     /**
@@ -1623,15 +1789,19 @@ public final class OracleSession implements AutoCloseable {
      */
     private void releaseCarried() {
         if (carried != null) {
-            carried.wipeCarry();
-            if (idle == null) {
-                idle = carried;
-            } else {
-                carried.release();
-            }
+            retire(carried);
             carried = null;
         }
         carriedCursor = 0;
+    }
+
+    private void retire(space.seclume.oracle.net.TtcRow row) {
+        row.wipeCarry();
+        if (idle == null) {
+            idle = row;
+        } else {
+            row.release();
+        }
     }
 
     /** The row window that the last answer left behind - see {@link #keep}. */
@@ -1929,6 +2099,7 @@ public final class OracleSession implements AutoCloseable {
     /** What belonged to the session that just ended. */
     private void forgetTheSession() {
         ltxid = null;                     // the next session's comes with its login
+        giveReadingsUp();
         cursors.clear();
         shapes.clear();
         closingCount = 0;
@@ -1944,6 +2115,7 @@ public final class OracleSession implements AutoCloseable {
         autoCommit = true;
         inTransaction = false;
         readOnlyTransactions = false;
+        serializable = false;
     }
 
     private void endTransaction(int function, String what) throws SQLException {
@@ -2013,7 +2185,25 @@ public final class OracleSession implements AutoCloseable {
             return;
         }
         inTransaction = true;
-        query("set transaction read only", null);
+        // What was announced is for the statement behind this one: with it, the answer to
+        // this one was read as a function's, and a function called first in a read-only
+        // transaction failed.
+        int count = returningCount;
+        boolean fromCall = returningFromCall;
+        boolean[] opened = returningCursors;
+        int wanted = rowsWanted;
+        returningCount = 0;
+        returningFromCall = false;
+        returningCursors = null;
+        rowsWanted = 0;
+        try {
+            query("set transaction read only", null);
+        } finally {
+            returningCount = count;
+            returningFromCall = fromCall;
+            returningCursors = opened;
+            rowsWanted = wanted;
+        }
     }
 
     public boolean isAutoCommit() {
@@ -2050,13 +2240,16 @@ public final class OracleSession implements AutoCloseable {
         // them, which is precisely the report nobody could then share.
         space.seclume.jfr.Observed.statementCache(sql,
                 space.seclume.QueryFingerprint.Dialect.ORACLE, open != null);
-        return open == null ? 0 : open.id();
+        // One a result is still being read from is not for a second execution of the text:
+        // that starts the cursor over, and the first result went on with the second's rows.
+        return open == null || readingOf(open.id()) != null ? 0 : open.id();
     }
 
     /** What that cursor describes - the server sends it only the first time. */
     public java.util.List<OracleColumn> columnsFor(String sql) {
         OpenCursor open = cursors.get(sql);
-        return open == null ? java.util.List.of() : open.columns();
+        return open == null || readingOf(open.id()) != null
+                ? java.util.List.of() : open.columns();
     }
 
     /**
@@ -2321,6 +2514,11 @@ public final class OracleSession implements AutoCloseable {
         if (id == 0) {
             return;
         }
+        Reading reading = readingOf(id);
+        if (reading != null) {
+            reading.returnOwed = true;           // when the result is through with it
+            return;
+        }
         shapes.remove(id);
         if (closingCount == closing.length) {
             closing = java.util.Arrays.copyOf(closing, closing.length * 2);
@@ -2373,6 +2571,10 @@ public final class OracleSession implements AutoCloseable {
         // And the one the last statement left standing, which is not always
         // in the cache and is half of what detach() looks at.
         given.add(openCursor);
+        for (Reading reading : readings) {
+            given.add(reading.cursor);
+        }
+        giveReadingsUp();
         cursors.clear();
         openCursor = 0;
         moreRows = false;
@@ -2707,10 +2909,52 @@ public final class OracleSession implements AutoCloseable {
      * server has to be told: asking to fetch from a statement that produced no
      * cursor answers {@code ORA-01003}, and a create table produces none.
      */
-    private static boolean returnsRows(String sql) {
-        String text = sql.stripLeading();
-        return text.regionMatches(true, 0, "select", 0, 6)
-                || text.regionMatches(true, 0, "with", 0, 4);
+    static boolean returnsRows(String sql) {
+        int at = 0;
+        while (at < sql.length()) {
+            char c = sql.charAt(at);
+            if (Character.isWhitespace(c) || c == '(') {
+                at++;
+            } else if (sql.startsWith("--", at)) {
+                int line = sql.indexOf('\n', at);
+                at = line < 0 ? sql.length() : line + 1;
+            } else if (sql.startsWith("/*", at)) {
+                int end = sql.indexOf("*/", at + 2);
+                at = end < 0 ? sql.length() : end + 2;
+            } else {
+                break;
+            }
+        }
+        return sql.regionMatches(true, at, "select", 0, 6)
+                || sql.regionMatches(true, at, "with", 0, 4);
+    }
+
+    /**
+     * Whether a query leaves something a commit or a rollback has to end.
+     *
+     * <p>Most do not, and the commit behind them is a round trip saved. A {@code FOR UPDATE}
+     * locks its rows, one over a database link opens a transaction there too, and a
+     * serializable session keeps the state its first query saw until the transaction ends:
+     * for all three commit() and rollback() returned without a word to the server - the rows
+     * stayed locked for as long as the connection was in the pool, and the next
+     * transaction's queries read the past.
+     *
+     * <p>Looked for in the whole text, a comment or a literal included: found there it costs
+     * the round trip, not a lock.
+     */
+    private boolean opensTransaction(String sql) {
+        return serializable || sql.indexOf('@') >= 0 || LOCKS_ROWS.matcher(sql).find();
+    }
+
+    private static final java.util.regex.Pattern LOCKS_ROWS = java.util.regex.Pattern.compile(
+            "\\bfor\\s+update\\b", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** Whether the session's transactions are serializable - see {@link #opensTransaction}. */
+    private boolean serializable;
+
+    /** Says so; the server was told by {@code ALTER SESSION}, or by whoever had it before. */
+    public void setSerializable(boolean serializable) {
+        this.serializable = serializable;
     }
 
     /**
@@ -2811,6 +3055,7 @@ public final class OracleSession implements AutoCloseable {
     @Override
     public void close() {
         releaseCarried();
+        giveReadingsUp();
         if (idle != null) {
             idle.release();
             idle = null;

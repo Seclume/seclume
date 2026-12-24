@@ -59,8 +59,12 @@ final class OraLob implements AutoCloseable {
      */
     private final int locatorLength;
     private boolean freed;
+    /** Whether it is an NCLOB, whose characters are UTF-16 whatever the database's are. */
+    private final boolean nationalCharacters;
 
-    private OraLob(OraConnection connection, WireBuffer source, int at, int length) {
+    private OraLob(OraConnection connection, WireBuffer source, int at, int length,
+                   boolean nationalCharacters) {
+        this.nationalCharacters = nationalCharacters;
         this.connection = connection;
         this.borrow = connection.borrow();
         this.locatorLength = length > 0 ? length : TtcLob.LOCATOR_LENGTH;
@@ -69,12 +73,13 @@ final class OraLob implements AutoCloseable {
     }
 
     /** Takes its own copy of the locator: the row it came from moves on. */
-    static Clob clob(OraConnection connection, WireBuffer source, int at, int length) {
-        return new AsClob(new OraLob(connection, source, at, length));
+    static Clob clob(OraConnection connection, WireBuffer source, int at, int length,
+                     boolean nationalCharacters) {
+        return new AsClob(new OraLob(connection, source, at, length, nationalCharacters));
     }
 
     static Blob blob(OraConnection connection, WireBuffer source, int at, int length) {
-        return new AsBlob(new OraLob(connection, source, at, length));
+        return new AsBlob(new OraLob(connection, source, at, length, false));
     }
 
     /** The session, for this borrow only. */
@@ -110,8 +115,32 @@ final class OraLob implements AutoCloseable {
     /** Chars moved per copy into the builder - see {@link #utf16Text}. */
     private static final int CHUNK = 4096;
 
-    private static String text(WireBuffer value) {
-        return utf16Text(value);
+    private String text(WireBuffer value) {
+        return text(value, locator, 0, locatorLength, nationalCharacters);
+    }
+
+    /** The bit of a locator that says its database's characters vary in length. */
+    private static final int VARYING_CHARSET = 0x80;
+    /** Where that bit is: the third flag byte, the locator's own two length bytes left out. */
+    private static final int CHARSET_FLAG_AT = 4;
+
+    /**
+     * Characters out of a LOB, in the form this locator's come in.
+     *
+     * <p>UTF-16 for a database whose character set varies in length, AL32UTF8 among them, and
+     * for an NCLOB. A database with one byte to a character - WE8MSWIN1252, WE8ISO8859P15 -
+     * sends a CLOB in the client's own set, and that is UTF-8 here: read as UTF-16, two
+     * characters became a wrong one, for every CLOB of such a database. The locator says
+     * which, and python-oracledb goes by the same bit.
+     */
+    static String text(WireBuffer value, WireBuffer locator, int at, int length,
+                       boolean nationalCharacters) {
+        if (nationalCharacters || length <= CHARSET_FLAG_AT
+                || (locator.getByte(at + CHARSET_FLAG_AT) & VARYING_CHARSET) != 0) {
+            return utf16Text(value);
+        }
+        // seclume-allow: user payload as text, not a secret
+        return new String(bytesOf(value), java.nio.charset.StandardCharsets.UTF_8);
     }
 
     private static byte[] bytes(WireBuffer value) {
@@ -299,7 +328,15 @@ final class OraLob implements AutoCloseable {
 
         @Override
         public InputStream getAsciiStream() {
-            return lob.stream();
+            // The LOB's bytes went out as they came: UTF-16, a zero between two letters.
+            Reader text = lob.reader();
+            return new InputStream() {
+                @Override
+                public int read() throws java.io.IOException {
+                    int c = text.read();
+                    return c < 0x80 ? c : '?';
+                }
+            };
         }
 
         @Override

@@ -65,6 +65,9 @@ public final class OracleDate {
             value = value.plusMinutes(zoneMinutes(in, at));
         }
         StringBuilder text = new StringBuilder(29); // seclume-allow: a date on its way to the caller, not a secret
+        if (value.getYear() < 0) {
+            text.append('-');
+        }
         pad(text, value.getYear(), 4);
         text.append('-');
         pad(text, value.getMonthValue(), 2);
@@ -125,7 +128,7 @@ public final class OracleDate {
         } catch (java.time.DateTimeException unreadable) {
             return null;                                   // the text way says why
         }
-        return value.getYear() < 0 || value.getYear() > 9999 ? null : value;
+        return value;
     }
 
     /**
@@ -159,8 +162,9 @@ public final class OracleDate {
                 nanos = (nanos << 8) | byteAt(in, at + DATE_LENGTH + i);
             }
         }
+        int year = (byteAt(in, at) - YEAR_BIAS) * YEAR_BIAS + byteAt(in, at + 1) - YEAR_BIAS;
         return java.time.LocalDateTime.of(
-                (byteAt(in, at) - YEAR_BIAS) * YEAR_BIAS + byteAt(in, at + 1) - YEAR_BIAS,
+                year < 0 ? year + 1 : year,           // no year 0 - see TtcBinds.putYear
                 byteAt(in, at + 2), byteAt(in, at + 3),
                 byteAt(in, at + 4) - TIME_BIAS, byteAt(in, at + 5) - TIME_BIAS,
                 byteAt(in, at + 6) - TIME_BIAS, nanos);

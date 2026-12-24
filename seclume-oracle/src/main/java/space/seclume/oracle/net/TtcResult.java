@@ -226,6 +226,9 @@ public final class TtcResult {
                         throw new SQLException("a row arrived before its description");
                     }
                     p = row.read(p, unchanged);
+                    // Of this row alone: the next one, all new, comes without a vector, and
+                    // read by this one's it lost the values this one had left out.
+                    unchanged = null;
                     if (p > end) {
                         // A row is not framed: its end is wherever its last
                         // length says. One that says more than the answer has
@@ -672,20 +675,65 @@ public final class TtcResult {
                 rows = number(in, p);                  // rows this bind stands for
                 p = skipNumber(in, p);
             }
-            int length = in.getByte(p) & 0xff;
-            byte[] value = new byte[length]; // seclume-allow: a returned key, payload
-            for (int b = 0; b < length; b++) {
-                value[b] = in.getByte(p + 1 + b);
-            }
-            p += 1 + length;
-            p = skipNumber(in, p);                     // return code
-            if (rows > 0) {
+            // One value and its return code per row the statement touched: none for none, and
+            // of two only the first was read - the second was taken for the next bind.
+            for (long row = 0; row < rows; row++) {
+                java.io.ByteArrayOutputStream value =
+                        new java.io.ByteArrayOutputStream(32); // seclume-allow: a returned key, payload
+                p = returnedValue(in, p, value);
+                p = skipNumber(in, p);                 // return code
                 // An empty value is a NULL output and belongs in the list -
                 // leaving it out would shift every output after it.
-                returned.add(value);
+                returned.add(value.toByteArray()); // seclume-allow: a returned key, payload
             }
         }
         return p;
+    }
+
+    /** Beyond 252 bytes a value comes in chunks, each with its length, and an empty one last. */
+    private static final int CHUNKED = 0xfe;
+
+    /**
+     * One output value, in one piece or in chunks. The chunked form was not known here: an
+     * output of more than 252 bytes came back cut, its first bytes the lengths, and whatever
+     * stood behind it was read from the wrong place.
+     */
+    private int returnedValue(WireBuffer in, int at,
+                              java.io.ByteArrayOutputStream value) { // seclume-allow: a returned key, payload
+        int length = in.getByte(at) & 0xff;
+        int p = at + 1;
+        if (length != CHUNKED) {
+            return copyReturned(in, p, length == 0xff ? 0 : length, value);
+        }
+        boolean big = TtcParameters.bigChunks(fieldVersion);
+        while (true) {
+            int chunk = in.getByte(p) & 0xff;
+            if (big) {
+                int digits = chunk;
+                if (digits > 4) {
+                    throw WireBuffer.malformed("a chunk length of " + digits + " bytes");
+                }
+                chunk = (int) number(in, p);
+                p += digits;
+            }
+            p++;
+            if (chunk == 0) {
+                return p;
+            }
+            p = copyReturned(in, p, chunk, value);
+        }
+    }
+
+    static int copyReturned(WireBuffer in, int at, int length,
+                                    java.io.ByteArrayOutputStream value) { // seclume-allow: a returned key, payload
+        if (length < 0 || length > in.segment().byteSize() - at) {
+            throw WireBuffer.malformed("an output value of " + length
+                    + " bytes in an answer that has fewer left");
+        }
+        for (int i = 0; i < length; i++) {
+            value.write(in.getByte(at + i));
+        }
+        return at + length;
     }
 
     /**

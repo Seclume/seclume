@@ -189,6 +189,13 @@ public final class OracleNumber {
      */
     private static void write(WireBuffer out, boolean positive, int exponent,
                               int[] mantissa, int length) {
+        if (exponent > MAX_EXPONENT || exponent < MIN_EXPONENT) {
+            // The exponent is seven bits: past them it ran over into the sign, and 1E126
+            // was stored as -9.9E125 without a word.
+            throw outOfRange(exponent > 0 // mutation-equivalent: (> to >=) an exponent of 0 is in range and does not come here
+                    ? "a NUMBER holds values up to 9.99E125, and this one is larger"
+                    : "a NUMBER holds values down to 1E-130, and this one is closer to zero");
+        }
         boolean terminated = !positive && length < MAX_DIGITS;
         out.putByte((byte) (1 + length + (terminated ? 1 : 0)));
         out.putByte((byte) (positive ? POSITIVE_BIAS + exponent : NEGATIVE_BIAS - exponent));
@@ -200,6 +207,23 @@ public final class OracleNumber {
         }
     }
 
+    /** A floating-point value; Oracle's NUMBER has no NaN and no infinity. */
+    public static void encodeDouble(WireBuffer out, double value) {
+        if (Double.isNaN(value) || Double.isInfinite(value)) {
+            throw outOfRange("a NUMBER cannot hold " + value);
+        }
+        encodeText(out, java.math.BigDecimal.valueOf(value).toPlainString());
+    }
+
+    /** As the session expects a value that cannot be written - see OracleSession.unsent. */
+    private static IllegalArgumentException outOfRange(String what) {
+        return new IllegalArgumentException(what, new java.sql.SQLDataException(what, "22003"));
+    }
+
+    /** The largest power of a hundred the exponent byte has room for. */
+    private static final int MAX_EXPONENT = 62;
+    /** And the smallest. */
+    private static final int MIN_EXPONENT = -65;
     /** The single byte that is the zero. */
     private static final int ZERO = 0x80;
     /** The exponent offset for positive numbers. */

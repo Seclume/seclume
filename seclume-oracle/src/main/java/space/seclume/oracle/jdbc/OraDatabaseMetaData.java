@@ -43,7 +43,11 @@ final class OraDatabaseMetaData implements DatabaseMetaData {
     /** Every query of this object starts here - after the borrow check. */
     private Statement statement() throws SQLException {
         connection.checkBorrow(borrow);
-        return connection.createStatement();
+        // The caller gets the rows and never sees the statement: it goes with them. Left open,
+        // every getTables and getColumns kept one until the connection closed.
+        Statement statement = connection.createStatement();
+        statement.closeOnCompletion();
+        return statement;
     }
 
     /**
@@ -120,7 +124,10 @@ final class OraDatabaseMetaData implements DatabaseMetaData {
         if (pattern == null || "%".equals(pattern)) {
             return "1 = 1";
         }
-        return column + " like " + literal(pattern);
+        // Oracle's LIKE has no escape character unless one is named: a pattern escaped as
+        // getSearchStringEscape says looked for the backslash itself, and found nothing.
+        return column + " like " + literal(pattern)
+                + (pattern.indexOf('\\') < 0 ? "" : " escape '\\'");
     }
 
     /** An exact name, likewise as stored. */

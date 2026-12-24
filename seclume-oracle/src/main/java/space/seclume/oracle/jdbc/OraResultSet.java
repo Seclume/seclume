@@ -34,7 +34,7 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
     @Override
     protected java.sql.Clob clobAt(int column) throws SQLException {
         return OraLob.clob(lobConnection(), block.data(), block.offset(column),
-                block.length(column));
+                block.length(column), block.column(column).charset() == AL16UTF16);
     }
 
     @Override
@@ -77,13 +77,14 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
     /**
      * The contents of a CLOB, as text.
      *
-     * <p>Oracle sends character LOBs in UTF-16, big-endian. The length is
+     * <p>In the form {@link OraLob#text} describes. The length is
      * not asked for: it came with the row, so the
      * whole value costs exactly one round trip however large it is.
      */
     private String clobText(int column) throws SQLException {
         try (WireBuffer value = fetchLob(column)) {
-            return OraLob.utf16Text(value);
+            return OraLob.text(value, block.data(), block.offset(column), block.length(column),
+                    block.column(column).charset() == AL16UTF16);
         }
     }
 
@@ -621,7 +622,9 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
     protected boolean booleanAt(int column) throws SQLException {
         OracleColumn description = block.column(column);
         if (description.type() == OracleColumn.TYPE_NUMBER) {
-            return longAt(column) != 0;
+            // Not by way of a long: 0.5 is not zero, and was false.
+            return !space.seclume.oracle.net.OracleNumber.isZero(block.data().segment(),
+                    block.offset(column), block.length(column));
         }
         String text = stringAt(column).trim();
         if (text.isEmpty()) {
@@ -737,6 +740,8 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
     protected void release() {
         if (ownsBlock) {
             block.close();
+        } else if (owner != null) {
+            owner.endReading(this);
         }
     }
 
