@@ -318,4 +318,44 @@ class CryptoInventoryTest {
         CryptoInventory.secretRead(null);
         assertTrue(CryptoInventory.snapshot().stream().noneMatch(a -> a.kind() == Kind.DATA_KEY));
     }
+
+    /**
+     * Replaced, a certificate is no longer in use. It stayed, and a policy failed the
+     * application for an expiry two days after everything was well.
+     */
+    @Test
+    void aReplacedCertificateIsForgotten() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                space.seclume.tls.TestCertificates.available(), "no keytool in this JDK");
+        String tls = "TLSv1.3 / TLS_AES_256_GCM_SHA384 with X25519MLKEM768";
+        try (var authority = space.seclume.tls.TestCertificates.generate();
+             var next = space.seclume.tls.TestCertificates.generate()) {
+            X509Certificate old = authority.issueEc("rotated").certificate();
+            Thread.sleep(1100);                      // an end is given in whole seconds
+            X509Certificate fresh = next.issueEc("rotated").certificate();
+            X509Certificate other = authority.issueEc("other").certificate();
+            CryptoInventory.tls("a.rotation.test", "seclume", tls, old);
+            CryptoInventory.tls("b.rotation.test", "seclume", tls, other);
+            CryptoInventory.tls("a.rotation.test", "seclume", tls, other);
+            assertEquals(2, of(Kind.CERTIFICATE).size(), "another name is another certificate");
+            CryptoInventory.tls("b.rotation.test", "seclume", tls, fresh);
+            assertEquals(3, of(Kind.CERTIFICATE).size(), "and so is the one of another server");
+            CryptoInventory.tls("a.rotation.test", "seclume", tls, fresh);
+            assertEquals(java.util.Set.of(other.getSerialNumber().toString(16),
+                    fresh.getSerialNumber().toString(16)), of(Kind.CERTIFICATE).stream()
+                    .map(asset -> asset.facts().get("serialNumber"))
+                    .collect(java.util.stream.Collectors.toSet()));
+            CryptoInventory.tls("a.rotation.test", "seclume", tls, old);
+            assertEquals(3, of(Kind.CERTIFICATE).size(), "seen again, it is in use");
+        }
+    }
+
+    /** An RSA key that may only sign with PSS is an RSA key: too short, it passed as unknown. */
+    @Test
+    void aPssKeyIsAnRsaKey() throws Exception {
+        java.security.KeyPairGenerator pss = java.security.KeyPairGenerator.getInstance("RSASSA-PSS");
+        pss.initialize(1024);
+        assertEquals("[RSA, 1024]", java.util.Arrays.toString(CryptoInventory.algorithmOf(
+                pss.generateKeyPair().getPublic().getEncoded())));
+    }
 }

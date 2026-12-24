@@ -68,7 +68,7 @@ final class VaultTransitKey implements KmsSigningKey.Service {
         String pinned = settings.get("key-version");
         this.version = pinned == null || pinned.isBlank() ? 0 : positive(settings,
                 "key-version", 0);
-        this.token = SecretProviders.vaultToken(settings);
+        this.token = SecretProviders.vaultToken(VaultLogin.at(settings, host, port));
     }
 
     private static String required(Map<String, String> settings, String name) {

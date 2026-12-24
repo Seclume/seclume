@@ -661,4 +661,38 @@ class VaultLoginTest {
             }
         }
     }
+
+    /** Half its time was left, and a login that failed then stopped every database login. */
+    @Test
+    void theTokenInHandIsUsedWhileALoginFails() throws Exception {
+        FakeVaultServer.Script script = new FakeVaultServer.Script()
+                .on("POST", "/v1/auth/approle/login", 200, login("hvs.a", 600, false),
+                        "{\"errors\":[\"sealed\"]}", "{}", "{}", login("hvs.b", 600, false));
+        MovingClock clock = new MovingClock(START);
+        try (FakeVaultServer vault = new FakeVaultServer(context, script);
+             VaultLogin login = login(vault, VaultLogin.Method.APPROLE, null, "role",
+                     fixed("sid"), clock)) {
+            assertEquals("hvs.a", read(login));
+            clock.advance(Duration.ofMinutes(6));
+            for (int i = 0; i < 3; i++) {
+                assertEquals("hvs.a", read(login));
+            }
+            assertEquals(2, vault.requests("POST", "/v1/auth/approle/login").size());
+            clock.advance(Duration.ofSeconds(VaultLogin.RETRY_SECONDS));
+            assertEquals("hvs.a", read(login));
+            clock.advance(Duration.ofMinutes(4));          // over now
+            org.junit.jupiter.api.Assertions.assertThrows(SecretUnavailableException.class,
+                    () -> read(login));
+            assertEquals("hvs.b", read(login));
+        }
+    }
+
+    /** What has no port in its address asks at 443 - and its login at the same. */
+    @Test
+    void aLoginGoesWhereTheRequestAfterItGoes() {
+        java.util.Map<String, String> settings = java.util.Map.of("address", "https://vault.corp",
+                "auth-method", "approle");
+        assertEquals(java.util.Map.of("address", "https://vault.corp:443", "auth-method",
+                "approle"), VaultLogin.at(settings, "vault.corp", 443));
+    }
 }

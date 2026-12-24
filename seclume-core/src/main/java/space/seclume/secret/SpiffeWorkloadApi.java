@@ -272,12 +272,13 @@ public final class SpiffeWorkloadApi {
             return streams;
         }
 
+        /** How long to wait before the stream is opened again. */
+        private long backoff = 1000;
+
         private void run() {
-            long backoff = 1000;
             while (!closed) {
                 try {
                     stream();
-                    backoff = 1000;
                 } catch (IOException e) {
                     if (closed) {
                         return;
@@ -334,6 +335,9 @@ public final class SpiffeWorkloadApi {
                     // then nobody's, its key in OpenSSL's memory and in every
                     // checkpoint image after. The SVID needs the buffer no more.
                     each.accept(svid);
+                    // The agent is well. A stream always ends with an exception, so the pause
+                    // only ever grew: half a minute without a new SVID after a few restarts.
+                    backoff = 1000;
                     reader.consumed(length);
                 }
             } catch (java.nio.channels.AsynchronousCloseException stopped) {

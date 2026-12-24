@@ -75,8 +75,12 @@ public final class Pkcs11ClientIdentity implements ClientIdentity {
     private static final long TRIPLE = 24;
 
     private final Module module;
-    private final long session;
-    private final long key;
+    private final String token;
+    private final String label;
+    private final SecretProvider pin;
+    /** The session on the token, or -1; another one after the token had lost it. */
+    private long session = -1;
+    private long key;
     private final List<byte[]> chain;
     private final int field;
     private boolean closed;
@@ -101,52 +105,57 @@ public final class Pkcs11ClientIdentity implements ClientIdentity {
                     + "by its label, and it is missing");
         }
         this.module = Module.of(modulePath);
-        long opened = -1;
+        this.token = token;
+        this.label = label;
+        this.pin = pin;
         try (Arena arena = Arena.ofConfined()) {
-            long slot = slot(arena, token);
-            MemorySegment handle = arena.allocate(JAVA_LONG);
-            check("C_OpenSession", (long) module.openSession.invokeExact(slot,
-                    CKF_SERIAL_SESSION, MemorySegment.NULL, MemorySegment.NULL, handle));
-            opened = handle.get(JAVA_LONG, 0);
-            if (pin != null) {
-                try (SecretScope secret = SecretScope.fromProvider(pin)) {
-                    long rv = (long) module.login.invokeExact(opened, CKU_USER,
-                            secret.secret(), (long) secret.length());
-                    if (rv != CKR_OK && rv != CKR_USER_ALREADY_LOGGED_IN) {
-                        throw failed("C_Login", rv);
-                    }
-                }
-            }
-            long found = find(arena, opened, CKO_PRIVATE_KEY, label);
-            if (found == 0) {
-                throw new IllegalArgumentException("no private key labelled '" + label
-                        + "' on the token" + (pin == null ? " - it may need a PIN "
-                        + "(clientCertPin-provider)" : ""));
-            }
-            this.key = found;
+            open(arena);
             if (chainFile != null) {
                 this.chain = EcClientIdentity.parseChain(
                         java.nio.file.Files.readAllBytes(chainFile), chainFile); // seclume-allow: a certificate chain, public
             } else {
-                long certificate = find(arena, opened, CKO_CERTIFICATE, label);
+                long certificate = find(arena, session, CKO_CERTIFICATE, label);
                 if (certificate == 0) {
                     throw new IllegalArgumentException("no certificate labelled '" + label
                             + "' on the token - put it there, or name a chain with clientCert");
                 }
-                this.chain = List.of(value(arena, opened, certificate));
+                this.chain = List.of(value(arena, session, certificate));
             }
             this.field = field(chain.getFirst());
-            this.session = opened;
         } catch (RuntimeException | Error failure) {
-            closeQuietly(opened);
+            closeSession();
             throw failure;
         } catch (java.io.IOException unreadable) {
-            closeQuietly(opened);
+            closeSession();
             throw new IllegalArgumentException("the client certificate chain " + chainFile
                     + " cannot be read", unreadable);
         } catch (Throwable impossible) {
-            closeQuietly(opened);
+            closeSession();
             throw new IllegalStateException(impossible);
+        }
+    }
+
+    /** A session on the token, logged in where there is a PIN, and the key's handle in it. */
+    private void open(Arena arena) throws Throwable {
+        long slot = slot(arena, token);
+        MemorySegment handle = arena.allocate(JAVA_LONG);
+        check("C_OpenSession", (long) module.openSession.invokeExact(slot,
+                CKF_SERIAL_SESSION, MemorySegment.NULL, MemorySegment.NULL, handle));
+        session = handle.get(JAVA_LONG, 0);
+        if (pin != null) {
+            try (SecretScope secret = SecretScope.fromProvider(pin)) {
+                long rv = (long) module.login.invokeExact(session, CKU_USER,
+                        secret.secret(), (long) secret.length());
+                if (rv != CKR_OK && rv != CKR_USER_ALREADY_LOGGED_IN) {
+                    throw failed("C_Login", rv);
+                }
+            }
+        }
+        key = find(arena, session, CKO_PRIVATE_KEY, label);
+        if (key == 0) {
+            throw new IllegalArgumentException("no private key labelled '" + label
+                    + "' on the token" + (pin == null ? " - it may need a PIN "
+                    + "(clientCertPin-provider)" : ""));
         }
     }
 
@@ -163,7 +172,9 @@ public final class Pkcs11ClientIdentity implements ClientIdentity {
 
     /**
      * The token signs the hash; {@code CKM_ECDSA} answers {@code r || s},
-     * which TLS wants as DER.
+     * which TLS wants as DER. A token that no longer knows the session - unplugged and back, an
+     * HSM that reconnected - is given a new one, once: it was kept for good, and every new
+     * connection failed until the process was started again.
      */
     @Override
     public synchronized byte[] sign(byte[] content) {
@@ -173,23 +184,49 @@ public final class Pkcs11ClientIdentity implements ClientIdentity {
         byte[] digest = EcClientIdentity.digest(content,
                 space.seclume.crypto.EcdsaSigner.Curve.ofField(field));
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment mechanism = arena.allocate(TRIPLE);
-            mechanism.set(JAVA_LONG, 0, CKM_ECDSA);
-            check("C_SignInit", (long) module.signInit.invokeExact(session, mechanism, key));
-            MemorySegment data = arena.allocate(digest.length);
-            MemorySegment.copy(digest, 0, data, JAVA_BYTE, 0, digest.length);
-            MemorySegment signature = arena.allocate(2L * field);
-            MemorySegment length = arena.allocate(JAVA_LONG);
-            length.set(JAVA_LONG, 0, 2L * field);
-            check("C_Sign", (long) module.sign.invokeExact(session, data,
-                    (long) digest.length, signature, length));
-            byte[] raw = signature.asSlice(0, length.get(JAVA_LONG, 0)).toArray(JAVA_BYTE);
-            return space.seclume.crypto.EcdsaSigner.der(raw, field);
+            if (session >= 0) {
+                try {
+                    return sign(arena, digest);
+                } catch (Refused refused) {
+                    if (!LOST.contains(refused.code)) {
+                        throw refused;
+                    }
+                    System.getLogger(Pkcs11ClientIdentity.class.getName()).log(
+                            System.Logger.Level.WARNING, "the token has lost its session, and is "
+                                    + "asked for another: " + refused.getMessage());
+                }
+            }
+            closeSession();
+            open(arena);
+            return sign(arena, digest);
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable impossible) {
             throw new IllegalStateException(impossible);
         }
+    }
+
+    /** What a token answers that was taken away or started again since. */
+    private static final java.util.Set<Long> LOST = java.util.Set.of(
+            0x32L,                              // CKR_DEVICE_REMOVED
+            0x60L, 0x82L,                       // CKR_KEY_HANDLE_INVALID, CKR_OBJECT_HANDLE_INVALID
+            0xB0L, 0xB3L,                       // CKR_SESSION_CLOSED, CKR_SESSION_HANDLE_INVALID
+            0xE0L,                              // CKR_TOKEN_NOT_PRESENT
+            0x101L);                            // CKR_USER_NOT_LOGGED_IN
+
+    private byte[] sign(Arena arena, byte[] digest) throws Throwable {
+        MemorySegment mechanism = arena.allocate(TRIPLE);
+        mechanism.set(JAVA_LONG, 0, CKM_ECDSA);
+        check("C_SignInit", (long) module.signInit.invokeExact(session, mechanism, key));
+        MemorySegment data = arena.allocate(digest.length);
+        MemorySegment.copy(digest, 0, data, JAVA_BYTE, 0, digest.length);
+        MemorySegment signature = arena.allocate(2L * field);
+        MemorySegment length = arena.allocate(JAVA_LONG);
+        length.set(JAVA_LONG, 0, 2L * field);
+        check("C_Sign", (long) module.sign.invokeExact(session, data,
+                (long) digest.length, signature, length));
+        byte[] raw = signature.asSlice(0, length.get(JAVA_LONG, 0)).toArray(JAVA_BYTE);
+        return space.seclume.crypto.EcdsaSigner.der(raw, field);
     }
 
     @Override
@@ -198,19 +235,33 @@ public final class Pkcs11ClientIdentity implements ClientIdentity {
             return;
         }
         closed = true;
-        closeQuietly(session);
+        closeSession();
+        if (pin != null) {
+            pin.close();
+        }
     }
 
-    private void closeQuietly(long opened) {
+    /**
+     * Closes the session and does not log out: a login is the application's, not the
+     * session's, and C_Logout ended it for every other identity on the token - one with a
+     * mistyped key label was enough. The token ends it with the last session.
+     */
+    private void closeSession() {
+        long opened = session;
+        session = -1;
         if (opened < 0) {
             return;
         }
         try {
-            done((long) module.logout.invokeExact(opened));
             done((long) module.closeSession.invokeExact(opened));
         } catch (Throwable ignored) {
             // the session ends with the process at the latest
         }
+    }
+
+    /** For a test: the session goes as it does when a token is pulled, and nobody says so. */
+    synchronized void loseSession() throws Throwable {
+        check("C_CloseSession", (long) module.closeSession.invokeExact(session));
     }
 
     // ---------------------------------------------------------------- helpers
@@ -303,7 +354,7 @@ public final class Pkcs11ClientIdentity implements ClientIdentity {
     }
 
     /**
-     * A cleanup call's answer - logging out, closing, ending a search. Nothing
+     * A cleanup call's answer - closing, ending a search. Nothing
      * can be done when one says no, but it is said, for whoever wonders why
      * the token runs out of sessions.
      */
@@ -321,6 +372,17 @@ public final class Pkcs11ClientIdentity implements ClientIdentity {
         }
     }
 
+    /** A call the token refused, with its answer. */
+    private static final class Refused extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+        private final long code;
+
+        Refused(String message, long code) {
+            super(message);
+            this.code = code;
+        }
+    }
+
     private static IllegalStateException failed(String call, long rv) {
         String meaning = switch ((int) rv) {
             case 0xa0 -> " (CKR_PIN_INCORRECT)";
@@ -330,8 +392,7 @@ public final class Pkcs11ClientIdentity implements ClientIdentity {
             case 0x63 -> " (CKR_KEY_TYPE_INCONSISTENT - not an EC key)";
             default -> "";
         };
-        return new IllegalStateException(call + " failed: CKR 0x" + Long.toHexString(rv)
-                + meaning);
+        return new Refused(call + " failed: CKR 0x" + Long.toHexString(rv) + meaning, rv);
     }
 
     /** A loaded module and its function list - once per library, initialised once. */
@@ -344,7 +405,6 @@ public final class Pkcs11ClientIdentity implements ClientIdentity {
         final MethodHandle openSession;
         final MethodHandle closeSession;
         final MethodHandle login;
-        final MethodHandle logout;
         final MethodHandle attribute;
         final MethodHandle findInit;
         final MethodHandle find;
@@ -393,8 +453,6 @@ public final class Pkcs11ClientIdentity implements ClientIdentity {
                         FunctionDescriptor.of(JAVA_LONG, JAVA_LONG));
                 login = function(linker, list, 18, FunctionDescriptor.of(JAVA_LONG, JAVA_LONG,
                         JAVA_LONG, ADDRESS, JAVA_LONG));
-                logout = function(linker, list, 19,
-                        FunctionDescriptor.of(JAVA_LONG, JAVA_LONG));
                 attribute = function(linker, list, 24, FunctionDescriptor.of(JAVA_LONG,
                         JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_LONG));
                 findInit = function(linker, list, 26, FunctionDescriptor.of(JAVA_LONG,

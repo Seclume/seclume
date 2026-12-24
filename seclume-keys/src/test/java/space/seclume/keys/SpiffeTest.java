@@ -789,4 +789,28 @@ class SpiffeTest {
             return peer.get(30, TimeUnit.SECONDS);
         }
     }
+
+    /**
+     * A stream always ends with an exception, so the pause before the next one only grew: after
+     * a few restarts of the agent a rotation was seen half a minute late. One that brought an
+     * SVID starts it over.
+     */
+    @Test
+    void aStreamThatWorkedIsOpenedAgainSoon() throws Exception {
+        try (FakeWorkloadApi agent = new FakeWorkloadApi(socket("again"),
+                () -> first.answer(ORDERS));
+             var watch = new space.seclume.secret.SpiffeWorkloadApi(agent.socket(), 5000)
+                     .watchX509Svids(svid -> svid.key().close(), failed -> { })) {
+            long start = System.nanoTime();
+            for (int i = 1; i <= 4; i++) {
+                int times = i;
+                waitFor(() -> watch.streams() >= times && agent.openStreams() == 1,
+                        "stream " + i + " was not opened");
+                Thread.sleep(200);                   // its first SVID is taken
+                agent.endStreams();
+            }
+            long millis = (System.nanoTime() - start) / 1_000_000;
+            assertTrue(millis < 6_500, "three pauses of a second, not of 1, 2 and 4: " + millis);
+        }
+    }
 }

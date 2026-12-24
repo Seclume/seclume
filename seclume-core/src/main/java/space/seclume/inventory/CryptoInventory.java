@@ -230,6 +230,12 @@ public final class CryptoInventory {
         facts.put("serialNumber", certificate.getSerialNumber().toString(16));
         facts.put("peer", peer);
         String ref = "certificate:" + facts.get("issuer") + ":" + facts.get("serialNumber");
+        // The one this peer had for that name before: replaced, it stayed in the inventory for
+        // good, and the policy failed for an expiry that is nobody's any more.
+        Instant until = certificate.getNotAfter().toInstant();
+        SESSIONS.values().removeIf(old -> old.kind() == Kind.CERTIFICATE && !old.ref().equals(ref)
+                && peer.equals(old.source()) && facts.get("subject").equals(old.name())
+                && old.expires() != null && old.expires().isBefore(until));
         seen(ref, Kind.CERTIFICATE, facts.get("subject"), key[0], number(key[1]),
                 peer, now, certificate.getNotAfter().toInstant(), facts);
     }
@@ -367,7 +373,7 @@ public final class CryptoInventory {
 
     /** Algorithm and size of a public key: {@code RSA}, {@code EC P-256}, {@code Ed25519}... */
     static String[] algorithmOf(byte[] publicKey) {
-        for (String type : new String[] {"RSA", "EC", "Ed25519", "Ed448", "ML-DSA", "ML-KEM"}) {
+        for (String type : new String[] {"RSA", "RSASSA-PSS", "EC", "Ed25519", "Ed448", "ML-DSA", "ML-KEM"}) {
             try {
                 PublicKey key = KeyFactory.getInstance(type)
                         .generatePublic(new X509EncodedKeySpec(publicKey));

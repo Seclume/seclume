@@ -127,4 +127,21 @@ class CbomDiffTest {
         assertEquals(Change.ADDED, d.get(0).change());
         assertTrue(d.get(0).identity().endsWith("#2"));
     }
+
+    /** Turning the check of the server off showed as one more asset, and no step back. */
+    @Test
+    void aServerNoLongerCheckedIsAStepBack() {
+        Asset checked = tls("db:5432", "1.3", "TLS_AES_256_GCM_SHA384", "X25519MLKEM768");
+        Asset unchecked = new Asset("protocol:tls-unauthenticated:db:5432:seclume", Kind.PROTOCOL,
+                "TLS without server authentication to db:5432", null, 0, "seclume", T, T, 1, null,
+                Map.of("peer", "db:5432", "stack", "seclume", "authenticated", "false"));
+        List<Difference> d = CbomDiff.diff(List.of(checked), List.of(checked, unchecked));
+        assertEquals(1, d.size());
+        assertEquals("unauthenticated TLS to db:5432 on seclume", d.get(0).identity());
+        assertEquals("server not checked", d.get(0).after());
+        assertTrue(d.get(0).regression());
+        assertTrue(d.get(0).why().contains("no longer checked"), d.get(0).why());
+        assertEquals(List.of(), CbomDiff.diff(List.of(checked, unchecked),
+                List.of(checked, unchecked)));
+    }
 }

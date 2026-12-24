@@ -231,8 +231,8 @@ public final class SecretFetch {
              TlsLayer tls = late(whole, host, port, timeoutMillis,
                      () -> startTls(socket, host, port, verify))) {
 
-            ByteBuffer request = ByteBuffer.allocateDirect(8 * 1024
-                    + (secretBody == null ? 0 : secretBody.length()));
+            ByteBuffer request = ByteBuffer.allocateDirect(room(host, path, headers,
+                    secretHeaders, requestBody) + (secretBody == null ? 0 : secretBody.length()));
             try {
                 // Inside the try: a request that outgrows the buffer fails
                 // with the secret header already copied in, and that copy
@@ -369,7 +369,8 @@ public final class SecretFetch {
                      port, timeoutMillis), timeoutMillis);
              space.seclume.internal.jdbc.Deadline whole = space.seclume.internal.jdbc.Deadline.of(
                      budget(timeoutMillis), socket::close)) {
-            ByteBuffer request = ByteBuffer.allocateDirect(8 * 1024);
+            ByteBuffer request = ByteBuffer.allocateDirect(room(host, path, headers,
+                    secretHeaders, null));
             try {
                 writeRequest(request, host, method, path, headers, secretHeaders, null);
                 request.flip();
@@ -393,6 +394,19 @@ public final class SecretFetch {
 
     /** A header whose value must not become a {@code String}. */
     public record SecretHeader(String name, MemorySegment value, int length) {
+    }
+
+    /** What a request needs at most: with 8 KiB for all of them, a long token overran it. */
+    private static int room(String host, String path, Map<String, String> headers,
+            List<SecretHeader> secretHeaders, String body) {
+        int room = 1024 + host.length() + path.length();
+        for (Map.Entry<String, String> header : headers.entrySet()) {
+            room += header.getKey().length() + header.getValue().length() + 4;
+        }
+        for (SecretHeader header : secretHeaders) {
+            room += header.name().length() + header.length() + 4;
+        }
+        return room + (body == null ? 0 : 3 * body.length());       // UTF-8 at its widest
     }
 
     private static void writeRequest(ByteBuffer request, String host, String method, String path,

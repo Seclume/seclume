@@ -277,4 +277,16 @@ class CryptoPolicyTest {
         // EC P-256 and RSA-3072 keys, the TLS 1.2 session's ECDHE and the RSA certificate.
         assertEquals(4, rules(findings, Severity.WARN).size(), findings.toString());
     }
+
+    /** It says that nobody checked the server, and nothing of a key exchange that is missing. */
+    @Test
+    void anUncheckedServerBreaksNoRuleOfTheKeyExchange() {
+        Asset unchecked = new Asset("protocol:tls-unauthenticated:db:5432:seclume", Kind.PROTOCOL,
+                "TLS without server authentication to db:5432", null, 0, "seclume", T, T, 1, null,
+                Map.of("peer", "db:5432", "stack", "seclume", "authenticated", "false"));
+        CryptoPolicy hybrid = CryptoPolicy.of(Map.of("quantum", "off", "tls.require-hybrid", "true"));
+        assertEquals(List.of(), check(hybrid, unchecked));
+        assertEquals(List.of("tls.require-hybrid"), rules(check(hybrid,
+                tls("1.3", "TLS_AES_256_GCM_SHA384", "X25519")), Severity.FAIL));
+    }
 }

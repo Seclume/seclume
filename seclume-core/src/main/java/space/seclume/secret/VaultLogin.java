@@ -381,6 +381,17 @@ public final class VaultLogin implements SecretProvider, ExpiringCredentials {
         space.seclume.internal.Checkpoint.register(this, login -> login.forget(false));
     }
 
+    /**
+     * {@code settings} with the port in their address, for a login on behalf of what asks at
+     * {@code port}: without one in the address, the login was made at 8200 and the request
+     * after it at 443.
+     */
+    static Map<String, String> at(Map<String, String> settings, String host, int port) {
+        Map<String, String> same = new LinkedHashMap<>(settings);
+        same.put("address", "https://" + host + ":" + port);
+        return same;
+    }
+
     private static String stripSlashes(String path) {
         String trimmed = path.trim();
         while (trimmed.startsWith("/")) {
@@ -432,12 +443,29 @@ public final class VaultLogin implements SecretProvider, ExpiringCredentials {
         }
         if (token == null) {
             login();
-        } else if (due()) {
+        } else if (due() && !clock.instant().isBefore(askAgain)) {
             if (!renewable || !renewSelf()) {
-                login();
+                try {
+                    login();
+                } catch (SecretUnavailableException e) {
+                    Instant now = clock.instant();
+                    if (!now.isBefore(validUntil)) {
+                        throw e;
+                    }
+                    // Half its time is left: a Vault that restarts - or a secret id that has
+                    // just been used up - need not stop every login to every database now.
+                    askAgain = now.plusSeconds(RETRY_SECONDS);
+                    LOG.log(System.Logger.Level.WARNING, "no new Vault token; the current one is "
+                            + "used until " + validUntil + ": " + e.getMessage());
+                }
             }
         }
     }
+
+    /** How long Vault is left alone after a login that failed while the token was good. */
+    static final long RETRY_SECONDS = 5;
+    private static final System.Logger LOG = System.getLogger(VaultLogin.class.getName());
+    private Instant askAgain = Instant.MIN;
 
     /** When the current token ends, or {@code null} for one without a TTL or before the first login. */
     @Override

@@ -1355,12 +1355,13 @@ public final class ClientHandshake {
     }
 
     /** SNI carries names, never addresses - an IP there is a protocol error. */
-    private static String serverNameFor(String host) {
-        if (host == null || host.isBlank()) {
+    static String serverNameFor(String host) {
+        if (host == null) {
             return null;
         }
-        boolean looksLikeAddress = host.indexOf(':') >= 0
-                || host.chars().allMatch(c -> (c >= '0' && c <= '9') || c == '.');
-        return looksLikeAddress ? null : host;
+        // RFC 6066: without the dot at the end of a fully qualified name. What is no DNS name
+        // is not sent - the connection failed for it, the certificate check says what it thinks.
+        String name = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
+        return ClientHello.isDnsName(name) ? name : null;
     }
 }

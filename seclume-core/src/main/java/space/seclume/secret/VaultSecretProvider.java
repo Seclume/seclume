@@ -296,8 +296,35 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
                 && !tokenReplaced()) {
             return;
         }
-        refresh();
+        try {
+            refresh();
+        } catch (NoAnswer e) {
+            Instant now = clock.instant();
+            if (cached == null || validUntil != null
+                    && (tokenReplaced() || !now.isBefore(effectiveUntil()))) {
+                throw e;
+            }
+            // Vault did not say no, it said nothing: what is in hand is still good, and a Vault
+            // that restarts need not stop every new connection for as long as it does.
+            askAgain = now.plusSeconds(VaultLogin.RETRY_SECONDS);
+            LOG.log(System.Logger.Level.WARNING, path + " could not be read again; the one in "
+                    + "hand is used" + (validUntil == null ? "" : " until " + effectiveUntil()) + ": "
+                    + e.getMessage());
+        }
     }
+
+    /** Vault was not reached, or could not answer (sealed, a standby, too many requests). */
+    private static final class NoAnswer extends SecretUnavailableException {
+        private static final long serialVersionUID = 1L;
+
+        NoAnswer(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    private static final System.Logger LOG = System.getLogger(VaultSecretProvider.class.getName());
+    /** Vault is not asked again before this, after it did not answer. */
+    private Instant askAgain = Instant.MIN;
 
     private boolean renew() {
         try (Arena arena = Arena.ofConfined();
@@ -345,13 +372,20 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
             // No lease: a KV secret. It does not expire, but it is rotated -
             // a new version - and is read again after staticMaxAge(), or a
             // rotation at the source is never taken up (nor seen by a watch).
-            return fetchedAt != null
-                    && !clock.instant().isBefore(fetchedAt.plus(staticMaxAge()));
+            Duration age = staticMaxAge();
+            if (leaseSeconds > 0 && leaseSeconds < age.toSeconds()) {
+                age = Duration.ofSeconds(leaseSeconds);     // KV version 1's own "read again after"
+            }
+            return fetchedAt != null && !clock.instant().isBefore(fetchedAt.plus(age))
+                    && !clock.instant().isBefore(askAgain);
         }
         if (tokenReplaced()) {
             return true;
         }
         Instant end = effectiveUntil();
+        if (clock.instant().isBefore(askAgain) && clock.instant().isBefore(end)) {
+            return false;
+        }
         if (!end.isAfter(fetchedAt)) {
             return true;                        // its token is gone already
         }
@@ -378,6 +412,10 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
                 // early; one new login is worth trying before giving up.
                 login.forget(true);
                 response = fetch(answer.segment());
+            }
+            if (response.status() >= 500 || response.status() == 429) {
+                throw new NoAnswer("Vault answered " + response.status() + " for " + path
+                        + ": sealed, a standby or overloaded", null);
             }
             if (!response.ok()) {
                 throw new SecretUnavailableException("Vault answered " + response.status()
@@ -409,9 +447,13 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
                 SecretScope previous = cached;
                 cached = fresh;
                 fetchedAt = now;
-                validUntil = lease > 0 ? now.plusSeconds(lease) : null;
-                leaseSeconds = lease;
                 leaseId = lease > 0 ? text(answer, "lease_id") : null;
+                // KV version 1 names a duration with an empty lease_id: when to read again, 32
+                // days by default. Taken for a lease, a rotated secret was not seen for sixteen.
+                boolean advice = leaseId == null
+                        && JsonOff.present(answer.segment(), answer.length(), "lease_id");
+                validUntil = lease > 0 && !advice ? now.plusSeconds(lease) : null;
+                leaseSeconds = lease;
                 // The database engine's user, beside the password; a KV secret
                 // nests its fields one level deeper and names no user here.
                 username = text(answer, "data", "username");
@@ -428,7 +470,7 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
                 throw e;
             }
         } catch (IOException e) {
-            throw new SecretUnavailableException("cannot reach Vault at " + host + ":" + port
+            throw new NoAnswer("cannot reach Vault at " + host + ":" + port
                     + ": " + e.getMessage(), e);
         } catch (JsonOff.NotFound e) {
             throw new SecretUnavailableException(
