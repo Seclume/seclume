@@ -369,6 +369,7 @@ final class FakeMySqlServer implements AutoCloseable {
     private void session(Socket socket) throws Exception {
         try (InputStream in = socket.getInputStream();
              OutputStream out = socket.getOutputStream()) {
+            lines.set(in);
             sendHandshake(out);
             byte[] login = readPacket(in);
             lastLogin = login.clone();
@@ -496,6 +497,18 @@ final class FakeMySqlServer implements AutoCloseable {
                 synchronized (received) {
                     received.add(sql);
                 }
+                if (takesFiles && sql.startsWith("load data local")) {
+                    writePacket(out, new byte[] {(byte) 0xfb, 'x'}, 1);
+                    int sequence = 2;
+                    for (byte[] part = readPacket(lines.get()); part.length > 0;
+                            part = readPacket(lines.get())) {
+                        received.add("<file " + new String(part, StandardCharsets.UTF_8) + ">");
+                        sequence++;
+                    }
+                    received.add("<end of file>");
+                    sendOk(out, sequence + 1, 2, 0);
+                    return false;
+                }
                 if (refuseSetRole && sql.startsWith("SET ROLE")) {
                     sendError(out, 1, 3530, "HY000", "is not granted to");
                     return false;
@@ -550,7 +563,8 @@ final class FakeMySqlServer implements AutoCloseable {
         payload.write(0);                                        // Fueller
         // Lower capability bits: PROTOCOL_41, SECURE_CONNECTION, CONNECT_WITH_DB, TRANSACTIONS
         int lower = MyCapabilities.PROTOCOL_41 | MyCapabilities.SECURE_CONNECTION
-                | MyCapabilities.CONNECT_WITH_DB | MyCapabilities.TRANSACTIONS;
+                | MyCapabilities.CONNECT_WITH_DB | MyCapabilities.TRANSACTIONS
+                | (takesFiles ? MyCapabilities.LOCAL_FILES : 0);
         writeInt(payload, lower & 0xffff, 2);
         payload.write(45);                                       // utf8mb4
         writeInt(payload, 2, 2);                                 // Statusbits: autocommit
@@ -568,6 +582,17 @@ final class FakeMySqlServer implements AutoCloseable {
     }
 
     private volatile byte[] lastLogin;
+
+    /** What the session of this thread reads from. */
+    private final ThreadLocal<InputStream> lines = new ThreadLocal<>();
+
+    private volatile boolean takesFiles;
+
+    /** LOAD DATA LOCAL is taken: what arrives is recorded, up to the empty packet that ends it. */
+    FakeMySqlServer takingFiles() {
+        takesFiles = true;
+        return this;
+    }
 
     private volatile boolean trickling;
 

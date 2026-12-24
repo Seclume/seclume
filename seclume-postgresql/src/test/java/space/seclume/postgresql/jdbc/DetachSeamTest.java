@@ -240,4 +240,59 @@ class DetachSeamTest {
             return rows.getString(1);
         }
     }
+
+    private static Connection handedOver(Connection connection) throws Exception {
+        ConnectionFacts facts = connection.unwrap(PgConnection.class).facts();
+        PgSession.Detached detached = connection.unwrap(PgSession.class).detach();
+        return PgConnection.resume(PgSession.resume(detached.stream(), detached.parameters(),
+                detached.backendProcessId(), detached.backendSecretKey(), detached.tls(),
+                detached.answerOwed()), facts);
+    }
+
+    /**
+     * Handed over in the middle of a transaction, a connection thought it was in none:
+     * autosave set no savepoint, and one failed statement took the transaction with it.
+     */
+    @Test
+    void autosaveGoesOnInTheTransactionThatCameAlong() throws Exception {
+        Connection connection = DriverManager.getConnection(url + "&autosave=always");
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("create temporary table seam_autosave (n int primary key)");
+        }
+        connection.setAutoCommit(false);
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("insert into seam_autosave values (1)");
+        }
+        try (Connection resumed = handedOver(connection);
+             Statement statement = resumed.createStatement()) {
+            assertFalse(resumed.getAutoCommit());
+            assertEquals("23505", assertThrows(SQLException.class, () -> statement.execute(
+                    "insert into seam_autosave values (1)")).getSQLState());
+            statement.execute("insert into seam_autosave values (2)");
+            resumed.commit();
+            assertEquals("2", ask(resumed, "select count(*) from seam_autosave"));
+        }
+    }
+
+    /** A context set in the transaction before the hand-over ends with it, and its limit does not. */
+    @Test
+    void theContextAndTheResultLimitComeAlong() throws Exception {
+        Connection connection = DriverManager.getConnection(url + "&maxResultBytes=20000");
+        space.seclume.SessionContext context = (space.seclume.SessionContext) connection;
+        context.setSessionContext("app.tenant", "before");
+        connection.setAutoCommit(false);
+        ask(connection, "select 1");
+        context.setSessionContext("app.tenant", "within");
+        try (Connection resumed = handedOver(connection)) {
+            assertEquals("within", ask(resumed, "select current_setting('app.tenant')"));
+            resumed.rollback();
+            // The rollback took it off the server; the next statement has it again.
+            assertEquals("within", ask(resumed, "select current_setting('app.tenant')"));
+            resumed.rollback();
+            SQLException tooMuch = assertThrows(SQLException.class, () -> ask(resumed,
+                    "select repeat('x', 100000)"));
+            assertTrue(tooMuch.getMessage().contains("maxResultBytes")
+                    || tooMuch.getMessage().contains("20"), tooMuch.getMessage());
+        }
+    }
 }

@@ -203,4 +203,52 @@ class LocalSettingsAndCopyTest {
             }
         }
     }
+
+    /**
+     * Rows read from the connection they are loaded on: the query went into the middle of the
+     * COPY, and both waited for good. It is refused, the load is ended, the connection goes on.
+     */
+    @Test
+    void aLoadCannotReadFromItsOwnConnection() throws Exception {
+        try (Connection connection = DriverManager.getConnection(url);
+             Statement statement = connection.createStatement()) {
+            statement.execute("create temporary table own_source (n int)");
+            java.io.InputStream source = new java.io.InputStream() {
+                private int asked;
+
+                @Override
+                public int read() {
+                    throw new IllegalStateException("not one by one");
+                }
+
+                @Override
+                public int read(byte[] into, int at, int length) throws java.io.IOException {
+                    if (asked++ == 0) {
+                        into[at] = '1';
+                        into[at + 1] = '\n';
+                        return 2;
+                    }
+                    try (Statement next = connection.createStatement();
+                         ResultSet rows = next.executeQuery("select 2")) {
+                        return rows.next() ? -1 : -1;
+                    } catch (SQLException e) {
+                        throw new java.io.IOException(e);
+                    }
+                }
+            };
+            Exception refused = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                    java.time.Duration.ofSeconds(20), () -> assertThrows(Exception.class,
+                            () -> connection.unwrap(PgConnection.class).copyIn(
+                                    "copy own_source from stdin", source)));
+            Throwable cause = refused;
+            while (cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            assertEquals("55000", ((SQLException) cause).getSQLState(), cause.getMessage());
+            try (ResultSet rows = statement.executeQuery("select count(*) from own_source")) {
+                assertTrue(rows.next());
+                assertEquals(0, rows.getInt(1), "nothing of a load that did not end is there");
+            }
+        }
+    }
 }
