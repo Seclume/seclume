@@ -108,7 +108,7 @@ class LoadSourceTest {
                                 int then() {
                                     try (Statement next = connection.createStatement();
                                          ResultSet rows = next.executeQuery("select next_block")) {
-                                        return -1;
+                                        return rows.next() ? -1 : -1;
                                     } catch (SQLException e) {
                                         state[0] = e.getSQLState();
                                         return -1;

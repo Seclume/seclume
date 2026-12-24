@@ -872,8 +872,12 @@ class VaultSecretProviderTest {
         MovingClock clock = new MovingClock(Instant.parse("2026-11-07T09:00:00Z"));
         try (FakeVault vault = new FakeVault(503, "{}");
              VaultSecretProvider provider = provider(vault, "app", clock)) {
-            assertThrows(SecretUnavailableException.class, () -> read(provider));
-            vault.close();
+            SecretUnavailableException sealed = assertThrows(SecretUnavailableException.class,
+                    () -> read(provider));
+            assertTrue(sealed.getMessage().contains("503"), sealed.getMessage());
+        }
+        try (VaultSecretProvider provider = new VaultSecretProvider("https://127.0.0.1:1", "app",
+                "password", tokenProvider("hvs.testtoken"), null, false, 2_000, 256, clock)) {
             SecretUnavailableException gone = assertThrows(SecretUnavailableException.class,
                     () -> read(provider));
             assertTrue(gone.getMessage().contains("cannot reach Vault"), gone.getMessage());

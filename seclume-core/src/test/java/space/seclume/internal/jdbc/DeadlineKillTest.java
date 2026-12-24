@@ -161,8 +161,8 @@ class DeadlineKillTest {
             Deadline.of(600, () -> { }).close();
         }
         assertTrue(Deadline.waiting() < before + 10, "kept: " + (Deadline.waiting() - before));
-        try (Deadline open = Deadline.of(600, () -> { })) {
-            assertTrue(Deadline.waiting() > 0, "and one that is not over waits");
-        }
+        Deadline open = Deadline.of(600, () -> { });
+        assertTrue(Deadline.waiting() > 0, "and one that is not over waits");
+        open.close();
     }
 }
