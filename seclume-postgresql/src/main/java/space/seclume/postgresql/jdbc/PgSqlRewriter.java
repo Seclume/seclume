@@ -53,45 +53,13 @@ final class PgSqlRewriter {
         int i = 0;
         int length = sql.length();
         while (i < length) {
-            char c = sql.charAt(i);
-            if ((c == 'E' || c == 'e') && i + 1 < length && sql.charAt(i + 1) == '\''
-                    && (i == 0 || !identifierPart(sql.charAt(i - 1)))) {
-                // E'...': here a backslash escapes - E'it\'s ?' is one literal,
-                // and its ? is text. Read as a plain literal, it ended at the
-                // escaped quote and the ? after it became a parameter.
-                out.append(c);
-                i = copyEscaped(sql, i + 1, out);
+            int behind = copyNonCode(sql, i, out);
+            if (behind != i) {
+                i = behind;
                 continue;
             }
+            char c = sql.charAt(i);
             switch (c) {
-                case '\'' -> i = copyQuoted(sql, i, '\'', out);
-                case '"' -> i = copyQuoted(sql, i, '"', out);
-                case '-' -> {
-                    if (i + 1 < length && sql.charAt(i + 1) == '-') {
-                        i = copyLineComment(sql, i, out);
-                    } else {
-                        out.append(c);
-                        i++;
-                    }
-                }
-                case '/' -> {
-                    if (i + 1 < length && sql.charAt(i + 1) == '*') {
-                        i = copyBlockComment(sql, i, out);
-                    } else {
-                        out.append(c);
-                        i++;
-                    }
-                }
-                case '$' -> {
-                    int end = dollarQuoteEnd(sql, i);
-                    if (end < 0) {
-                        out.append(c);
-                        i++;
-                    } else {
-                        out.append(sql, i, end);
-                        i = end;
-                    }
-                }
                 case '?' -> {
                     // ?? is the escaped question mark, ?| and ?& are jsonb operators.
                     char next = i + 1 < length ? sql.charAt(i + 1) : '\0';
@@ -129,6 +97,124 @@ final class PgSqlRewriter {
             }
         }
         return new Rewritten(out.toString(), parameters, alone);
+    }
+
+    /**
+     * Copies a literal, a quoted identifier or a comment that begins at {@code i}.
+     *
+     * @return behind it, or {@code i} where code stands
+     */
+    private static int copyNonCode(String sql, int i, StringBuilder out) throws SQLException {
+        char c = sql.charAt(i);
+        switch (c) {
+            case 'E', 'e' -> {
+                if (i + 1 < sql.length() && sql.charAt(i + 1) == '\''
+                        && (i == 0 || !identifierPart(sql.charAt(i - 1)))) {
+                    // E'...': here a backslash escapes - E'it\'s ?' is one literal,
+                    // and its ? is text. Read as a plain literal, it ended at the
+                    // escaped quote and the ? after it became a parameter.
+                    out.append(c);
+                    return copyEscaped(sql, i + 1, out);
+                }
+            }
+            case '\'', '"' -> {
+                return copyQuoted(sql, i, c, out);
+            }
+            case '-' -> {
+                if (sql.startsWith("--", i)) {
+                    return copyLineComment(sql, i, out);
+                }
+            }
+            case '/' -> {
+                if (sql.startsWith("/*", i)) {
+                    return copyBlockComment(sql, i, out);
+                }
+            }
+            case '$' -> {
+                int end = i > 0 && identifierPart(sql.charAt(i - 1)) ? -1
+                        : dollarQuoteEnd(sql, i);
+                if (end >= 0) {
+                    out.append(sql, i, end);
+                    return end;
+                }
+            }
+            default -> {
+                // code
+            }
+        }
+        return i;
+    }
+
+    /**
+     * For every character, whether it is code - as PostgreSQL reads it, with its escape
+     * strings, dollar quotes and comments within comments.
+     */
+    static boolean[] code(String sql) throws SQLException {
+        boolean[] code = new boolean[sql.length()];
+        int i = 0;
+        while (i < code.length) {
+            int behind = pastNonCode(sql, i);
+            if (behind == i) {
+                code[i++] = true;
+            } else {
+                i = behind;
+            }
+        }
+        return code;
+    }
+
+    /**
+     * {@code ??} as the one question mark it stands for - in a statement without parameters
+     * too, where a single one is an operator already.
+     */
+    static String singleMarks(String sql) throws SQLException {
+        if (!sql.contains("??")) {
+            return sql;
+        }
+        StringBuilder out = new StringBuilder(sql.length());
+        int i = 0;
+        while (i < sql.length()) {
+            int behind = copyNonCode(sql, i, out);
+            if (behind != i) {
+                i = behind;
+                continue;
+            }
+            out.append(sql.charAt(i));
+            i += sql.startsWith("??", i) ? 2 : 1;
+        }
+        return out.toString();
+    }
+
+    /** The arguments of a call, by the commas that are not inside of one. */
+    static java.util.List<String> arguments(String text) throws SQLException {
+        java.util.List<String> arguments = new java.util.ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        int i = 0;
+        while (i < text.length()) {
+            int behind = pastNonCode(text, i);
+            if (behind != i) {
+                i = behind;
+                continue;
+            }
+            char c = text.charAt(i);
+            depth += c == '(' || c == '[' ? 1 : c == ')' || c == ']' ? -1 : 0;
+            if (c == ',' && depth == 0) {
+                arguments.add(text.substring(start, i).strip());
+                start = i + 1;
+            }
+            i++;
+        }
+        String last = text.substring(start).strip();
+        if (!last.isEmpty() || !arguments.isEmpty()) {
+            arguments.add(last);
+        }
+        return arguments;
+    }
+
+    /** Behind the literal, quoted identifier or comment that begins here; {@code i} at code. */
+    static int pastNonCode(String sql, int i) throws SQLException {
+        return copyNonCode(sql, i, new StringBuilder(0));
     }
 
     /** The function name {@code out} ends with, in lower case and without its schema. */

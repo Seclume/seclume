@@ -120,7 +120,7 @@ public final class PgParameters {
             case Integer _ -> 23;                                       // int4
             case Long _ -> 20;                                          // int8
             case Short _, Byte _ -> 21;                                 // int2
-            case BigDecimal _, java.math.BigInteger _ -> 1700;          // numeric
+            case BigDecimal _, java.math.BigInteger _ -> 1700;          // numeric // seclume-allow: user payload, not a database password
             case Double _ -> 701;                                       // float8
             case Float _ -> 700;                                        // float4
             case Boolean _ -> 16;                                       // bool
@@ -192,7 +192,7 @@ public final class PgParameters {
         } else if (value instanceof Timestamp timestamp) {
             text = PostgresTime.of(timestamp);
         } else if (value instanceof Date date) {
-            text = PostgresTime.of(date.toLocalDate());
+            text = PostgresTime.of(date);
         } else if (value instanceof Time time) {
             text = time.toLocalTime().toString();
         } else if (value instanceof LocalDateTime dateTime) {

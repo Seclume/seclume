@@ -1405,6 +1405,22 @@ public final class PgSession implements AutoCloseable {
                         }
                     }
                     case PgProtocol.EMPTY_QUERY -> channel.endMessage();
+                    case PgProtocol.COPY_IN_RESPONSE -> {
+                        // It waits for data; left waiting, both sides did, for ever.
+                        channel.endMessage();
+                        refuseCopy("it was run as an ordinary statement");
+                        if (failure == null) {
+                            failure = notACopy();
+                        }
+                    }
+                    case PgProtocol.COPY_OUT_RESPONSE -> {
+                        channel.endMessage();
+                        if (failure == null) {
+                            failure = notACopy();
+                        }
+                    }
+                    case PgProtocol.COPY_DATA, PgProtocol.COPY_DONE -> channel.endMessage();
+                    case PgProtocol.COPY_BOTH_RESPONSE -> throw unaskedCopyBoth();
                     case PgProtocol.ERROR_RESPONSE -> {
                         SQLException error = readError();
                         // After an error a ReadyForQuery still follows;
@@ -1432,6 +1448,30 @@ public final class PgSession implements AutoCloseable {
 
     // ---- COPY -----------------------------------------------------------
 
+    private static SQLException notACopy() {
+        return new SQLException("COPY ... FROM STDIN and TO STDOUT need a stream of data - use "
+                + "connection.unwrap(PgConnection.class).copyIn or copyOut", "0A000");
+    }
+
+    /** Ends a COPY the server has started and this side has nothing for. */
+    private void refuseCopy(String why) throws IOException {
+        WireBuffer fail = channel.begin(PgProtocol.COPY_FAIL);
+        fail.putCString(why);
+        channel.end();
+        channel.flush();
+    }
+
+    /** What stopped the caller's stream, once the server's answer has been read to its end. */
+    private static SQLException streamFailed(String doing, Throwable failed) {
+        if (failed instanceof RuntimeException own) {
+            throw own;                      // the caller's, and the session is in step
+        }
+        if (failed instanceof Error own) {
+            throw own;
+        }
+        return new SQLException(doing + failed.getMessage(), "58030", failed);
+    }
+
     /** How much of the caller's stream goes into one CopyData message. */
     private static final int COPY_CHUNK = 64 * 1024;
 
@@ -1449,7 +1489,7 @@ public final class PgSession implements AutoCloseable {
     public long copyIn(String sql, java.io.InputStream data) throws SQLException {
         noNul(sql);
         flushPipeline();
-        java.io.IOException reading = null;
+        Throwable reading = null;
         try {
             // What waits is settled first, in a round trip of its own: behind a setting that
             // failed, the COPY would still run and wait for data nobody sends.
@@ -1494,9 +1534,8 @@ public final class PgSession implements AutoCloseable {
                         channel.endMessage();
                         settleParses();
                         if (reading != null) {
-                            throw new SQLException("reading the data for COPY failed - "
-                                    + "nothing was copied: " + reading.getMessage(), "58030",
-                                    reading);
+                            throw streamFailed("reading the data for COPY failed - nothing "
+                                    + "was copied: ", reading);
                         }
                         if (failure != null) {
                             throw failure;
@@ -1523,20 +1562,19 @@ public final class PgSession implements AutoCloseable {
 
     /**
      * Sends the caller's stream as CopyData, then CopyDone - or CopyFail when
-     * the stream could not be read, which is then returned.
+     * the stream could not be read. What stopped it is returned, whatever it was: thrown
+     * from here, it left the server waiting for the rest.
      */
-    private java.io.IOException streamIn(java.io.InputStream data) throws IOException {
+    private Throwable streamIn(java.io.InputStream data) throws IOException {
         byte[] chunk = new byte[COPY_CHUNK]; // seclume-allow: the caller's bulk data, not a secret
         java.lang.foreign.MemorySegment view = java.lang.foreign.MemorySegment.ofArray(chunk);
         while (true) {
             int read;
             try {
                 read = data.read(chunk);
-            } catch (java.io.IOException failed) {
-                WireBuffer out = channel.begin(PgProtocol.COPY_FAIL);
-                out.putCString("the client could not read its data: " + failed.getClass().getSimpleName());
-                channel.end();
-                channel.flush();
+            } catch (Throwable failed) {
+                refuseCopy("the client could not read its data: "
+                        + failed.getClass().getSimpleName());
                 return failed;
             }
             if (read < 0) {
@@ -1566,7 +1604,7 @@ public final class PgSession implements AutoCloseable {
     public long copyOut(String sql, java.io.OutputStream sink) throws SQLException {
         noNul(sql);
         flushPipeline();
-        java.io.IOException writing = null;
+        Throwable writing = null;
         try {
             // What waits is settled first, in a round trip of its own: behind a setting that
             // failed, the COPY would still run and wait for data nobody sends.
@@ -1594,7 +1632,7 @@ public final class PgSession implements AutoCloseable {
                                     java.lang.foreign.MemorySegment.ofArray(chunk), 0, length);
                             try {
                                 sink.write(chunk, 0, length);
-                            } catch (java.io.IOException failed) {
+                            } catch (Throwable failed) {
                                 writing = failed;
                             }
                         }
@@ -1630,8 +1668,7 @@ public final class PgSession implements AutoCloseable {
                             throw failure;
                         }
                         if (writing != null) {
-                            throw new SQLException("writing the COPY output failed: "
-                                    + writing.getMessage(), "58030", writing);
+                            throw streamFailed("writing the COPY output failed: ", writing);
                         }
                         return copiedRows();
                     }
@@ -2602,11 +2639,27 @@ public final class PgSession implements AutoCloseable {
      */
     public long[] bindAndExecuteBatch(String statement, PgParameters parameters, int count,
                                       BatchBinder binder) throws SQLException {
+        return bindAndExecuteBatch(statement, parameters, count, binder, null, null);
+    }
+
+    /**
+     * The same with the rows the executions answer - the keys of a batch of inserts.
+     *
+     * @param rows  takes them, in the order of the batch; null drops them
+     * @param known what they look like, or null when the plan is not on the server yet and
+     *              is described with this batch
+     */
+    public long[] bindAndExecuteBatch(String statement, PgParameters parameters, int count,
+                                      BatchBinder binder, RowHandler rows, List<Field> known)
+            throws SQLException {
         // Anything that really needs an answer sends the block first - that
         // is the promise of the pipeline: it saves round trips nobody waited
         // for, never a value somebody asked for.
         flushPipeline();
         long[] counts = new long[count]; // seclume-allow: update counts, not a secret
+        if (known != null) {
+            fields = known;
+        }
         int at = 0;
         SQLException refused = null;
         try {
@@ -2635,7 +2688,7 @@ public final class PgSession implements AutoCloseable {
                 channel.end();
                 channel.flush();
                 try {
-                    readBatchAnswers(counts, start, sent);
+                    readBatchAnswers(counts, start, sent, rows);
                 } catch (SQLException failed) {
                     // The server rolled the whole group back - its implicit
                     // transaction ends at the Sync - and ran nothing after the
@@ -2711,7 +2764,7 @@ public final class PgSession implements AutoCloseable {
                 channel.end();
                 channel.flush();
                 try {
-                    readBatchAnswers(counts, start, sent);
+                    readBatchAnswers(counts, start, sent, null);
                 } catch (SQLException failed) {
                     long[] sentCounts = java.util.Arrays.copyOf(counts, start + sent);
                     java.util.Arrays.fill(sentCounts, start, start + sent,
@@ -2779,7 +2832,7 @@ public final class PgSession implements AutoCloseable {
      * and a client that breaks off early leaves the session in a state the
      * next call no longer understands.
      */
-    private void readBatchAnswers(long[] counts, int from, int expected)
+    private void readBatchAnswers(long[] counts, int from, int expected, RowHandler rows)
             throws IOException, SQLException {
         int index = from;
         SQLException failure = null;
@@ -2788,7 +2841,14 @@ public final class PgSession implements AutoCloseable {
             switch (tag) {
                 case PgProtocol.ROW_DESCRIPTION -> readRowDescription();
                 case PgProtocol.DATA_ROW -> {
-                    readDataRow();                // a batch of selects: rows are not kept
+                    Row row = readDataRow();
+                    if (rows != null && failure == null) {
+                        try {
+                            rows.row(row);
+                        } catch (SQLException e) {
+                            failure = e;
+                        }
+                    }
                     channel.endMessage();
                 }
                 case PgProtocol.COMMAND_COMPLETE -> {
@@ -3677,9 +3737,16 @@ public final class PgSession implements AutoCloseable {
             }
         }
         channel.endMessage();
-        return new PgException(space.seclume.internal.ServerText.printable(message), sqlState,
-                severity, space.seclume.internal.ServerText.printable(detail));
+        PgException error = new PgException(space.seclume.internal.ServerText.printable(message),
+                sqlState, severity, space.seclume.internal.ServerText.printable(detail));
+        if (severity.equals("FATAL") || severity.equals("PANIC")) {
+            fatal = error;
+        }
+        return error;
     }
+
+    /** What the server said last before it closed the connection - see brokenConnection. */
+    private PgException fatal;
 
     private SQLException protocolError(String message) {
         return new SQLException(message, "08P01");
@@ -3733,12 +3800,12 @@ public final class PgSession implements AutoCloseable {
      * sees is the statement it interrupted failing, or finishing, on its own
      * thread.
      *
-     * <p>The race is in the protocol and not in this method. A cancel sent
-     * while nothing is running is discarded by the server; a cancel sent in
-     * the gap between two statements can stop the second one. Nothing on the
-     * client can close that gap - libpq has it too - so this does not pretend
-     * to, and a caller that needs certainty has to check what the statement
-     * did rather than assume the cancel landed.
+     * <p>The race is in the protocol: a cancel sent while nothing is running is
+     * discarded by the server, one sent in the gap between two statements can
+     * stop the second. So it goes out only while {@code run} is running, and the
+     * end of that execution waits until the server has taken it - see
+     * {@link space.seclume.internal.jdbc.CancelGate}. Without a run to ask, the
+     * gap is there.
      *
      * <p>Safe from another thread, and that is the only way it is ever called:
      * it touches nothing this session owns except two numbers that were
@@ -3748,6 +3815,11 @@ public final class PgSession implements AutoCloseable {
      *                      stream, or a server that sent no key
      */
     public void cancel() throws SQLException {
+        cancel(null);
+    }
+
+    /** @param run the execution to stop, or null for whatever runs */
+    public void cancel(space.seclume.internal.jdbc.CancelGate.Run run) throws SQLException {
         Settings where = settings;
         if (where == null) {
             throw new SQLException("this session was resumed rather than opened, so it does "
@@ -3774,12 +3846,39 @@ public final class PgSession implements AutoCloseable {
         }
         try {
             negotiateTls(aside, where);
-            aside.sendCancelRequest(backendProcessId, backendSecretKey);
-        } catch (IOException | WireBuffer.Truncated e) {
+            space.seclume.internal.jdbc.CancelGate.send(run, () -> {
+                if (channel.isAwaitingAnswer()) {
+                    deliver(aside);
+                }
+            });
+        } catch (WireBuffer.Truncated e) {
             throw new SQLNonTransientConnectionException(
                     "the cancellation could not be sent: " + e.getMessage(), "08006", e);
         } finally {
             aside.close();
+        }
+    }
+
+    /** How long the end of a statement waits at most for its cancellation to have arrived. */
+    private static final int CANCEL_WAIT_MILLIS = 2_000;
+
+    /** Sends the request and waits for the server to close: by then the backend has it. */
+    private void deliver(PgChannel aside) throws SQLException {
+        try {
+            aside.sendCancelRequest(backendProcessId, backendSecretKey);
+        } catch (IOException e) {
+            throw new SQLNonTransientConnectionException(
+                    "the cancellation could not be sent: " + e.getMessage(), "08006", e);
+        }
+        space.seclume.internal.Transport stream = aside.transport();
+        java.nio.ByteBuffer nothing = java.nio.ByteBuffer.allocateDirect(256);
+        try {
+            stream.networkTimeout(CANCEL_WAIT_MILLIS);
+            while (stream.read(nothing) >= 0) {
+                nothing.clear();
+            }
+        } catch (IOException late) {
+            // It is on its way, and more there is not to know.
         }
     }
 
@@ -3823,6 +3922,16 @@ public final class PgSession implements AutoCloseable {
     private SQLException brokenConnection(String what, Exception cause) {
         String flight = channel.flightTail();
         channel.close();
+        if (fatal != null && cause instanceof IOException) {
+            // The server has said why it closed - shut down, terminated by an administrator,
+            // idle for too long. "The connection broke" hid that, and made of a COMMIT it had
+            // never looked at one whose outcome nobody knows.
+            PgException said = flight == null ? fatal : new PgException(fatal.getMessage()
+                    + " - " + flight, fatal.getSQLState(), fatal.severity(), fatal.detail());
+            fatal = null;
+            said.addSuppressed(cause);
+            return said;
+        }
         // A message the server sent whole but wrong is a protocol violation,
         // not a line that went dead - the connection is lost either way, the
         // class tells an operator which of the two to look for.

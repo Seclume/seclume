@@ -129,9 +129,26 @@ public final class PgConnection
         String sql = "select set_config('" + name + "', "
                 + space.seclume.internal.jdbc.ContextValues.dollarQuoted(value) + ", false)";
         sessionState.note(sql);
+        boolean within = !session.hasPendingBegin() && session.transactionStatus() != 'I';
         if (name.indexOf('.') < 0) {
             session.execute(sql);
         } else {
+            session.runLater(sql);
+        }
+        if (within || session.transactionStatus() != 'I' && !session.hasPendingBegin()) {
+            contextWithin.put(name, sql);
+        }
+    }
+
+    /**
+     * What was set while a transaction was open. PostgreSQL takes it back with a rollback, and
+     * the connection was then another tenant's than the application had said last; it is set
+     * again behind one.
+     */
+    private final java.util.Map<String, String> contextWithin = new java.util.LinkedHashMap<>();
+
+    private void contextAgain() throws SQLException {
+        for (String sql : contextWithin.values()) {
             session.runLater(sql);
         }
     }
@@ -319,7 +336,7 @@ public final class PgConnection
         connection.transactionPooler("transaction".equals(facts.option("proxyMode")));
         connection.rewriteBatchedInserts(Boolean.parseBoolean(
                 facts.option("rewriteBatchedInserts")));
-        connection.typedParameters(!"false".equals(facts.option("typedParameters")));
+        connection.typedParameters(!"unspecified".equals(facts.option("parameterTypes")));
         String autosave = facts.option("autosave");
         if (autosave != null) {
             session.autosave(PgSession.Autosave.valueOf(autosave));
@@ -356,7 +373,7 @@ public final class PgConnection
                         "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts),
                         "statementCacheSize", Integer.toString(statementCacheSize),
                         "autosave", session.autosave().name(),
-                        "typedParameters", Boolean.toString(typedParameters),
+                        "parameterTypes", typedParameters ? "java" : "unspecified",
                         "idlePlans", idle.toString()));
     }
 
@@ -677,8 +694,11 @@ public final class PgConnection
         sql = space.seclume.internal.jdbc.JdbcEscapes.translate(sql,
                 space.seclume.internal.jdbc.JdbcEscapes.Dialect.POSTGRESQL);
         checkOpen();
-        PgPreparedStatement statement = (PgPreparedStatement) prepareStatement(
-                PgStatement.withReturning(sql, columnNames));
+        String returning = PgKeys.returning(sql, columnNames);
+        if (returning == null) {
+            return prepareStatement(sql);       // writes no rows, so it has no keys
+        }
+        PgPreparedStatement statement = (PgPreparedStatement) prepareStatement(returning);
         statement.expectGeneratedKeys();
         return statement;
     }
@@ -838,6 +858,10 @@ public final class PgConnection
         } catch (SQLException failure) {
             throw space.seclume.TransactionResolutionUnknownException.duringCommit(failure);
         }
+        if ("ROLLBACK".equals(session.lastCommandTag())) {
+            contextAgain();                     // a failed transaction ends in none other
+        }
+        contextWithin.clear();
     }
 
     private void rollbackPending() throws SQLException {
@@ -849,6 +873,8 @@ public final class PgConnection
         // group and hide the rollback behind its own error.
         session.discardPending();
         session.execute("rollback");
+        contextAgain();
+        contextWithin.clear();
     }
 
     private void requireManualCommit(String what) throws SQLException {
@@ -880,6 +906,7 @@ public final class PgConnection
             case TRANSACTION_READ_UNCOMMITTED -> "read uncommitted";
             default -> throw new SQLException("unknown transaction isolation level: " + level);
         };
+        refuseWithin("the isolation level");
         isolation = level;
         if (transactionPooler) {
             session.setBeginStatement(beginStatement());
@@ -948,6 +975,7 @@ public final class PgConnection
     public void setReadOnly(boolean value) throws SQLException {
         checkOpen();
         if (value != readOnly) {
+            refuseWithin("read-only");
             readOnly = value;
             if (transactionPooler) {
                 session.setBeginStatement(beginStatement());
@@ -955,6 +983,18 @@ public final class PgConnection
             }
             session.runLater("set session characteristics as transaction "
                     + (value ? "read only" : "read write"));
+        }
+    }
+
+    /**
+     * What the session is set to holds from the next transaction on, and a rollback of this
+     * one takes it back - while the connection went on saying that it was set. Refused, as
+     * pgjdbc does.
+     */
+    private void refuseWithin(String what) throws SQLException {
+        if (session.transactionStatus() != 'I') {
+            throw new SQLException(what + " cannot be changed while a transaction is open - "
+                    + "commit or roll back first", "25001");
         }
     }
 
@@ -991,6 +1031,7 @@ public final class PgConnection
         session.discardPending();
         session.execute("rollback to savepoint "
                 + requirePlainName(savepoint.getSavepointName()));
+        contextAgain();
     }
 
     @Override
@@ -1095,12 +1136,10 @@ public final class PgConnection
         if (closed || !session.isOpen()) {
             return false;
         }
-        try {
-            session.execute("select 1");
-            return true;
-        } catch (SQLException e) {
-            return false;
-        }
+        // An empty statement: the server answers it in a failed transaction as well, where
+        // "select 1" is refused and the connection was called invalid.
+        return space.seclume.internal.jdbc.Validation.answers(session.transport(), timeout,
+                () -> session.execute(""));
     }
 
     /**
@@ -1404,7 +1443,7 @@ public final class PgConnection
             } catch (Exception other) {
                 throw new SQLException(other.getMessage(), other);
             }
-            deadline.check();
+            // Without an error it was done, late or not - see PgStatement.underDeadline.
         }
     }
 

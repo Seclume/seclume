@@ -25,6 +25,10 @@ import space.seclume.postgresql.PgSession;
  *   <li><code>{call p(?, ?)}</code> becomes {@code CALL p($1, $2)};
  *   <li><code>{? = call f(?)}</code> becomes {@code SELECT * FROM f($1)},
  *       and the return value is the first column.
+ *   <li><code>{call f(?, ?)}</code> of a function becomes {@code SELECT * FROM f($1)}, without
+ *       the arguments that are only registered as outputs: a function has none in their
+ *       place. The catalog says once which of the two a name is; most code written for
+ *       PostgreSQL before it had procedures calls functions this way.
  * </ul>
  *
  * <p><b>The renumbering is the part to be careful with.</b> In the second
@@ -65,6 +69,15 @@ final class PgCallableStatement extends PgPreparedStatement implements OutParame
     /** The placeholder a caller's parameter number stands for. */
     private int wireIndex(int index) throws SQLException {
         int shifted = call.returnsValue() ? index - 1 : index;
+        if (arguments != null && shifted > 0) {
+            for (int i = 0; i < arguments.length; i++) {
+                if (arguments[i] == shifted) {
+                    return i + 1;
+                }
+            }
+            throw new SQLException("parameter " + index + " is an output of a function, which "
+                    + "takes no value in its place", "07009");
+        }
         if (shifted < 1) {
             throw new SQLException("parameter 1 of this call is its return value - it is read "
                     + "with a getter after the call, not set before it");
@@ -182,8 +195,93 @@ final class PgCallableStatement extends PgPreparedStatement implements OutParame
 
     // ---- executing ---------------------------------------------------------
 
+    /** The placeholders a function is called with, by their number in the call; else null. */
+    private int[] arguments;
+
+    /** Whether each routine called so far is a function, by the URL and its name. */
+    private static final java.util.Map<String, Boolean> FUNCTIONS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final String KIND_QUERY = """
+            select bool_and(p.prokind <> 'p')
+              from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+             where p.proname = ?
+               and case when cast(? as text) is null then pg_catalog.pg_function_is_visible(p.oid)
+                        when cast(? as text) = 'pg_temp' then n.nspname like 'pg\\_temp\\_%'
+                        else n.nspname = cast(? as text) end""";
+
+    private boolean isFunction() throws SQLException {
+        String key = connection.url() + ' ' + call.name();
+        Boolean known = FUNCTIONS.get(key);
+        if (known == null && beforeProcedures()) {
+            return true;
+        }
+        if (known == null) {
+            int dot = call.name().lastIndexOf('.');
+            String schema = dot < 0 ? null : folded(call.name().substring(0, dot));
+            try (java.sql.PreparedStatement ask = connection.prepareStatement(KIND_QUERY)) {
+                ask.setString(1, folded(call.name().substring(dot + 1)));
+                for (int i = 2; i <= 4; i++) {
+                    ask.setString(i, schema);
+                }
+                try (ResultSet kind = ask.executeQuery()) {
+                    known = kind.next() && kind.getBoolean(1);
+                    if (kind.wasNull()) {
+                        return false;           // there is none yet: CALL says so
+                    }
+                }
+            }
+            if (FUNCTIONS.size() < 1024) {
+                FUNCTIONS.put(key, known);
+            }
+        }
+        return known;
+    }
+
+    /** PostgreSQL has procedures, and CALL, from 11 on. */
+    private boolean beforeProcedures() throws SQLException {
+        String version = connection.session().parameters().getOrDefault("server_version", "");
+        int end = 0;
+        while (end < version.length() && Character.isDigit(version.charAt(end))) {
+            end++;
+        }
+        return end > 0 && end < 4 && Integer.parseInt(version.substring(0, end)) < 11;
+    }
+
+    /** An identifier as the catalog has it: in lower case unless it is quoted. */
+    private static String folded(String identifier) {
+        String text = identifier.trim();
+        return text.startsWith("\"") ? unquoted(text) : text.toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** The call as a query, once it is known to be of a function. */
+    private void asFunction() throws SQLException {
+        if (call.returnsValue() || arguments != null || !isFunction()) {
+            return;
+        }
+        String text = call.arguments();
+        StringBuilder kept = new StringBuilder();
+        java.util.stream.IntStream.Builder placeholders = java.util.stream.IntStream.builder();
+        int counted = 0;
+        for (String argument : PgSqlRewriter.arguments(text)) {
+            int marks = PgSqlRewriter.rewrite(argument).parameters();
+            if (argument.equals("?") && outputs.contains(counted + 1) && !given(counted + 1)) {
+                counted++;
+                continue;
+            }
+            kept.append(kept.isEmpty() ? "" : ", ").append(argument);
+            for (int i = 0; i < marks; i++) {
+                placeholders.add(++counted);
+            }
+        }
+        int[] keep = placeholders.build().toArray();
+        retext("select * from " + call.name() + "(" + kept + ")", keep);
+        arguments = keep;
+    }
+
     @Override
     public boolean execute() throws SQLException {
+        asFunction();
         bindUnsetOutputs();
         boolean hasResult = super.execute();
         takeOutputs();
@@ -205,6 +303,7 @@ final class PgCallableStatement extends PgPreparedStatement implements OutParame
             throw new SQLException("this call has output parameters - run it with execute() and "
                     + "read them with the getters");
         }
+        asFunction();
         return super.executeQuery();
     }
 
@@ -215,8 +314,8 @@ final class PgCallableStatement extends PgPreparedStatement implements OutParame
      */
     private void bindUnsetOutputs() throws SQLException {
         for (int index : outputs) {
-            if (call.returnsValue() && index == 1) {
-                continue;                     // the return value has no placeholder to bind
+            if (call.returnsValue() && index == 1 || arguments != null) {
+                continue;                     // it has no placeholder to bind
             }
             int wire = wireIndex(index);
             if (parameters().get(wire) == null) {

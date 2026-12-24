@@ -2510,12 +2510,19 @@ public final class TdsSession implements AutoCloseable {
      * @throws SQLException if the ATTENTION could not be written
      */
     public void cancel() throws SQLException {
-        try {
-            channel.sendAttention();
-        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
-            throw new SQLNonTransientConnectionException(
-                    "the cancellation could not be sent: " + e.getMessage(), "08006", e);
-        }
+        cancel(null);
+    }
+
+    /** The same for one execution: a late one is not sent into the next. */
+    public void cancel(space.seclume.internal.jdbc.CancelGate.Run run) throws SQLException {
+        space.seclume.internal.jdbc.CancelGate.send(run, () -> {
+            try {
+                channel.sendAttention();
+            } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+                throw new SQLNonTransientConnectionException(
+                        "the cancellation could not be sent: " + e.getMessage(), "08006", e);
+            }
+        });
     }
 
     /**

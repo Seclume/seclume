@@ -105,6 +105,9 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         collectingSql = sql;
         collect(session, handler -> session.sqlBatch(sql, handler));
     }
+    private final space.seclume.internal.jdbc.CancelGate gate =
+            new space.seclume.internal.jdbc.CancelGate();
+
     /**
      * Runs one statement under this statement's time limit.
      *
@@ -115,8 +118,10 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
      * {@link space.seclume.internal.jdbc.Deadline}.
      */
     final void underDeadline(String sql, Work body) throws SQLException {
-        try (space.seclume.internal.jdbc.Deadline deadline =
-                     space.seclume.internal.jdbc.Deadline.forStatement(queryTimeout, this::stopNow,
+        try (space.seclume.internal.jdbc.CancelGate.Run run = gate.begin();
+             space.seclume.internal.jdbc.Deadline deadline =
+                     space.seclume.internal.jdbc.Deadline.forStatement(queryTimeout,
+                             () -> connection.session().cancel(run),
                              // A server that ignores the cancellation and trickles
                              // a byte now and then: closed after the grace.
                              () -> connection.session().transport().close())) {
@@ -154,11 +159,6 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
     @FunctionalInterface
     interface Work {
         void run() throws SQLException;
-    }
-
-    /** What the deadline runs when the time is up. */
-    private void stopNow() throws SQLException {
-        connection.session().cancel();
     }
 
 
@@ -1119,7 +1119,7 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         // ordinary outcome of the race this method is in - it is the one
         // method on this class that is called from another thread.
         checkOpen();
-        connection.session().cancel();
+        connection.session().cancel(gate.running());
     }
 
     @Override

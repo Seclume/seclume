@@ -1981,7 +1981,7 @@ class LocalJdbcTest {
     /**
      * A {@code timestamp} is the Timestamp its text is, through the direct
      * path of getTimestamp, and getDate and getTime take the same fields;
-     * infinity answers with an SQLException. A BC date and a year past 9999 are read, by
+     * infinity is the value pgjdbc has for it. A BC date and a year past 9999 are read, by
      * getDate too, which made a day in the year 44 of the first.
      */
     @Test
@@ -2022,7 +2022,14 @@ class LocalJdbcTest {
                 one.setString(1, odd);
                 try (ResultSet rows = one.executeQuery()) {
                     assertTrue(rows.next());
-                    assertThrows(SQLException.class, () -> rows.getTimestamp(1), odd);
+                    java.sql.Timestamp at = rows.getTimestamp(1);
+                    assertEquals(odd.startsWith("-") ? -9223372036832400000L
+                            : 9223372036825200000L, at.getTime());
+                    one.setTimestamp(1, at);
+                }
+                try (ResultSet rows = one.executeQuery()) {
+                    assertTrue(rows.next());
+                    assertEquals(odd, rows.getString(1));
                 }
             }
         }

@@ -2579,6 +2579,16 @@ public final class MySession implements AutoCloseable {
      *                      connection could not be made
      */
     public void cancel() throws SQLException {
+        cancel(null);
+    }
+
+    /**
+     * The same, sent only while {@code run} is running, and with the end of that execution
+     * waiting for the server's answer to it - see
+     * {@link space.seclume.internal.jdbc.CancelGate}. The login on the second connection
+     * takes its time, and the statement it was for may be over by then.
+     */
+    public void cancel(space.seclume.internal.jdbc.CancelGate.Run run) throws SQLException {
         Settings where = settings;
         if (where == null) {
             throw new SQLException("this session was resumed rather than opened, so it does "
@@ -2610,7 +2620,11 @@ public final class MySession implements AutoCloseable {
                         + "reached another server than the one this session is on - the "
                         + "same connection id there belongs to somebody else", "0A000");
             }
-            aside.execute("kill query " + connectionId);
+            space.seclume.internal.jdbc.CancelGate.send(run, () -> {
+                if (channel.isAwaitingAnswer()) {
+                    aside.execute("kill query " + connectionId);
+                }
+            });
         }
     }
 

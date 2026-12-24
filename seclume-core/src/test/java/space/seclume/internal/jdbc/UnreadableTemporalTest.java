@@ -24,8 +24,7 @@ import org.junit.jupiter.api.Test;
  * of {@code Timestamp.valueOf}, {@code Date.valueOf} or {@code java.time}.
  *
  * <p>Review round 4: what servers send in ordinary use - MySQL's zero date
- * {@code 0000-00-00 00:00:00} where the SQL mode allows it, PostgreSQL's
- * {@code infinity} and {@code -infinity}, a year past any server's - went through
+ * {@code 0000-00-00 00:00:00} where the SQL mode allows it, a year past any server's - went through
  * {@code getTimestamp}, {@code getDate}, {@code getObject(i, LocalDateTime.class)}
  * and the rest as {@code IllegalArgumentException} or
  * {@code DateTimeParseException}, past an application's
@@ -34,7 +33,7 @@ import org.junit.jupiter.api.Test;
 class UnreadableTemporalTest {
 
     private static final String[] VALUES = {
-            "0000-00-00 00:00:00", "0000-00-00", "infinity", "-infinity", "1234567-01-01 00:00:00",
+            "0000-00-00 00:00:00", "0000-00-00", "1234567-01-01 00:00:00",
             "not a date at all"};
 
     private static ListResultSet rows(String... values) {
@@ -102,5 +101,26 @@ class UnreadableTemporalTest {
     @FunctionalInterface
     private interface Getter {
         Object get() throws Exception;
+    }
+
+    /** PostgreSQL's open ends are values: the ones its own driver has for them. */
+    @Test
+    void infinityIsAValue() throws Exception {
+        try (ListResultSet rows = rows("infinity", "-infinity")) {
+            assertTrue(rows.next());
+            assertEquals(PostgresTime.INFINITY, rows.getTimestamp(1).getTime());
+            assertEquals(PostgresTime.INFINITY, rows.getDate(1).getTime());
+            assertEquals(LocalDateTime.MAX, rows.getObject(1, LocalDateTime.class));
+            assertEquals(java.time.LocalDate.MAX, rows.getObject(1, java.time.LocalDate.class));
+            assertEquals(java.time.OffsetDateTime.MAX,
+                    rows.getObject(1, java.time.OffsetDateTime.class));
+            assertTrue(rows.next());
+            assertEquals(PostgresTime.MINUS_INFINITY, rows.getTimestamp(1).getTime());
+            assertEquals(PostgresTime.MINUS_INFINITY, rows.getDate(1).getTime());
+            assertEquals(LocalDateTime.MIN, rows.getObject(1, LocalDateTime.class));
+            assertEquals(java.time.LocalDate.MIN, rows.getObject(1, java.time.LocalDate.class));
+            assertEquals(java.time.OffsetDateTime.MIN,
+                    rows.getObject(1, java.time.OffsetDateTime.class));
+        }
     }
 }

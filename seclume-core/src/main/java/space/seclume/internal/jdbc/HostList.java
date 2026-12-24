@@ -426,10 +426,15 @@ public final class HostList {
                 + hosts + "): " + failure.getMessage(), "08001", failure);
     }
 
-    /** SQLState class 08 - the connection, as opposed to what was asked. */
+    /**
+     * SQLState class 08 - the connection, as opposed to what was asked - and a server that is
+     * there and lets nobody in: PostgreSQL shutting down (57P01, 57P02), starting up or
+     * recovering (57P03), or full (53300). The next one is asked, as after a refused connect.
+     */
     private static boolean isUnreachable(SQLException failure) {
         String state = failure.getSQLState();
-        return state != null && state.startsWith("08");
+        return state != null && (state.startsWith("08") || state.equals("57P01")
+                || state.equals("57P02") || state.equals("57P03") || state.equals("53300"));
     }
 
     @Override

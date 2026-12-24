@@ -22,17 +22,11 @@ class PgUpdateOptionsTest {
         @Override void checkOpen() { }
 
         @Override
-        public long executeLargeUpdate(String sql) throws SQLException {
-            execute(sql);
-            return getLargeUpdateCount();
-        }
-
-        @Override
-        public boolean execute(String sql) throws SQLException {
+        void run(String sql) throws SQLException {
             sent = sql;
             completed("UPDATE 0");
             completed("UPDATE 2147483648");
-            return getMoreResults();
+            getMoreResults();
         }
     }
 

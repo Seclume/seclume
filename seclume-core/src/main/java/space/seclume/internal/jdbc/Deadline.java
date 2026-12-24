@@ -228,7 +228,10 @@ public final class Deadline implements AutoCloseable {
     }
 
     /**
-     * What to do when the statement came back <b>without</b> failing.
+     * What to do when the statement came back <b>without</b> failing, and nothing says that it
+     * was done: a driver whose server ends what it stops with an error does not ask, and no
+     * driver asks about a write that came back with its count. That one is committed, and
+     * "was cancelled" sends the caller to do it a second time.
      *
      * <p>Not a formality, and MySQL is why. A cancelled {@code SLEEP()} there
      * returns 1 instead of 0 and the statement succeeds - so a driver that

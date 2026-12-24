@@ -43,4 +43,38 @@ class PostgresTimeTest {
                 PostgresTime.of(LocalDateTime.of(-43, 3, 15, 1, 2, 3, 500_000_000)));
         assertEquals("10:11:00", PostgresTime.of(LocalTime.of(10, 11)));
     }
+
+    /** What an open end is in Java goes back as the open end, and the day beside it does not. */
+    @Test
+    void infinityIsWrittenAsInfinity() {
+        assertEquals("infinity", PostgresTime.of(new Timestamp(PostgresTime.INFINITY)));
+        assertEquals("-infinity", PostgresTime.of(new Timestamp(PostgresTime.MINUS_INFINITY)));
+        assertEquals("infinity", PostgresTime.of(new java.sql.Date(PostgresTime.INFINITY)));
+        assertEquals("-infinity", PostgresTime.of(new java.sql.Date(PostgresTime.MINUS_INFINITY)));
+        assertEquals("infinity", PostgresTime.of(LocalDate.MAX));
+        assertEquals("-infinity", PostgresTime.of(LocalDate.MIN));
+        assertEquals("infinity", PostgresTime.of(LocalDateTime.MAX));
+        assertEquals("-infinity", PostgresTime.of(LocalDateTime.MIN));
+        assertEquals("infinity", PostgresTime.of(java.time.OffsetDateTime.MAX));
+        assertEquals("-infinity", PostgresTime.of(java.time.OffsetDateTime.MIN));
+        assertEquals("999999999-12-30", PostgresTime.of(LocalDate.MAX.minusDays(1)));
+        assertEquals("2024-05-06", PostgresTime.of(java.sql.Date.valueOf("2024-05-06")));
+    }
+
+    /**
+     * Before a zone had a standard time its offset had seconds, which java.sql and java.time
+     * count differently: the text has to be the moment and its fields.
+     */
+    @Test
+    void anOldTimestampKeepsItsFieldsAndItsMoment() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Europe/Vienna"));
+        Timestamp old = Timestamp.valueOf("1850-06-01 12:00:00");
+        String text = PostgresTime.of(old);
+        assertEquals("1850-06-01 12:00:00", text.substring(0, 19));
+        java.time.ZoneOffset offset = java.time.ZoneOffset.of(text.substring(19));
+        assertEquals(old.getTime(), LocalDateTime.of(1850, 6, 1, 12, 0)
+                .toInstant(offset).toEpochMilli());
+        Timestamp early = Timestamp.valueOf("1969-12-31 23:59:59.25");
+        assertEquals("1969-12-31 23:59:59.25+01:00", PostgresTime.of(early));
+    }
 }

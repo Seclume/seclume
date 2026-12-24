@@ -114,6 +114,9 @@ class OraStatement implements Statement, TtcResult.RowHandler {
         return hasRows[0];
     }
 
+    private final space.seclume.internal.jdbc.CancelGate gate =
+            new space.seclume.internal.jdbc.CancelGate();
+
     /**
      * Runs one statement under this statement's time limit.
      *
@@ -124,8 +127,10 @@ class OraStatement implements Statement, TtcResult.RowHandler {
      * {@link space.seclume.internal.jdbc.Deadline}.
      */
     final void underDeadline(String sql, Work body) throws SQLException {
-        try (space.seclume.internal.jdbc.Deadline deadline =
-                     space.seclume.internal.jdbc.Deadline.forStatement(queryTimeout, this::stopNow,
+        try (space.seclume.internal.jdbc.CancelGate.Run run = gate.begin();
+             space.seclume.internal.jdbc.Deadline deadline =
+                     space.seclume.internal.jdbc.Deadline.forStatement(queryTimeout,
+                             () -> connection.session().cancel(run),
                              // A server that ignores the cancellation and trickles
                              // a byte now and then: closed after the grace.
                              () -> connection.session().transport().close())) {
@@ -137,7 +142,10 @@ class OraStatement implements Statement, TtcResult.RowHandler {
             // And the statement that came back without failing: on MySQL a
             // cancelled SLEEP() succeeds, so a check only on the failure path
             // would let a timed-out statement through as a short answer.
-            deadline.check();
+            // Not a write that came back with its count, nor a batch: that was done.
+            if (sql != null && updateCount <= 0) {
+                deadline.check();
+            }
         }
     }
 
@@ -163,11 +171,6 @@ class OraStatement implements Statement, TtcResult.RowHandler {
     @FunctionalInterface
     interface Work {
         void run() throws SQLException;
-    }
-
-    /** What the deadline runs when the time is up. */
-    private void stopNow() throws SQLException {
-        connection.session().cancel();
     }
 
     private boolean runNow(String sql, space.seclume.oracle.net.TtcBinds binds)
@@ -1010,7 +1013,7 @@ class OraStatement implements Statement, TtcResult.RowHandler {
         // ordinary outcome of the race this method is in - it is the one
         // method on this class that is called from another thread.
         checkOpen();
-        connection.session().cancel();
+        connection.session().cancel(gate.running());
     }
 
     @Override

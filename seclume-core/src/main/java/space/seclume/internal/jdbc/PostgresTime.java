@@ -5,7 +5,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 
@@ -18,18 +17,46 @@ import java.time.format.DateTimeFormatter;
  */
 public final class PostgresTime {
 
+    /** What {@code infinity} is as a {@code Timestamp} or a {@code Date}, as with pgjdbc. */
+    public static final long INFINITY = 9_223_372_036_825_200_000L;
+    /** And {@code -infinity}. */
+    public static final long MINUS_INFINITY = -9_223_372_036_832_400_000L;
+
     private PostgresTime() {
     }
 
+    /** 1 for {@code infinity}, -1 for {@code -infinity}, 0 for everything else. */
+    static int infinity(String text) {
+        return "infinity".equals(text) ? 1 : "-infinity".equals(text) ? -1 : 0;
+    }
+
+    private static String infinite(boolean later) {
+        return later ? "infinity" : "-infinity";
+    }
+
+    public static String of(java.sql.Date date) {
+        long at = date.getTime();
+        return at == INFINITY || at == MINUS_INFINITY ? infinite(at > 0) : of(date.toLocalDate());
+    }
+
     public static String of(LocalDate date) {
+        if (date.equals(LocalDate.MAX) || date.equals(LocalDate.MIN)) {
+            return infinite(date.getYear() > 0);
+        }
         return day(date) + era(date);
     }
 
     public static String of(LocalDateTime at) {
+        if (at.equals(LocalDateTime.MAX) || at.equals(LocalDateTime.MIN)) {
+            return infinite(at.getYear() > 0);
+        }
         return day(at.toLocalDate()) + ' ' + of(at.toLocalTime()) + era(at.toLocalDate());
     }
 
     public static String of(OffsetDateTime at) {
+        if (at.equals(OffsetDateTime.MAX) || at.equals(OffsetDateTime.MIN)) {
+            return infinite(at.getYear() > 0);
+        }
         return zoned(at.toLocalDateTime(), at.getOffset());
     }
 
@@ -44,8 +71,16 @@ public final class PostgresTime {
      * leaves the offset, as before.
      */
     public static String of(Timestamp at) {
-        return zoned(at.toLocalDateTime(),
-                ZoneId.systemDefault().getRules().getOffset(at.toInstant()));
+        long millis = at.getTime();
+        if (millis == INFINITY || millis == MINUS_INFINITY) {
+            return infinite(millis > 0);
+        }
+        // The offset its fields have, and not the one java.time gives the zone at that moment:
+        // for the years before a zone kept a standard time the two differ by minutes, and the
+        // value was stored that much beside itself.
+        LocalDateTime fields = at.toLocalDateTime();
+        long offset = fields.toEpochSecond(ZoneOffset.UTC) - Math.floorDiv(millis, 1000L);
+        return zoned(fields, ZoneOffset.ofTotalSeconds((int) offset));
     }
 
     /** Seconds always written: {@code LocalTime.toString} leaves them out at :00. */

@@ -831,12 +831,8 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         if (closed || !session.isOpen()) {
             return false;
         }
-        try {
-            session.execute("select 1");
-            return true;
-        } catch (SQLException e) {
-            return false;
-        }
+        return space.seclume.internal.jdbc.Validation.answers(session.transport(), timeout,
+                () -> session.execute("select 1"));
     }
 
     /**

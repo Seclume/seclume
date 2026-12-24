@@ -1,0 +1,214 @@
+package space.seclume.postgresql.jdbc;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.sql.BatchUpdateException;
+import java.sql.CallableStatement;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Types;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * Generated keys, calls, arrays and other things an application takes for granted because
+ * pgjdbc does them. Each of these did something else.
+ */
+@Timeout(120)
+class LocalKeysAndCallsTest {
+
+    private static String url;
+
+    @BeforeAll
+    static void theServer() {
+        url = LocalServer.url();
+    }
+
+    private static Connection connect(String... first) throws SQLException {
+        Connection connection = DriverManager.getConnection(url);
+        try (Statement statement = connection.createStatement()) {
+            for (String sql : first) {
+                statement.execute(sql);
+            }
+        }
+        return connection;
+    }
+
+    private static List<String> texts(ResultSet rows) throws SQLException {
+        List<String> all = new ArrayList<>();
+        try (rows) {
+            while (rows.next()) {
+                all.add(rows.getString(1));
+            }
+        }
+        return all;
+    }
+
+    /** One key for each row of a batch, on the first execution of the plan and later ones. */
+    @Test
+    void aBatchReportsTheKeyOfEveryRow() throws Exception {
+        try (Connection c = connect("create temp table keyed (id serial, v int unique)");
+             PreparedStatement insert = c.prepareStatement("insert into keyed (v) values (?)",
+                     Statement.RETURN_GENERATED_KEYS)) {
+            for (int round = 0; round < 3; round++) {
+                for (int i = 0; i < 3; i++) {
+                    insert.setInt(1, round * 10 + i);
+                    insert.addBatch();
+                }
+                assertArrayEquals(new int[] {1, 1, 1}, insert.executeBatch());
+                int first = round * 3 + 1;
+                assertEquals(List.of("" + first, "" + (first + 1), "" + (first + 2)),
+                        texts(insert.getGeneratedKeys()));
+            }
+            insert.setInt(1, 100);
+            insert.addBatch();
+            insert.setInt(1, 0);                    // is there
+            insert.addBatch();
+            assertThrows(BatchUpdateException.class, insert::executeBatch);
+            insert.setInt(1, 101);
+            assertEquals(1, insert.executeUpdate());
+            assertEquals(1, texts(insert.getGeneratedKeys()).size());
+        }
+    }
+
+    @Test
+    void aStatementWithoutRowsToWriteIsRunAsItIs() throws Exception {
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            assertFalse(s.execute("create temp table plain (id serial, v int)",
+                    Statement.RETURN_GENERATED_KEYS));
+            assertTrue(s.execute("select 7", Statement.RETURN_GENERATED_KEYS));
+            assertEquals(List.of("7"), texts(s.getResultSet()));
+            assertEquals(1, s.executeUpdate("insert into plain (v) values (1) -- by hand",
+                    new String[] {"id"}));
+            assertEquals(List.of("1"), texts(s.getGeneratedKeys()));
+        }
+    }
+
+    /** Most code from before PostgreSQL 11 calls its functions so. */
+    @Test
+    void aFunctionIsCalledLikeAProcedure() throws Exception {
+        try (Connection c = connect(
+                "create or replace function pg_temp.twice(a int, out b int, out c text) "
+                        + "language sql as $$ select a * 2, 'x' || a $$",
+                "create or replace procedure pg_temp.half(a int, inout b int) "
+                        + "language plpgsql as $$ begin b := a / 2; end $$")) {
+            for (int round = 0; round < 2; round++) {
+                try (CallableStatement call = c.prepareCall("{call pg_temp.twice(?, ?, ?)}")) {
+                    call.registerOutParameter(2, Types.INTEGER);
+                    call.registerOutParameter(3, Types.VARCHAR);
+                    for (int i = 1; i <= 3; i++) {
+                        call.setInt(1, i);
+                        call.execute();
+                        assertEquals(2 * i, call.getInt(2));
+                        assertEquals("x" + i, call.getString(3));
+                    }
+                    assertThrows(SQLException.class, () -> call.setInt(2, 1));
+                }
+                try (CallableStatement call = c.prepareCall("{call pg_temp.half(?, ?)}")) {
+                    call.setInt(1, 10);
+                    call.registerOutParameter(2, Types.INTEGER);
+                    call.execute();
+                    assertEquals(5, call.getInt(2));
+                }
+                try (CallableStatement call = c.prepareCall("{call upper(?)}")) {
+                    call.setString(1, "abc");
+                    assertTrue(call.execute());
+                    assertEquals(List.of("ABC"), texts(call.getResultSet()));
+                }
+            }
+            try (CallableStatement none = c.prepareCall("{call no_such_routine(?)}")) {
+                none.setInt(1, 1);
+                assertEquals("42883", assertThrows(SQLException.class, none::execute).getSQLState());
+            }
+        }
+    }
+
+    @Test
+    void severalStatementsRunWithAFetchSizeToo() throws Exception {
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            c.setAutoCommit(false);
+            s.setFetchSize(2);
+            assertTrue(s.execute("select 1; select 2"));
+            assertEquals(List.of("1"), texts(s.getResultSet()));
+            assertTrue(s.getMoreResults());
+            assertEquals(List.of("2"), texts(s.getResultSet()));
+            assertEquals(List.of("1", "2", "3", "4", "5"),
+                    texts(s.executeQuery("select generate_series(1, 5);")));
+        }
+    }
+
+    @Test
+    void twoQuestionMarksAreAnOperatorWithAndWithoutParameters() throws Exception {
+        try (Connection c = connect(); Statement s = c.createStatement();
+             PreparedStatement p = c.prepareStatement("select '{\"a\":1}'::jsonb ?? ?")) {
+            assertEquals(List.of("t"), texts(s.executeQuery("select '{\"a\":1}'::jsonb ?? 'a'")));
+            assertEquals(List.of("f"), texts(s.executeQuery("select '{\"a\":1}'::jsonb ? 'b'")));
+            p.setString(1, "a");
+            assertEquals(List.of("t"), texts(p.executeQuery()));
+        }
+    }
+
+    @Test
+    void setObjectMakesTheTypeItIsTold() throws Exception {
+        try (Connection c = connect();
+             PreparedStatement p = c.prepareStatement("select pg_typeof(?), ?")) {
+            p.setObject(1, "5", Types.INTEGER);
+            p.setObject(2, 5.7, Types.INTEGER);
+            try (ResultSet rows = p.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals("integer", rows.getString(1));
+                assertEquals("5", rows.getString(2));
+            }
+            assertThrows(SQLException.class, () -> p.setObject(1, "x", Types.INTEGER));
+        }
+    }
+
+    @Test
+    void anUpdateThatReturnsRowsIsRefused() throws Exception {
+        try (Connection c = connect("create temp table answering (v int)");
+             PreparedStatement p = c.prepareStatement("insert into answering values (1) returning v")) {
+            assertThrows(SQLException.class, p::executeUpdate);
+            assertTrue(p.execute());
+            assertEquals(List.of("1"), texts(p.getResultSet()));
+        }
+    }
+
+    @Test
+    void arraysAreTypedAllTheWayDown() throws Exception {
+        try (Connection c = connect(); Statement s = c.createStatement();
+             ResultSet row = s.executeQuery("select array[[1,2],[3,null]], array[1,2]::oid[], "
+                     + "array['2024-01-02'::date], array['2024-01-02 03:04:05'::timestamp], "
+                     + "array['(1,2),(3,4)'::box, '(5,6),(7,8)'::box], '1 2'::int2vector, "
+                     + "array[1.5, null]::numeric[], array[true,false], "
+                     + "array['a','NULL',null]")) {
+            assertTrue(row.next());
+            assertArrayEquals(new Integer[][] {{1, 2}, {3, null}},
+                    (Integer[][]) row.getArray(1).getArray());
+            assertArrayEquals(new Long[] {1L, 2L}, (Object[]) row.getArray(2).getArray());
+            assertArrayEquals(new java.sql.Date[] {java.sql.Date.valueOf("2024-01-02")},
+                    (Object[]) row.getArray(3).getArray());
+            assertArrayEquals(new java.sql.Timestamp[] {
+                java.sql.Timestamp.valueOf("2024-01-02 03:04:05")},
+                    (Object[]) row.getArray(4).getArray());
+            assertEquals(2, ((Object[]) row.getArray(5).getArray()).length);
+            assertEquals(2, java.lang.reflect.Array.getLength(row.getArray(6).getArray()));
+            assertArrayEquals(new java.math.BigDecimal[] {new java.math.BigDecimal("1.5"), null},
+                    (Object[]) row.getArray(7).getArray());
+            assertArrayEquals(new Boolean[] {true, false}, (Object[]) row.getArray(8).getArray());
+            assertArrayEquals(new String[] {"a", "NULL", null},
+                    (Object[]) row.getArray(9).getArray());
+        }
+    }
+}

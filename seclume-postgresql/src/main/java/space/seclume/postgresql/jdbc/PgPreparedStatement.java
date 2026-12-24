@@ -49,7 +49,7 @@ class PgPreparedStatement extends PgStatement
 
     private String sql;
     /** As the caller wrote it. */
-    private final String originalSql;
+    private String originalSql;
     /**
      * The text of the plan this statement holds, in the caller's spelling -
      * the key the connection caches it under. The caller's text, or its form
@@ -60,7 +60,7 @@ class PgPreparedStatement extends PgStatement
     private space.seclume.internal.jdbc.InLists.Bound[] lists;
     private String name;
     private final PgParameters parameters;
-    private final int expectedParameters;
+    private int expectedParameters;
     private final space.seclume.internal.jdbc.Given given = new space.seclume.internal.jdbc.Given();
     private List<PgSession.Field> described;
     private List<Object[]> batch;
@@ -72,7 +72,7 @@ class PgPreparedStatement extends PgStatement
     /** What the parameters of the plan are to the server - see {@link PgParameters#types}. */
     private int[] types;
     /** The parameters nothing beside them says the type of - see {@link PgSqlRewriter}. */
-    private final java.util.BitSet alone;
+    private java.util.BitSet alone;
 
     PgPreparedStatement(PgConnection connection, String sql) throws SQLException {
         super(connection);
@@ -268,6 +268,8 @@ class PgPreparedStatement extends PgStatement
             // The rewritten statement answered with rows; they are the keys,
             // not a result the caller iterates.
             keepAsGeneratedKeys();
+        } else {
+            refuseRows(sql);
         }
         return Math.max(updateCountValue(), 0);
     }
@@ -421,16 +423,26 @@ class PgPreparedStatement extends PgStatement
         // are the application's, and after the batch they are what it set
         // last - not the batch's last row, sent again by the next execute.
         PgParameters sending = new PgParameters(Math.max(parameters.count(), 8));
+        PgSession.BatchBinder binder = index -> {
+            Object[] values = rows.get(index);
+            sending.clear();
+            for (int p = 0; p < values.length; p++) {
+                sending.set(p + 1, values[p]);
+            }
+        };
         long[] counts;
+        PgSession session = connection.session();
         try {
-            counts = connection.session().bindAndExecuteBatch(name, sending,
-                    rows.size(), index -> {
-                        Object[] values = rows.get(index);
-                        sending.clear();
-                        for (int p = 0; p < values.length; p++) {
-                            sending.set(p + 1, values[p]);
-                        }
-                    });
+            if (wantsGeneratedKeys()) {
+                counts = withKeys(session, handler -> session.bindAndExecuteBatch(name, sending,
+                        rows.size(), binder, handler, described));
+                if (described == null) {
+                    described = session.fields();
+                }
+            } else {
+                counts = session.bindAndExecuteBatch(name, sending, rows.size(), binder, null,
+                        described);
+            }
         } catch (SQLException failure) {
             throw inDoubt(failure, null);
         }
@@ -438,6 +450,19 @@ class PgPreparedStatement extends PgStatement
             counts[i] = Math.max(counts[i], 0);
         }
         return counts;
+    }
+
+    /** A batch whose executions answer with rows: they are the keys of all of them. */
+    private long[] withKeys(PgSession session, KeyBatch batch) throws SQLException {
+        long[][] counts = new long[1][]; // seclume-allow: update counts, not a secret
+        collect(session, handler -> counts[0] = batch.run(handler));
+        keepAsGeneratedKeys();
+        return counts[0];
+    }
+
+    @FunctionalInterface
+    private interface KeyBatch {
+        long[] run(PgSession.RowHandler handler) throws SQLException;
     }
 
     /** At most this many rows in one multi-row insert. */
@@ -725,12 +750,13 @@ class PgPreparedStatement extends PgStatement
 
     @Override
     public void setObject(int index, Object value, int targetSqlType) throws SQLException {
-        set(index, value);
+        set(index, PgTarget.of(value, targetSqlType));
     }
 
     @Override
     public void setObject(int index, Object value, int targetSqlType, int scale) throws SQLException {
-        set(index, space.seclume.internal.jdbc.ParameterSetters.scaled(value, targetSqlType, scale));
+        set(index, space.seclume.internal.jdbc.ParameterSetters.scaled(
+                PgTarget.of(value, targetSqlType), targetSqlType, scale));
     }
 
     /** JDBC 4.2's form with a {@code JDBCType}; the interface's default refuses it. */
@@ -767,6 +793,45 @@ class PgPreparedStatement extends PgStatement
         lists = space.seclume.internal.jdbc.InLists.note(lists, index, list);
         parameters.set(index, list == null ? value : list.payload());
         given.at(index);
+    }
+
+    /** Whether the caller has set this placeholder. */
+    boolean given(int index) {
+        return given.has(index);
+    }
+
+    /**
+     * Another text for the same statement, with some of its placeholders.
+     *
+     * @param keep the placeholders of the text so far, from 1, in the order of the new one's
+     */
+    void retext(String text, int[] keep) throws SQLException {
+        PgSqlRewriter.Rewritten rewritten = PgSqlRewriter.rewrite(text);
+        if (prepared) {
+            connection.releasePlan(planSql, name, described, parsedIn, types);
+        }
+        prepared = false;
+        described = null;
+        types = null;
+        originalSql = text;
+        planSql = text;
+        sql = rewritten.sql();
+        expectedParameters = rewritten.parameters();
+        alone = rewritten.alone();
+        Object[] held = new Object[keep.length]; // seclume-allow: statement parameters, user payload and never a secret
+        boolean[] set = new boolean[keep.length];
+        for (int i = 0; i < keep.length; i++) {
+            held[i] = parameters.get(keep[i]);
+            set[i] = given.has(keep[i]);
+        }
+        parameters.clear();
+        given.clear();
+        for (int i = 0; i < keep.length; i++) {
+            if (set[i]) {
+                parameters.set(i + 1, held[i]);
+                given.at(i + 1);
+            }
+        }
     }
 
     /** What has been bound so far - the callable checks its outputs against it. */

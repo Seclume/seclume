@@ -110,18 +110,22 @@ class PgStatement implements Statement, PgSession.RowHandler {
     public long executeLargeUpdate(String text) throws SQLException {
         String sql = escaped(text);
         run(sql);
+        refuseRows(sql);
+        return Math.max(updateCount, 0);
+    }
+
+    /**
+     * JDBC requires a SQLException when the statement produced rows: executeUpdate promises a
+     * count, and a caller that gets 0 back from a select believes the statement ran and
+     * changed nothing. The rows are closed first, because leaving a cursor open on the way out
+     * of an error is how the next call on this connection finds the stream mid answer.
+     */
+    final void refuseRows(String sql) throws SQLException {
         if (resultSet != null) {
-        // JDBC requires a SQLException when the statement produced rows:
-        // executeUpdate promises a count, and a caller that gets 0 back from a
-        // select believes the statement ran and changed nothing. The rows are
-        // closed first, because leaving a cursor open on the way out of an
-        // error is how the next call on this connection finds the stream mid
-        // answer.
             closeCurrentRows();
             throw new SQLException("this statement returned rows: " + shape(sql)
                     + " - use executeQuery or execute for statements that select", "0100E");
         }
-        return Math.max(updateCount, 0);
     }
 
     /** The rows of a statement that should not have produced any. */
@@ -131,9 +135,12 @@ class PgStatement implements Statement, PgSession.RowHandler {
         }
     }
 
-    private void run(String sql) throws SQLException {
+    void run(String sql) throws SQLException {
         underDeadline(sql, () -> runNow(sql));
     }
+
+    private final space.seclume.internal.jdbc.CancelGate gate =
+            new space.seclume.internal.jdbc.CancelGate();
 
     /**
      * Runs one statement under this statement's time limit.
@@ -146,18 +153,19 @@ class PgStatement implements Statement, PgSession.RowHandler {
      * {@link space.seclume.internal.jdbc.Deadline}.
      */
     final void underDeadline(String sql, Work body) throws SQLException {
-        try (space.seclume.internal.jdbc.Deadline deadline =
-                     space.seclume.internal.jdbc.Deadline.forStatement(queryTimeout, this::stopNow,
+        try (space.seclume.internal.jdbc.CancelGate.Run run = gate.begin();
+             space.seclume.internal.jdbc.Deadline deadline =
+                     space.seclume.internal.jdbc.Deadline.forStatement(queryTimeout,
+                             () -> connection.session().cancel(run),
                              () -> connection.session().transport().close())) {
             try {
                 body.run();
             } catch (SQLException failed) {
                 throw inDoubt(deadline.explain(failed), sql);
             }
-            // And the statement that came back without failing: on MySQL a
-            // cancelled SLEEP() succeeds, so a check only on the failure path
-            // would let a timed-out statement through as a short answer.
-            deadline.check();
+            // One that came back without failing was done, late or not: PostgreSQL ends what
+            // it stops with an error. "Was cancelled" about a write that is committed sent a
+            // caller to do it a second time.
         }
     }
 
@@ -185,16 +193,11 @@ class PgStatement implements Statement, PgSession.RowHandler {
         void run() throws SQLException;
     }
 
-    /** What the deadline runs when the time is up. */
-    private void stopNow() throws SQLException {
-        connection.session().cancel();
-    }
-
     private void runNow(String sql) throws SQLException {
         checkOpen();
         PgSession session = connection.session();
         collectingSql = sql;
-        if (wantsBlocks()) {
+        if (wantsBlocks() && !PgKeys.several(sql)) {
             runInBlocks(session, sql);
             return;
         }
@@ -921,9 +924,10 @@ class PgStatement implements Statement, PgSession.RowHandler {
     }
 
     /** The text as the server has to see it. */
-    final String escaped(String sql) {
-        return escapeProcessing ? space.seclume.internal.jdbc.JdbcEscapes.translate(sql,
-                space.seclume.internal.jdbc.JdbcEscapes.Dialect.POSTGRESQL) : sql;
+    final String escaped(String sql) throws SQLException {
+        String translated = escapeProcessing ? space.seclume.internal.jdbc.JdbcEscapes.translate(
+                sql, space.seclume.internal.jdbc.JdbcEscapes.Dialect.POSTGRESQL) : sql;
+        return PgSqlRewriter.singleMarks(translated);
     }
 
     @Override
@@ -934,7 +938,7 @@ class PgStatement implements Statement, PgSession.RowHandler {
         // thread, and a closed statement is the ordinary outcome of the race
         // it is in.
         checkOpen();
-        connection.session().cancel();
+        connection.session().cancel(gate.running());
     }
 
     @Override
@@ -971,62 +975,6 @@ class PgStatement implements Statement, PgSession.RowHandler {
 
     // ---- generated keys --------------------------------------------------
 
-
-    /**
-     * Turns a statement into one that hands its rows back.
-     *
-     * <p>PostgreSQL has no separate channel for generated keys, and it does
-     * not need one: {@code returning} makes the insert answer with the rows it
-     * wrote, keys and all. So "generated keys" here is a rewrite, not a second
-     * protocol - and that is also why it is honest: what comes back is what
-     * the server really stored, not what the client hoped for.
-     *
-     * <p>A statement that already says {@code returning} is left alone; asking
-     * for keys twice would be a syntax error.
-     *
-     * @param columns the columns wanted, or {@code null} for all of them
-     */
-    static String withReturning(String sql, String[] columns) {
-        String trimmed = sql.strip();
-        while (trimmed.endsWith(";")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1).strip();
-        }
-        if (saysReturning(trimmed)) {
-            return trimmed;
-        }
-        if (columns == null || columns.length == 0) {
-            return trimmed + " returning *";
-        }
-        StringBuilder text = new StringBuilder(trimmed); // seclume-allow: statement text, never a secret
-        text.append(" returning ");
-        for (int i = 0; i < columns.length; i++) {
-            if (i > 0) {
-                text.append(", ");
-            }
-            text.append(quoteName(columns[i]));
-        }
-        return text.toString();
-    }
-
-    /** Whether the last word outside a literal is already a returning clause. */
-    private static boolean saysReturning(String sql) {
-        String plain = sql.toLowerCase(java.util.Locale.ROOT);
-        int at = plain.lastIndexOf("returning");
-        if (at < 0) {
-            return false;
-        }
-        // Only count it when it stands as a word of its own.
-        boolean beforeIsSpace = at == 0 || Character.isWhitespace(plain.charAt(at - 1));
-        int after = at + "returning".length();
-        boolean afterIsSpace = after >= plain.length()
-                || Character.isWhitespace(plain.charAt(after));
-        return beforeIsSpace && afterIsSpace;
-    }
-
-    /** A column name as the server has to read it - quoted, quotes doubled. */
-    private static String quoteName(String name) {
-        return "\"" + name.replace("\"", "\"\"") + "\"";
-    }
 
     /**
      * The rows the statement wrote back.
@@ -1076,10 +1024,7 @@ class PgStatement implements Statement, PgSession.RowHandler {
 
     @Override
     public boolean execute(String sql, String[] columnNames) throws SQLException {
-        wantsGeneratedKeys = true;
-        boolean hasResult = execute(withReturning(sql, columnNames));
-        keepAsGeneratedKeys();
-        return hasResult && generatedKeys == null;
+        return executeWithKeys(sql, columnNames);
     }
 
     @Override
@@ -1119,13 +1064,20 @@ class PgStatement implements Statement, PgSession.RowHandler {
     }
 
     private boolean executeWithKeys(String sql, boolean wantsKeys) throws SQLException {
-        if (!wantsKeys) {
-            return execute(sql);
+        return wantsKeys ? executeWithKeys(sql, null) : execute(sql);
+    }
+
+    private boolean executeWithKeys(String text, String[] columns) throws SQLException {
+        String sql = escaped(text);
+        String returning = PgKeys.returning(sql, columns);
+        if (returning == null) {
+            run(sql);                           // writes no rows, so it has no keys
+            return resultSet != null;
         }
         wantsGeneratedKeys = true;
-        boolean hasResult = execute(withReturning(sql, null));
+        run(returning);
         keepAsGeneratedKeys();
-        return hasResult && generatedKeys == null;
+        return false;
     }
 
     // ---- state -----------------------------------------------------------

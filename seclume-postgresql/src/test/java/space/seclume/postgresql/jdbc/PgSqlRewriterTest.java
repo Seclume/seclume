@@ -93,4 +93,43 @@ class PgSqlRewriterTest {
         assertThrows(SQLException.class, () -> rewrite("select 'offen"));
         assertThrows(SQLException.class, () -> rewrite("select /* offen"));
     }
+
+    /** {@code ??} is one question mark, wherever it is an operator and nowhere else. */
+    @Test
+    void twoMarksAreOne() throws Exception {
+        assertEquals("select '{}'::jsonb ? 'a'", PgSqlRewriter.singleMarks("select '{}'::jsonb ?? 'a'"));
+        assertEquals("a ?| b '??' \"??\" /* ?? */ $$ ?? $$ E'\\'??' -- ??",
+                PgSqlRewriter.singleMarks("a ??| b '??' \"??\" /* ?? */ $$ ?? $$ E'\\'??' -- ??"));
+        assertEquals("select 'x' ? 1", PgSqlRewriter.singleMarks("select 'x' ? 1"));
+    }
+
+    @Test
+    void aDollarWithinANameBeginsNoLiteral() throws Exception {
+        assertEquals("select a$b$ , $1, $b$c", rewrite("select a$b$ , ?, $b$c"));
+        assertEquals("select $b$ ? $b$", rewrite("select $b$ ? $b$"));
+    }
+
+    @Test
+    void everyCharacterIsCodeOrNot() throws Exception {
+        String[] sql = {"a", "'b'", " ", "\"c\"", ";", "--d\n", "e", "/*f/*g*/*/", "h-i/j ",
+            "E'k\\''", " ", "$x$l$x$", " m"};
+        StringBuilder expected = new StringBuilder();
+        for (String part : sql) {
+            boolean text = part.length() > 1 && "'\"-/E$".indexOf(part.charAt(0)) >= 0;
+            expected.append((text ? "_" : "c").repeat(part.length()));
+        }
+        StringBuilder found = new StringBuilder();
+        for (boolean code : PgSqlRewriter.code(String.join("", sql))) {
+            found.append(code ? 'c' : '_');
+        }
+        assertEquals(expected.toString(), found.toString());
+    }
+
+    @Test
+    void argumentsEndAtTheCommasBetweenThem() throws Exception {
+        assertEquals(java.util.List.of("?", "f(1, 2)", "'a,b'", "array[1, 2]", "/* , */ ?"),
+                PgSqlRewriter.arguments(" ?, f(1, 2), 'a,b', array[1, 2],/* , */ ? "));
+        assertEquals(java.util.List.of(), PgSqlRewriter.arguments("  "));
+        assertEquals(java.util.List.of("?", ""), PgSqlRewriter.arguments("?,"));
+    }
 }

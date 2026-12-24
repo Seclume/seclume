@@ -842,12 +842,8 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         if (closed || !session.isOpen()) {
             return false;
         }
-        try {
-            session.ping();
-            return true;
-        } catch (SQLException e) {
-            return false;
-        }
+        return space.seclume.internal.jdbc.Validation.answers(session.transport(), timeout,
+                session::ping);
     }
 
     /**

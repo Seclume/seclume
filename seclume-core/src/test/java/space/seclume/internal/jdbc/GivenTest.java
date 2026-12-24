@@ -1,5 +1,6 @@
 package space.seclume.internal.jdbc;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -28,5 +29,14 @@ class GivenTest {
         assertThrows(SQLException.class, () -> given.all(1));
         assertDoesNotThrow(() -> given.all(0));
         assertDoesNotThrow(() -> given.at(0), "the driver's own message is the better one");
+    }
+
+    @Test
+    void oneIsAskedForByItsNumber() {
+        Given given = new Given();
+        given.at(2);
+        assertTrue(given.has(2));
+        assertFalse(given.has(1));
+        assertFalse(given.has(0));
     }
 }

@@ -22,6 +22,11 @@ public final class Given {
         }
     }
 
+    /** Whether the parameter with this 1-based index was set. */
+    public boolean has(int index) {
+        return index > 0 && set.get(index - 1);
+    }
+
     /** {@code clearParameters}. */
     public void clear() {
         set.clear();

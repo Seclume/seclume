@@ -894,15 +894,13 @@ public final class OraConnection implements Connection, space.seclume.internal.j
             // again; the server would end it under the next borrower.
             return false;
         }
-        try {
-            if (loginOwed) {
-                settleReset();
-            }
-            session.query("select 1 from dual", null);
-            return true;
-        } catch (SQLException e) {
-            return false;
-        }
+        return space.seclume.internal.jdbc.Validation.answers(session.transport(), timeout,
+                () -> {
+                    if (loginOwed) {
+                        settleReset();
+                    }
+                    session.query("select 1 from dual", null);
+                });
     }
 
     /**
