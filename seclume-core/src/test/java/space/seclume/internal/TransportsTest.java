@@ -94,4 +94,21 @@ class TransportsTest {
         assertTrue(!after.getMessage().contains("quantum"), after.getMessage());
         assertDoesNotThrow(() -> Transports.using(null, () -> "no transport named"));
     }
+
+    /** How long a silent server is waited for: what is left for whoever waits, a second at least. */
+    @Test
+    void aServersSilenceIsBoundByWhoeverWaits() throws Exception {
+        assertEquals(0, Transports.silence(0));
+        assertEquals(700, Transports.silence(700));
+        long now = System.nanoTime();
+        int bounded = Transports.within(now + 5_000_000_000L, () -> Transports.silence(30_000));
+        assertTrue(bounded > 2_000 && bounded <= 5_000, "five seconds: " + bounded);
+        assertEquals(700, Transports.within(now + 60_000_000_000L, () -> {
+            assertEquals(1_000, Transports.within(now - 1, () -> Transports.silence(30_000)),
+                    "none left: a second");
+            assertEquals(1_000, Transports.within(now - 1, () -> Transports.silence(0)));
+            return Transports.silence(700);
+        }));
+        assertEquals(30_000, Transports.silence(30_000), "and no longer than that");
+    }
 }

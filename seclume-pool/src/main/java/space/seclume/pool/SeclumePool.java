@@ -667,7 +667,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 self.signaled = false;
                 if ((refused == null || System.nanoTime() - retryAt >= 0) && permits.tryAcquire()) {
                     try {
-                        return newEntry();
+                        return space.seclume.internal.Transports.within(deadline, this::newEntry);
                     } catch (java.sql.SQLTransientException e) {
                         permits.release();
                         refused = e;
