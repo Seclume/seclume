@@ -211,6 +211,14 @@ public final class DumpFolder {
 
     /** Redacts one finished dump and deletes it; see the class comment for what happens on failure. */
     public static Outcome redact(Path dump, Settings settings) {
+        return redact(dump, settings, false);
+    }
+
+    /**
+     * @param again whether it is tried again where the JVM, and not the dump, is why it failed:
+     *              it is kept until then, whatever the settings say of one that cannot be redacted
+     */
+    private static Outcome redact(Path dump, Settings settings, boolean again) {
         Path target = null;
         try {
             if (!complete(dump)) {
@@ -223,9 +231,14 @@ public final class DumpFolder {
                     settings.offHeap(), settings.discover(), settings.ignore());
             Files.delete(dump);
             return new Outcome(dump, target, report, null, true);
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Error e) {
+            // An Error too: the JVM that has just written a dump has often no memory left. It
+            // ended the thread that watches, and every dump stayed as it was from then on.
             String failure = e instanceof Redactor.Incomplete ? e.getMessage()
                     : e.getClass().getSimpleName() + ": " + e.getMessage();
+            if (again && e instanceof Error) {
+                return new Outcome(dump, null, null, failure + AGAIN, false);
+            }
             boolean deleted = false;
             if (settings.deleteUnredactable()) {
                 try {
@@ -237,6 +250,10 @@ public final class DumpFolder {
             return new Outcome(dump, null, null, failure, deleted);
         }
     }
+
+    private static final String AGAIN = " - it is tried again";
+    /** How often a dump is tried that the JVM had no memory for. */
+    private static final int TRIES = 10;
 
     /** Every finished dump in {@code folder}, redacted once. */
     public static List<Outcome> redactAll(Path folder, Settings settings) throws IOException {
@@ -324,6 +341,8 @@ public final class DumpFolder {
         private final Map<Path, Long> sizes = new HashMap<>();
         /** Dumps that could not be redacted, by when they were written: tried again only if rewritten. */
         private final Map<Path, Instant> failed = new HashMap<>();
+        /** How often a dump was tried in vain for want of memory. */
+        private final Map<Path, Integer> tries = new HashMap<>();
         private final Thread thread;
         private volatile boolean closed;
 
@@ -344,7 +363,11 @@ public final class DumpFolder {
                     } catch (InterruptedException e) {
                         return;
                     }
-                    checkNow();
+                    try {
+                        checkNow();
+                    } catch (Throwable noMemory) {
+                        // The next look may have some; without this thread nobody looks.
+                    }
                 }
             }, "seclume-dump-folder " + folder);
             thread.setDaemon(true);
@@ -365,6 +388,7 @@ public final class DumpFolder {
                 Map<Path, Long> seen = new HashMap<>();
                 List<Path> candidates = candidates(folder, named);
                 failed.keySet().retainAll(candidates);
+                tries.keySet().retainAll(candidates);
                 for (Path dump : candidates) {
                     java.nio.file.attribute.BasicFileAttributes attributes;
                     try {
@@ -382,11 +406,18 @@ public final class DumpFolder {
                     seen.put(dump, size);
                     Long before = sizes.get(dump);
                     if (before != null && before == size && due(dump)) {
-                        Outcome outcome = redact(dump, settings.get());
+                        int tried = tries.merge(dump, 1, Integer::sum);
+                        Outcome outcome = redact(dump, settings.get(), tried < TRIES);
+                        if (!outcome.ok() && outcome.failure().endsWith(AGAIN)) {
+                            if (tried == 1) {
+                                tell(outcome);
+                            }
+                            continue;             // as it was seen, for the next look
+                        }
                         if (!outcome.ok() && !outcome.deleted()) {
                             failed.put(dump, written);
                         }
-                        listener.accept(outcome);
+                        tell(outcome);
                         seen.remove(dump);
                         taken++;
                     }
@@ -394,10 +425,20 @@ public final class DumpFolder {
                 sizes.clear();
                 sizes.putAll(seen);
             } catch (IOException | RuntimeException e) {
-                listener.accept(new Outcome(folder, null, null, "the folder could not be read: "
+                tell(new Outcome(folder, null, null, "the folder could not be read: "
                         + e.getMessage(), false));
             }
             return taken;
+        }
+
+        /** What a listener throws is its own affair, and stops no look. */
+        private void tell(Outcome outcome) {
+            try {
+                listener.accept(outcome);
+            } catch (RuntimeException e) {
+                System.getLogger("space.seclume.heapdump").log(System.Logger.Level.WARNING,
+                        "the listener of a watched dump folder failed", e);
+            }
         }
 
         @Override

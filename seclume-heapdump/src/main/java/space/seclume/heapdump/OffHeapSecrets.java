@@ -90,6 +90,9 @@ public interface OffHeapSecrets {
             }
         }
         add(patterns, "JSON-escaped", Native.json(utf8, allocator));
+        add(patterns, "properties-escaped", Native.asciiProperties(be, units, allocator));
+        add(patterns, "properties-escaped", Native.properties(utf8, allocator));
+        otherWidths(patterns, allocator);
         return new Needle(label, patterns);
     }
 
@@ -101,7 +104,27 @@ public interface OffHeapSecrets {
         List<Pattern> patterns = new ArrayList<>(List.of(new Pattern("bytes", secret, Redactor.Fill.ZERO),
                 new Pattern("Base64", Native.base64(secret, allocator), Redactor.Fill.ASCII)));
         embedded(secret, allocator, patterns);
+        otherWidths(patterns, allocator);
         return new Needle(label, patterns);
+    }
+
+    /** The encoded forms two bytes a character as well, and in Latin-1 - see {@link Encodings}. */
+    private static void otherWidths(List<Pattern> patterns, SegmentAllocator allocator) {
+        for (Pattern form : List.copyOf(patterns)) {
+            String label = form.encoding();
+            if (form.fill() != Redactor.Fill.ASCII || label.equals("UTF-8")
+                    || label.equals("ISO-8859-1")) {
+                continue;
+            }
+            long units = Native.utf16Units(form.bytes());
+            MemorySegment be = allocator.allocate(units * 2);
+            MemorySegment le = allocator.allocate(units * 2);
+            Native.utf16(form.bytes(), be, true);
+            Native.utf16(form.bytes(), le, false);
+            patterns.add(new Pattern(label + " in UTF-16BE", be, Redactor.Fill.UTF16_BE));
+            patterns.add(new Pattern(label + " in UTF-16LE", le, Redactor.Fill.UTF16_LE));
+            add(patterns, label + " in ISO-8859-1", Native.latin1(form.bytes(), units, allocator));
+        }
     }
 
     /**
@@ -340,6 +363,72 @@ public interface OffHeapSecrets {
                 }
             }
             return false;
+        }
+
+        /** What {@code Properties.store} puts behind a backslash for this character; 0 for none. */
+        private static byte propertyEscape(int c, boolean first) {
+            return switch (c) {
+                case '\t' -> (byte) 't';
+                case '\n' -> (byte) 'n';
+                case '\r' -> (byte) 'r';
+                case '\f' -> (byte) 'f';
+                case '\\', '=', ':', '#', '!' -> (byte) c;
+                case ' ' -> first ? (byte) ' ' : 0;
+                default -> 0;
+            };
+        }
+
+        /** The text as {@code Properties.store} writes a value to a writer; null where it is that. */
+        static MemorySegment properties(MemorySegment utf8, SegmentAllocator allocator) {
+            long n = utf8.byteSize();
+            MemorySegment out = allocator.allocate(n * 2);
+            long at = 0;
+            boolean changed = false;
+            for (long i = 0; i < n; i++) {
+                byte b = utf8.get(ValueLayout.JAVA_BYTE, i);
+                byte escape = propertyEscape(b, i == 0);
+                if (escape != 0) {
+                    out.set(ValueLayout.JAVA_BYTE, at++, (byte) '\\');
+                    changed = true;
+                }
+                out.set(ValueLayout.JAVA_BYTE, at++, escape != 0 ? escape : b);
+            }
+            if (!changed) {
+                out.fill((byte) 0);
+                return null;
+            }
+            return out.asSlice(0, at);
+        }
+
+        /** The same - given as UTF-16BE - to a stream: in ASCII, with an escape for the rest. */
+        static MemorySegment asciiProperties(MemorySegment utf16, long units, SegmentAllocator allocator) {
+            MemorySegment out = allocator.allocate(units * 6);
+            long at = 0;
+            boolean changed = false;
+            for (long i = 0; i < units; i++) {
+                int c = (utf16.get(ValueLayout.JAVA_BYTE, 2 * i) & 0xff) << 8
+                        | (utf16.get(ValueLayout.JAVA_BYTE, 2 * i + 1) & 0xff);
+                byte escape = propertyEscape(c, i == 0);
+                if (escape != 0) {
+                    out.set(ValueLayout.JAVA_BYTE, at++, (byte) '\\');
+                    out.set(ValueLayout.JAVA_BYTE, at++, escape);
+                } else if (c < 0x20 || c > 0x7e) {
+                    out.set(ValueLayout.JAVA_BYTE, at++, (byte) '\\');
+                    out.set(ValueLayout.JAVA_BYTE, at++, (byte) 'u');
+                    for (int shift = 12; shift >= 0; shift -= 4) {
+                        out.set(ValueLayout.JAVA_BYTE, at++, hex(c >> shift & 0xf, false));
+                    }
+                } else {
+                    out.set(ValueLayout.JAVA_BYTE, at++, (byte) c);
+                    continue;
+                }
+                changed = true;
+            }
+            if (!changed) {
+                out.fill((byte) 0);
+                return null;
+            }
+            return out.asSlice(0, at);
         }
 
         /** The text as a JSON string's content - " \ and line breaks escaped; null where it has none. */

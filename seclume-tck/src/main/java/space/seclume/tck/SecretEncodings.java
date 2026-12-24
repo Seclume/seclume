@@ -21,7 +21,8 @@ import java.util.Map;
  * made of the secret's bytes alone, standard and URL-safe, when they are long
  * enough not to turn up anywhere by chance. And percent-encoded, as
  * {@code URLEncoder} and as RFC 3986 strictly write it, hex digits in either
- * case, and JSON-escaped.
+ * case, JSON-escaped, and as {@code Properties.store} writes it. Each of these forms two
+ * bytes a character as well, and in Latin-1 where that is another text.
  */
 public final class SecretEncodings {
 
@@ -55,6 +56,13 @@ public final class SecretEncodings {
         if (!json.equals(secret)) {
             patterns.put("JSON-escaped", json.getBytes(StandardCharsets.UTF_8)); // seclume-allow: the searcher needs the pattern it hunts for
         }
+        for (boolean ascii : new boolean[] {true, false}) {
+            String properties = properties(secret, ascii);
+            if (!properties.equals(secret)) {
+                put(patterns, "properties-escaped", properties);
+            }
+        }
+        otherWidths(patterns);
         return patterns;
     }
 
@@ -63,7 +71,56 @@ public final class SecretEncodings {
         Map<String, byte[]> patterns = new LinkedHashMap<>();
         patterns.put("bytes", secret.clone());
         base64(secret, patterns);
+        otherWidths(patterns);
         return patterns;
+    }
+
+    /**
+     * The encoded forms two bytes a character as well: a {@code char[]} holds them so, and a
+     * {@code String} with one character past U+00FF - {@code Basic ...} and a euro sign in one
+     * line. Looked for as one byte a character only, they stayed in a copy that was handed out
+     * as holding none.
+     */
+    private static void otherWidths(Map<String, byte[]> patterns) {
+        for (Map.Entry<String, byte[]> form : new LinkedHashMap<>(patterns).entrySet()) {
+            String label = form.getKey();
+            if (label.startsWith("UTF-") || label.equals("ISO-8859-1") || label.equals("bytes")) {
+                continue;
+            }
+            String text = new String(form.getValue(), StandardCharsets.UTF_8); // seclume-allow: the searcher needs the pattern it hunts for
+            patterns.put(label + " in UTF-16BE", text.getBytes(StandardCharsets.UTF_16BE)); // seclume-allow: the searcher needs the pattern it hunts for
+            patterns.put(label + " in UTF-16LE", text.getBytes(StandardCharsets.UTF_16LE)); // seclume-allow: the searcher needs the pattern it hunts for
+            if (text.chars().allMatch(c -> c <= 0xff) && text.chars().anyMatch(c -> c > 0x7f)) {
+                patterns.put(label + " in ISO-8859-1", text.getBytes(StandardCharsets.ISO_8859_1)); // seclume-allow: the searcher needs the pattern it hunts for
+            }
+        }
+    }
+
+    /** The text as {@code Properties.store} writes a value: in ASCII to a stream, or to a writer. */
+    private static String properties(String text, boolean ascii) {
+        StringBuilder out = new StringBuilder(); // seclume-allow: the searcher needs the pattern it hunts for
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '\t' -> out.append("\\t");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\f' -> out.append("\\f");
+                case '\\', '=', ':', '#', '!' -> out.append('\\').append(c);
+                case ' ' -> out.append(i == 0 ? "\\ " : " ");
+                default -> {
+                    if (ascii && (c < 0x20 || c > 0x7e)) {
+                        out.append("\\u");
+                        for (int shift = 12; shift >= 0; shift -= 4) {
+                            out.append("0123456789ABCDEF".charAt(c >> shift & 0xf));
+                        }
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        return out.toString();
     }
 
     private static void base64(byte[] secret, Map<String, byte[]> patterns) {
@@ -83,8 +140,8 @@ public final class SecretEncodings {
         }
     }
 
-    private static void put(Map<String, byte[]> patterns, String label, String ascii) {
-        byte[] bytes = ascii.getBytes(StandardCharsets.US_ASCII); // seclume-allow: the searcher needs the pattern it hunts for
+    private static void put(Map<String, byte[]> patterns, String label, String encoded) {
+        byte[] bytes = encoded.getBytes(StandardCharsets.UTF_8); // seclume-allow: the searcher needs the pattern it hunts for
         for (byte[] known : patterns.values()) {
             if (java.util.Arrays.equals(known, bytes)) {
                 return;

@@ -106,4 +106,79 @@ class RedactorEncodingsTest {
         assertTrue(space.seclume.tck.SecretEncodings.ofText("a-longer-secret").keySet().stream()
                 .anyMatch(name -> name.startsWith("Base64 inside")));
     }
+
+    /**
+     * An encoded secret two bytes a character: in a {@code char[]}, or in a String that holds
+     * one character past U+00FF beside it. It stayed in a copy said to hold none.
+     */
+    @Test
+    void encodedFormsAreFoundInBothWidths(@TempDir Path directory) throws Exception {
+        String secret = "pa=s:s \"w\\rd-\u00e4";
+        byte[] utf8 = secret.getBytes(StandardCharsets.UTF_8);
+        java.util.List<String> forms = new java.util.ArrayList<>(java.util.List.of(
+                "Basic " + java.util.Base64.getEncoder().encodeToString(
+                        ("app:" + secret).getBytes(StandardCharsets.UTF_8)),
+                "q=" + java.net.URLEncoder.encode(secret, StandardCharsets.UTF_8) + "&",
+                "{\"p\":\"pa=s:s \\\"w\\\\rd-\u00e4\"}"));
+        java.util.Properties properties = new java.util.Properties();
+        properties.setProperty("p", secret);
+        java.io.StringWriter stored = new java.io.StringWriter();
+        properties.store(stored, null);
+        java.io.ByteArrayOutputStream ascii = new java.io.ByteArrayOutputStream();
+        properties.store(ascii, null);
+        for (String text : new String[] {stored.toString(), ascii.toString(StandardCharsets.US_ASCII)}) {
+            forms.add(text.lines().filter(l -> l.startsWith("p=")).findFirst().orElseThrow());
+        }
+        assertTrue(forms.getLast().contains("\\u00E4"), forms.getLast());
+        for (String form : forms) {
+            for (java.nio.charset.Charset width : new java.nio.charset.Charset[] {
+                StandardCharsets.UTF_8, StandardCharsets.UTF_16BE, StandardCharsets.UTF_16LE}) {
+                Path file = Files.write(directory.resolve("form"), ("\u20ac" + form + "\u20ac")
+                        .getBytes(width));
+                java.util.List<Redactor.Region> named = new java.util.ArrayList<>();
+                assertEquals(1, Redactor.find(file, Redactor.Needle.text("p", secret), named),
+                        form + " as " + width);
+                try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+                    java.lang.foreign.MemorySegment held = arena.allocate(utf8.length);
+                    held.copyFrom(java.lang.foreign.MemorySegment.ofArray(utf8));
+                    java.util.List<Redactor.Region> native_ = new java.util.ArrayList<>();
+                    assertEquals(1, Redactor.find(file, OffHeapSecrets.text("p", held, arena),
+                            native_, 1 << 20), form + " as " + width + ", held in native memory");
+                    assertEquals(java.util.Set.copyOf(spots(named)),
+                            java.util.Set.copyOf(spots(native_)));
+                }
+                // Each character by a star of its width, so that a String stays one.
+                for (Redactor.Region region : named) {
+                    byte[] over = region.replacement();
+                    assertEquals(width != StandardCharsets.UTF_8,
+                            over.length > 1 && (over[0] == 0 || over[1] == 0), form);
+                }
+            }
+        }
+    }
+
+    private static java.util.List<String> spots(java.util.List<Redactor.Region> regions) {
+        return regions.stream().map(r -> r.position() + "+" + r.length() + r.fill()).toList();
+    }
+
+    /** All secrets are looked for in one reading, and each has its own count. */
+    @Test
+    void everySecretHasItsOwnCount(@TempDir Path directory) throws Exception {
+        Path file = Files.write(directory.resolve("many"),
+                "x one two one x1x two one".getBytes(StandardCharsets.US_ASCII));
+        java.util.List<Redactor.Region> regions = new java.util.ArrayList<>();
+        long[] counts = new long[4];
+        String[] secrets = {"one", "two", "three", "1"};
+        for (int window : new int[] {1, 2, 3, 7, 1 << 20}) {
+            regions.clear();
+            for (int i = 0; i < secrets.length; i++) {
+                counts[i] = Redactor.find(file, Redactor.Needle.text("s", secrets[i]), regions, window);
+            }
+            assertEquals("[3, 2, 0, 1]", java.util.Arrays.toString(counts), "window " + window);
+            assertEquals(6, regions.size());
+        }
+        // One byte at the very end of the file, with nothing behind it.
+        Files.write(file, "abc1".getBytes(StandardCharsets.US_ASCII));
+        assertEquals(1, Redactor.find(file, Redactor.Needle.text("s", "1"), regions));
+    }
 }

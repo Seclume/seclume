@@ -51,7 +51,7 @@ import java.util.regex.Pattern;
 public final class Discovery {
 
     /** Bytes read per window. */
-    static final int CHUNK = 8 * 1024 * 1024;
+    static final int CHUNK = 1024 * 1024;
     /**
      * How far windows overlap, and how far a match must be from a window's
      * edge to be taken from it. Larger than any match can be, so that every

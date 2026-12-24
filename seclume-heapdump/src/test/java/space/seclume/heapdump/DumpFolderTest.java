@@ -335,4 +335,80 @@ class DumpFolderTest {
         assumeFalse(Files.isReadable(file), "root reads every file");
         return () -> { };
     }
+
+    /**
+     * A dump is written when the heap has run out, and redacting it needs some: the error ended
+     * the thread that watches, and this dump and every later one kept their secrets.
+     */
+    @Test
+    void aJvmWithoutMemoryTriesAgain(@TempDir Path folder) throws Exception {
+        int[] opened = {0};
+        int[] fails = {2};
+        OffHeapSecrets noMemoryAtFirst = () -> {
+            if (opened[0]++ < fails[0]) {
+                throw new OutOfMemoryError("Java heap space");
+            }
+            return new OffHeapSecrets.Opened() {
+                @Override
+                public List<OffHeapSecrets.Needle> needles() {
+                    return List.of();
+                }
+
+                @Override
+                public void close() {
+                }
+            };
+        };
+        DumpFolder.Settings settings = new DumpFolder.Settings(List.of(), true, Set.of(), true,
+                noMemoryAtFirst);
+        List<DumpFolder.Outcome> told = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder, settings, java.time.Duration.ofHours(1),
+                told::add)) {
+            Files.write(folder.resolve("java_pid1.hprof"), dump("ghp_" + alnum(36), true));
+            assertEquals(0, watch.checkNow());
+            assertEquals(0, watch.checkNow());
+            assertEquals(0, watch.checkNow());
+            assertEquals(1, told.size(), "said once, not at every look");
+            assertFalse(told.get(0).deleted(), "the dump is not why");
+            assertTrue(told.get(0).describe().contains("tried again"), told.get(0).describe());
+            assertEquals(1, watch.checkNow());
+            assertTrue(told.get(1).ok(), told.get(1).describe());
+
+            // With no memory for good it is one that cannot be redacted, and goes.
+            opened[0] = 0;
+            fails[0] = Integer.MAX_VALUE;
+            Files.write(folder.resolve("java_pid2.hprof"), dump("ghp_" + alnum(36), true));
+            int looks = 1;
+            for (watch.checkNow(); watch.checkNow() == 0; looks++) {
+                assertTrue(looks < 50, "tried for ever");
+            }
+            assertTrue(told.getLast().deleted());
+            assertFalse(Files.exists(folder.resolve("java_pid2.hprof")));
+        }
+        // Asked for once, there is no next time.
+        Path dump = Files.write(folder.resolve("java_pid3.hprof"), dump("ghp_" + alnum(36), true));
+        assertTrue(DumpFolder.redact(dump, settings).deleted());
+    }
+
+    /** The watch goes on whatever its listener throws and whatever a look runs into. */
+    @Test
+    void theWatchOutlivesItsListener(@TempDir Path folder) throws Exception {
+        java.util.concurrent.CountDownLatch told = new java.util.concurrent.CountDownLatch(2);
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder, DumpFolder.Settings.discovery(Set.of()),
+                java.time.Duration.ofMillis(100), outcome -> {
+                    told.countDown();
+                    throw told.getCount() == 1 ? new IllegalStateException("mine")
+                            : new IllegalArgumentException("mine");
+                })) {
+            assertEquals(0, watch.checkNow());
+            for (int i = 1; i <= 2; i++) {
+                Files.write(folder.resolve("java_pid" + i + ".hprof"), dump("ghp_" + alnum(36), true));
+                long until = System.nanoTime() + 20_000_000_000L;
+                while (told.getCount() > 2 - i && System.nanoTime() < until) {
+                    Thread.sleep(20);
+                }
+            }
+            assertEquals(0, told.getCount());
+        }
+    }
 }
