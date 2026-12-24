@@ -33,7 +33,11 @@ final class PgDatabaseMetaData implements DatabaseMetaData {
     /** Every query of this object starts here - after the borrow check. */
     private Statement statement() throws SQLException {
         connection.checkBorrow(borrow);
-        return connection.createStatement();
+        // The caller gets the rows and never sees the statement: it goes with them. Left open,
+        // every getTables and getColumns kept one until the connection closed.
+        Statement statement = connection.createStatement();
+        statement.closeOnCompletion();
+        return statement;
     }
 
     private ResultSet query(String sql) throws SQLException {

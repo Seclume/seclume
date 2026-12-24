@@ -539,7 +539,11 @@ public abstract class ReadOnlyResultSet implements ResultSet {
     @Override
     public final boolean getBoolean(int columnIndex) throws SQLException {
         int column = check(columnIndex);
-        return !lastWasNull && booleanAt(column);
+        try {
+            return !lastWasNull && booleanAt(column);
+        } catch (NumberFormatException notANumber) {
+            throw notANumber(columnIndex, "a boolean", notANumber);
+        }
     }
 
     @Override
@@ -747,6 +751,11 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             return null;
         }
         java.time.LocalDateTime decoded = inThisZone(temporalAt(columnIndex - 1));
+        if (decoded == null && temporal().read(text) && temporal.hasDate()) {
+            // Its fields, the era included: "0044-03-15 BC" cut to ten characters
+            // was a day in the year 44.
+            return Date.valueOf(temporal.date());
+        }
         return decoded != null ? Date.valueOf(decoded.toLocalDate())
                 : Date.valueOf(text.length() > 10 ? text.substring(0, 10) : text); // mutation-equivalent: (> to >=) the first 10 characters of a text 10 long are the text
     }
@@ -808,6 +817,12 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             return null;
         }
         java.time.LocalDateTime decoded = inThisZone(temporalAt(columnIndex - 1));
+        if (decoded == null && temporal().read(text) && temporal.hasDate()
+                && temporal.hasOffset()) {
+            // The time of day here on that day - not on the epoch day, whose offset is
+            // the winter's: a timestamptz in July was an hour early.
+            decoded = inThisZone(temporal.zoned());
+        }
         if (decoded != null) {
             return Time.valueOf(decoded.toLocalTime());
         }
@@ -852,7 +867,20 @@ public abstract class ReadOnlyResultSet implements ResultSet {
     public final Timestamp getTimestamp(int columnIndex) throws SQLException {
         Timestamp fields = fieldsTimestamp(columnIndex);
         java.time.ZoneId zone = fields == null ? null : wallClockZone(columnIndex - 1);
-        return zone == null ? fields : inZone(fields, zone);
+        return zone == null ? fields
+                : Timestamp.from(standing(columnIndex, fields).atZone(zone).toInstant());
+    }
+
+    /**
+     * The fields a value has in its column, where {@code fields} is it as a Timestamp.
+     *
+     * <p>Not the Timestamp's own: they are the JVM's zone's, and an hour that zone skips
+     * is not among them. 02:30 of a connection in UTC was read as 03:30.
+     */
+    private java.time.LocalDateTime standing(int columnIndex, Timestamp fields)
+            throws SQLException {
+        return zeroDate(columnIndex) != null ? fields.toLocalDateTime()
+                : localDateTime(columnIndex);
     }
 
     /** The cell as a Timestamp of its fields in the JVM's zone, before any {@link #wallClockZone}. */
@@ -900,6 +928,12 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         Timestamp fast = zonedTimestamp(text);
         if (fast != null) {
             return fast;
+        }
+        if (temporal().read(text) && temporal.hasDate()) {
+            // A date is its midnight, as JDBC's conversion table has it; a year before
+            // Christ or beyond 9999 is one like any other.
+            return temporal.hasOffset() ? Timestamp.from(temporal.zoned().toInstant())
+                    : Timestamp.valueOf(temporal.fields());
         }
         java.time.OffsetDateTime zoned = withOffset(text);
         return zoned == null ? Timestamp.valueOf(text.replace('T', ' ').trim())
@@ -1133,47 +1167,10 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             case "java.sql.Date" -> getDate(columnIndex);
             case "java.sql.Time" -> getTime(columnIndex);
             case "java.sql.Timestamp" -> getTimestamp(columnIndex);
-            case "java.time.LocalDate" -> {
-                Date date = getDate(columnIndex);
-                yield date == null ? null : date.toLocalDate();
-            }
-            case "java.time.LocalTime" -> {
-                Time time = getTime(columnIndex);
-                yield time == null ? null : time.toLocalTime();
-            }
-            case "java.time.LocalDateTime" -> {
-                String text = getString(columnIndex);
-                Object decoded = text == null ? null : temporalAt(columnIndex - 1);
-                if (decoded instanceof java.time.LocalDateTime local) {
-                    yield local;
-                }
-                java.time.OffsetDateTime zoned = text == null ? null
-                        : decoded instanceof java.time.OffsetDateTime known ? known
-                        : withOffset(text);
-                if (zoned != null) {
-                    // A column with a zone read as a value without one: the
-                    // fields as they stand, not shifted into the JVM's zone.
-                    yield zoned.toLocalDateTime();
-                }
-                // The fields as they stand, not shifted into a connection's zone.
-                Timestamp timestamp = fieldsTimestamp(columnIndex);
-                yield timestamp == null ? null : timestamp.toLocalDateTime();
-            }
-            case "java.time.OffsetDateTime" -> {
-                String text = getString(columnIndex);
-                if (text == null) {
-                    yield null;
-                }
-                Object decoded = temporalAt(columnIndex - 1);
-                if (decoded instanceof java.time.LocalDateTime local) {
-                    yield local.atZone(zoneOf(columnIndex)).toOffsetDateTime();
-                }
-                java.time.OffsetDateTime zoned = decoded instanceof java.time.OffsetDateTime known
-                        ? known : withOffset(text);
-                yield zoned != null ? zoned
-                        : Timestamp.valueOf(text.replace('T', ' ').trim()).toLocalDateTime()
-                                .atZone(zoneOf(columnIndex)).toOffsetDateTime();
-            }
+            case "java.time.LocalDate" -> localDate(columnIndex);
+            case "java.time.LocalTime" -> localTime(columnIndex);
+            case "java.time.LocalDateTime" -> localDateTime(columnIndex);
+            case "java.time.OffsetDateTime" -> offsetDateTime(columnIndex);
             case "java.time.ZonedDateTime" -> {
                 java.time.OffsetDateTime zoned =
                         getObject(columnIndex, java.time.OffsetDateTime.class);
@@ -1184,9 +1181,15 @@ public abstract class ReadOnlyResultSet implements ResultSet {
                 yield timestamp == null ? null : timestamp.toInstant();
             }
             case "java.time.OffsetTime" -> {
-                Time clock = getTime(columnIndex);
-                yield clock == null ? null : clock.toLocalTime()
-                        .atOffset(java.time.OffsetDateTime.now().getOffset());
+                java.time.LocalTime clock = localTime(columnIndex);
+                if (clock == null) {
+                    yield null;
+                }
+                // PostgreSQL's timetz says its offset; everything else is a time here.
+                String text = getString(columnIndex);
+                yield temporal().read(text) && temporal.hasOffset() && !temporal.hasDate()
+                        ? temporal.zonedTime()
+                        : clock.atOffset(java.time.OffsetDateTime.now().getOffset());
             }
             case "java.util.UUID" -> {
                 // Two shapes, and which one it is depends on the column: the
@@ -1214,6 +1217,131 @@ public abstract class ReadOnlyResultSet implements ResultSet {
                         "seclume does not convert column " + columnIndex + " to " + type.getName());
             }
         };
+    }
+
+    /** Reads the date and time texts of this result - made with the first of them. */
+    private TemporalText temporal;
+
+    private TemporalText temporal() {
+        if (temporal == null) {
+            temporal = new TemporalText();
+        }
+        return temporal;
+    }
+
+    /*
+     * The java.time classes are read from the fields themselves and never by way of
+     * java.sql: a Timestamp moves what does not exist in the JVM's zone (02:30 on the
+     * night the clocks go forward became 03:30), a Time drops the fraction of a second.
+     */
+
+    /** The day the column says, or the JVM's zone's for a moment the driver decoded. */
+    private java.time.LocalDate localDate(int columnIndex) throws SQLException {
+        int column = check(columnIndex);
+        if (lastWasNull) {
+            return null;
+        }
+        java.time.LocalDateTime decoded = decoded(column);
+        if (decoded != null) {
+            return decoded.toLocalDate();
+        }
+        if (temporal().read(getString(columnIndex)) && temporal.hasDate()) {
+            return temporal.date();
+        }
+        Date date = getDate(columnIndex);
+        return date == null ? null : date.toLocalDate();
+    }
+
+    /** The time of day, to the nanosecond; in the JVM's zone for a moment. */
+    private java.time.LocalTime localTime(int columnIndex) throws SQLException {
+        int column = check(columnIndex);
+        if (lastWasNull) {
+            return null;
+        }
+        java.time.LocalDateTime decoded = decoded(column);
+        if (decoded != null) {
+            return decoded.toLocalTime();
+        }
+        if (temporal().read(getString(columnIndex)) && temporal.hasTime()) {
+            if (!temporal.hasOffset()) {
+                return temporal.timeOfDay();
+            }
+            // A time with an offset alone is put on the epoch day, as getTime puts it.
+            return inThisZone(temporal.hasDate() ? temporal.zoned()
+                    : temporal.zonedTime().atDate(java.time.LocalDate.EPOCH)).toLocalTime();
+        }
+        Time time = getTime(columnIndex);
+        return time == null ? null : time.toLocalTime();
+    }
+
+    /** What the driver holds as fields, or decoded, as the JVM's zone sees it. */
+    private java.time.LocalDateTime decoded(int column) throws SQLException {
+        java.time.LocalDateTime fields = localDateTimeAt(column);
+        return fields != null ? fields : inThisZone(temporalAt(column));
+    }
+
+    /**
+     * The fields as they stand: neither shifted into a connection's zone, nor, for a
+     * column with an offset, into the JVM's.
+     */
+    private java.time.LocalDateTime localDateTime(int columnIndex) throws SQLException {
+        int column = check(columnIndex);
+        if (lastWasNull) {
+            return null;
+        }
+        java.time.LocalDateTime fields = localDateTimeAt(column);
+        if (fields != null) {
+            return fields;
+        }
+        Object decoded = temporalAt(column);
+        if (decoded instanceof java.time.LocalDateTime local) {
+            return local;
+        }
+        if (decoded instanceof java.time.OffsetDateTime zoned) {
+            return zoned.toLocalDateTime();
+        }
+        String text = getString(columnIndex);
+        if (temporal().read(text) && temporal.hasDate()) {
+            return temporal.fields();
+        }
+        java.time.OffsetDateTime zoned = withOffset(text);
+        if (zoned != null) {
+            return zoned.toLocalDateTime();
+        }
+        Timestamp timestamp = fieldsTimestamp(columnIndex);
+        return timestamp == null ? null : timestamp.toLocalDateTime();
+    }
+
+    /** The point in time with the offset the column says, or the zone's it is read in. */
+    private java.time.OffsetDateTime offsetDateTime(int columnIndex) throws SQLException {
+        int column = check(columnIndex);
+        if (lastWasNull) {
+            return null;
+        }
+        java.time.LocalDateTime fields = localDateTimeAt(column);
+        if (fields == null) {
+            Object decoded = temporalAt(column);
+            if (decoded instanceof java.time.OffsetDateTime zoned) {
+                return zoned;
+            }
+            fields = decoded instanceof java.time.LocalDateTime local ? local : null;
+        }
+        if (fields == null) {
+            String text = getString(columnIndex);
+            if (temporal().read(text) && temporal.hasDate()) {
+                if (temporal.hasOffset()) {
+                    return temporal.zoned();
+                }
+                fields = temporal.fields();
+            } else {
+                java.time.OffsetDateTime zoned = withOffset(text);
+                if (zoned != null) {
+                    return zoned;
+                }
+                fields = Timestamp.valueOf(text.replace('T', ' ').trim()).toLocalDateTime();
+            }
+        }
+        return fields.atZone(zoneOf(columnIndex)).toOffsetDateTime();
     }
 
     /** The classes getObject(i, type) reads a date or a time as - where a zero date matters. */
@@ -1278,12 +1406,32 @@ public abstract class ReadOnlyResultSet implements ResultSet {
     @Override
     public final int findColumn(String columnLabel) throws SQLException {
         checkOpen();
+        // Asked for in every row anew, by the same names: from the second row on what the
+        // first look found is kept. Looked for each time, a row of a hundred columns
+        // compared five thousand names, and took three times as long as pgjdbc's.
+        Integer known = columns == null ? null : columns.get(columnLabel);
+        if (known != null) {
+            return known;
+        }
         int index = columnIndexOf(columnLabel);
         if (index < 0) {
             throw new SQLException("there is no column called '" + columnLabel + "'");
         }
+        if (row > 0) {
+            if (columns == null) {
+                columns = new java.util.HashMap<>();
+            }
+            if (columns.size() < MOST_COLUMN_NAMES) { // mutation-equivalent: one name more or less is kept
+                columns.put(columnLabel, index + 1);
+            }
+        }
         return index + 1;
     }
+
+    /** Where {@link #findColumn} found a name, in the spelling it was asked for. */
+    private Map<String, Integer> columns;
+    /** The spellings kept: more than a table has columns, and not whatever a caller makes up. */
+    private static final int MOST_COLUMN_NAMES = 4096;
 
     @Override
     public final String getString(String columnLabel) throws SQLException {
@@ -1427,10 +1575,11 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             return value;
         }
         String text = getString(columnIndex);
-        if (text != null && withOffset(text) != null) {
+        if (text != null && (temporal().read(text) ? temporal.hasOffset()
+                : withOffset(text) != null)) {
             return value;
         }
-        Timestamp shifted = new Timestamp(shifted(value.toLocalDateTime(), calendar));
+        Timestamp shifted = new Timestamp(shifted(standing(columnIndex, value), calendar));
         shifted.setNanos(value.getNanos());
         return shifted;
     }

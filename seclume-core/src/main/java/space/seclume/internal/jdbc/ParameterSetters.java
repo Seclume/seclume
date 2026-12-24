@@ -186,7 +186,19 @@ public interface ParameterSetters extends PreparedStatement {
     @Override
     default void setObject(int index, Object value, int targetSqlType, int scale)
             throws SQLException {
-        setParameter(index, value);
+        setParameter(index, scaled(value, targetSqlType, scale));
+    }
+
+    /**
+     * A decimal with the digits after the point that were asked for - JDBC's scale for
+     * {@code NUMERIC} and {@code DECIMAL}, rounded half up as the vendors' drivers round.
+     * It was left aside, and a column without a scale of its own stored every digit.
+     */
+    static Object scaled(Object value, int targetSqlType, int scale) {
+        boolean decimal = targetSqlType == java.sql.Types.NUMERIC
+                || targetSqlType == java.sql.Types.DECIMAL;
+        return decimal && scale >= 0 && value instanceof java.math.BigDecimal number
+                ? number.setScale(scale, java.math.RoundingMode.HALF_UP) : value;
     }
 
     /**

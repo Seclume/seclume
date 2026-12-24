@@ -672,7 +672,7 @@ class PgPreparedStatement extends PgStatement
 
     @Override
     public void setObject(int index, Object value, int targetSqlType, int scale) throws SQLException {
-        set(index, value);
+        set(index, space.seclume.internal.jdbc.ParameterSetters.scaled(value, targetSqlType, scale));
     }
 
     /** JDBC 4.2's form with a {@code JDBCType}; the interface's default refuses it. */

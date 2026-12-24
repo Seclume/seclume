@@ -232,4 +232,14 @@ class BulkTextTest {
         assertEquals("42602", assertThrows(SQLException.class,
                 () -> Bulk.identifiers("t", new String[0])).getSQLState());
     }
+
+    /** Each database its own spelling: PostgreSQL's of a year before the first one is no MySQL's. */
+    @Test
+    void aFarYearIsWrittenAsPostgresqlReadsIt() throws IOException {
+        assertEquals("\"0044-03-15 10:00:00 BC\",\"12024-01-02 03:04:05\"\n",
+                text(BulkText.Dialect.POSTGRESQL_CSV, new Object[] {
+                    LocalDateTime.of(-43, 3, 15, 10, 0), LocalDateTime.of(12024, 1, 2, 3, 4, 5)}));
+        assertEquals("\"2026-12-22 10:00:00\"\n", text(BulkText.Dialect.MYSQL_LOAD_DATA,
+                new Object[] {LocalDateTime.of(2026, 12, 22, 10, 0)}));
+    }
 }

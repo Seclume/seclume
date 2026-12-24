@@ -1,0 +1,79 @@
+package space.seclume.internal.jdbc;
+
+import java.sql.Timestamp;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+
+/**
+ * Dates and times as PostgreSQL reads them - for a parameter and for {@code COPY}.
+ *
+ * <p>{@code java.time}'s own text is the same but for two things. A year beyond 9999 has a
+ * plus in front of it, which PostgreSQL takes for a time zone, and one before Christ a
+ * minus, where PostgreSQL wants {@code BC} at the end.
+ */
+public final class PostgresTime {
+
+    private PostgresTime() {
+    }
+
+    public static String of(LocalDate date) {
+        return day(date) + era(date);
+    }
+
+    public static String of(LocalDateTime at) {
+        return day(at.toLocalDate()) + ' ' + of(at.toLocalTime()) + era(at.toLocalDate());
+    }
+
+    public static String of(OffsetDateTime at) {
+        return zoned(at.toLocalDateTime(), at.getOffset());
+    }
+
+    /**
+     * With the offset this JVM's zone has at that moment.
+     *
+     * <p>A {@code Timestamp} is a point in time, and its fields alone do not say which: 02:30
+     * on the night the clocks go back is there twice. PostgreSQL took the later one for a
+     * {@code timestamptz}, so what was written in the first of the two hours was stored an
+     * hour late - and after a {@code SET TIME ZONE} of the application's every value was
+     * read in that zone instead of this JVM's. A column without a zone takes the fields and
+     * leaves the offset, as before.
+     */
+    public static String of(Timestamp at) {
+        return zoned(at.toLocalDateTime(),
+                ZoneId.systemDefault().getRules().getOffset(at.toInstant()));
+    }
+
+    /** Seconds always written: {@code LocalTime.toString} leaves them out at :00. */
+    public static String of(LocalTime time) {
+        return time.format(DateTimeFormatter.ISO_LOCAL_TIME);
+    }
+
+    private static String zoned(LocalDateTime at, ZoneOffset offset) {
+        return day(at.toLocalDate()) + ' ' + of(at.toLocalTime()) + offset.getId()
+                + era(at.toLocalDate());
+    }
+
+    private static String day(LocalDate date) {
+        int year = date.getYear();
+        if (year >= 1 && year <= 9999) { // mutation-equivalent: what follows writes the years 1 and 9999 the same way
+            return date.toString();
+        }
+        // The year 0 is 1 BC.
+        String ofYear = Integer.toString(year < 1 ? 1 - year : year); // mutation-equivalent: the year 1 has been answered above
+        StringBuilder text = new StringBuilder(16);
+        text.repeat('0', Math.max(0, 4 - ofYear.length())).append(ofYear).append('-');
+        int month = date.getMonthValue();
+        int day = date.getDayOfMonth();
+        return text.append(month < 10 ? "0" : "").append(month).append('-')
+                .append(day < 10 ? "0" : "").append(day).toString();
+    }
+
+    private static String era(LocalDate date) {
+        return date.getYear() < 1 ? " BC" : "";
+    }
+}

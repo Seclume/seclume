@@ -61,6 +61,7 @@ class ReadOnlyResultSetSurfaceTest {
         private final String[][] rows;
         private int at = -1;
         int released;
+        int lookups;
 
         Grid(Statement statement, List<Column> columns, String[]... rows) {
             super(statement);
@@ -139,6 +140,7 @@ class ReadOnlyResultSetSurfaceTest {
 
         @Override
         protected int columnIndexOf(String label) {
+            lookups++;
             for (int i = 0; i < columns.size(); i++) {
                 if (columns.get(i).label().equals(label)) {
                     return i;
@@ -335,6 +337,25 @@ class ReadOnlyResultSetSurfaceTest {
             assertEquals(bytes, grid.getObject(2, java.util.UUID.class));
             assertEquals(bytes, grid.getObject(3, java.util.UUID.class));
             assertThrows(SQLException.class, () -> grid.getObject(4, java.util.UUID.class));
+        }
+    }
+
+    /** From the second row on a name is looked for once, however many rows follow. */
+    @Test
+    void aNameIsNotLookedForInEveryRowAnew() throws Exception {
+        String[][] rows = new String[50][];
+        for (int i = 0; i < rows.length; i++) {
+            rows[i] = new String[] {"a" + i, "b" + i};
+        }
+        try (Grid grid = on(null, List.of(Column.text("a"), Column.text("b")), rows)) {
+            for (int i = 0; i < rows.length; i++) {
+                assertEquals("b" + i, grid.getString("b"));
+                assertEquals("a" + i, grid.getString("a"));
+                assertThrows(SQLException.class, () -> grid.getString("c"));
+                grid.next();
+            }
+            // Twice each in the first two rows, and the one there is not every time.
+            assertEquals(4 + rows.length, grid.lookups);
         }
     }
 
@@ -750,5 +771,19 @@ class ReadOnlyResultSetSurfaceTest {
     @FunctionalInterface
     private interface Getter {
         Object get() throws Exception;
+    }
+
+    /** The time of day comes from what the driver holds; its text need not even be there. */
+    @Test
+    void theTimeOfDayOfWhatTheDriverHolds() throws SQLException {
+        LocalDateTime at = LocalDateTime.of(2024, 5, 6, 7, 8, 9, 123_456_789);
+        try (Grid grid = new Grid(null, List.of(
+                new Column("fields", Types.TIMESTAMP, null, at, false),
+                new Column("decoded", Types.TIMESTAMP, at, null, false)),
+                new String[] {"no time", "no time"})) {
+            assertTrue(grid.next());
+            assertEquals(at.toLocalTime(), grid.getObject(1, java.time.LocalTime.class));
+            assertEquals(at.toLocalTime(), grid.getObject(2, java.time.LocalTime.class));
+        }
     }
 }

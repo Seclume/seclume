@@ -1981,8 +1981,8 @@ class LocalJdbcTest {
     /**
      * A {@code timestamp} is the Timestamp its text is, through the direct
      * path of getTimestamp, and getDate and getTime take the same fields;
-     * infinity, a BC date and a year past 9999 answer with an SQLException.
-     * The same test passes against the code before that path.
+     * infinity answers with an SQLException. A BC date and a year past 9999 are read, by
+     * getDate too, which made a day in the year 44 of the first.
      */
     @Test
     void aTimestampIsTheValueItsText() throws Exception {
@@ -2004,7 +2004,21 @@ class LocalJdbcTest {
                     assertEquals(java.sql.Time.valueOf(text.substring(11, 19)), rows.getTime(1), value);
                 }
             }
-            for (String odd : new String[] {"infinity", "-infinity", "0044-03-15 12:00:00 BC", "12026-01-01 00:00:00"}) {
+            one.setString(1, "0044-03-15 12:00:00 BC");
+            try (ResultSet rows = one.executeQuery()) {
+                assertTrue(rows.next());
+                java.time.LocalDateTime ides = java.time.LocalDateTime.of(-43, 3, 15, 12, 0);
+                assertEquals(java.sql.Timestamp.valueOf(ides), rows.getTimestamp(1));
+                assertEquals(java.sql.Date.valueOf(ides.toLocalDate()), rows.getDate(1));
+                assertEquals(ides, rows.getObject(1, java.time.LocalDateTime.class));
+            }
+            one.setObject(1, java.time.LocalDateTime.of(12026, 1, 1, 0, 0));
+            try (ResultSet rows = one.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals(java.time.LocalDateTime.of(12026, 1, 1, 0, 0),
+                        rows.getObject(1, java.time.LocalDateTime.class));
+            }
+            for (String odd : new String[] {"infinity", "-infinity"}) {
                 one.setString(1, odd);
                 try (ResultSet rows = one.executeQuery()) {
                     assertTrue(rows.next());

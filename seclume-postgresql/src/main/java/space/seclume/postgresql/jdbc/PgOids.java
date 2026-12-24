@@ -354,6 +354,9 @@ public final class PgOids {
      * whose layout is a number in network order and nothing else. A saving
      * that costs a guess is not a saving.
      *
+     * <p>And {@code bytea}, whose binary form is its bytes: as text each is two hex
+     * digits, twice the traffic and a decoder on both ends.
+     *
      * <p>Not here, and each for its own reason: {@code numeric} is a sequence
      * of base-10000 digits with a sign and a weight, {@code timestamp} is
      * microseconds since an epoch PostgreSQL picked for itself, and
@@ -363,7 +366,7 @@ public final class PgOids {
      */
     public static boolean readsBinary(int typeOid) {
         return switch (typeOid) {
-            case BOOL, INT2, INT4, INT8, FLOAT4, FLOAT8 -> true;
+            case BOOL, INT2, INT4, INT8, FLOAT4, FLOAT8, BYTEA -> true;
             default -> false;
         };
     }

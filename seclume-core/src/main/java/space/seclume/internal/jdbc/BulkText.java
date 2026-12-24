@@ -182,18 +182,21 @@ public final class BulkText extends InputStream {
                             .append(Character.forDigit(b & 0xf, 16));
                 }
             }
-            case java.sql.Timestamp t -> quoted(text, dateTime(t.toLocalDateTime()));
-            case java.sql.Date d -> quoted(text, d.toLocalDate().toString());
+            case java.sql.Timestamp t -> quoted(text, mysql ? dateTime(t.toLocalDateTime())
+                    : PostgresTime.of(t));
+            case java.sql.Date d -> quoted(text, mysql ? d.toLocalDate().toString()
+                    : PostgresTime.of(d.toLocalDate()));
             case java.sql.Time t -> quoted(text, time(t.toLocalTime()));
-            case java.time.LocalDate d -> quoted(text, d.toString());
+            case java.time.LocalDate d -> quoted(text, mysql ? d.toString()
+                    : PostgresTime.of(d));
             case java.time.LocalTime t -> quoted(text, time(t));
-            case java.time.LocalDateTime t -> quoted(text, dateTime(t));
+            case java.time.LocalDateTime t -> quoted(text, mysql ? dateTime(t)
+                    : PostgresTime.of(t));
             // MySQL's DATETIME has no zone: a moment is refused there rather
             // than placed in one.
-            case java.time.OffsetDateTime t when !mysql -> quoted(text, t.format(
-                    java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME));
-            case java.time.ZonedDateTime t when !mysql -> quoted(text, t.toOffsetDateTime().format(
-                    java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME));
+            case java.time.OffsetDateTime t when !mysql -> quoted(text, PostgresTime.of(t));
+            case java.time.ZonedDateTime t when !mysql -> quoted(text,
+                    PostgresTime.of(t.toOffsetDateTime()));
             case java.time.OffsetTime t when !mysql -> quoted(text, t.format(
                     java.time.format.DateTimeFormatter.ISO_OFFSET_TIME));
             case java.time.Instant t when !mysql -> quoted(text, t.toString());
