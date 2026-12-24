@@ -243,4 +243,39 @@ class TemporaryCredentialsRefreshTest {
         source.unreachable = false;
         assertEquals("ASIA2", source.current().accessKeyId);
     }
+
+    /** An Error in the one that asks must not be the last anybody asked. */
+    @Test
+    void afterAnErrorSomebodyAsksAgain() {
+        Source source = source(3600);
+        source.current();
+        source.later(3600 - 60);
+        source.slow = () -> {
+            throw new StackOverflowError("a test's");
+        };
+        assertThrows(StackOverflowError.class, source::current);
+        source.slow = null;
+        source.current();
+        assertEquals(3, source.asked);
+    }
+
+    /** ECS gives a path and no token file; what is given in the URL comes first. */
+    @Test
+    void theContainersAddressAsEcsAndEksGiveIt() {
+        var ecs = CredentialSources.container(java.util.Map.of(), java.util.Map.of(
+                "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/v2/credentials/1?x=2")::get);
+        assertEquals("http://169.254.170.2/v2/credentials/1?x=2", ecs.uri.toString());
+        assertEquals("/v2/credentials/1?x=2", CredentialSources.Container.path(ecs.uri));
+        assertEquals("/", CredentialSources.Container.path(java.net.URI.create("http://127.0.0.1")));
+        assertEquals(null, ecs.tokenFile);
+        assertEquals("http://169.254.170.2/mine", CredentialSources.container(java.util.Map.of(
+                "container-relative-uri", "mine"), java.util.Map.of(
+                "AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://127.0.0.1/other")::get).uri.toString());
+        IllegalArgumentException none = assertThrows(IllegalArgumentException.class,
+                () -> CredentialSources.container(java.util.Map.of(), name -> null));
+        assertTrue(none.getMessage().contains("RELATIVE_URI"), none.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> CredentialSources.container(
+                java.util.Map.of("container-uri", "http://127.0.0.1/x"), name -> null),
+                "a whole address goes with a token");
+    }
 }

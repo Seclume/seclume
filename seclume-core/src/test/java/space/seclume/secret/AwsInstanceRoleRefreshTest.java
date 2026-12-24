@@ -157,4 +157,66 @@ class AwsInstanceRoleRefreshTest {
         assertEquals("ASIA2/key-2", current());
         assertEquals(2, asked);
     }
+
+    /** One use over the network, and every other one of the process stood behind it. */
+    @Test
+    void usesDoNotWaitForEachOther() throws Exception {
+        assertEquals("ASIA1/key-1", current());
+        String within = role.use((id, key, token) -> {
+            var other = new java.util.concurrent.FutureTask<>(this::current);
+            Thread.ofPlatform().start(other);
+            try {
+                String seen = other.get(10, java.util.concurrent.TimeUnit.SECONDS);
+                role.close();                       // a checkpoint, or the next set, meanwhile
+                try (Arena arena = Arena.ofConfined()) {
+                    assertEquals(5, key.writeSecret(arena.allocate(32)));
+                    assertEquals(7, token.writeSecret(arena.allocate(32)));
+                }
+                return seen;
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        assertEquals("ASIA1/key-1", within);
+    }
+
+    /** While one asks for the next set the others go on; after an Error somebody asks again. */
+    @Test
+    void theOthersGoOnWhileOneAsks() throws Exception {
+        java.util.concurrent.CountDownLatch asking = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch answer = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger times =
+                new java.util.concurrent.atomic.AtomicInteger();
+        AwsInstanceRole slow = new AwsInstanceRole(() -> {
+            int time = times.incrementAndGet();
+            if (time == 2) {
+                asking.countDown();
+                try {
+                    answer.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new StackOverflowError("a test's");
+            }
+            return new AwsInstanceRole.Fetched("ASIA" + time, clock.instant().plusSeconds(3600),
+                    secret("key-" + time), secret("token-" + time));
+        }, clock);
+        AwsInstanceRole.TimedUse<String> named = (id, key, token, until) -> id + " "
+                + java.time.Duration.between(clock.instant(), until).toSeconds();
+        assertEquals("ASIA1 3600", slow.useTimed(named));
+        clock.later(3600 - 60);
+        var one = new java.util.concurrent.FutureTask<>(() -> slow.useTimed(named));
+        Thread.ofPlatform().start(one);
+        org.junit.jupiter.api.Assertions.assertTrue(
+                asking.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals("ASIA1 60", org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                java.time.Duration.ofSeconds(5), () -> slow.useTimed(named)));
+        assertEquals(2, times.get());
+        answer.countDown();
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> one.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals("ASIA3 3600", slow.useTimed(named));
+        assertEquals(clock.instant().plusSeconds(3600), slow.validUntil());
+        slow.close();
+    }
 }
