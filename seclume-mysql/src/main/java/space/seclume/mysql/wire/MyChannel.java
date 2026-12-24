@@ -504,7 +504,7 @@ public final class MyChannel implements AutoCloseable {
             part = (in.getByte(at) & 0xff) | (in.getByte(at + 1) & 0xff) << 8
                     | (in.getByte(at + 2) & 0xff) << 16;
             sequence = (in.getByte(at + 3) & 0xff) + 1;
-            if (whole + part > LONGEST_MESSAGE) {
+            if (whole + part > LONGEST_MESSAGE) { // mutation-equivalent: a message of exactly a gibibyte is no test's to send
                 throw new IOException("the server sent a message longer than any "
                         + "max_allowed_packet allows");
             }

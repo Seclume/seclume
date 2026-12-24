@@ -114,4 +114,61 @@ class AdoptRefusalTest {
                     }
                 });
     }
+
+    /** A stand-in whose network timeout is kept, and every change of it recorded. */
+    private static Connection timed(int millis, java.util.List<Integer> set) {
+        Connection plain = connection(false);
+        int[] now = {millis};
+        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "getNetworkTimeout":
+                            return now[0];
+                        case "setNetworkTimeout":
+                            now[0] = (Integer) args[1];
+                            set.add(now[0]);
+                            return null;
+                        case "equals":
+                            return proxy == args[0];
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        default:
+                            return method.invoke(plain, args);
+                    }
+                });
+    }
+
+    /**
+     * A network timeout the borrower of another pool had chosen came with the connection, and
+     * stayed: it closed the connection under whoever borrowed it here next. It goes back to
+     * what this pool's own connections have.
+     */
+    @Test
+    void aNetworkTimeoutThatCameAlongIsPutBackToThePoolsOwn() throws Exception {
+        java.util.List<Integer> none = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (SeclumePool pool = new SeclumePool(noDatabase(), settings(1))) {
+            pool.adopt(timed(1500, none)).close();
+            assertEquals(java.util.List.of(0), none, "a pool that opened none has none");
+        }
+        java.util.List<Integer> own = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.List<Integer> foreign = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.List<Integer> same = new java.util.concurrent.CopyOnWriteArrayList<>();
+        DataSource source = (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(),
+                new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("getConnection")) {
+                        return timed(7000, own);
+                    }
+                    throw new SQLException("not in this test: " + method.getName());
+                });
+        PoolSettings settings = settings(3);
+        settings.setMinimumIdle(0);
+        try (SeclumePool pool = new SeclumePool(source, settings)) {
+            pool.getConnection().close();
+            pool.adopt(timed(1500, foreign)).close();
+            assertEquals(java.util.List.of(7000), foreign);
+            pool.adopt(timed(7000, same)).close();
+            assertEquals(java.util.List.of(), same, "nothing to put back");
+            assertEquals(java.util.List.of(), own);
+        }
+    }
 }

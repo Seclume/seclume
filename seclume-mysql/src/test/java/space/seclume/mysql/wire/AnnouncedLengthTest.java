@@ -121,4 +121,60 @@ class AnnouncedLengthTest {
             }
         }
     }
+
+    /**
+     * A payload of 16 MB and more comes in several packets: the value behind the first was read
+     * as an answer of its own. Joined, without the headers in between - also when the last one
+     * is empty, which is how a payload of exactly that size ends.
+     */
+    @Test
+    void aPayloadOfSeveralPacketsIsOne() throws Exception {
+        int full = 0xffffff;
+        for (int rest : new int[] {5, 0}) {
+            try (ServerSocketChannel listener = ServerSocketChannel.open()
+                    .bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                    SocketChannel client = SocketChannel.open(listener.getLocalAddress());
+                    SocketChannel server = listener.accept();
+                    MyChannel channel = MyChannel.wrap(client)) {
+                byte[] sent = new byte[4 + full + 4 + rest + 4 + 2];
+                sent[0] = sent[1] = sent[2] = (byte) 0xff;
+                sent[3] = 1;
+                for (int i = 0; i < full; i++) {
+                    sent[4 + i] = (byte) (i % 251);
+                }
+                int second = 4 + full;
+                sent[second] = (byte) rest;
+                sent[second + 3] = 2;
+                for (int i = 0; i < rest; i++) {
+                    sent[second + 4 + i] = (byte) (100 + i);
+                }
+                int third = second + 4 + rest;         // and a packet of its own behind it
+                sent[third] = 2;
+                sent[third + 3] = 3;
+                sent[third + 4] = 77;
+                sent[third + 5] = 78;
+                Thread writer = Thread.ofVirtual().start(() -> {
+                    try {
+                        send(server, sent);
+                    } catch (IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                });
+                assertEquals(0, channel.nextPacket());
+                assertEquals(full + rest, channel.packetRemaining());
+                WireBuffer packet = channel.packet();
+                int start = packet.position();
+                for (int at : new int[] {0, 1, 250, 251, full / 2, full - 1}) {
+                    assertEquals(at % 251, packet.getByte(start + at) & 0xff, "byte " + at);
+                }
+                for (int i = 0; i < rest; i++) {
+                    assertEquals(100 + i, packet.getByte(start + full + i) & 0xff);
+                }
+                channel.endPacket();
+                assertEquals(77, channel.nextPacket(), "the next packet is where it was");
+                assertEquals(2, channel.packetRemaining());
+                writer.join(10_000);
+            }
+        }
+    }
 }
