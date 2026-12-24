@@ -1239,6 +1239,8 @@ Each finding was shown on the code as it was and has a test that fails there. Al
 | 27 | heapcheck | `--watch` looked for the secrets as they were when it started, also after a rotation. | medium |
 | 28 | R2DBC | `Result.flatMap` read 32 rows ahead, and a mapping that answers later got another row than its own. | high |
 | 29 | Drivers | A write beside a waiting read, as a cancellation is, took the read's network timeout away. Every metadata call left a statement open until the connection closed. | medium |
+| 30 | Secret manager | `tlsRootCert` held for reading a password during a login only. The pool's watch for a rotated password reads on its own thread, checked a Vault with a private CA against the JVM's trust store, and never read anything: a rotation went unnoticed. | medium |
+| 31 | Secret manager | The database's CA was the only one for the secret manager too. A database with a private CA could not take its password from a cloud's secret manager, and to trust both, one had to vouch for the other. One CA for both is still the default; `secret-tlsRootCert` and `secret-tlsPin` name another. | low |
 
 Most of the driver findings share one cause. Something that belongs to a result was kept by the
 session: the cursor, its columns, whether rows are left, the error at its end, the count of

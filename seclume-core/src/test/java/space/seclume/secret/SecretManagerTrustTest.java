@@ -124,7 +124,7 @@ class SecretManagerTrustTest {
         settings.put("path", "secret/data/db");
         settings.put("token-provider", "file");
         settings.put("token-path", token);
-        for (int i = 0; i < more.length; i += 2) {
+        for (int i = 0; i + 1 < more.length; i += 2) {
             settings.put(more[i], more[i + 1]);
         }
         return settings;

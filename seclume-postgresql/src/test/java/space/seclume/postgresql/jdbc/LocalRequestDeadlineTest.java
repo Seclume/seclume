@@ -118,13 +118,16 @@ class LocalRequestDeadlineTest {
         }
     }
 
-    /** A batch still running when the time is up is cancelled, as a single statement is. */
+    /**
+     * A batch still running when the time is up is cancelled, as a single statement is. It runs
+     * long enough for a cancellation that takes a while to open its connection.
+     */
     @Test
     void aBatchRunningPastTheTimeoutIsCancelled() throws Exception {
         freshTable();
         try (Connection c = DriverManager.getConnection(url);
              java.sql.PreparedStatement insert = c.prepareStatement(
-                     "insert into zl_deadline_batch select ? from pg_sleep(1.25)")) {
+                     "insert into zl_deadline_batch select ? from pg_sleep(8)")) {
             insert.setQueryTimeout(1);
             insert.setInt(1, 1);
             insert.addBatch();
