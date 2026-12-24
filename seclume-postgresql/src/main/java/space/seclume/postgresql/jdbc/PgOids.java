@@ -128,7 +128,9 @@ public final class PgOids {
 
     /** Whether this oid names an array type. */
     public static boolean isArray(int oid) {
-        return elementOf(oid) != 0;
+        // The two vectors are types of their own, with their own names and no braces: getArray
+        // reads them, and what the metadata says of them is not that they are arrays.
+        return elementOf(oid) != 0 && oid != OIDVECTOR && oid != INT2VECTOR;
     }
 
     public static final int INTERVAL_ARRAY = 1187;

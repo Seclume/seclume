@@ -204,6 +204,8 @@ class LocalKeysAndCallsTest {
                     (Object[]) row.getArray(4).getArray());
             assertEquals(2, ((Object[]) row.getArray(5).getArray()).length);
             assertEquals(2, java.lang.reflect.Array.getLength(row.getArray(6).getArray()));
+            assertEquals(java.sql.Types.OTHER, row.getMetaData().getColumnType(6));
+            assertEquals("int2vector", row.getMetaData().getColumnTypeName(6));
             assertArrayEquals(new java.math.BigDecimal[] {new java.math.BigDecimal("1.5"), null},
                     (Object[]) row.getArray(7).getArray());
             assertArrayEquals(new Boolean[] {true, false}, (Object[]) row.getArray(8).getArray());

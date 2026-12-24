@@ -544,7 +544,7 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
     @Override
     protected java.sql.Array arrayAt(int column) throws SQLException {
         int oid = block.fields().get(column).typeOid();
-        if (!PgOids.isArray(oid)) {
+        if (PgOids.elementOf(oid) == 0) {
             throw new SQLException("column " + (column + 1) + " is "
                     + PgOids.typeName(oid) + ", not an array", "42804");
         }
