@@ -363,6 +363,27 @@ public final class TdsParameters {
         }
     }
 
+    /**
+     * The scale a decimal is declared with: the next of {@link #SCALES}, so that a statement
+     * has few shapes - and the value's own where that one would not hold it. Rounded up to
+     * 30, a number of ten digits before the point had room for eight and was refused, and one
+     * with 35 behind it lost five without a word.
+     */
+    private static int declaredScale(BigDecimal number) throws SQLException {
+        int scale = scaleOf(number);
+        int rounded = bucket(scale, SCALES);
+        int whole = Math.max(number.precision() - number.scale(), 0);
+        return whole + rounded > MAX_PRECISION ? scale : Math.max(scale, rounded);
+    }
+
+    /** SQL Server's dates go from year 1 to 9999; a later one wrapped round in its 3 bytes. */
+    private static void checkYear(int year) throws SQLException {
+        if (year < 1 || year > 9999) {
+            throw new java.sql.SQLDataException("SQL Server's dates go from the year 1 to 9999, "
+                    + "and this one is in the year " + year, "22008");
+        }
+    }
+
     /** The smallest of the given sizes that holds this one. */
     private static int bucket(int needed, int[] sizes) {
         for (int size : sizes) {
@@ -393,7 +414,7 @@ public final class TdsParameters {
             case Float _ -> "real";
             case Double _ -> "float";
             case BigDecimal number -> "decimal(" + MAX_PRECISION + ","
-                    + bucket(scaleOf(number), SCALES) + ")";
+                    + declaredScale(number) + ")";
             // The full width, not the value's: a parameter is declared once
             // per compiled statement and the value's own length travels with
             // the value. Declaring the length made a batch of two hundred
@@ -412,13 +433,29 @@ public final class TdsParameters {
             case byte[] bytes -> bytes.length > MAX_VARBINARY_BYTES
                     ? "varbinary(max)" : "varbinary(" + MAX_VARBINARY_BYTES + ")";
             case float[] vector -> "vector(" + vector.length + ")";
-            case java.sql.Date _ -> "date";
-            case LocalDate _ -> "date";
+            case java.sql.Date date -> {
+                checkYear(date.toLocalDate().getYear());
+                yield "date";
+            }
+            case LocalDate date -> {
+                checkYear(date.getYear());
+                yield "date";
+            }
             case java.sql.Time _ -> "time(" + TIME_SCALE + ")";
             case LocalTime _ -> "time(" + TIME_SCALE + ")";
-            case java.sql.Timestamp _ -> "datetime2(" + TIME_SCALE + ")";
-            case LocalDateTime _ -> "datetime2(" + TIME_SCALE + ")";
-            case OffsetDateTime _ -> "datetimeoffset(" + TIME_SCALE + ")";
+            case java.sql.Timestamp stamp -> {
+                checkYear(stamp.toLocalDateTime().getYear());
+                yield "datetime2(" + TIME_SCALE + ")";
+            }
+            case LocalDateTime stamp -> {
+                checkYear(stamp.getYear());
+                yield "datetime2(" + TIME_SCALE + ")";
+            }
+            case OffsetDateTime stamp -> {
+                checkYear(stamp.getYear());
+                checkYear(stamp.withOffsetSameInstant(java.time.ZoneOffset.UTC).getYear());
+                yield "datetimeoffset(" + TIME_SCALE + ")";
+            }
             case java.util.UUID _ -> "uniqueidentifier";
             default -> throw unsupported(value);
         };

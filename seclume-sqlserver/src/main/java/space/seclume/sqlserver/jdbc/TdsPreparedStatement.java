@@ -426,7 +426,8 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
                 try {
                     return executeRewritten(session, shape, rows);
                 } catch (SQLException failure) {
-                    throw inDoubt(failure, null);
+                    throw inDoubt(space.seclume.internal.jdbc.BatchStopped.at(0,
+                            new long[0], failure), null); // seclume-allow: update counts, not a secret
                 }
             }
         }
@@ -449,6 +450,35 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         } catch (SQLException failure) {
             EncryptedParameters.forget(connection, sql);
             throw inDoubt(failure, null);
+        }
+    }
+
+    // A null without a type goes as nvarchar, and the server converts no nvarchar to a
+    // varbinary, a null one neither: what the caller said of the type goes with it.
+
+    @Override
+    public void setBytes(int index, byte[] value) throws SQLException { // seclume-allow: a parameter of the caller's
+        if (value == null) {
+            setNull(index, java.sql.Types.VARBINARY);
+        } else {
+            setParameter(index, value);
+        }
+    }
+
+    @Override
+    public void setBinaryStream(int index, java.io.InputStream stream, long length)
+            throws SQLException {
+        setBytes(index, stream == null ? null
+                : space.seclume.internal.jdbc.StreamValues.bytes(stream, length));
+    }
+
+    @Override
+    public void setObject(int index, Object value, int targetSqlType) throws SQLException {
+        if (value == null) {
+            setNull(index, targetSqlType);
+        } else {
+            space.seclume.internal.jdbc.ParameterSetters.super.setObject(index, value,
+                    targetSqlType);
         }
     }
 

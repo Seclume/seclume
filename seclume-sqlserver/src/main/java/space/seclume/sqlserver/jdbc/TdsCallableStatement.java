@@ -408,7 +408,9 @@ final class TdsCallableStatement extends TdsStatement implements ParameterSetter
             case Types.REAL -> "real";
             case Types.FLOAT, Types.DOUBLE -> "float";
             case Types.NUMERIC, Types.DECIMAL ->
-                    "decimal(38, " + (scale < 0 ? 0 : Math.min(scale, 38)) + ")";
+                    // Without a scale it was 0, and 12.75 came back as 13. Four, as the
+                    // vendor's driver takes it.
+                    "decimal(38, " + (scale < 0 ? 4 : Math.min(scale, 38)) + ")";
             case Types.DATE -> "date";
             case Types.TIME -> "time";
             case Types.TIMESTAMP -> "datetime2";

@@ -35,6 +35,8 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
     /** Only set while a statement is being read - see {@link #collect}. */
     private TdsResultBlock collected;
     private int collectedRows;
+    /** The rows of the current result over all its blocks, which is what setMaxRows counts. */
+    private int keptRows;
     /** The statement being read, for the message of a result-limit failure. */
     private String collectingSql;
 
@@ -267,18 +269,25 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
      */
     boolean internal;
 
-    private void collectInto(TdsSession session, Execution execution) throws SQLException {
+    /**
+     * This statement's previous answer is still paused: read it off the wire - dropped -
+     * before the new one is asked for.
+     */
+    private void dropPaused(TdsSession session) throws SQLException {
         if (lazy) {
-            // This statement's previous answer is still paused: read it off
-            // the wire - dropped - before the new one is asked for.
             discarding = true;
             try {
                 session.drainPending();
             } finally {
                 lazy = false;
                 discarding = false;
+                lateFailure = null;
             }
         }
+    }
+
+    private void collectInto(TdsSession session, Execution execution) throws SQLException {
+        dropPaused(session);
         resultLimit = session.resultLimit();
         closeResult();
         order = new ResultOrder(nextMethod, nextCall, holdsInserts(nextMethod),
@@ -288,6 +297,7 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         // counter - four objects per query, before the first row arrives.
         collected = null;
         collectedRows = 0;
+        keptRows = 0;
         results.clear();
         reusableTaken = false;
         TokenStream stream = execution.run(this);
@@ -379,6 +389,7 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         }
         collected = blockFor(columns);
         collectedRows = 0;
+        keptRows = 0;
     }
 
     /**
@@ -516,9 +527,10 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         if (collected == null) {
             collected = blockFor(row.columns());
         }
-        if (maxRows == 0 || collectedRows < maxRows) {
+        if (maxRows == 0 || keptRows < maxRows) {
             collected.append(row);
             collectedRows++;
+            keptRows++;
             // One comparison against a field that is zero when nothing is
             // configured - and the difference between an error that names the
             // query and an OutOfMemoryError that names nothing.
@@ -615,6 +627,21 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
                 && owned.isEmpty() && collectedRows > 0;
     }
 
+    /** How the paused answer ended when something else read it to its end. */
+    private SQLException lateFailure;
+
+    @Override
+    public boolean keepFailure(SQLException failure) {
+        if (discarding) {
+            return true;                     // of rows nobody reads any more
+        }
+        if (skippingRest || !lazy) {
+            return false;                    // this statement is the one that asks
+        }
+        lateFailure = failure;
+        return true;
+    }
+
     /** The rows of a paused answer, as far as the next pause. */
     private boolean resumeLazy() throws SQLException {
         TdsSession session = connection.session();
@@ -623,6 +650,11 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
             // connection - and those rows went into the block behind the
             // ones the result set has read.
             lazy = false;
+            if (lateFailure != null) {
+                SQLException failure = lateFailure;
+                lateFailure = null;
+                throw failure;
+            }
             return false;
         }
         block.reset(block.columns());
@@ -649,6 +681,10 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
      */
     void openCursor(TdsSession session, String sql, String declaration,
                     TdsParameters parameters) throws SQLException {
+        // Before closeResult: that leaves the paused rest to whoever uses the connection
+        // next, dropping what comes - and it was this cursor's own rows that were dropped, so
+        // a result with a fetch size came back empty.
+        dropPaused(session);
         closeResult();
         // A cursor's answers are its blocks of rows, not results of their own.
         order = null;
@@ -656,6 +692,7 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         cursor = session.cursorOpen(sql, declaration, parameters);
         collected = null;
         collectedRows = 0;
+        keptRows = 0;
         resultLimit = session.resultLimit();
         collectingSql = sql;
         lastBlock = session.cursorFetch(cursor, fetchSize, this);
@@ -674,9 +711,10 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
     /** Whether {@link #fetchNextBlock} may still bring rows - the server has not said the result ended. */
     boolean mayFetchNextBlock() throws SQLException {
         if (lazy) {
-            return connection.session().isPaused();
+            return connection.session().isPaused() || lateFailure != null;
         }
-        return streaming && block != null && cursor != 0 && lastBlock >= fetchSize;
+        return streaming && block != null && cursor != 0 && lastBlock >= fetchSize
+                && (maxRows == 0 || keptRows < maxRows);
     }
 
     /**
@@ -689,7 +727,7 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
         if (lazy) {
             return resumeLazy();
         }
-        if (!streaming || block == null || cursor == 0 || lastBlock < fetchSize) {
+        if (!mayFetchNextBlock()) {
             return false;
         }
         TdsSession session = connection.session();

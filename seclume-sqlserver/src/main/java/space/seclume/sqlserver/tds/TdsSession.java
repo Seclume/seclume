@@ -1332,6 +1332,11 @@ public final class TdsSession implements AutoCloseable {
         pendingContext = null;
     }
 
+    /** Whether the server said that a transaction is open, and not yet that it ended. */
+    public boolean inTransaction() {
+        return transactionDescriptor != 0;
+    }
+
     /** Whether a setting is waiting for a statement to ride along with. */
     public boolean hasPending() {
         return pending != null || pendingContext != null;
@@ -1670,6 +1675,35 @@ public final class TdsSession implements AutoCloseable {
     public long[] rpcBatch(Prepared prepared, String sql, TdsParameters parameters,
                            int count, BatchBinder binder) throws SQLException {
         long[] counts = new long[count]; // seclume-allow: update counts, not a secret
+        batchAnswered = 0;
+        try {
+            sendBatch(counts, prepared, sql, parameters, binder);
+            return counts;
+        } catch (SQLException failure) {
+            if (failure instanceof SQLNonTransientConnectionException
+                    || "HY008".equals(failure.getSQLState())) {
+                throw failure;                       // what ran is not known
+            }
+            // The rows behind the failed one ran as well, as far as they were sent: which
+            // did is in the counts, and a plain SQLException said nothing of it. Rows that
+            // were not sent have none.
+            throw new java.sql.BatchUpdateException(failure.getMessage(), failure.getSQLState(),
+                    failure.getErrorCode(), java.util.Arrays.copyOf(counts, batchAnswered),
+                    failure);
+        }
+    }
+
+    /** How many rows of the batch under way the server has answered. */
+    private int batchAnswered;
+
+    private void noteAnswered(long[] counts, int start) { // seclume-allow: update counts, not a secret
+        System.arraycopy(batchCounts, 0, counts, start, batchCounts.length);
+        batchAnswered = start + batchCounts.length;
+    }
+
+    private void sendBatch(long[] counts, Prepared prepared, String sql,
+                           TdsParameters parameters, BatchBinder binder) throws SQLException {
+        int count = counts.length;
         int at = 0;
         binder.bind(0);
         if (!prepared.fits(parameters)) {
@@ -1683,8 +1717,9 @@ public final class TdsSession implements AutoCloseable {
             }
             counts[0] = prepExec(prepared, sql, parameters);
             at = 1;
+            batchAnswered = 1;
             if (at >= count) {
-                return counts;
+                return;
             }
         }
         flushPending();
@@ -1695,28 +1730,30 @@ public final class TdsSession implements AutoCloseable {
                 WireBuffer out = beginMessage();
                 putAllHeaders(out);
                 while (at < count && sent < BATCH_ROWS && out.position() < BATCH_BYTES) {
-                    binder.bind(at);
-                    if (!prepared.fits(parameters)) {
-                        // This row needs other types than the handle was
-                        // compiled with - a longer string, a value where the
-                        // last row had a null. Send what is gathered, then
-                        // compile again for the rest.
-                        break;
-                    }
                     int before = out.position();
-                    if (sent > 0) {
-                        out.putByte((byte) RPC_SEPARATOR);
-                    }
-                    out.putShortLe((short) 0xffff);
-                    out.putShortLe((short) PROC_SP_EXECUTE);
-                    out.putShortLe((short) 0);        // no options
-                    TdsParameters.writeInt(out, "", prepared.handle());
                     try {
+                        binder.bind(at);
+                        if (!prepared.fits(parameters)) {
+                            // This row needs other types than the handle was
+                            // compiled with - a longer string, a value where the
+                            // last row had a null. Send what is gathered, then
+                            // compile again for the rest.
+                            break;
+                        }
+                        if (sent > 0) {
+                            out.putByte((byte) RPC_SEPARATOR);
+                        }
+                        out.putShortLe((short) 0xffff);
+                        out.putShortLe((short) PROC_SP_EXECUTE);
+                        out.putShortLe((short) 0);        // no options
+                        TdsParameters.writeInt(out, "", prepared.handle());
                         sensitive = space.seclume.internal.jdbc.NativeValue.both(sensitive,
                                 parameters.sensitive());
                         parameters.writeAll(out);
                     } catch (SQLException refused) {
+                        batchCounts = new long[0]; // seclume-allow: update counts, not a secret
                         endBehindTheLastRow(out, before, sent, refused);
+                        noteAnswered(counts, start);
                         throw refused;
                     }
                     channel.sendFull(Tds.TYPE_RPC);   // full packets leave now
@@ -1729,20 +1766,21 @@ public final class TdsSession implements AutoCloseable {
                     prepared.handle = 0;
                     counts[at] = prepExec(prepared, sql, parameters);
                     at++;
+                    batchAnswered = at;
                     flushPending();
                     continue;
                 }
                 channel.send(Tds.TYPE_RPC);
-                TokenStream answer = readAnswer(null, sent);
-                long[] reported = answer.updateCounts();
-                for (int i = 0; i < sent; i++) {
-                    counts[start + i] = i < reported.length ? Math.max(reported[i], 0) : 0;
+                batchCounts = new long[0]; // seclume-allow: update counts, not a secret
+                try {
+                    readAnswer(null, sent);
+                } finally {
+                    noteAnswered(counts, start);
                 }
             }
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
         }
-        return counts;
     }
 
     /**
@@ -1938,6 +1976,7 @@ public final class TdsSession implements AutoCloseable {
         java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
         int before = 0;
         if (!pipelineOpen) {
+            drainPending();                  // or its rows are read as this block's answers
             flushPending();
             out = channel.begin();
             putAllHeaders(out);
@@ -2272,6 +2311,9 @@ public final class TdsSession implements AutoCloseable {
         return pump(tokens, handler, true);
     }
 
+    /** The counts of the last answer that was asked for them, a failed one's too. */
+    private long[] batchCounts = new long[0]; // seclume-allow: update counts, not a secret
+
     /** The answer whose rows are still arriving, and who takes them; see {@link #resume}. */
     private TokenStream pendingTokens;
     private TokenStream.RowHandler pendingHandler;
@@ -2340,12 +2382,20 @@ public final class TdsSession implements AutoCloseable {
         if (pendingTokens == null) {
             return;
         }
+        TokenStream.RowHandler reader = pendingHandler;
         try {
-            pump(pendingTokens, pendingHandler, false);
+            pump(pendingTokens, reader, false);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             pendingTokens = null;
             pendingHandler = null;
             throw brokenConnection(e);
+        } catch (SQLException failure) {
+            // Of the paused statement, and thrown here it was the next one's: that never ran
+            // and got an error that was not its own, while the result it belonged to ended
+            // early as if it were complete.
+            if (reader == null || !reader.keepFailure(failure)) {
+                throw failure;
+            }
         } finally {
             pendingTokens = null;
             pendingHandler = null;
@@ -2358,7 +2408,6 @@ public final class TdsSession implements AutoCloseable {
         if (type != Tds.TYPE_TABULAR_RESULT) {
             throw new IOException("expected a result, got type 0x" + Integer.toHexString(type));
         }
-        tokens.finish();
         if (tokens.collation() != null) {
             collation = tokens.collation();
         }
@@ -2386,11 +2435,7 @@ public final class TdsSession implements AutoCloseable {
             // requests have to quote the new descriptor.
             transactionDescriptor = tokens.transactionDescriptor();
         }
-        if (tokens.failure() != null) {
-            // The stream was read to the end first - only then is the error
-            // raised, so the connection stays usable.
-            throw tokens.failure();
-        }
+        batchCounts = tokens.updateCounts();
         // The acknowledgement, if one is owed. Read here and not left for the
         // next statement - see TdsChannel#drainAttention. The two conditions
         // are not the same thing: the ATTENTION bit says the server stopped
@@ -2400,6 +2445,15 @@ public final class TdsSession implements AutoCloseable {
         boolean cancelled = tokens.wasCancelled();
         if (channel.drainAttention()) {
             cancelled = true;
+        }
+        // What a handler refused comes behind all of that and not ahead of it: the answer that
+        // held one row too many was also the one that began the transaction, and the requests
+        // after it quoted none.
+        tokens.finish();
+        if (tokens.failure() != null) {
+            // The stream was read to the end first - only then is the error
+            // raised, so the connection stays usable.
+            throw tokens.failure();
         }
         if (cancelled) {
             // After the failure check, not before it: a statement that was

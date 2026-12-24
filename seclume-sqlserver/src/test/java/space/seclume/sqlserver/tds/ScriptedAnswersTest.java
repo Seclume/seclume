@@ -1,0 +1,289 @@
+package space.seclume.sqlserver.tds;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.math.BigDecimal;
+import java.sql.BatchUpdateException;
+import java.sql.CallableStatement;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Types;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+
+import org.junit.jupiter.api.Test;
+
+import space.seclume.OpenStatements;
+import space.seclume.internal.jdbc.ResultLimit;
+import space.seclume.sqlserver.tds.ScriptedSqlServer.Answer;
+import space.seclume.sqlserver.tds.ScriptedSqlServer.Request;
+
+/** What the driver makes of an answer, and what it asks: the faults of review round 23. */
+class ScriptedAnswersTest {
+
+    private static final int SELECT = 0xc1;
+    private static final int INSERT = 0xc3;
+    private static final int COUNT = 0x10;
+    private static final int MORE = 0x01;
+    private static final int ERROR = 0x02;
+    private static final int CURSOR_OPEN = 2;
+    private static final int CURSOR_FETCH = 7;
+    private static final int PREPARE_AND_EXECUTE = 13;
+
+    private static Answer numbers(int from, int to) {
+        Answer answer = new Answer().integers("n");
+        for (int i = from; i <= to; i++) {
+            answer.integer(i);
+        }
+        return answer;
+    }
+
+    private static int rows(ResultSet result) throws SQLException {
+        int rows = 0;
+        while (result.next()) {
+            assertEquals(++rows, result.getInt(1));
+        }
+        return rows;
+    }
+
+    /** Whole results for a query, blocks of five for a cursor over twelve rows. */
+    private static ScriptedSqlServer tables() {
+        int[] at = {0};
+        return new ScriptedSqlServer(request -> switch (request.procedure()) {
+            case CURSOR_OPEN -> new Answer().returned(77).integers("n").doneCall(0).bytes();
+            case CURSOR_FETCH -> {
+                int from = at[0] + 1;
+                at[0] = Math.min(at[0] + 5, 12);
+                yield numbers(from, at[0]).doneInCall(MORE | COUNT, SELECT, at[0] - from + 1)
+                        .doneCall(0).bytes();
+            }
+            default -> request.text().contains("from") ? numbers(1, 2000)
+                    .done(COUNT, SELECT, 2000).bytes() : new Answer().done(0, 0, 0).bytes();
+        });
+    }
+
+    @Test
+    void aCursorBehindAResultLeftHalfRead() throws Exception {
+        try (Connection connection = tables().connect();
+             PreparedStatement query = connection.prepareStatement("select n from t")) {
+            assertTrue(query.executeQuery().next());
+            query.setFetchSize(5);
+            assertEquals(12, rows(query.executeQuery()));
+        }
+    }
+
+    @Test
+    void maxRowsCountsOverAllPacketsAndBlocks() throws Exception {
+        try (Connection connection = tables().connect();
+             PreparedStatement query = connection.prepareStatement("select n from t")) {
+            query.setMaxRows(500);
+            assertEquals(500, rows(query.executeQuery()));
+            query.setMaxRows(7);
+            query.setFetchSize(5);
+            assertEquals(7, rows(query.executeQuery()));
+        }
+    }
+
+    /** An error at the end of a result is that result's, whoever reads it off the wire. */
+    @Test
+    void theFailureOfAPausedResultIsNotTheNextStatements() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request ->
+                request.text().contains("select") ? numbers(1, 2000)
+                        .error(8134, "Divide by zero error encountered.")
+                        .done(ERROR, SELECT, 0).bytes()
+                        : new Answer().done(COUNT, INSERT, 1).bytes());
+        try (Connection connection = server.connect();
+             Statement reading = connection.createStatement();
+             Statement writing = connection.createStatement()) {
+            ResultSet result = reading.executeQuery("select 1 / n from t");
+            assertTrue(result.next());
+            assertEquals(1, writing.executeUpdate("insert into u values (1)"));
+            SQLException failure = assertThrows(SQLException.class, () -> {
+                while (result.next()) {
+                    result.getInt(1);
+                }
+            });
+            assertEquals(8134, failure.getErrorCode());
+        }
+    }
+
+    @Test
+    void aFailedBatchSaysWhichRowsStand() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request ->
+                request.procedure() == PREPARE_AND_EXECUTE
+                        ? new Answer().doneInCall(MORE | COUNT, INSERT, 1).returned(1).doneCall(0)
+                                .bytes()
+                        : new Answer().doneInCall(MORE | COUNT, INSERT, 1).doneCall(MORE)
+                                .error(2627, "Violation of PRIMARY KEY constraint")
+                                .doneInCall(MORE | ERROR, INSERT, 0).doneCall(MORE)
+                                .doneInCall(MORE | COUNT, INSERT, 1).doneCall(0).bytes());
+        try (Connection connection = server.connect();
+             PreparedStatement insert = connection.prepareStatement("insert into t values (?)")) {
+            for (int i = 0; i < 4; i++) {
+                insert.setInt(1, i);
+                insert.addBatch();
+            }
+            BatchUpdateException failure = assertThrows(BatchUpdateException.class,
+                    insert::executeBatch);
+            assertEquals(2627, failure.getErrorCode());
+            assertArrayEquals(new long[] {1, 1, Statement.EXECUTE_FAILED, 1},
+                    failure.getLargeUpdateCounts());
+        }
+    }
+
+    /** A batch is one request: the handle and the values of each row, a byte between two. */
+    @Test
+    void aBatchIsACallForEachRow() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request ->
+                request.procedure() == PREPARE_AND_EXECUTE
+                        ? new Answer().doneInCall(MORE | COUNT, INSERT, 1).returned(5).doneCall(0)
+                                .bytes()
+                        : new Answer().doneInCall(MORE | COUNT, INSERT, 1).doneCall(MORE)
+                                .doneInCall(MORE | COUNT, INSERT, 1).doneCall(MORE)
+                                .done(COUNT, INSERT, 9).bytes());
+        try (Connection connection = server.connect();
+             PreparedStatement insert = connection.prepareStatement("insert into t values (?)")) {
+            for (int i = 1; i <= 3; i++) {
+                insert.setInt(1, i);
+                insert.addBatch();
+            }
+            assertArrayEquals(new int[] {1, 1, 1}, insert.executeBatch(),
+                    "a DONE behind the last call is nobody's count");
+            String sent = java.util.HexFormat.of().formatHex(server.requests().get(1).body());
+            String call = "ffff" + "0c00" + "0000" + "00002604" + "0405000000";
+            String separator = "ff";
+            assertTrue(sent.endsWith(call + "0000260404" + "02000000" + separator
+                    + call + "0000260404" + "03000000"), sent);
+            assertEquals(sent.indexOf(call), 44, "nothing between the headers and the first call");
+        }
+    }
+
+    /** Refused while its types were compared, the row left a message open for the next request. */
+    @Test
+    void aRowRefusedInABatchLeavesNoOpenMessage() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request -> {
+            Answer answer = new Answer();
+            if (request.procedure() == PREPARE_AND_EXECUTE) {
+                return answer.doneInCall(MORE | COUNT, INSERT, 1).returned(1).doneCall(0).bytes();
+            }
+            if (request.type() == 3) {               // the two rows that had left already
+                return answer.doneInCall(MORE | COUNT, INSERT, 1).doneCall(MORE)
+                        .doneInCall(MORE | COUNT, INSERT, 1).doneCall(0).bytes();
+            }
+            return answer.done(0, 0, 0).bytes();
+        });
+        try (Connection connection = server.connect();
+             PreparedStatement insert = connection.prepareStatement(
+                     "insert into t values (?, ?)")) {
+            for (int i = 0; i < 4; i++) {
+                insert.setString(1, "x".repeat(3000));
+                insert.setBigDecimal(2, i < 3 ? BigDecimal.ONE : new BigDecimal("1E-39"));
+                insert.addBatch();
+            }
+            BatchUpdateException refused = assertThrows(BatchUpdateException.class,
+                    insert::executeBatch);
+            assertArrayEquals(new long[] {1, 1, 1}, refused.getLargeUpdateCounts());
+            try (Statement next = connection.createStatement()) {
+                next.execute("select 1");
+            }
+            Request last = server.requests().get(server.requests().size() - 1);
+            assertEquals(1, last.type(), "a batch of SQL and nothing in front of it");
+            assertTrue(last.text().endsWith("select 1"));
+            assertTrue(last.body().length < 200, "with " + last.body().length + " bytes");
+        }
+    }
+
+    @Test
+    void aTransactionBegunByAnAnswerThatWasTooLongIsKnown() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request ->
+                request.text().contains("select") ? new Answer().begun(99).integers("n")
+                        .integer(1).integer(2).integer(3).done(COUNT, SELECT, 3).bytes()
+                        : new Answer().done(0, 0, 0).bytes());
+        TdsSession session = server.session();
+        session.setResultLimit(ResultLimit.of(0, 2));
+        try (Connection connection = ScriptedSqlServer.connect(session);
+             Statement statement = connection.createStatement()) {
+            connection.setAutoCommit(false);
+            assertThrows(SQLException.class, () -> statement.executeQuery("select n from t"));
+            assertEquals(99, session.transactionDescriptor());
+        }
+    }
+
+    @Test
+    void theStatementsOfTheMetadataGoWithTheirResults() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request -> new Answer()
+                .integers("TABLE_NAME").done(COUNT, SELECT, 0).bytes());
+        try (Connection connection = server.connect()) {
+            for (int i = 0; i < 5; i++) {
+                try (ResultSet tables = connection.getMetaData().getTables(null, null, "t",
+                        null)) {
+                    assertFalse(tables.next());
+                }
+            }
+            assertEquals(0, connection.unwrap(OpenStatements.class).openStatements().size());
+        }
+    }
+
+    private static String declared(Object value) throws SQLException {
+        TdsParameters parameters = new TdsParameters();
+        parameters.set(1, value);
+        return parameters.declaration();
+    }
+
+    @Test
+    void aDecimalIsDeclaredWithRoomForAllOfIt() throws Exception {
+        assertEquals("@P0 decimal(38,2)", declared(new BigDecimal("0.1")));
+        assertEquals("@P0 decimal(38,30)", declared(new BigDecimal("0.12345678901234567")));
+        // 8 places before the point and 30 behind it are 38, and a ninth is one too many.
+        assertEquals("@P0 decimal(38,30)", declared(new BigDecimal("12345678.12345678901234567")));
+        assertEquals("@P0 decimal(38,17)", declared(new BigDecimal("123456789.12345678901234567")));
+        assertEquals("@P0 decimal(38,17)",
+                declared(new BigDecimal("1234567890.12345678901234567")));
+        assertEquals("@P0 decimal(38,35)",
+                declared(new BigDecimal("0.12345678901234567890123456789012345")));
+    }
+
+    @Test
+    void aDateTheServerHasNoneOfIsRefused() throws Exception {
+        assertEquals("@P0 date", declared(LocalDate.of(9999, 12, 31)));
+        assertEquals("@P0 date", declared(LocalDate.of(1, 1, 1)));
+        for (Object value : new Object[] {LocalDate.of(50_000, 1, 1), LocalDate.of(0, 1, 1),
+            LocalDate.MAX.atStartOfDay(), OffsetDateTime.MAX, OffsetDateTime.MIN}) {
+            SQLException refused = assertThrows(SQLException.class, () -> declared(value));
+            assertEquals("22008", refused.getSQLState());
+        }
+    }
+
+    @Test
+    void anUntypedNullIsNoBinaryOne() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request -> new Answer()
+                .doneInCall(MORE | COUNT, INSERT, 1).returned(1).doneCall(0).bytes());
+        try (Connection connection = server.connect();
+             PreparedStatement insert = connection.prepareStatement(
+                     "insert into f (image) values (?)")) {
+            insert.setBytes(1, null);
+            insert.executeUpdate();
+            assertTrue(server.requests().get(0).text().contains("@P0 varbinary(8000)"));
+        }
+    }
+
+    @Test
+    void outputsAreWhatTheyWere() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request -> new Answer()
+                .integers("n").integer(3).done(COUNT, SELECT, 1).bytes());
+        try (Connection connection = server.connect();
+             CallableStatement call = connection.prepareCall("{call price(?)}")) {
+            call.registerOutParameter(1, Types.DECIMAL);
+            call.execute();
+            assertTrue(server.requests().get(0).text().contains("decimal(38, 4)"),
+                    "without a scale every price came back as a whole number");
+        }
+    }
+}

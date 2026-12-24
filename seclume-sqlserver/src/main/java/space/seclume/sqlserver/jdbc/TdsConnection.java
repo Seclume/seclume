@@ -614,11 +614,15 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "commit()");
         checkOpen();
         requireManualCommit("commit");
-        if (session.hasPending()) {
+        if (session.hasPending() && !session.inTransaction()) {
             // The switch to manual mode never went out, so nothing ran inside
             // a transaction and there is nothing to commit. Sending one anyway
             // would be a round trip for nothing - but the setting still has to
             // stand for what comes next, so it stays pending.
+            //
+            // Unless a transaction is open: an isolation level or a session context set
+            // after its writes is pending as well, and commit() then returned without a
+            // word to the server - and the writes went with the connection.
             return;
         }
         try {

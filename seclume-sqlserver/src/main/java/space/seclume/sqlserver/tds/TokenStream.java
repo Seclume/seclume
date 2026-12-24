@@ -105,6 +105,17 @@ public final class TokenStream {
         default boolean pause() {
             return false;
         }
+
+        /**
+         * The rest of a paused answer was read because something else needed the connection,
+         * and it ended in this failure.
+         *
+         * @return whether it is this handler's to report, when its rows are read on - rather
+         *         than the statement's that happened to come next
+         */
+        default boolean keepFailure(SQLException failure) {
+            return false;
+        }
     }
 
     private List<TdsColumn> columns = List.of();
@@ -289,7 +300,12 @@ public final class TokenStream {
                         // a DONE_IN_PROC (0xff) and the call is closed by a
                         // DONE_PROC (0xfe). So the count belongs to the call
                         // that has not been closed yet.
-                        if ((status & DONE_COUNT) != 0 && countIndex < counts.length) {
+                        if (countIndex >= counts.length
+                                || counts[countIndex] == java.sql.Statement.EXECUTE_FAILED) {
+                            // Nothing to keep, or the call has failed already.
+                        } else if ((status & DONE_ERROR) != 0) {
+                            counts[countIndex] = java.sql.Statement.EXECUTE_FAILED;
+                        } else if ((status & DONE_COUNT) != 0) {
                             counts[countIndex] = count;
                         }
                         if (token == Tds.TOKEN_DONE_PROC) {
