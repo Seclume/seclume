@@ -285,6 +285,7 @@ final class OAuthToken implements BearerSource {
     // ---- the answer -----------------------------------------------------------
 
     private void readAnswer(HttpWire wire) throws IOException {
+        wire.allWithin(oauth.endpoint.timeout());
         String statusLine = wire.readLine(MAX_LINE);
         if (statusLine == null || !statusLine.startsWith("HTTP/1.") || statusLine.length() < 12) {
             throw new IOException("no HTTP answer from the token endpoint "

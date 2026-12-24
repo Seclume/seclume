@@ -170,6 +170,37 @@ final class FakeHttpsServer implements AutoCloseable {
                 out.flush();
                 return true;
             }
+            case "/drop" -> {
+                return false;                        // taken, and never answered
+            }
+            case "/twice" -> {
+                // Its answer, and one nobody asked for.
+                write(out, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none");
+                write(out, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nwrong");
+                return true;
+            }
+            case "/hints" -> {
+                try {
+                    while (true) {
+                        write(out, "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n");
+                        Thread.sleep(50);
+                    }
+                } catch (InterruptedException e) {
+                    return false;
+                }
+            }
+            case "/slow-body" -> {
+                write(out, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n");
+                try {
+                    for (int i = 0; i < 8; i++) {
+                        write(out, "x");
+                        Thread.sleep(200);
+                    }
+                } catch (InterruptedException e) {
+                    return false;
+                }
+                return true;
+            }
             case "/continue" -> {
                 write(out, "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
                         + "\r\nafter");

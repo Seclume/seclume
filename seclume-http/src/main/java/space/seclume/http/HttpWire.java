@@ -148,7 +148,25 @@ final class HttpWire implements AutoCloseable {
         return n;
     }
 
+    /** When what is being read has to be there, if {@link #limited}. */
+    private long until;
+    private boolean limited;
+
+    /**
+     * From now on what is read has to be there within {@code millis} altogether; 0 for no such
+     * limit. The socket's own timeout is one of silence: a server that sent a byte now and
+     * then, or one interim answer after the other, held its caller for good.
+     */
+    void allWithin(int millis) {
+        limited = millis > 0;
+        until = System.nanoTime() + millis * 1_000_000L;
+    }
+
     private boolean fill() throws IOException {
+        if (limited && System.nanoTime() - until > 0) {
+            throw new java.net.SocketTimeoutException("the answer of " + settings.host()
+                    + " did not come within " + settings.timeout() + " ms");
+        }
         incoming.clear();
         int n = tls.read(incoming);
         incoming.flip();
@@ -156,6 +174,15 @@ final class HttpWire implements AutoCloseable {
             ended = true;
         }
         return n >= 0;
+    }
+
+    /**
+     * Whether nothing has come on it since the last answer: not the server's close, and not an
+     * answer nobody asked for - which would have been taken for the one to the next request,
+     * and every one after it for the one before.
+     */
+    boolean quiet() {
+        return drained() && tls.bytesWaiting() <= 0 && !transport.goneWhileQuiet(0);
     }
 
     /** Nothing of a previous response left over - the precondition for reuse. */
