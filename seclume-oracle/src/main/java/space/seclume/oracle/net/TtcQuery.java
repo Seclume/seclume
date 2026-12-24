@@ -264,14 +264,16 @@ public final class TtcQuery {
         if (count > 0) {
             try {
                 long[] sizes = null;
+                Object[] likes = null;
                 if (rows != null) {
                     sizes = new long[count]; // seclume-allow: buffer sizes of a batch, not a secret
+                    likes = new Object[count];
                     for (int row = 0; row < iterations; row++) {
                         rows.bind(row);
-                        binds.measure(sizes);
+                        binds.measure(sizes, likes);
                     }
                 }
-                binds.putDescriptors(out, sizes, fieldVersion);
+                binds.putDescriptors(out, sizes, likes, fieldVersion);
                 // Outputs only in a statement - "insert ... returning id into
                 // :1" with no value of its own: then there is no row of
                 // values to send, and an empty one is what the server refused

@@ -204,6 +204,15 @@ final class PooledConnection implements Connection {
         set(TOUCHED_ISOLATION, isolation != entry.initialIsolation());
         set(WORK_SINCE_BOUNDARY, !is(AUTO_COMMIT_ON));
         set(USED, true);
+        // A short timeout the giver's borrower chose: kept, it closed the connection under
+        // whoever borrowed it here next. The catalog and the schema are the session reset's.
+        int timeout = SeclumePool.networkTimeoutOf(delegate);
+        if (timeout != pool.ownNetworkTimeout()) {
+            initialNetworkTimeout = pool.ownNetworkTimeout();
+            set(TOUCHED_NETWORK_TIMEOUT, true);
+            changed().networkTimeout = timeout;
+            changed().networkExecutor = Runnable::run;
+        }
     }
 
     /**

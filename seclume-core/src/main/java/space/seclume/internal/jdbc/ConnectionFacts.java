@@ -59,6 +59,22 @@ public record ConnectionFacts(boolean autoCommit, boolean readOnly, int isolatio
         return options.get(name);
     }
 
+    /** Writes the result limit down, which is configured and not known to the server. */
+    public static void limit(java.util.Map<String, String> options, ResultLimit limit) {
+        if (limit.isSet()) {
+            options.put("maxResultBytes", Long.toString(limit.maxBytes()));
+            options.put("maxResultRows", Long.toString(limit.maxRows()));
+        }
+    }
+
+    /** The result limit written down, or none. */
+    public ResultLimit limit() {
+        String bytes = option("maxResultBytes");
+        String rows = option("maxResultRows");
+        return ResultLimit.of(bytes == null ? 0 : Long.parseLong(bytes),
+                rows == null ? 0 : Long.parseLong(rows));
+    }
+
     /** What a fresh connection would have - auto-commit on, nothing named yet. */
     public static ConnectionFacts fresh(int isolation) {
         return new ConnectionFacts(true, false, isolation, 0, 0);

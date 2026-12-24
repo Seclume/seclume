@@ -221,4 +221,29 @@ class PoolHandOnSeamTest {
             return rows.getString(1);
         }
     }
+
+    /**
+     * A short network timeout the giver's borrower chose is not the next one's here: kept, it
+     * closed the connection in the middle of a report.
+     */
+    @Test
+    void anAdoptedConnectionsNetworkTimeoutEndsWithItsReturn() throws Exception {
+        for (boolean knowsItsOwn : new boolean[] {true, false}) {
+            try (SeclumePool pool = new SeclumePool(dataSource(), settings(1, 0))) {
+                if (knowsItsOwn) {
+                    pool.detach(pool.getConnection()).close();
+                }
+                Connection foreign = dataSource().getConnection();
+                String backend = ask(foreign, "select pg_backend_pid()");
+                foreign.setNetworkTimeout(Runnable::run, 1500);
+                try (Connection adopted = pool.adopt(foreign)) {
+                    assertEquals(1500, adopted.getNetworkTimeout(), "it is the borrower's still");
+                }
+                try (Connection next = pool.getConnection()) {
+                    assertEquals(backend, ask(next, "select pg_backend_pid()"));
+                    assertEquals(0, next.getNetworkTimeout());
+                }
+            }
+        }
+    }
 }

@@ -98,10 +98,16 @@ class MyStatement implements Statement, MySession.RowHandler {
 
     private void executeNow(String sql) throws SQLException {
         checkOpen();
+        runAsText(sql);
+    }
+
+    /** One execution as a text, whose rows arrive as texts. */
+    final void runAsText(String sql) throws SQLException {
         MySession session = connection.session();
         collectingSql = sql;
         collect(session, handler -> session.query(sql, handler), false);
     }
+
     private final space.seclume.internal.jdbc.CancelGate gate =
             new space.seclume.internal.jdbc.CancelGate();
 
@@ -271,6 +277,30 @@ class MyStatement implements Statement, MySession.RowHandler {
         updateCount = block != null ? -1 : session.affectedRows();
         long key = session.lastInsertId();
         generatedKeys = key == 0 ? NO_KEYS : new long[] {key}; // seclume-allow: an auto_increment value, not a secret
+        // Values only: the keys of "insert ... select" need not follow one another.
+        keysToCome = session.insertedRows() > 1 && !READS.matcher(collectingSql).find()
+                ? session.insertedRows() : 0;
+    }
+
+    private static final java.util.regex.Pattern READS = java.util.regex.Pattern.compile(
+            "\\b(?:select|table)\\b", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** How many rows an insert of several wrote whose keys nobody has asked for yet; or 0. */
+    private int keysToCome;
+
+    /** The server names the first; the others follow it, in a simple insert without a gap. */
+    private void restOfTheKeys() throws SQLException {
+        int rows = keysToCome;
+        keysToCome = 0;
+        long first = generatedKeys[0];
+        long step = connection.session().keyStep(first);
+        if (step == 0) {
+            return;
+        }
+        generatedKeys = new long[rows]; // seclume-allow: auto_increment values, not a secret
+        for (int i = 0; i < rows; i++) {
+            generatedKeys[i] = first + i * step;
+        }
     }
 
     /**
@@ -332,6 +362,7 @@ class MyStatement implements Statement, MySession.RowHandler {
     /** The keys of a batch, or {@code null} where the server names only some of them. */
     void batchKeys(long[] keys) { // seclume-allow: auto_increment values, not a secret
         generatedKeys = keys;
+        keysToCome = 0;
     }
 
     /** What the server still has of this statement's result, or {@code null}. */
@@ -388,6 +419,11 @@ class MyStatement implements Statement, MySession.RowHandler {
 
     long updateCountValue() {
         return updateCount;
+    }
+
+    /** The count of a statement that ran for this one, which has no result of its own. */
+    final void countOnly(long count) {
+        updateCount = count;
     }
 
     // ---- results ---------------------------------------------------------
@@ -454,6 +490,7 @@ class MyStatement implements Statement, MySession.RowHandler {
         closeCursor();
         block = null;
         generatedKeys = NO_KEYS;
+        keysToCome = 0;
     }
 
     /**
@@ -470,6 +507,9 @@ class MyStatement implements Statement, MySession.RowHandler {
             throw new java.sql.SQLFeatureNotSupportedException("the keys of a batch sent as "
                     + "multi-row inserts are not known one by one: the server names the first of "
                     + "each - leave rewriteBatchedInserts off where they are needed");
+        }
+        if (keysToCome > 1) {
+            restOfTheKeys();
         }
         List<Object[]> rows = new ArrayList<>(generatedKeys.length);
         for (long key : generatedKeys) {
@@ -529,7 +569,7 @@ class MyStatement implements Statement, MySession.RowHandler {
                 throw space.seclume.internal.jdbc.BatchStopped.at(i, counts, failure);
             }
         }
-        generatedKeys = keys;
+        batchKeys(keys);
         return counts;
     }
 

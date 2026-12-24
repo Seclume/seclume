@@ -6,6 +6,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
+import javax.transaction.xa.XAException;
 import javax.transaction.xa.Xid;
 
 import space.seclume.internal.jdbc.AbstractXaResource;
@@ -206,8 +207,26 @@ final class MyXaResource extends AbstractXaResource {
 
     private void endOnce(Xid xid) throws SQLException {
         if (!ended) {
-            run("xa end " + parts(xid));
+            // Said before it is sent: refused - the branch was rolled back in a deadlock - it
+            // is ended all the same, and sent again it kept XA ROLLBACK from ever going out.
             ended = true;
+            run("xa end " + parts(xid));
         }
+    }
+
+    /** What stands in the errors of the server's XA statements, by number. */
+    @Override
+    protected int codeOf(SQLException cause) {
+        return switch (cause.getErrorCode()) {
+            case 1397 -> XAException.XAER_NOTA;
+            case 1398 -> XAException.XAER_INVAL;
+            case 1399 -> XAException.XAER_PROTO;          // "cannot be executed in this state"
+            case 1400 -> XAException.XAER_OUTSIDE;
+            case 1402 -> XAException.XA_RBROLLBACK;
+            case 1440 -> XAException.XAER_DUPID;
+            case 1613 -> XAException.XA_RBTIMEOUT;
+            case 1614 -> XAException.XA_RBDEADLOCK;
+            default -> 0;
+        };
     }
 }

@@ -456,6 +456,11 @@ final class FakeMySqlServer implements AutoCloseable {
             case 0x01 -> {                                      // COM_QUIT
                 return true;
             }
+            case 0x02 -> {                                      // COM_INIT_DB
+                received.add("<use " + new String(packet, 1, packet.length - 1,
+                        StandardCharsets.UTF_8) + ">");
+                sendOk(out, 1, 0, 0);
+            }
             case 0x0e -> sendOk(out, 1, 0, 0);                   // COM_PING
             case 0x1f -> {                                      // COM_RESET_CONNECTION
                 received.add("<reset>");

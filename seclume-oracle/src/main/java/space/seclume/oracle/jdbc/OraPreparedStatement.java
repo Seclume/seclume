@@ -220,19 +220,11 @@ final class OraPreparedStatement extends OraStatement implements ParameterSetter
         long[] counts = new long[values.size()]; // seclume-allow: update counts, not a secret
         // A batch in auto-commit mode commits as it goes, so a lost answer
         // here is a lost commit - see inDoubt.
-        long touched;
-        try {
-            touched = runBatch(values);
-        } catch (SQLException failure) {
-            throw inDoubt(failure, null);
-        }
-        for (int i = 0; i < counts.length; i++) {
-            counts[i] = touched == counts.length ? 1 : Statement.SUCCESS_NO_INFO;
-        }
+        underDeadline(null, () -> runBatch(values, counts));
         return counts;
     }
 
-    private long runBatch(List<Object[]> values) throws SQLException {
+    private void runBatch(List<Object[]> values, long[] counts) throws SQLException {
         checkOpen();
         // Before anything is sent: the server waits for the rest of a row that is too short.
         for (int row = 0; row < values.size(); row++) {
@@ -248,13 +240,91 @@ final class OraPreparedStatement extends OraStatement implements ParameterSetter
             own[i] = parameters.get(i + 1);
         }
         try {
-            // Described from the first row, also when the caller cleared its own values.
-            parameters.setAll(values.get(0));
-            return runArray(sql, parameters, values.size(),
-                    row -> parameters.setAll(values.get(row)));
+            if (keyColumns != null) {
+                runForKeys(values, counts);
+                return;
+            }
+            for (int from = 0, to; from < counts.length; from = to) {
+                to = space.seclume.oracle.net.TtcBinds.alike(values, from);
+                runAlike(values, from, to, counts);
+            }
         } finally {
             parameters.setAll(own);
         }
+    }
+
+    /** Rows that one description fits, in one call. */
+    private void runAlike(List<Object[]> values, int from, int to, long[] counts)
+            throws SQLException {
+        // Described from the first row, also when the caller cleared its own values.
+        parameters.setAll(values.get(from));
+        long touched;
+        try {
+            touched = runArray(sql, parameters, to - from,
+                    row -> parameters.setAll(values.get(from + row)));
+        } catch (SQLException failure) {
+            throw stopped(from, to, counts, failure);
+        }
+        java.util.Arrays.fill(counts, from, to,
+                touched == to - from ? 1 : Statement.SUCCESS_NO_INFO);
+    }
+
+    /**
+     * The server stops at the row it refuses, and what it has done before stays done - open in
+     * the transaction, without auto-commit too: it commits what succeeds as a whole. So it is
+     * committed here, as every other driver's rows before the refused one are, and said.
+     */
+    private SQLException stopped(int from, int to, long[] counts, SQLException failure)
+            throws SQLException {
+        if (failure instanceof java.sql.SQLNonTransientConnectionException) {
+            return failure;
+        }
+        long touched = rowsOfArray;
+        if (touched > 0 && connection.autoCommitNow()) {
+            connection.session().commitWhatIsOpen();
+        }
+        // An insert of values does one row for each set; of anything else the server says how
+        // many rows it changed, and not for how many sets.
+        int done = from;
+        if (INSERTS_VALUES.matcher(sql).find()) {
+            done += (int) Math.min(touched, to - from - 1);
+            java.util.Arrays.fill(counts, from, done, 1);
+        }
+        return space.seclume.internal.jdbc.BatchStopped.at(done, counts, failure);
+    }
+
+    private static final java.util.regex.Pattern INSERTS_VALUES = java.util.regex.Pattern.compile(
+            "\\A\\s*insert\\s+into\\s(?!.*\\bselect\\b)",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL);
+
+    /** With generated keys row by row: the server returns them for one execution at a time. */
+    private void runForKeys(List<Object[]> values, long[] counts) throws SQLException {
+        List<List<byte[]>> keys = new ArrayList<>();
+        for (int row = 0; row < counts.length; row++) {
+            parameters.setAll(values.get(row));
+            try {
+                run();
+            } catch (SQLException failure) {
+                keepKeysOfAll(keys);
+                throw space.seclume.internal.jdbc.BatchStopped.at(row, counts, failure);
+            }
+            counts[row] = Math.max(getLargeUpdateCount(), 0);
+            keys.add(lastReturned());
+        }
+        keepKeysOfAll(keys);
+    }
+
+    /** The keys of several executions as those of one: column by column, a value per row. */
+    private void keepKeysOfAll(List<List<byte[]>> keys) {
+        List<byte[]> all = new ArrayList<>();
+        int columns = keyColumns.length;
+        for (int column = 0; column < columns; column++) {
+            for (List<byte[]> one : keys) {
+                int rows = one.size() / columns;
+                all.addAll(one.subList(column * rows, (column + 1) * rows));
+            }
+        }
+        keepAsGeneratedKeys(List.of(keyColumns), keyTypes(), all);
     }
 
     @Override

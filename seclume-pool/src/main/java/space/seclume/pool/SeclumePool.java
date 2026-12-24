@@ -1192,6 +1192,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 throw new SQLException("this pool is closed", "08003");
             }
             entry = new PoolEntry(connection);
+            if (ownNetworkTimeout < 0) {
+                ownNetworkTimeout = networkTimeoutOf(connection);
+            }
             entry.credential(credentialTimes());
         } catch (Throwable failure) {
             // Anything between the login and the entry - the capacity probe,
@@ -1479,6 +1482,23 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     }
 
     // ---- handing a connection on ------------------------------------------
+
+    /** The network timeout of the connections this pool opens, once it has opened one. */
+    private volatile int ownNetworkTimeout = -1;
+
+    /** What a connection taken in goes back to at its return. */
+    int ownNetworkTimeout() {
+        return Math.max(0, ownNetworkTimeout);
+    }
+
+    /** A connection's network timeout; 0, which is none, from a driver that has not got one. */
+    static int networkTimeoutOf(Connection connection) {
+        try {
+            return connection.getNetworkTimeout();
+        } catch (SQLException | RuntimeException | AbstractMethodError notOffered) {
+            return 0;
+        }
+    }
 
     /** Connections taken in by {@link #adopt}. */
     private final LongAdder adopted = new LongAdder();

@@ -126,8 +126,7 @@ public final class PgConnection
                     + "of the same server connection - set it inside the transaction with "
                     + "set_config(name, value, true) instead");
         }
-        String sql = "select set_config('" + name + "', "
-                + space.seclume.internal.jdbc.ContextValues.dollarQuoted(value) + ", false)";
+        String sql = contextSql(name, value);
         sessionState.note(sql);
         boolean within = !session.hasPendingBegin() && session.transactionStatus() != 'I';
         if (name.indexOf('.') < 0) {
@@ -136,8 +135,13 @@ public final class PgConnection
             session.runLater(sql);
         }
         if (within || session.transactionStatus() != 'I' && !session.hasPendingBegin()) {
-            contextWithin.put(name, sql);
+            contextWithin.put(name, value);
         }
+    }
+
+    private static String contextSql(String name, String value) {
+        return "select set_config('" + name + "', "
+                + space.seclume.internal.jdbc.ContextValues.dollarQuoted(value) + ", false)";
     }
 
     /**
@@ -148,8 +152,10 @@ public final class PgConnection
     private final java.util.Map<String, String> contextWithin = new java.util.LinkedHashMap<>();
 
     private void contextAgain() throws SQLException {
-        for (String sql : contextWithin.values()) {
-            session.runLater(sql);
+        for (java.util.Map.Entry<String, String> each : contextWithin.entrySet()) {
+            // Checked again: after a hand-over they come from another process.
+            space.seclume.internal.jdbc.ContextValues.check(each.getKey(), each.getValue());
+            session.runLater(contextSql(each.getKey(), each.getValue()));
         }
     }
 
@@ -341,6 +347,18 @@ public final class PgConnection
         if (autosave != null) {
             session.autosave(PgSession.Autosave.valueOf(autosave));
         }
+        if (facts.limit().isSet()) {
+            session.setResultLimit(facts.limit());
+        }
+        // Without auto-commit a transaction is open: what waited to begin one went out before.
+        String status = facts.option(TRANSACTION);
+        session.takenOverIn(status == null || status.length() != 1
+                ? facts.autoCommit() ? 'I' : 'T' : status.charAt(0));
+        facts.options().forEach((name, value) -> {
+            if (name.startsWith(WITHIN)) {
+                connection.contextWithin.put(name.substring(WITHIN.length()), value);
+            }
+        });
         // The giver's idle plans are on this backend still; its cache did not
         // come along, so they are closed with the first statement.
         String idle = facts.option("idlePlans");
@@ -349,6 +367,11 @@ public final class PgConnection
         }
         return connection;
     }
+
+    /** Among the facts, ahead of a name: the session context a rollback would take back. */
+    private static final String WITHIN = "context.";
+    /** Among them as well: what the session says of its transaction, I, T or E. */
+    private static final String TRANSACTION = "transactionStatus";
 
     /**
      * What this connection knows about itself, for whoever takes its session
@@ -367,14 +390,18 @@ public final class PgConnection
                 }
             }
         }
+        java.util.Map<String, String> options = new java.util.HashMap<>(java.util.Map.of(
+                "proxyMode", transactionPooler ? "transaction" : "none",
+                "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts),
+                "statementCacheSize", Integer.toString(statementCacheSize),
+                "autosave", session.autosave().name(),
+                "parameterTypes", typedParameters ? "java" : "unspecified",
+                "idlePlans", idle.toString(),
+                TRANSACTION, String.valueOf(session.statusHandedOver())));
+        contextWithin.forEach((name, value) -> options.put(WITHIN + name, value));
+        space.seclume.internal.jdbc.ConnectionFacts.limit(options, session.resultLimit());
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
-                statementCounter.get(), savepointCounter, java.util.Map.of(
-                        "proxyMode", transactionPooler ? "transaction" : "none",
-                        "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts),
-                        "statementCacheSize", Integer.toString(statementCacheSize),
-                        "autosave", session.autosave().name(),
-                        "parameterTypes", typedParameters ? "java" : "unspecified",
-                        "idlePlans", idle.toString()));
+                statementCounter.get(), savepointCounter, options);
     }
 
     /**
@@ -1293,16 +1320,12 @@ public final class PgConnection
         } catch (java.io.IOException unsupported) {
             throw new SQLFeatureNotSupportedException(unsupported.getMessage());
         }
-        networkTimeout = milliseconds;
     }
-
-    /** What {@link #setNetworkTimeout} set; 0 waits for ever. */
-    private int networkTimeout;
 
     @Override
     public int getNetworkTimeout() throws SQLException {
         checkNotClosed();
-        return networkTimeout;
+        return session.transport().networkTimeoutMillis();   // it goes along when handed over
     }
 
     @Override

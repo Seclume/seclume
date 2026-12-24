@@ -399,4 +399,117 @@ class ScriptedAnswersTest {
                     "without a scale every price came back as a whole number");
         }
     }
+
+    /** ENVCHANGE of kind 1, as the server sends it behind {@code use}. */
+    private static byte[] into(String database) {
+        Tokens tokens = new Tokens().databaseChanged(database, "master");
+        byte[] change = tokens.bytes();
+        byte[] done = new Answer().done(0, 0, 0).bytes();
+        byte[] all = java.util.Arrays.copyOf(change, change.length + done.length);
+        System.arraycopy(done, 0, all, change.length, done.length);
+        return all;
+    }
+
+    /** A handle is compiled in a database, and goes on writing to it from another. */
+    @Test
+    void aBatchIsCompiledAgainInAnotherDatabase() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request -> {
+            if (request.text().contains("use [")) {
+                return into("tenant ]2");
+            }
+            if (request.procedure() == PREPARE_AND_EXECUTE) {
+                return new Answer().doneInCall(0x11, INSERT, 1).returned(41).doneCall(0).bytes();
+            }
+            return new Answer().doneInCall(0x11, INSERT, 1).doneCall(0).bytes();
+        });
+        try (Connection connection = server.connect(); PreparedStatement insert =
+                connection.prepareStatement("insert into t values (?)")) {
+            for (String database : new String[] {null, "tenant ]2"}) {
+                if (database != null) {
+                    connection.setCatalog(database);
+                    assertTrue(server.requests().getLast().text().contains("use [tenant ]]2]"));
+                }
+                for (int i = 0; i < 2; i++) {
+                    insert.setInt(1, i);
+                    insert.addBatch();
+                }
+                insert.executeBatch();
+            }
+            assertEquals(2, server.requests().stream()
+                    .filter(r -> r.procedure() == PREPARE_AND_EXECUTE).count());
+            assertThrows(SQLException.class, () -> connection.setCatalog(""));
+            assertThrows(SQLException.class, () -> connection.setCatalog(null));
+        }
+    }
+
+    /** Rows for a load read over the connection that loads them went in the middle of it. */
+    @Test
+    void nothingElseIsAskedWhileALoadReadsItsRows() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request ->
+                new Answer().done(COUNT, INSERT, 2).bytes());
+        TdsSession session = server.session();
+        try (Connection connection = ScriptedSqlServer.connect(session);
+             Statement same = connection.createStatement()) {
+            java.util.List<Object[]> rows = java.util.List.of(new Object[] {1}, new Object[] {2});
+            java.util.List<String> refused = new java.util.ArrayList<>();
+            java.util.Iterator<Object[]> source = new java.util.Iterator<>() {
+                private int at;
+
+                @Override
+                public boolean hasNext() {
+                    return at < rows.size();
+                }
+
+                @Override
+                public Object[] next() {
+                    try {
+                        same.executeUpdate("select " + at);
+                    } catch (SQLException e) {
+                        refused.add(e.getSQLState());
+                    }
+                    return rows.get(at++);
+                }
+            };
+            assertEquals(2, session.bulkLoad("insert bulk t (n int)",
+                    TdsBulk.columns(new String[] {"n"}, rows, null), source));
+            assertEquals(java.util.List.of("55000", "55000"), refused);
+            assertEquals(2, server.requests().size(), "the statement and the rows");
+            same.executeUpdate("update t set n = 3");
+            StackOverflowError mine = new StackOverflowError();
+            assertEquals(mine, assertThrows(StackOverflowError.class, () -> session.bulkLoad(
+                    "insert bulk t (n int)", TdsBulk.columns(new String[] {"n"}, rows, null),
+                    new java.util.Iterator<>() {
+                        @Override
+                        public boolean hasNext() {
+                            throw mine;
+                        }
+
+                        @Override
+                        public Object[] next() {
+                            throw mine;
+                        }
+                    })));
+            same.executeUpdate("update t set n = 3");
+        }
+    }
+
+    @Test
+    void longOutputsAreDeclaredWithoutALimit() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request -> new Answer()
+                .integers("n").integer(3).done(COUNT, SELECT, 1).bytes());
+        Object[][] cases = {{Types.LONGVARCHAR, "nvarchar(max)"}, {Types.CLOB, "nvarchar(max)"},
+            {Types.LONGVARBINARY, "varbinary(max)"}, {Types.BLOB, "varbinary(max)"},
+            {Types.VARCHAR, "nvarchar(4000)"}, {Types.VARBINARY, "varbinary(8000)"},
+            {Types.TIMESTAMP_WITH_TIMEZONE, "datetimeoffset"}, {Types.SQLXML, "xml"}};
+        try (Connection connection = server.connect()) {
+            for (Object[] one : cases) {
+                try (CallableStatement call = connection.prepareCall("{call p(?)}")) {
+                    call.registerOutParameter(1, (int) one[0]);
+                    call.execute();
+                    String sent = server.requests().getLast().text();
+                    assertTrue(sent.contains("@zl_out1 " + one[1] + ";"), one[1] + ": " + sent);
+                }
+            }
+        }
+    }
 }

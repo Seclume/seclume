@@ -206,7 +206,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         }
         // The active roles survive COM_RESET_CONNECTION; where they cannot be
         // put back, the connection is closed rather than lent with them.
-        if (!session.rolesCanBePutBack()) {
+        if (!session.rolesCanBePutBack() || !session.databaseCanBePutBack()) {
             return false;
         }
         int wantedIsolation = isolation;
@@ -274,6 +274,16 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
                 : Integer.parseInt(level);
         connection.isolationSet = "true".equals(facts.option(ISOLATION_SET));
         connection.savepointCounter = facts.savepoints();
+        String status = facts.option(STATUS);
+        session.takenOverWith(new MySession.Known(
+                status == null ? MySession.Known.UNKNOWN_STATUS : Integer.parseInt(status),
+                facts.option(VERSION), facts.option(ROLE),
+                "true".equals(facts.option(ROLE_KNOWN)),
+                !"false".equals(facts.option("tinyInt1isBit")), facts.option(LOGIN_DATABASE),
+                "true".equals(facts.option(ELSEWHERE))));
+        if (facts.limit().isSet()) {
+            session.setResultLimit(facts.limit());
+        }
         // What it was configured with, which the server session does not
         // keep - read as the URL reads it, and refused as the URL refuses it.
         try {
@@ -325,6 +335,19 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         if (session.sessionVariables() != null) {
             options.put("sessionVariables", session.sessionVariables());
         }
+        MySession.Known known = session.known();
+        options.put(STATUS, Integer.toString(known.statusFlags()));
+        options.put(VERSION, known.serverVersion());
+        options.put(ROLE_KNOWN, Boolean.toString(known.loginRoleKnown()));
+        if (known.loginRole() != null) {
+            options.put(ROLE, known.loginRole());
+        }
+        if (known.loginDatabase() != null) {
+            options.put(LOGIN_DATABASE, known.loginDatabase());
+        }
+        options.put(ELSEWHERE, Boolean.toString(known.elsewhere()));
+        options.put("tinyInt1isBit", Boolean.toString(known.tinyInt1isBit()));
+        space.seclume.internal.jdbc.ConnectionFacts.limit(options, session.resultLimit());
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
                 0, savepointCounter, options);
     }
@@ -332,6 +355,13 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
     /** Among the facts: {@link #defaultIsolation}. */
     private static final String DEFAULT_ISOLATION = "defaultIsolation";
     private static final String ISOLATION_SET = "isolationSet";
+    /** And what the session knows - see {@link MySession.Known}. */
+    private static final String STATUS = "serverStatus";
+    private static final String VERSION = "serverVersion";
+    private static final String ROLE = "loginRole";
+    private static final String ROLE_KNOWN = "loginRoleKnown";
+    private static final String LOGIN_DATABASE = "loginDatabase";
+    private static final String ELSEWHERE = "inAnotherDatabase";
 
     MyConnection(MySession session, String url) {
         this.session = session;
@@ -794,10 +824,10 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
     @Override
     public void setCatalog(String catalog) throws SQLException {
         checkOpen();
-        if (catalog == null || !catalog.matches("[A-Za-z0-9_$]+")) {
-            throw new SQLException("not a plain database name: " + catalog);
+        if (catalog == null || catalog.isEmpty() || catalog.indexOf('\0') >= 0) {
+            throw new SQLException("not a database name", "3D000");
         }
-        session.execute("use `" + catalog + "`");
+        session.execute("use `" + catalog.replace("`", "``") + "`");
     }
 
     @Override
@@ -998,16 +1028,12 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         } catch (java.io.IOException unsupported) {
             throw new SQLFeatureNotSupportedException(unsupported.getMessage());
         }
-        networkTimeout = milliseconds;
     }
-
-    /** What {@link #setNetworkTimeout} set; 0 waits for ever. */
-    private int networkTimeout;
 
     @Override
     public int getNetworkTimeout() throws SQLException {
         checkNotClosed();
-        return networkTimeout;
+        return session.transport().networkTimeoutMillis();   // it goes along when handed over
     }
 
     /**

@@ -45,8 +45,33 @@ final class OraXaResource extends AbstractXaResource {
     protected void begin(Xid xid) throws SQLException {
         // ORA-02089: inside an XA branch the session may not commit on its
         // own, and autocommit is exactly that.
+        before = session.getAutoCommit();
         session.setAutoCommit(false);
-        call("dbms_xa.xa_start(" + xid(xid) + ", dbms_xa.tmnoflags)");
+        try {
+            call("dbms_xa.xa_start(" + xid(xid) + ", dbms_xa.tmnoflags)");
+        } catch (SQLException refused) {
+            if (!session.isClosed()) {
+                leave();
+            }
+            throw refused;
+        }
+    }
+
+    /** What the connection was set to outside of the branch. */
+    private boolean before = true;
+
+    /**
+     * Back to what the connection was set to. It stayed without auto-commit, and what an
+     * application wrote on it behind the branch was never committed.
+     */
+    private void leave() throws SQLException {
+        session.session().nothingOpen();
+        session.setAutoCommit(before);
+    }
+
+    @Override
+    protected void rejoin(Xid xid, int flags) throws SQLException {
+        call("dbms_xa.xa_start(" + xid(xid) + ", dbms_xa.tmjoin)");
     }
 
     @Override
@@ -56,14 +81,37 @@ final class OraXaResource extends AbstractXaResource {
 
     @Override
     protected void prepareBranch(Xid xid) throws SQLException {
-        // XA_RDONLY (3) means the branch touched nothing and is already done;
-        // it is a success, not a failure.
-        call("dbms_xa.xa_prepare(" + xid(xid) + ")", "3");
+        try {
+            call("dbms_xa.xa_prepare(" + xid(xid) + ")");
+        } catch (SQLException refused) {
+            // XA_RDONLY means the branch touched nothing and is already done:
+            // it is a success, and there is nothing left to commit.
+            if (returned(refused) != XA_RDONLY) {
+                throw refused;
+            }
+            wroteNothing();
+        }
+        leave();
+    }
+
+    private static final java.util.regex.Pattern RETURNED =
+            java.util.regex.Pattern.compile("DBMS_XA returned (-?\\d{1,3})\\b");
+
+    /** What the function said, out of the error {@link #call} makes of it; 0 for another. */
+    private static int returned(SQLException failure) {
+        java.util.regex.Matcher code = RETURNED.matcher(String.valueOf(failure.getMessage()));
+        return code.find() ? Integer.parseInt(code.group(1)) : 0;
+    }
+
+    @Override
+    protected int codeOf(SQLException cause) {
+        return returned(cause);
     }
 
     @Override
     protected void commitOnePhase(Xid xid) throws SQLException {
         call("dbms_xa.xa_commit(" + xid(xid) + ", true)");
+        leave();
     }
 
     @Override
@@ -74,6 +122,9 @@ final class OraXaResource extends AbstractXaResource {
     @Override
     protected void rollbackBranch(Xid xid, boolean open) throws SQLException {
         call("dbms_xa.xa_rollback(" + xid(xid) + ")");
+        if (open) {
+            leave();
+        }
     }
 
     @Override
@@ -96,18 +147,8 @@ final class OraXaResource extends AbstractXaResource {
 
     /** One DBMS_XA call; anything but {@code XA_OK} comes back as an error. */
     private void call(String function) throws SQLException {
-        call(function, null);
-    }
-
-    /**
-     * @param alsoGood a second return code that counts as success, or
-     *                 {@code null} - {@code XA_RDONLY} is the only one
-     */
-    private void call(String function, String alsoGood) throws SQLException {
-        String good = alsoGood == null ? "dbms_xa.xa_ok"
-                : "dbms_xa.xa_ok, " + alsoGood;
         run("declare r pls_integer; begin r := " + function + "; "
-                + "if r not in (" + good + ") then "
+                + "if r <> dbms_xa.xa_ok then "
                 + "raise_application_error(-20099, 'DBMS_XA returned ' || r); end if; end;");
     }
 

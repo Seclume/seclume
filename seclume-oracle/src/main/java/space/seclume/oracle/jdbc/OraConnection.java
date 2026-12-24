@@ -289,6 +289,9 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         connection.isolation = facts.isolation();
         session.setSerializable(facts.isolation() == TRANSACTION_SERIALIZABLE);
         connection.savepointCounter = facts.savepoints();
+        if (facts.limit().isSet()) {
+            session.setResultLimit(facts.limit());
+        }
         // What it was configured with, which the server session does not
         // keep. Written down as true or false, so the system property of the
         // side taking it up does not decide it instead.
@@ -301,9 +304,11 @@ public final class OraConnection implements Connection, space.seclume.internal.j
      * over - read it <b>before</b> the session is detached.
      */
     public space.seclume.internal.jdbc.ConnectionFacts facts() {
+        java.util.Map<String, String> options = new java.util.HashMap<>(java.util.Map.of(
+                OraUrl.J2EE13_COMPLIANT, Boolean.toString(j2ee13Compliant)));
+        space.seclume.internal.jdbc.ConnectionFacts.limit(options, session.resultLimit());
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
-                0, savepointCounter, java.util.Map.of(OraUrl.J2EE13_COMPLIANT,
-                        Boolean.toString(j2ee13Compliant)));
+                0, savepointCounter, options);
     }
 
     OraConnection(OracleSession session, String url) {
@@ -1069,16 +1074,12 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         } catch (java.io.IOException unsupported) {
             throw new SQLFeatureNotSupportedException(unsupported.getMessage());
         }
-        networkTimeout = milliseconds;
     }
-
-    /** What {@link #setNetworkTimeout} set; 0 waits for ever. */
-    private int networkTimeout;
 
     @Override
     public int getNetworkTimeout() throws SQLException {
         checkNotClosed();
-        return networkTimeout;
+        return session.transport().networkTimeoutMillis();   // it goes along when handed over
     }
 
     /**

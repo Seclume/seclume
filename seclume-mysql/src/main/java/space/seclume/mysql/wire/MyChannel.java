@@ -472,21 +472,50 @@ public final class MyChannel implements AutoCloseable {
         int length = (int) in.getUnsignedLe(3);
         sequence = (in.getByte() & 0xff) + 1;
         fill(length);
+        if (length == MyPackets.MAX_PAYLOAD) {
+            length = joined(length);
+        }
         messageEnd = in.position() + length;
         in.limit(messageEnd);
-        if (length == MyPackets.MAX_PAYLOAD) {
-            // A full packet means: the payload continues in the next one.
-            // That happens with very large rows; reassembling it does not
-            // happen here yet.
-            throw new IOException(
-                    "the server sent a payload split across packets - seclume does not "
-                    + "reassemble split payloads yet");
-        }
         int first = length == 0 ? -1 : (in.getByte(in.position()) & 0xff);
         if (flight != null) {
             flight.record(false, MyPackets.nameOf(false, first), length + HEADER);
         }
         return first;
+    }
+
+    /** What {@code max_allowed_packet} can be at most: no payload is longer. */
+    private static final int LONGEST_MESSAGE = 1 << 30;
+
+    /**
+     * A full packet means that its payload goes on in the next one: a value of 16 MB and more,
+     * or a row of them. They are put one behind the other, without the headers between them.
+     *
+     * @param length of the first
+     * @return the length of the whole
+     */
+    private int joined(int length) throws IOException {
+        int start = in.position();
+        int whole = length;
+        int part = length;
+        while (part == MyPackets.MAX_PAYLOAD) {
+            fill(whole + HEADER);
+            int at = start + whole;
+            part = (in.getByte(at) & 0xff) | (in.getByte(at + 1) & 0xff) << 8
+                    | (in.getByte(at + 2) & 0xff) << 16;
+            sequence = (in.getByte(at + 3) & 0xff) + 1;
+            if (whole + part > LONGEST_MESSAGE) {
+                throw new IOException("the server sent a message longer than any "
+                        + "max_allowed_packet allows");
+            }
+            fill(whole + HEADER + part);
+            java.lang.foreign.MemorySegment.copy(in.segment(), at + HEADER, in.segment(), at,
+                    filled - at - HEADER);
+            filled -= HEADER;
+            in.limit(filled);
+            whole += part;
+        }
+        return whole;
     }
 
     /** The buffer of the packet in flight. */

@@ -1,0 +1,40 @@
+package space.seclume.mysql;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+/** Which texts put a session into another database, and how many rows an insert wrote. */
+class ChangesDatabaseTest {
+
+    @Test
+    void useAndDropDatabaseDo() {
+        for (String moves : new String[] {"use other", "USE `other`", "  use\nother", "use`x`",
+            "-- why\nuse x", "# why\nuse x", "/* why */ use x", "/* a */ /* b */use x",
+            "/*!50000 use x */", "/*M!100100 use x */", "(use x", "use", "drop database x",
+            "DROP  \n SCHEMA if exists x"}) {
+            assertTrue(MySession.changesDatabase(moves), moves);
+        }
+    }
+
+    @Test
+    void otherStatementsDoNot() {
+        for (String stays : new String[] {"select 1", "/* use x */ select 1", "users", "use_it()",
+            "drop table database_x", "drop databases", "droppeddatabase x", "drop", "", "-- use x",
+            "/* open", "select 'use x'", "-- a\n-- b\nupdate t set a = 1", "u", "drop index i"}) {
+            assertFalse(MySession.changesDatabase(stays), stays);
+        }
+    }
+
+    @Test
+    void theRowsOfAnInsertAreReadByTheirNumbers() {
+        assertEquals(3, MySession.insertedRows("Records: 3  Duplicates: 0  Warnings: 0"));
+        assertEquals(12, MySession.insertedRows("Datens\u00e4tze: 12 Duplikate: 0 Warnungen: 4"));
+        assertEquals(1, MySession.insertedRows("Records: 3  Duplicates: 1  Warnings: 0"));
+        assertEquals(1, MySession.insertedRows(""));
+        assertEquals(1, MySession.insertedRows("Rows matched: 3  Changed: 0"));
+        assertEquals(1, MySession.insertedRows("Records: 99999999999  Duplicates: 0  Warnings: 0"));
+    }
+}

@@ -193,6 +193,9 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         connection.readOnly = facts.readOnly();
         connection.isolation = facts.isolation();
         connection.savepointCounter = facts.savepoints();
+        if (facts.limit().isSet()) {
+            session.setResultLimit(facts.limit());
+        }
         // What it was configured with, which the server session does not
         // keep; the defaults where nothing was written down.
         connection.sendTimeAsDatetime(!"false".equals(facts.option("sendTimeAsDatetime")));
@@ -207,11 +210,13 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
      * over - read it <b>before</b> the session is detached.
      */
     public space.seclume.internal.jdbc.ConnectionFacts facts() {
+        java.util.Map<String, String> options = new java.util.HashMap<>(java.util.Map.of(
+                "sendTimeAsDatetime", Boolean.toString(sendTimeAsDatetime),
+                "varcharParameters", varcharParameters ? "auto" : "off",
+                "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts)));
+        space.seclume.internal.jdbc.ConnectionFacts.limit(options, session.resultLimit());
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
-                0, savepointCounter, java.util.Map.of(
-                        "sendTimeAsDatetime", Boolean.toString(sendTimeAsDatetime),
-                        "varcharParameters", varcharParameters ? "auto" : "off",
-                        "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts)));
+                0, savepointCounter, options);
     }
 
     TdsConnection(TdsSession session, String url) {
@@ -774,10 +779,10 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
     @Override
     public void setCatalog(String catalog) throws SQLException {
         checkOpen();
-        if (catalog == null || !catalog.matches("[A-Za-z0-9_$]+")) {
-            throw new SQLException("not a plain database name: " + catalog);
+        if (catalog == null || catalog.isEmpty() || catalog.indexOf('\0') >= 0) {
+            throw new SQLException("not a database name", "3D000");
         }
-        session.execute("use [" + catalog + "]");
+        session.execute("use [" + catalog.replace("]", "]]") + "]");
     }
 
     @Override
@@ -986,16 +991,12 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         } catch (java.io.IOException unsupported) {
             throw new SQLFeatureNotSupportedException(unsupported.getMessage());
         }
-        networkTimeout = milliseconds;
     }
-
-    /** What {@link #setNetworkTimeout} set; 0 waits for ever. */
-    private int networkTimeout;
 
     @Override
     public int getNetworkTimeout() throws SQLException {
         checkNotClosed();
-        return networkTimeout;
+        return session.transport().networkTimeoutMillis();   // it goes along when handed over
     }
 
     /**

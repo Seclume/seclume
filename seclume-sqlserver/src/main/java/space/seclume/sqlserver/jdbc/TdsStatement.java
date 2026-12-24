@@ -133,7 +133,9 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
             // And the statement that came back without failing: on MySQL a
             // cancelled SLEEP() succeeds, so a check only on the failure path
             // would let a timed-out statement through as a short answer.
-            deadline.check();
+            if (sql != null) {                       // a batch that came back was done
+                deadline.check();
+            }
         }
     }
 

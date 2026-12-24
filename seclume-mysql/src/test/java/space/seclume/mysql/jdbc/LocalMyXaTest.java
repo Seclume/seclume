@@ -217,4 +217,97 @@ class LocalMyXaTest {
         }
         return null;
     }
+
+    private static int refusal(org.junit.jupiter.api.function.Executable call) {
+        return org.junit.jupiter.api.Assertions.assertThrows(
+                javax.transaction.xa.XAException.class, call).errorCode;
+    }
+
+    /** What the server says about a branch reaches the manager as its XA code. */
+    @Test
+    void theServersCodesArePassedOn() throws Exception {
+        XAConnection xa = source().getXAConnection();
+        try {
+            XAResource resource = xa.getXAResource();
+            Connection connection = xa.getConnection();
+            assertEquals(javax.transaction.xa.XAException.XAER_NOTA,
+                    refusal(() -> resource.commit(xid("unknown"), false)));
+            assertEquals(javax.transaction.xa.XAException.XAER_NOTA,
+                    refusal(() -> resource.rollback(xid("unknown"))));
+            Xid xid = xid("ended");
+            resource.start(xid, XAResource.TMNOFLAGS);
+            resource.end(xid, XAResource.TMSUCCESS);
+            assertEquals(javax.transaction.xa.XAException.XAER_INVAL,
+                    refusal(() -> resource.start(xid, XAResource.TMJOIN)));
+            resource.rollback(xid);
+            String table = "xa_outside_" + System.nanoTime();
+            create(connection, table);
+            connection.setAutoCommit(false);
+            insert(connection, table, 1);
+            assertEquals(javax.transaction.xa.XAException.XAER_OUTSIDE,
+                    refusal(() -> resource.start(xid("outside"), XAResource.TMNOFLAGS)));
+            connection.rollback();
+            connection.setAutoCommit(true);
+            drop(connection, table);
+        } finally {
+            xa.close();
+        }
+    }
+
+    /**
+     * In a deadlock the server rolls the branch back and refuses {@code XA END}. Sent again
+     * with every rollback, that kept {@code XA ROLLBACK} from going out, and the connection
+     * was refused every branch from then on.
+     */
+    @Test
+    void aBranchLostInADeadlockCanBeRolledBack() throws Exception {
+        String table = "xa_dead_" + System.nanoTime();
+        XAConnection xa = source().getXAConnection();
+        XAConnection plain = source().getXAConnection();
+        try (Connection other = plain.getConnection()) {
+            XAResource resource = xa.getXAResource();
+            Connection connection = xa.getConnection();
+            run(connection, "create table " + table + " (id int primary key, n int)");
+            run(connection, "insert into " + table + " values (1, 0), (2, 0), (3, 0), (4, 0)");
+            other.setAutoCommit(false);
+            // More rows here, so that the branch is the one the server gives up.
+            run(other, "update " + table + " set n = 1 where id in (2, 3, 4)");
+            Xid xid = xid("deadlock");
+            resource.start(xid, XAResource.TMNOFLAGS);
+            run(connection, "update " + table + " set n = 1 where id = 1");
+            Thread crossing = Thread.ofVirtual().start(() -> {
+                try {
+                    run(other, "update " + table + " set n = 2 where id = 1");
+                } catch (SQLException refused) {
+                    // the other way round: then the branch was not the victim
+                }
+            });
+            SQLException lost = null;
+            try {
+                Thread.sleep(300);
+                run(connection, "update " + table + " set n = 2 where id = 2");
+            } catch (SQLException deadlock) {
+                lost = deadlock;
+            }
+            crossing.join();
+            other.rollback();
+            if (lost != null) {
+                assertEquals(1213, lost.getErrorCode(), lost.toString());
+                assertEquals(javax.transaction.xa.XAException.XA_RBDEADLOCK,
+                        refusal(() -> resource.end(xid, XAResource.TMFAIL)));
+            } else {
+                resource.end(xid, XAResource.TMFAIL);
+            }
+            resource.rollback(xid);
+            Xid next = xid("next");
+            resource.start(next, XAResource.TMNOFLAGS);
+            run(connection, "update " + table + " set n = 7 where id = 1");
+            resource.end(next, XAResource.TMSUCCESS);
+            resource.commit(next, true);
+            drop(connection, table);
+        } finally {
+            plain.close();
+            xa.close();
+        }
+    }
 }

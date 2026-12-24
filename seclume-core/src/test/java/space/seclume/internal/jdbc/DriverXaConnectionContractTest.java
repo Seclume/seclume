@@ -580,4 +580,41 @@ class DriverXaConnectionContractTest {
             return new javax.transaction.xa.Xid[0];
         }
     }
+
+    /** Statements are the session's own and tell nobody: a container kept the dead connection. */
+    @Test
+    void aLineThatBrokeUnderAStatementIsReportedWhenTheHandleComesBack() throws SQLException {
+        Session session = new Session();
+        Listener listener = new Listener();
+        DriverXaConnection xa = new DriverXaConnection(session.connection(), null);
+        xa.addConnectionEventListener(listener);
+        xa.getConnection().close();
+        assertEquals(0, listener.errors.size(), "nothing is wrong with it");
+        Connection handle = xa.getConnection();
+        session.closed = true;                               // what the driver says of a dead one
+        handle.close();
+        assertEquals(1, listener.errors.size());
+        assertEquals("08006", listener.errors.get(0).getSQLException().getSQLState());
+        assertEquals(2, listener.closed.size());
+
+        Session seen = new Session();
+        Listener once = new Listener();
+        DriverXaConnection reported = new DriverXaConnection(seen.connection(), null);
+        reported.addConnectionEventListener(once);
+        Connection broken = reported.getConnection();
+        seen.failure = new SQLException("gone", "08006");
+        assertThrows(SQLException.class, broken::getCatalog);
+        seen.closed = true;
+        broken.close();
+        assertEquals(1, once.errors.size(), "told already");
+
+        Session ended = new Session();
+        Listener quiet = new Listener();
+        DriverXaConnection closed = new DriverXaConnection(ended.connection(), null);
+        closed.addConnectionEventListener(quiet);
+        Connection left = closed.getConnection();
+        closed.close();
+        left.close();
+        assertEquals(0, quiet.errors.size(), "the container closed it itself");
+    }
 }

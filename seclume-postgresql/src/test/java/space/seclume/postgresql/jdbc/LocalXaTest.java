@@ -273,4 +273,81 @@ class LocalXaTest {
             return false;
         }
     }
+
+    private static int refusal(org.junit.jupiter.api.function.Executable call) {
+        return org.junit.jupiter.api.Assertions.assertThrows(XAException.class, call).errorCode;
+    }
+
+    /**
+     * PostgreSQL answers {@code PREPARE TRANSACTION} and {@code COMMIT} in a failed
+     * transaction with {@code ROLLBACK} and no error. It was taken for done: the other
+     * databases' branches were committed, and this one was gone.
+     */
+    @Test
+    void aBranchWithAFailedStatementIsRolledBackAndSaysSo() throws Exception {
+        String table = "xa_failed_" + System.nanoTime();
+        XAConnection xa = source().getXAConnection();
+        try {
+            XAResource resource = xa.getXAResource();
+            Connection connection = xa.getConnection();
+            run(connection, "create table " + table + " (n int, constraint " + table
+                    + "_k unique (n) deferrable initially deferred)");
+            for (boolean onePhase : new boolean[] {true, false}) {
+                for (boolean atTheEnd : new boolean[] {true, false}) {
+                    Xid xid = xid("failed-" + onePhase + atTheEnd);
+                    resource.start(xid, XAResource.TMNOFLAGS);
+                    insert(connection, table, 1);
+                    if (atTheEnd) {
+                        insert(connection, table, 1);             // found out by the commit
+                    } else {
+                        org.junit.jupiter.api.Assertions.assertThrows(SQLException.class,
+                                () -> run(connection, "select 1 / 0"));
+                    }
+                    resource.end(xid, XAResource.TMSUCCESS);
+                    assertEquals(atTheEnd ? XAException.XA_RBINTEGRITY : XAException.XA_RBROLLBACK,
+                            refusal(() -> {
+                                if (onePhase) {
+                                    resource.commit(xid, true);
+                                } else {
+                                    resource.prepare(xid);
+                                }
+                            }));
+                    assertTrue(connection.getAutoCommit());
+                    assertEquals(0, count(connection, table));
+                }
+            }
+            drop(connection, table);
+        } finally {
+            xa.close();
+        }
+    }
+
+    @Test
+    void anUnknownBranchIsUnknownAndASettingComesBack() throws Exception {
+        String table = "xa_set_" + System.nanoTime();
+        XAConnection xa = source().getXAConnection();
+        try {
+            XAResource resource = xa.getXAResource();
+            Connection connection = xa.getConnection();
+            create(connection, table);
+            assertEquals(XAException.XAER_NOTA, refusal(() -> resource.commit(xid("no"), false)));
+            assertEquals(XAException.XAER_NOTA, refusal(() -> resource.rollback(xid("no"))));
+            connection.setAutoCommit(false);
+            Xid xid = xid("joined");
+            resource.start(xid, XAResource.TMNOFLAGS);
+            insert(connection, table, 1);
+            resource.end(xid, XAResource.TMSUSPEND);
+            resource.start(xid, XAResource.TMRESUME);
+            insert(connection, table, 2);
+            resource.end(xid, XAResource.TMSUCCESS);
+            resource.commit(xid, true);
+            assertFalse(connection.getAutoCommit(), "as it was set before the branch");
+            assertEquals(2, count(connection, table));
+            connection.commit();
+            connection.setAutoCommit(true);
+            drop(connection, table);
+        } finally {
+            xa.close();
+        }
+    }
 }

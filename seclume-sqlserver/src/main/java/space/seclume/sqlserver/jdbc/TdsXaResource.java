@@ -4,6 +4,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
+import javax.transaction.xa.XAException;
 import javax.transaction.xa.Xid;
 
 import space.seclume.internal.jdbc.AbstractXaResource;
@@ -102,11 +103,22 @@ final class TdsXaResource extends AbstractXaResource {
 
     @Override
     protected void prepareBranch(Xid xid) throws SQLException {
-        check("xa_prepare", call("declare @rc int, @msg nvarchar(4000); "
+        int code = check("xa_prepare", call("declare @rc int, @msg nvarchar(4000); "
                 + "exec master..sp_xa_prepare @rc output, @msg output, "
                 + raw(xid.getGlobalTransactionId()) + ", " + raw(xid.getBranchQualifier())
                 + ", " + xid.getFormatId() + "; "
                 + "select isnull(@rc, 0), isnull(@msg, '');", 2));
+        if (code == XA_RDONLY) {
+            wroteNothing();                       // a commit would not find it any more
+        }
+    }
+
+    /** The procedures answer with the code itself. */
+    @Override
+    protected int codeOf(SQLException cause) {
+        int code = cause.getErrorCode();
+        return code >= XAException.XAER_OUTSIDE && code <= XAException.XAER_ASYNC
+                || code >= XAException.XA_RBBASE && code <= XAException.XA_RBEND ? code : 0;
     }
 
     @Override
@@ -193,7 +205,7 @@ final class TdsXaResource extends AbstractXaResource {
     }
 
     /** The return code, and the server's own words when it is not XA_OK. */
-    static void check(String what, String[] answer) throws SQLException {
+    static int check(String what, String[] answer) throws SQLException {
         int code;
         try {
             code = answer[0] == null || answer[0].isEmpty() ? XA_OK
@@ -203,7 +215,7 @@ final class TdsXaResource extends AbstractXaResource {
                     "25000", invalidCode);
         }
         if (code == XA_OK || code == XA_RDONLY) {
-            return;
+            return code;
         }
         String message = answer[1] == null || answer[1].isBlank()
                 ? "" : " - " + answer[1].trim();

@@ -1570,12 +1570,15 @@ public final class PgSession implements AutoCloseable {
         java.lang.foreign.MemorySegment view = java.lang.foreign.MemorySegment.ofArray(chunk);
         while (true) {
             int read;
+            loading = true;
             try {
                 read = data.read(chunk);
             } catch (Throwable failed) {
                 refuseCopy("the client could not read its data: "
                         + failed.getClass().getSimpleName());
                 return failed;
+            } finally {
+                loading = false;
             }
             if (read < 0) {
                 break;
@@ -1630,10 +1633,13 @@ public final class PgSession implements AutoCloseable {
                             WireBuffer in = channel.message();
                             java.lang.foreign.MemorySegment.copy(in.segment(), in.position(),
                                     java.lang.foreign.MemorySegment.ofArray(chunk), 0, length);
+                            loading = true;
                             try {
                                 sink.write(chunk, 0, length);
                             } catch (Throwable failed) {
                                 writing = failed;
+                            } finally {
+                                loading = false;
                             }
                         }
                         channel.endMessage();
@@ -3100,6 +3106,9 @@ public final class PgSession implements AutoCloseable {
      * ever reaches a session whose reset was not confirmed.
      */
     private WireBuffer command(byte tag) throws SQLException {
+        if (loading) {
+            throw loadUnderWay();
+        }
         if (answerOwed) {
             throw stillOwed();
         }
@@ -3564,6 +3573,18 @@ public final class PgSession implements AutoCloseable {
         }
     }
 
+    /**
+     * Set while the caller's rows are read for a load. Its source may use this connection -
+     * a query on the same one reads what another writes - and that request went into the middle
+     * of the load: rows were lost, or both sides waited. It is refused.
+     */
+    private boolean loading;
+
+    private static SQLException loadUnderWay() {
+        return new SQLException("rows are being loaded over this connection, so nothing else can "
+                + "be asked on it - read them from another", "55000");
+    }
+
     private SQLException stillOwed() {
         return new SQLException("this session waits for the answer of a statement sent "
                 + "earlier - read it with readLaterAnswer() first", "55000");
@@ -3781,6 +3802,20 @@ public final class PgSession implements AutoCloseable {
 
     public char transactionStatus() {
         return transactionStatus;
+    }
+
+    /** The status once what waits has gone out, as it does when this session is handed over. */
+    public char statusHandedOver() {
+        return hasPendingBegin() ? 'T' : transactionStatus;
+    }
+
+    /**
+     * The status this session was handed over with. The next answer of the server says it
+     * too, but what is decided before that - whether a savepoint is due, whether a setting
+     * is part of a transaction - took an open transaction for none.
+     */
+    public void takenOverIn(char status) {
+        transactionStatus = status;
     }
 
     public int backendProcessId() {

@@ -120,10 +120,24 @@ final class MyPreparedStatement extends MyStatement
     private void runPreparedNow() throws SQLException {
         checkOpen();
         String text = text();
-        MySession.Prepared statement = connection.session().prepareCached(text, parameters);
+        MySession.Prepared statement;
+        try {
+            statement = connection.session().prepareCached(text, parameters);
+        } catch (SQLException refused) {
+            if (refused.getErrorCode() != NOT_PREPARED || text.indexOf('?') >= 0) {
+                throw refused;
+            }
+            // USE, LOCK TABLES, BEGIN, SAVEPOINT, HANDLER ...: the server runs them as a text
+            // only, and without parameters that is the same statement.
+            runAsText(text);
+            return;
+        }
         given.all(statement.parameterCount());
         executePrepared(connection.session(), statement, parameters, text);
     }
+
+    /** ER_UNSUPPORTED_PS: "This command is not supported in the prepared statement protocol yet". */
+    private static final int NOT_PREPARED = 1295;
 
     // ---- parameters ------------------------------------------------------
 
@@ -236,8 +250,11 @@ final class MyPreparedStatement extends MyStatement
         for (int i = 0; i < own.length; i++) {
             own[i] = parameters.get(i + 1);
         }
+        long[][] counts = new long[1][];
         try {
-            return sendBatch(rows);
+            // Under the time limit like a single statement: the batch had none.
+            underDeadline(null, () -> counts[0] = sendBatch(rows));
+            return counts[0];
         } finally {
             parameters.clear();
             for (int i = 0; i < own.length; i++) {
@@ -251,11 +268,7 @@ final class MyPreparedStatement extends MyStatement
             InsertBatch shape = InsertBatch.parse(sql);
             if (shape != null) {
                 batchKeys(null);
-                try {
-                    return executeRewritten(shape, rows);
-                } catch (SQLException failure) {
-                    throw inDoubt(failure, null);
-                }
+                return executeRewritten(shape, rows);
             }
         }
         MySession.Prepared statement = prepare();
@@ -272,7 +285,7 @@ final class MyPreparedStatement extends MyStatement
         // unless it is told otherwise, so this is where the difference is a
         // factor rather than a percentage.
         // A batch in auto-commit mode commits as it goes, so a lost answer
-        // here is a lost commit - see inDoubt.
+        // here is a lost commit - underDeadline says so.
         long[] counts;
         try {
             counts = session.executePreparedBatch(text(), parameters,
@@ -283,8 +296,6 @@ final class MyPreparedStatement extends MyStatement
                             parameters.set(p + 1, values[p]);
                         }
                     });
-        } catch (SQLException failure) {
-            throw inDoubt(failure, null);
         } finally {
             batchKeys(session.batchKeys());
         }

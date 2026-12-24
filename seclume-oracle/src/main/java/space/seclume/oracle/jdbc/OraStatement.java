@@ -343,6 +343,9 @@ class OraStatement implements Statement, TtcResult.RowHandler {
         }
     }
 
+    /** The rows the last of these changed, also where it failed. */
+    long rowsOfArray;
+
     /**
      * Runs one statement over many sets of values - Oracle's own batch.
      *
@@ -369,11 +372,12 @@ class OraStatement implements Statement, TtcResult.RowHandler {
         } else {
             session.rememberCursor(sql, result.cursorId(), result.columns());
         }
+        rowsOfArray = result.affectedRows();
         if (result.isFailure()) {
             throw failure(result);
         }
         collected = null;
-        updateCount = result.affectedRows();
+        updateCount = rowsOfArray;
         return updateCount;
     }
 

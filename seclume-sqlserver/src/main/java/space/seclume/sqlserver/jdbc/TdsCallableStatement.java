@@ -221,6 +221,13 @@ final class TdsCallableStatement extends TdsStatement implements TdsSetters, Out
      *               mssql-jdbc reads a call, see {@link ResultOrder}
      */
     private boolean execute(ResultOrder.Method method) throws SQLException {
+        // The time limit and a cancellation are this statement's, and what runs is another.
+        boolean[] hasRows = new boolean[1];
+        underDeadline(call.name(), () -> hasRows[0] = executeNow(method));
+        return hasRows[0];
+    }
+
+    private boolean executeNow(ResultOrder.Method method) throws SQLException {
         checkOpen();
         closeRun();
         List<Object> bound = new ArrayList<>(call.parameters());
@@ -413,9 +420,14 @@ final class TdsCallableStatement extends TdsStatement implements TdsSetters, Out
             case Types.DATE -> "date";
             case Types.TIME -> "time";
             case Types.TIMESTAMP -> "datetime2";
-            case Types.BINARY, Types.VARBINARY, Types.LONGVARBINARY -> "varbinary(8000)";
-            case Types.CHAR, Types.VARCHAR, Types.LONGVARCHAR,
-                 Types.NCHAR, Types.NVARCHAR, Types.LONGNVARCHAR -> "nvarchar(4000)";
+            case Types.TIMESTAMP_WITH_TIMEZONE -> "datetimeoffset";
+            case Types.BINARY, Types.VARBINARY -> "varbinary(8000)";
+            case Types.CHAR, Types.VARCHAR, Types.NCHAR, Types.NVARCHAR -> "nvarchar(4000)";
+            // Registered as long, and longer than 4000 characters: cut there without a word.
+            case Types.LONGVARBINARY, Types.BLOB -> "varbinary(max)";
+            case Types.LONGVARCHAR, Types.LONGNVARCHAR, Types.CLOB, Types.NCLOB ->
+                    "nvarchar(max)";
+            case Types.SQLXML -> "xml";
             default -> "sql_variant";
         };
     }
