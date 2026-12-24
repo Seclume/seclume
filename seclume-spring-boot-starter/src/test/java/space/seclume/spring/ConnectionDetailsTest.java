@@ -290,4 +290,21 @@ class ConnectionDetailsTest {
             return url;
         }
     }
+
+    /** A schema, a timeout: what is left out was left out without a word. */
+    @Test
+    void whatIsNotCarriedOverIsNamed() {
+        for (String[] vendor : new String[][] {
+            {"jdbc:postgresql://db/app?sslmode=verify-full&currentSchema=orders&socketTimeout=5",
+                "[currentschema, sockettimeout]"},
+            {"jdbc:mysql://db/app?sslMode=VERIFY_IDENTITY&useUnicode=true", "[useunicode]"},
+            {"jdbc:sqlserver://db;databaseName=app;encrypt=true;loginTimeout=5", "[logintimeout]"},
+            {"jdbc:oracle:thin:@//db:2484/svc?oracle.jdbc.ReadTimeout=5",
+                "[oracle.jdbc.readtimeout]"},
+            {"jdbc:postgresql://db/app?sslmode=verify-full", "[]"}}) {
+            java.util.Set<String> lost = new java.util.TreeSet<>();
+            SeclumeConnectionDetailsAutoConfiguration.translateVerified(vendor[0], lost);
+            assertEquals(vendor[1], lost.toString(), vendor[0]);
+        }
+    }
 }

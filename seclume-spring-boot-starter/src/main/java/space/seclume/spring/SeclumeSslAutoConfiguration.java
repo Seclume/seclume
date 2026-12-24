@@ -223,10 +223,14 @@ public class SeclumeSslAutoConfiguration {
                                 spiffe.trust())));
                 return;
             }
-            if (name.equals(environment.getProperty("server.ssl.bundle"))
-                    && asksForClientCertificates(environment.getProperty("server.ssl.client-auth"))
-                    && properties.getTrustCertificates() == null) {
-                throw noClientTrust(name, "server.ssl.client-auth");
+            // The actuator on a port of its own has its own TLS, and its own clients.
+            for (String server : new String[] {"server.ssl", "management.server.ssl"}) {
+                if (name.equals(environment.getProperty(server + ".bundle"))
+                        && asksForClientCertificates(environment.getProperty(
+                                server + ".client-auth"))
+                        && properties.getTrustCertificates() == null) {
+                    throw noClientTrust(name, server + ".client-auth");
+                }
             }
             registry.registerBundle(name, SslBundle.of(SslStoreBundle.NONE, null, null,
                     SslBundle.DEFAULT_PROTOCOL, SslManagerBundle.of(keys(name, properties),

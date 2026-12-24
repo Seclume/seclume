@@ -268,6 +268,12 @@ public class SeclumeAutoConfiguration {
             boolean single = properties.getDatasources().size() == 1;
             SeclumeProperties.ReadWriteSplitProperties split = properties.getReadWriteSplit();
             boolean splitting = split.getPrimary() != null && split.getReplica() != null;
+            if (!splitting && (split.getPrimary() != null || split.getReplica() != null)) {
+                throw new IllegalStateException("seclume.read-write-split has a "
+                        + (split.getPrimary() != null ? "primary and no replica"
+                                : "replica and no primary") + ": both are named, or neither - "
+                        + "nothing was split");
+            }
             if (splitting) {
                 for (String part : new String[] {split.getPrimary(), split.getReplica()}) {
                     if (!properties.getDatasources().containsKey(part)) {

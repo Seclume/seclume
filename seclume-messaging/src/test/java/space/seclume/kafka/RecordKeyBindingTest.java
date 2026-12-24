@@ -165,4 +165,13 @@ class RecordKeyBindingTest {
                     bound.key(), bound.value(), new RecordHeaders()));
         }
     }
+
+    /** {@code yes} was a quiet {@code false}: values a broker can move between keys. */
+    @Test
+    void theSwitchIsTrueOrFalse() {
+        try (FieldKeys keys = ring()) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> values(keys, Map.of(EncryptingSerializer.BIND_TO_KEY, "yes")));
+        }
+    }
 }

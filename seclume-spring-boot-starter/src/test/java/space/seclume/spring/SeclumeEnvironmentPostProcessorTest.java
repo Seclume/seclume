@@ -386,4 +386,12 @@ class SeclumeEnvironmentPostProcessorTest {
                 "no META-INF/spring.factories on the class path lists " + expected
                 + " under " + key);
     }
+
+    /** {@code error} was meant to stop the start, and only warned. */
+    @Test
+    void aGuardOfAnUnknownWordIsRefused() {
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> run(environmentOf(Map.of("seclume.secret-guard", "error"))));
+        assertTrue(refused.getMessage().contains("warn, fail or off"), refused.getMessage());
+    }
 }

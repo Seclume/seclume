@@ -10,7 +10,6 @@ import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
@@ -35,7 +34,7 @@ import space.seclume.logging.SecretMasker;
  */
 @AutoConfiguration(after = SeclumeRedactionSecretsAutoConfiguration.class)
 @ConditionalOnClass(name = "space.seclume.logging.SecretMasker")
-@ConditionalOnProperty(prefix = "seclume.logging", name = "redact", havingValue = "true")
+@org.springframework.context.annotation.Conditional(RedactSwitch.Logging.class)
 public class SeclumeLogRedactionAutoConfiguration {
 
     @Bean(destroyMethod = "close")

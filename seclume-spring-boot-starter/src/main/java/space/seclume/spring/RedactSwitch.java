@@ -33,7 +33,39 @@ abstract class RedactSwitch implements Condition {
         }
         // The value is a switch's, not a secret.
         throw new IllegalStateException(name + " is true or false, not '" + value + "'. "
-                + "Anything else would have left the heap dumps unredacted.");
+                + "Anything else would have left " + (name.startsWith("seclume.logging")
+                        ? "the log lines unmasked." : "the heap dumps unredacted."));
+    }
+
+    /**
+     * {@code seclume.logging.redact}: off unless it says {@code true} - and as with the dumps,
+     * {@code on} or {@code yes} is no quiet {@code false}. Nor is
+     * {@code seclume.logging.redact.strict=true} without it: that asks for masking that works,
+     * and nothing was masked.
+     */
+    static final class Logging extends RedactSwitch {
+
+        static final String NAME = "seclume.logging.redact";
+
+        Logging() {
+            super(NAME);
+        }
+
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            return on(context.getEnvironment().getProperty(NAME),
+                    context.getEnvironment().getProperty(NAME + ".strict"));
+        }
+
+        static boolean on(String value, String strict) {
+            boolean on = value != null && RedactSwitch.on(NAME, value);
+            if (!on && "true".equalsIgnoreCase(strict)) {
+                throw new IllegalStateException(NAME + ".strict=true asks for log masking that "
+                        + "works, and " + NAME + (value == null ? " is not set" : "=" + value)
+                        + ": nothing would be masked. Set " + NAME + "=true, or remove strict.");
+            }
+            return on;
+        }
     }
 
     /** {@code seclume.heapdump.redact}: {@code /actuator/heapdump}. */

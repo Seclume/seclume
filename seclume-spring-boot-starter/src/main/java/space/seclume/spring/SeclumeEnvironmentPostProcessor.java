@@ -204,6 +204,10 @@ public class SeclumeEnvironmentPostProcessor implements EnvironmentPostProcessor
         if ("off".equals(mode) || "false".equals(mode)) {
             return;
         }
+        if (!java.util.Set.of("warn", "fail", "true").contains(mode)) {
+            // "error" or "strict" was meant to stop the start, and only warned.
+            throw new IllegalStateException(GUARD + " is warn, fail or off, not '" + mode + "'");
+        }
         Set<String> allowed = allowList(environment);
         List<String> found = new ArrayList<>();
 

@@ -340,4 +340,21 @@ class AutoConfigurationTest {
         }
         return all.toString();
     }
+
+    /** Half of it split nothing, and the replica was never asked. */
+    @Test
+    void aReadWriteSplitOfOneHalfIsRefused() {
+        for (String half : new String[] {"primary", "replica"}) {
+            Map<String, Object> properties = postgres("seclume.datasources.main");
+            properties.put("seclume.read-write-split." + half, "main");
+            Exception refused = org.junit.jupiter.api.Assertions.assertThrows(Exception.class,
+                    () -> context(properties).close());
+            Throwable cause = refused;
+            while (cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            assertTrue(cause.getMessage().contains("both are named, or neither"),
+                    cause.getMessage());
+        }
+    }
 }
