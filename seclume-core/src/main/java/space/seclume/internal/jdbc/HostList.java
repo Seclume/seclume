@@ -56,9 +56,11 @@ public final class HostList {
                 throw new IllegalArgumentException("no usable host name: "
                         + (host == null ? "none" : host.isEmpty() ? "empty" : "too long"));
             }
-            if (host.indexOf('@') >= 0) {
-                throw new IllegalArgumentException("a host has nothing before it - no user@ and "
-                        + "no user:password@");
+            int before = host.indexOf('@');
+            if (before >= 0) {
+                throw new IllegalArgumentException("not a host name or an address - character "
+                        + (before + 1) + " is not one a host has: nothing comes before a host, "
+                        + "no user@ and no user:password@");
             }
             boolean bracketed = host.startsWith("[") && host.endsWith("]");
             String inner = bracketed ? host.substring(1, host.length() - 1) : host;
