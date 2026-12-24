@@ -496,6 +496,11 @@ the heap until the next collection. For a server that cannot do TLS 1.3 with P-2
 `-Dseclume.secretFetch.tlsStack=jsse` switches back to JSSE, with that exposure. The trust
 store, `tlsRootCert` and `verify` behave the same on both stacks.
 
+**Whom the fetch trusts.** The CA in the connection's `tlsRootCert` where one is set, else the
+JVM's trust store. `secret-tlsRootCert=/path/ca.pem` names another CA for the secret manager
+alone, `secret-tlsRootCert=jvm` the JVM's trust store, `secret-tlsPin=sha256/...` its key. See
+[TLS.md](TLS.md#the-secret-managers-certificate).
+
 ### Workload identity: no stored credential at all
 
 ```properties

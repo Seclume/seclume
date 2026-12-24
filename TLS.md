@@ -108,6 +108,31 @@ stacks, SQL Server's TDS 7.4 handshake included (until 25.09.2026 it ignored the
 no host name). A pin is the trust on its own, even with `trustServerCertificate=true`. A wrong
 pin is refused before a byte of the protocol, naming the pin the server did present.
 
+### The secret manager's certificate
+
+A Vault or a cloud's secret manager is another server with a certificate of its own. **By default
+the connection's trust holds for both**: with `tlsRootCert` set, the secret manager has to chain
+to that CA too; without it, both are checked against the JVM's trust store. `tlsPin` never holds
+for the secret manager - it is the database's key. To keep the two apart:
+
+```properties
+# another CA for the secret manager
+...&tlsRootCert=/etc/tls/db-ca.pem&secret-tlsRootCert=/etc/tls/vault-ca.pem
+# a private CA for the database, a public one for the secret manager (AWS, Azure, Google)
+...&tlsRootCert=/etc/tls/db-ca.pem&secret-tlsRootCert=jvm
+# the Vault by its key
+...&tlsRootCert=/etc/tls/db-ca.pem&secret-tlsPin=sha256/<base64>
+```
+
+Worth doing where the database's CA is run by other people than the Vault's: whoever can issue
+certificates from a shared CA can pose as either server, and the secret manager is sent a token.
+The options work wherever a secret provider is configured - all drivers, the pool, the Spring
+starter's `secret.settings`, HTTP, messaging - and for a client key in a key service
+(`clientKey-kms`) or a certificate from Vault's PKI. Outside the JDBC drivers the server's
+`tlsRootCert` has never held for the secret manager, and does not now: there the JVM's trust store
+is the default, and `secret-tlsRootCert` names another CA. A nested provider can have a choice of
+its own under its prefix, `token-secret-tlsRootCert`.
+
 ## Which TLS carries it: a separate question
 
 ```properties

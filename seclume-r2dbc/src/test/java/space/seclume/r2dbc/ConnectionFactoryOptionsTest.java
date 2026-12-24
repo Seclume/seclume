@@ -54,6 +54,20 @@ class ConnectionFactoryOptionsTest {
     }
 
     @Test
+    void whomTheSecretManagerIsCheckedAgainstIsAnOptionOfItsOwn() {
+        assertEquals("jdbc:seclume:postgresql://db.example.com:5432/orders?user=app"
+                        + "&secret-tlsRootCert=%2Fetc%2Fvault.pem",
+                SeclumeConnectionFactoryProvider.jdbcUrl(options()
+                        .option(ConnectionFactoryOptions.DATABASE, "orders")
+                        .option(io.r2dbc.spi.Option.valueOf("secret-tlsRootCert"),
+                                "/etc/vault.pem").build()));
+        for (String hidden : new String[] {"secret-tlsRootCert=jvm", "secretTlsPin=sha256/x"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> SeclumeConnectionFactoryProvider.checkedOptions(hidden), hidden);
+        }
+    }
+
+    @Test
     void ordinaryValuesMakeTheUrl() {
         assertEquals("jdbc:seclume:postgresql://db.example.com:5432/orders_eu-1?user=app",
                 SeclumeConnectionFactoryProvider.jdbcUrl(options()

@@ -77,14 +77,18 @@ public final class KmsSigningKey implements PrivateSigningKey {
     private static final int MAX_SIGNATURE = 1024;
 
     private final Service service;
+    /** Whom the service is checked against; null for what the thread's connection trusts. */
+    private final space.seclume.internal.TrustChoice.Choice trust;
     private final String name;
     private final byte[] publicKey;
     private final String type;
     private final int bits;
     private volatile boolean closed;
 
-    private KmsSigningKey(Service service, byte[] publicKey) {
+    private KmsSigningKey(Service service, space.seclume.internal.TrustChoice.Choice trust,
+            byte[] publicKey) {
         this.service = service;
+        this.trust = trust;
         this.name = service.describe();
         this.publicKey = publicKey.clone();
         PublicKey parsed = parse(publicKey);
@@ -121,6 +125,8 @@ public final class KmsSigningKey implements PrivateSigningKey {
                     + "vault-transit, aws-kms, gcp-kms or azure-key-vault, with the key's "
                     + "settings beside it");
         }
+        space.seclume.internal.TrustChoice.Choice trust =
+                space.seclume.internal.TrustChoice.ofSecrets(settings);
         Service service = switch (kms.trim().toLowerCase(Locale.ROOT)) {
             case "vault-transit", "vaulttransit", "transit", "vault", "openbao" ->
                     new VaultTransitKey(settings);
@@ -130,13 +136,15 @@ public final class KmsSigningKey implements PrivateSigningKey {
             default -> throw new IllegalArgumentException("kms is vault-transit, aws-kms, "
                     + "gcp-kms or azure-key-vault, not '" + kms + "'");
         };
-        return open(service);
+        return open(service, trust);
     }
 
     /** Reads the public half of {@code service}'s key and proves that it signs as that key. */
-    static KmsSigningKey open(Service service) {
+    private static KmsSigningKey open(Service service,
+            space.seclume.internal.TrustChoice.Choice trust) {
         try {
-            KmsSigningKey key = new KmsSigningKey(service, service.publicKey());
+            KmsSigningKey key = new KmsSigningKey(service, trust,
+                    space.seclume.internal.TrustChoice.forSecrets(trust, service::publicKey));
             key.selfTest();
             space.seclume.inventory.CryptoInventory.privateKey(key, key.publicKey,
                     service.describe());
@@ -161,7 +169,7 @@ public final class KmsSigningKey implements PrivateSigningKey {
                 .getBytes(StandardCharsets.US_ASCII); // seclume-allow: a constant text, no secret
         HashAlgorithm digest = bits == 384 ? HashAlgorithm.SHA_384 : HashAlgorithm.SHA_256;
         boolean pss = type.equals("RSA") && service.signsPss();
-        byte[] signature = service.sign(digest, pss, hash(digest, message));
+        byte[] signature = signedThere(digest, pss, hash(digest, message));
         // The verification TLS itself uses, on public data.
         int scheme = type.equals("EC")
                 ? (bits == 384 ? space.seclume.tls.HandshakeSignature.ECDSA_SECP384R1_SHA384
@@ -173,6 +181,12 @@ public final class KmsSigningKey implements PrivateSigningKey {
             throw new IOException("its signature does not verify with the public key it "
                     + "gave - a different key or version answered");
         }
+    }
+
+    private byte[] signedThere(HashAlgorithm digest, boolean pss, byte[] hash) // seclume-allow: a public hash and signature
+            throws IOException {
+        return space.seclume.internal.TrustChoice.forSecrets(trust,
+                () -> service.sign(digest, pss, hash));
     }
 
     private static PublicKey parse(byte[] spki) {
@@ -324,7 +338,7 @@ public final class KmsSigningKey implements PrivateSigningKey {
         space.seclume.jfr.SeclumeEvents.RemoteSignature event =
                 space.seclume.jfr.Observed.beginRemoteSignature();
         try {
-            byte[] made = service.sign(algorithm, pss, hash);
+            byte[] made = signedThere(algorithm, pss, hash);
             if (made.length > signature.byteSize() || made.length > MAX_SIGNATURE) {
                 throw new IOException("its signature is " + made.length + " bytes, more than "
                         + "the " + signature.byteSize() + " there is room for");

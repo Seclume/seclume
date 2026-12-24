@@ -161,6 +161,29 @@ class DataSourceForEveryUrlTest {
         return properties;
     }
 
+    /**
+     * The CA in the URL holds for the reads outside a login too, the watch for a rotated
+     * password's: the provider is configured beside the URL and did not hear of it.
+     */
+    @Test
+    void theProviderTrustsWhomTheUrlNames() {
+        for (String url : java.util.List.of("jdbc:seclume:postgresql://db.example/app",
+                "jdbc:seclume:sqlserver://db.example/app", "jdbc:seclume:oracle://db.example/app")) {
+            var secret = new SeclumeProperties.Secret();
+            secret.setProvider("file");
+            secret.setPath(secretFile.toString());
+            SecretProviderFactory factory = new SecretProviderFactory(null);
+            org.junit.jupiter.api.Assertions.assertFalse(factory.create("main", secret, url, "app")
+                    instanceof space.seclume.secret.ExpiringCredentials);
+            for (String option : java.util.List.of("tlsRootCert=/etc/ca.pem",
+                    "secret-tlsRootCert=jvm")) {
+                org.junit.jupiter.api.Assertions.assertInstanceOf(
+                        space.seclume.secret.ExpiringCredentials.class,
+                        factory.create("main", secret, url + "?" + option, "app"), option);
+            }
+        }
+    }
+
     @Test
     void iamChecksEveryHostEvenWhenTheProviderComesFromSpring() {
         var secret = new SeclumeProperties.Secret();

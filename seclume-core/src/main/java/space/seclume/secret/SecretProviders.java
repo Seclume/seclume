@@ -207,6 +207,14 @@ public final class SecretProviders {
     }
 
     public static SecretProvider of(Map<String, String> settings) {
+        space.seclume.internal.TrustChoice.Choice trust =
+                space.seclume.internal.TrustChoice.ofSecrets(settings);
+        SecretProvider provider = named(settings);
+        return trust == null || provider == NoSecretProvider.INSTANCE ? provider
+                : new TrustingSecretProvider(provider, trust);
+    }
+
+    private static SecretProvider named(Map<String, String> settings) {
         rejectInlineSecrets(settings);
         String kind = value(settings, "provider");
         if (kind != null) {

@@ -53,6 +53,9 @@ public final class DriverOptions {
         add(ALL, "tlsStack", "seclume's own TLS or the JDK's");
         add(ALL, "tlsRootCert", "a PEM file of the certificate authorities to trust, or aws-rds");
         add(ALL, "tlsPin", "the server's public key: sha256/ and the Base64 of its hash");
+        add(ALL, "secret-tlsRootCert", "the authorities to trust for the secret manager, where "
+                + "tlsRootCert is not to hold for it as well: a PEM file, or jvm");
+        add(ALL, "secret-tlsPin", "the secret manager's public key, as tlsPin names the server's");
         add(ALL, "targetServerType", "which of several servers to take",
                 "any", "primary", "secondary");
         add(ALL, "hostSelection", "the servers in the order written, or the best measured first",

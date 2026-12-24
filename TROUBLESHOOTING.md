@@ -21,6 +21,8 @@ Since 0.15 the default is `tls=verify-full` on all four databases: the server's 
 has to chain to a trusted CA **and** name the host in the URL.
 - A private CA: `tlsRootCert=/etc/ssl/db-ca.pem` (a file of PEM certificates).
 - AWS RDS: `tlsRootCert=aws-rds` - the RDS bundle ships with the driver.
+- The message names the *secret manager*: `tlsRootCert` holds for it as well. If its certificate comes from
+  another CA, name that with `secret-tlsRootCert=/path/ca.pem`, or `secret-tlsRootCert=jvm` for a public one.
 - A self-signed server certificate: pin its key. `java -jar seclume-verify.jar --print-pin
   '<URL>'` prints it; then `tlsPin=sha256/...`.
 - The URL names an address the certificate does not: use the name the certificate has.

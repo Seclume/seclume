@@ -439,6 +439,19 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Logback reported masking in use when any one converter was seclume's**, so strict passed while stack traces
   (a pattern without a stack-trace word) or a second appender (a JSON encoder) went out unmasked.
 
+## Secret manager
+
+- **Its own CA, or its key: `secret-tlsRootCert` and `secret-tlsPin`.** The database's `tlsRootCert` holds for the
+  secret manager too, and still does by default: one CA for both is named once. Where the two are not one,
+  `secret-tlsRootCert=/path/ca.pem` names the secret manager's, `secret-tlsRootCert=jvm` the JVM's trust store, and
+  `secret-tlsPin=sha256/...` its public key. So the database's CA need not vouch for a Vault, and a database with a
+  private CA can take its password from a cloud's secret manager, which was refused. For every provider, key
+  services and Vault's PKI included, on both TLS stacks; a refused certificate names the option.
+  `SecretManagerTrustTest`.
+- **`tlsRootCert` holds for every read of a secret, not only during a login.** The pool's watch for a rotated
+  password reads on a thread of its own and checked the secret manager against the JVM's trust store: with a Vault
+  whose CA only `tlsRootCert` names it never read anything, and a rotation went unnoticed.
+
 ## Compatibility
 
 - **Oracle 19c: tested.** The Oracle module's suite ran against Enterprise Edition 19.3 (Oracle's container
@@ -558,6 +571,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **PostgreSQL: `bytea`, wide rows and `timestamptz`.** Against pgjdbc, reading 1 MB of `bytea` took 5.4 times as long
   and takes 1.3 times, writing it 4.2 and 1.7, reading 101 columns by name 3.2 and 1.2, `timestamptz` as
   `OffsetDateTime` 4.8 and 2.0, with a tenth of the memory.
+- **A `tlsRootCert` is parsed once, not for every connection**: 5 ms of CPU per connect for `aws-rds`, 0.2 ms for a
+  single CA. A file that is replaced is read again.
 - **MySQL: `getGeneratedKeys` needs no query.** Oracle: `setMaxRows` stops the fetching.
 - **Oracle: `sessionUser` - the session reset without a login.** With `sessionUser=app` the connection logs in
   as `user` once and each session runs as `app`, opened through that login (proxy authentication; the database

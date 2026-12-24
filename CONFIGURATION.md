@@ -46,8 +46,10 @@ is named among the weakened settings at start-up and in `/actuator/seclume`.
 | Option | Default | What it does |
 |---|---|---|
 | `tls` | `verify-full` | `verify-full`: TLS, a certificate chaining to a trusted CA and naming the host. `require`: TLS, the certificate not checked (weakened). `prefer`: TLS if the server offers it (weakened). `off`: plain (weakened). `true` means `verify-full`. PostgreSQL, MySQL and Oracle. |
-| `tlsRootCert` | the JDK's trust store | A PEM file of CA certificates to trust instead; `aws-rds` for the RDS bundle that ships with the driver. |
+| `tlsRootCert` | the JDK's trust store | A PEM file of CA certificates to trust instead; `aws-rds` for the RDS bundle that ships with the driver. Holds for the secret manager as well, unless one of the two `secret-` options below names another trust. |
 | `tlsPin` | - | `sha256/<base64>` of the server's public key: trusted by its key, whatever signed it. `seclume-verify --print-pin` prints it. Checked even with `trustServerCertificate`. |
+| `secret-tlsRootCert` | `tlsRootCert` | Whom the secret manager's certificate is checked against, where that is not the database's CA: a PEM file, or `jvm` for the JDK's trust store. |
+| `secret-tlsPin` | - | `sha256/<base64>` of the secret manager's public key, trusted by its key. For one server (a Vault), not for a cloud's service, whose keys change. |
 | `tlsNegotiation` | `postgres` | PostgreSQL 17+: `direct` starts TLS without the protocol's request first (one round trip less). libpq's `sslnegotiation` is accepted. |
 | `trustServerCertificate` | `false` | SQL Server: `true` accepts any certificate (weakened), as mssql-jdbc's option. A SQL login then also needs `allowCleartextOverUnverifiedTls=true` (since 0.17.0); `tlsPin` keeps the check instead. |
 | `applicationIntent` | `ReadWrite` | SQL Server: `ReadOnly` says the login only reads, as mssql-jdbc's option - an availability group's listener routes it to a readable secondary. A login the server routes is followed once, with every setting, the certificate checked against the routed server's name; a second routing is refused. |

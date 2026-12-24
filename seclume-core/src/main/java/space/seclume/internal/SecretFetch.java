@@ -69,10 +69,55 @@ public final class SecretFetch {
     /**
      * The handshake, on the stack {@link #TLS_STACK_PROPERTY} names. Not
      * through {@link TlsLayers}: that applies a database connection's
-     * {@code tlsPin}, and a secret manager is a different server. The trust
-     * is what it was before - {@link TrustChoice} for both stacks.
+     * {@code tlsPin}, and a secret manager is a different server. The CA is
+     * the connection's {@code tlsRootCert}, for both stacks, unless
+     * {@link TrustChoice#SECRET_ROOT_CERT} or {@link TrustChoice#SECRET_PIN}
+     * say whom to trust here.
      */
     private static TlsLayer startTls(Transport socket, String host, int port, boolean verify)
+            throws IOException {
+        TrustChoice.Choice trust = TrustChoice.forSecrets();
+        if (trust == null) {
+            return handshake(socket, host, port, verify);
+        }
+        try {
+            return TrustChoice.during(trust, () -> trust.pin() == null
+                    ? handshake(socket, host, port, verify) : pinned(socket, host, port));
+        } catch (IOException refused) {
+            if (trust.pin() != null || !trust.namesAnchors() || !overCertificate(refused)) {
+                throw refused;
+            }
+            throw new IOException(refused.getMessage() + " - the secret manager " + host
+                    + " was checked against the CA " + trust.rootCert() + ". If its certificate "
+                    + "comes from another one than the server's, name that: "
+                    + TrustChoice.SECRET_ROOT_CERT + "=/path/ca.pem, or " + TrustChoice.JVM
+                    + " for the JVM's trust store", refused);
+        }
+    }
+
+    /** The key is the trust, as with the connection's pin; compared before the token goes out. */
+    private static TlsLayer pinned(Transport socket, String host, int port) throws IOException {
+        TlsLayer tls = handshake(socket, host, port, false);
+        try {
+            TrustChoice.checkPin(tls);
+            return tls;
+        } catch (IOException another) {
+            tls.close();
+            throw new IOException("the secret manager " + host + " against "
+                    + TrustChoice.SECRET_PIN + ": " + another.getMessage(), another);
+        }
+    }
+
+    private static boolean overCertificate(Throwable refused) {
+        for (Throwable cause = refused; cause != null; cause = cause.getCause()) {
+            if (cause instanceof java.security.GeneralSecurityException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static TlsLayer handshake(Transport socket, String host, int port, boolean verify)
             throws IOException {
         // AUTO as well: no fallback for a secret manager, whose answer is the secret.
         if (stack() != space.seclume.internal.jdbc.TlsStack.JSSE) {

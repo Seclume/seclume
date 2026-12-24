@@ -275,6 +275,49 @@ class KmsKeyTest {
         }
     }
 
+    /**
+     * The key service is asked while a key is opened and while a handshake runs - checked both
+     * times against {@code secret-tlsRootCert}, which for a client key stands beside the
+     * connection's options and not under {@code clientKey-}.
+     */
+    @Test
+    void theKeyServiceIsCheckedAgainstTheCaNamedForIt() throws Exception {
+        try (FakeKms kms = new FakeKms(FakeKms.KeyType.P256, "db-client")) {
+            String its = kms.keyFile().resolveSibling("server.pem").toString();
+            Map<String, String> checked = settings(kms, "db-client");
+            checked.remove("verify");
+            IllegalArgumentException unknown = assertThrows(IllegalArgumentException.class,
+                    () -> KmsSigningKey.of(checked));
+            assertTrue(unknown.getMessage().contains("cannot be used"), unknown.getMessage());
+            checked.put("tlsRootCert", directory.resolve("ca.pem").toString());
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> KmsSigningKey.of(checked));
+            assertTrue(refused.getMessage().contains("secret-tlsRootCert="), refused.getMessage());
+            assertEquals(List.of(), kms.requests(), "a token went to an unchecked service");
+
+            checked.put("secret-tlsRootCert", its);
+            Path certificate;
+            try (KmsSigningKey key = KmsSigningKey.of(checked)) {
+                certificate = certify(key, "own-ca-client", "clientAuth");
+            }
+            Map<String, String> url = new LinkedHashMap<>();
+            url.put(ClientIdentities.CERTIFICATE, certificate.toString());
+            for (String name : List.of("kms", "address", "key-name", "token-provider",
+                    "token-path")) {
+                url.put(ClientIdentities.KEY_PREFIX + name, checked.get(name));
+            }
+            url.put("tlsRootCert", directory.resolve("ca.pem").toString());
+            url.put("secret-tlsRootCert", its);
+            ClientIdentity identity = ClientIdentities.of(url);
+            try {
+                assertTrue(seclumeHandshake(identity).getSubjectX500Principal().getName()
+                        .contains("CN=own-ca-client"));
+            } finally {
+                identity.close();
+            }
+        }
+    }
+
     private static String spec(Map<String, String> settings) {
         StringBuilder spec = new StringBuilder();
         settings.forEach((name, value) -> spec.append(spec.length() == 0 ? "" : "&")

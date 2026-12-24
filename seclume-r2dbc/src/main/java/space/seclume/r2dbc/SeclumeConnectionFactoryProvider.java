@@ -40,6 +40,7 @@ public final class SeclumeConnectionFactoryProvider implements ConnectionFactory
     private static final List<String> PASSED_ON = List.of(
             "provider", "path", "env", "secret", "vault", "region", "key", "role", "audience",
             "tls", "sslmode", "tlsStack", "tlsRootCert", "tlsPin", "trustServerCertificate",
+            "secret-tlsRootCert", "secret-tlsPin",
             "clientCert", "clientKey", "clientCertSubject", "applicationName", "connectTimeout",
             "socketTimeout", "rewriteBatchedInserts", "currentSchema", "encrypt", "tds",
             "nativeEncryption", "legacyVerifier11g", "service", "databaseName",
@@ -134,6 +135,7 @@ public final class SeclumeConnectionFactoryProvider implements ConnectionFactory
             boolean own = PASSED_ON.stream().anyMatch(name -> name.toLowerCase(Locale.ROOT)
                     .equals(normal));
             if (own || normal.startsWith("tls") || normal.startsWith("ssl")
+                    || normal.startsWith("secrettls")
                     || normal.startsWith("vault") || normal.startsWith("client")
                     || java.util.Set.of("user", "password", "command", "verify", "url",
                             "containeruri", "stsendpoint").contains(normal)) {
