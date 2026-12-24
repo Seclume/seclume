@@ -405,6 +405,9 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
      */
     @Override
     protected void release() {
+        if (owner != null) {
+            owner.closeCursor(this);
+        }
     }
 
     /** Only so that the character set lives in one place. */

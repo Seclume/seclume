@@ -353,6 +353,9 @@ public final class MySession implements AutoCloseable {
         for (Prepared plan : plans.values()) {
             held.add(plan.statementId());
         }
+        for (Cursor cursor : cursors) {
+            held.add(cursor.statement.statementId());
+        }
         held.addAll(pendingClose);
         return held;
     }
@@ -542,8 +545,6 @@ public final class MySession implements AutoCloseable {
     /** And how many bytes, whichever comes first. */
     private static final int PIPELINE_BYTES = 64 * 1024;
 
-    /** Whether a server-side cursor still has rows - see fetchFromCursor. */
-    private boolean cursorOpen;
     /** Whether writes are being held back - see the pipeline block below. */
     private boolean pipelining;
     /** How many executions are waiting to be sent. */
@@ -2216,20 +2217,116 @@ public final class MySession implements AutoCloseable {
 
 
     /**
-     * Runs a prepared statement with a <b>server-side cursor</b>.
+     * A <b>server-side cursor</b>: the rows of one execution, still at the server, which hands
+     * them out block by block on {@code COM_STMT_FETCH}. That is what a fetch size is for: the
+     * memory of a large query becomes the memory of one block.
      *
-     * <p>The execute then brings the column descriptions and no rows at all -
-     * the server keeps them and hands them out block by block on
-     * {@code COM_STMT_FETCH}. That is what a fetch size is for: the memory of
-     * a large query becomes the memory of one block.
-     *
-     * <p>Only for prepared statements, because only they have a statement id
-     * for the server to hang the cursor on.
+     * <p>The cursor hangs on the prepared statement, so that statement is this cursor's alone
+     * while it is open: out of the plan cache, where a second execution of the text would have
+     * started it over, and where the plan could have been dropped with the rows. What it
+     * describes and whether rows are left is kept here too and not by the session - a query
+     * between two blocks left its own columns there, and the next block was read by them.
      */
-    public void executePreparedWithCursor(Prepared statement, MyParameters parameters)
-            throws SQLException {
+    public final class Cursor {
+
+        private final Prepared statement;
+        /** What the plan was cached under, or {@code null}. */
+        private String text;
+        private List<Field> fields = List.of();
+        private boolean more;
+        private boolean lost;
+
+        private Cursor(Prepared statement) {
+            this.statement = statement;
+        }
+
+        /** Whether the server still has rows. */
+        public boolean hasMore() {
+            return more;
+        }
+
+        public List<Field> fields() {
+            return fields;
+        }
+
+        /**
+         * Reads the next block. The server ends it with an EOF that carries the flag that
+         * says whether it was the last one - without it a client either stops too early or
+         * asks once too often.
+         */
+        public void fetch(int rows, RowHandler handler) throws SQLException {
+            if (lost) {
+                throw new SQLException("the rest of this result is gone: the session was reset "
+                        + "or handed over, and its cursors with it", "24000");
+            }
+            flushPipeline();
+            MySession.this.fields = fields;
+            try {
+                WireBuffer out = command(COM_STMT_FETCH);
+                out.putIntLe(statement.statementId());
+                out.putIntLe(rows);
+                channel.end();
+                channel.flush();
+                more = false;
+                SQLException refused = readRows(handler, true);
+                more = (statusFlags & SERVER_STATUS_LAST_ROW_SENT) == 0;
+                if (refused != null) {
+                    throw refused;
+                }
+            } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+                throw brokenConnection(e);
+            }
+            if (!more) {
+                close();
+            }
+        }
+
+        /**
+         * The result is closed, or read to its end - then the server has closed the cursor
+         * and the plan goes back to the cache. Before the end the plan is closed with it: that
+         * rides along with the next command and has no answer, where resetting the statement
+         * would be a round trip.
+         */
+        public void close() {
+            if (!cursors.remove(this) || text == null) {
+                return;
+            }
+            if (more || plans.size() >= PLAN_CACHE_SIZE || plans.containsKey(text)) {
+                closeStatementLater(statement.statementId());
+            } else {
+                plans.put(text, statement);
+            }
+            more = false;
+        }
+    }
+
+    /** Whether the server says that it commits every statement by itself. */
+    public boolean autoCommits() {
+        return (statusFlags & SERVER_STATUS_AUTOCOMMIT) != 0;
+    }
+
+    /** The cursors open at the moment; almost always none or one. */
+    private final java.util.ArrayList<Cursor> cursors = new java.util.ArrayList<>(2);
+
+    /** The server forgets the prepared statements, and the cursors on them. */
+    private void loseCursors() {
+        for (Cursor cursor : cursors) {
+            cursor.lost = true;
+        }
+        cursors.clear();
+    }
+
+    /**
+     * Runs a prepared statement with a cursor. The execute then brings the column
+     * descriptions and no rows at all; whether there are any is what the first fetch says.
+     *
+     * <p>Only for prepared statements, because only they have a statement id for the server
+     * to hang the cursor on.
+     */
+    public Cursor openCursor(Prepared statement, MyParameters parameters) throws SQLException {
         flushPipeline();
         java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
+        Cursor cursor = new Cursor(statement);
         try {
             confirmPending();
             sensitive = values;
@@ -2241,55 +2338,20 @@ public final class MySession implements AutoCloseable {
             endCommand();
             channel.flush();
             readResult(null, true);
-            // The execute answered with the descriptions and an EOF; whether
-            // there are rows is what the first fetch says.
-            cursorOpen = true;
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
         }
-    }
-
-    /** Whether a server-side cursor still has rows in it. */
-    public boolean isCursorOpen() {
-        return cursorOpen;
-    }
-
-    /**
-     * Reads the next block from a server-side cursor.
-     *
-     * <p>The server ends the block with an EOF, and that EOF carries the flag
-     * that says whether it was the last one. Reading it is the whole trick:
-     * without it a client either stops too early or asks once too often.
-     */
-    public void fetchFromCursor(Prepared statement, int rows, RowHandler handler)
-            throws SQLException {
-        try {
-            WireBuffer out = command(COM_STMT_FETCH);
-            out.putIntLe(statement.statementId());
-            out.putIntLe(rows);
-            channel.end();
-            channel.flush();
-            readRowsOfBlock(handler);
-        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
-            throw brokenConnection(e);
+        cursor.fields = fields;
+        cursor.more = true;
+        for (var plan : plans.entrySet()) {
+            if (plan.getValue() == statement) {
+                cursor.text = plan.getKey();
+                break;
+            }
         }
-    }
-
-    /** Closes a cursor the caller stopped reading from. */
-    public void closeCursor(Prepared statement) throws SQLException {
-        if (!cursorOpen) {
-            return;
-        }
-        cursorOpen = false;
-        try {
-            WireBuffer out = command(COM_STMT_RESET);
-            out.putIntLe(statement.statementId());
-            channel.end();
-            channel.flush();
-            readOkOrError("closing the cursor");
-        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
-            throw brokenConnection(e);
-        }
+        plans.remove(cursor.text);
+        cursors.add(cursor);
+        return cursor;
     }
 
     /** Fills the parameters for one row of a batch. */
@@ -2326,6 +2388,7 @@ public final class MySession implements AutoCloseable {
                                        int count, BatchBinder binder) throws SQLException {
         flushPipeline();
         long[] counts = new long[count]; // seclume-allow: update counts, not a secret
+        batchKeys = new long[count]; // seclume-allow: auto_increment values, not a secret
         int at = 0;
         SQLException failure = null;
         SQLException refused = null;
@@ -2363,10 +2426,12 @@ public final class MySession implements AutoCloseable {
                     break;                           // refused, and nothing is in the buffer
                 }
                 channel.flush();
+                long[] keys = new long[sent]; // seclume-allow: auto_increment values, not a secret
                 for (int i = 0; i < sent; i++) {
                     try {
                         readResult(null, true);
                         counts[start + i] = affectedRows;
+                        keys[i] = lastInsertId;
                     } catch (SQLException e) {
                         if (failure == null) {
                             failure = e;
@@ -2374,6 +2439,7 @@ public final class MySession implements AutoCloseable {
                         counts[start + i] = java.sql.Statement.EXECUTE_FAILED;
                     }
                 }
+                System.arraycopy(keys, 0, batchKeys, start, sent);
             }
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
@@ -2398,6 +2464,13 @@ public final class MySession implements AutoCloseable {
                     failure.getErrorCode(), counts, failure);
         }
         return counts;
+    }
+
+    private long[] batchKeys = new long[0]; // seclume-allow: auto_increment values, not a secret
+
+    /** The auto_increment value of every row of the last batch, 0 where there was none. */
+    public long[] batchKeys() {
+        return batchKeys;
     }
 
     /** Releases a prepared plan in the server again. */
@@ -2767,6 +2840,7 @@ public final class MySession implements AutoCloseable {
         usedSinceReset.clear();
         // Closing the old ones afterwards would name ids that are gone.
         plans.clear();
+        loseCursors();
         pendingClose.clear();
     }
 
@@ -2908,6 +2982,7 @@ public final class MySession implements AutoCloseable {
         // handler" on its next use - and so would a close still waiting.
         usedSinceReset.clear();
         plans.clear();
+        loseCursors();
         pendingClose.clear();
         try {
             readOkOrError("resetting the connection");
@@ -2932,7 +3007,46 @@ public final class MySession implements AutoCloseable {
 
     // ---- results ---------------------------------------------------------
 
+    /**
+     * Reads a statement's answer to its end: its result, and every further one behind it.
+     *
+     * <p>A {@code CALL} answers with a result for each {@code select} in the procedure and
+     * one more for itself, and each says whether another follows. Only the first was read:
+     * the next statement took the second for its own answer, the one after that the next -
+     * an insert that failed had succeeded, a query had another query's rows - and a reset
+     * for the pool's next borrower read one of them as well. The first result is the one
+     * handed out; {@link #furtherResults()} says how many with columns came after it.
+     */
     private void readResult(RowHandler handler, boolean binary)
+            throws SQLException, IOException {
+        furtherResults = 0;
+        statusFlags &= ~SERVER_MORE_RESULTS_EXIST;
+        SQLException refused = readOneResult(handler, binary);
+        if ((statusFlags & SERVER_MORE_RESULTS_EXIST) != 0) {
+            List<Field> handedOut = fields;
+            do {
+                statusFlags &= ~SERVER_MORE_RESULTS_EXIST;
+                readOneResult(null, binary);
+                if (!fields.isEmpty()) {
+                    furtherResults++;
+                }
+            } while ((statusFlags & SERVER_MORE_RESULTS_EXIST) != 0);
+            fields = handedOut;
+        }
+        if (refused != null) {
+            throw refused;
+        }
+    }
+
+    private int furtherResults;
+
+    /** The results with columns that followed the last statement's first, read and let go. */
+    public int furtherResults() {
+        return furtherResults;
+    }
+
+    /** One result; what its handler refused is returned, once the result is read. */
+    private SQLException readOneResult(RowHandler handler, boolean binary)
             throws SQLException, IOException {
         int first = channel.nextPacket();
         WireBuffer in = channel.packet();
@@ -2963,18 +3077,18 @@ public final class MySession implements AutoCloseable {
             readOk(in);
             channel.endPacket();
             fields = List.of();
-            return;
+            return null;
         }
         if (first == MyPackets.EOF && channel.packetRemaining() < 9) {
             // A short 0xfe packet is an EOF, not a result.
             channel.endPacket();
             fields = List.of();
-            return;
+            return null;
         }
         int columnCount = (int) MyPackets.readLengthEncoded(in);
         channel.endPacket();
         fields = readFieldDescriptions(columnCount);
-        readRows(handler, binary);
+        return readRows(handler, binary);
     }
 
     /** The last column descriptions this session read, raw and decoded - see below. */
@@ -3077,19 +3191,7 @@ public final class MySession implements AutoCloseable {
         readFieldDescriptions(count);
     }
 
-    /**
-     * One block of a server-side cursor.
-     *
-     * <p>The server closes a block with an EOF like any result, and the flags
-     * of that EOF say whether it was the last one. That flag is the whole
-     * difference between stopping too early and asking once too often.
-     */
-    private void readRowsOfBlock(RowHandler handler) throws SQLException, IOException {
-        readRows(handler, true);
-        cursorOpen = (statusFlags & SERVER_STATUS_LAST_ROW_SENT) == 0;
-    }
-
-    private void readRows(RowHandler handler, boolean binary)
+    private SQLException readRows(RowHandler handler, boolean binary)
             throws SQLException, IOException {
         MyRow row = new MyRow(channel.packet(), fields, binary);
         // A handler that refuses a row - a result limit, say - must not leave
@@ -3123,10 +3225,7 @@ public final class MySession implements AutoCloseable {
                     channel.answerFinished();
                 }
                 channel.endPacket();
-                if (refused != null) {
-                    throw refused;
-                }
-                return;
+                return refused;
             }
             if (handler != null && refused == null) {
                 row.start(in.position(), channel.packetRemaining());

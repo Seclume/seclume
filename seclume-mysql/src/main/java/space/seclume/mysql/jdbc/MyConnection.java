@@ -219,8 +219,14 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         sessionState.clear();
         autoCommit = true;
         readOnly = false;
-        isolation = TRANSACTION_REPEATABLE_READ;
-        if (wantedIsolation != isolation) {
+        startAutoCommitting();
+        if (defaultIsolation != TRANSACTION_NONE) {
+            isolation = defaultIsolation;
+            if (wantedIsolation != isolation) {
+                setTransactionIsolation(wantedIsolation);
+            }
+        } else if (isolationSet) {
+            isolationSet = false;
             setTransactionIsolation(wantedIsolation);
         }
         if (wantedReadOnly) {
@@ -238,6 +244,15 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
     private boolean readOnly;
     private boolean closed;
     private int isolation = TRANSACTION_REPEATABLE_READ;
+    /**
+     * What this server's sessions begin with, or none while nobody asked. REPEATABLE READ is
+     * what a MySQL has out of the box, and many are configured to READ COMMITTED: told to use
+     * REPEATABLE READ there, this connection said it had it already and sent nothing. Asked
+     * once per session, for the first who wants to know it.
+     */
+    private int defaultIsolation = TRANSACTION_NONE;
+    /** Whether {@link #isolation} was set here, with the server's own level not known. */
+    private boolean isolationSet;
     private int savepointCounter;
 
     /**
@@ -254,6 +269,10 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         connection.autoCommit = facts.autoCommit();
         connection.readOnly = facts.readOnly();
         connection.isolation = facts.isolation();
+        String level = facts.option(DEFAULT_ISOLATION);
+        connection.defaultIsolation = level == null ? TRANSACTION_REPEATABLE_READ
+                : Integer.parseInt(level);
+        connection.isolationSet = "true".equals(facts.option(ISOLATION_SET));
         connection.savepointCounter = facts.savepoints();
         // What it was configured with, which the server session does not
         // keep - read as the URL reads it, and refused as the URL refuses it.
@@ -300,6 +319,8 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
             options.put("connectionTimeZone", timeZone.getId());
         }
         options.put("zeroDateTimeBehavior", zeroDates.name());
+        options.put(DEFAULT_ISOLATION, Integer.toString(defaultIsolation));
+        options.put(ISOLATION_SET, Boolean.toString(isolationSet));
         options.put("rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts));
         if (session.sessionVariables() != null) {
             options.put("sessionVariables", session.sessionVariables());
@@ -308,9 +329,33 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
                 0, savepointCounter, options);
     }
 
+    /** Among the facts: {@link #defaultIsolation}. */
+    private static final String DEFAULT_ISOLATION = "defaultIsolation";
+    private static final String ISOLATION_SET = "isolationSet";
+
     MyConnection(MySession session, String url) {
         this.session = session;
         this.url = url;
+    }
+
+    /**
+     * Whether this server's sessions begin without auto-commit: {@code autocommit=0} in its
+     * configuration, which the login's answer says. JDBC begins with it on, and what ran
+     * here in between was never committed and went with the connection.
+     */
+    private boolean serverCommitsByHand;
+
+    /** Said by whoever logged in, last; a session handed over has been through this. */
+    MyConnection loggedIn() throws SQLException {
+        serverCommitsByHand = !session.autoCommits();
+        startAutoCommitting();
+        return this;
+    }
+
+    private void startAutoCommitting() {
+        if (serverCommitsByHand) {
+            session.runLater("autocommit", "1");
+        }
     }
 
     /** A result block a closed statement left behind - see takeSpareBlock. */
@@ -609,13 +654,45 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
     @Override
     public int getTransactionIsolation() throws SQLException {
         checkNotClosed();
+        askIsolation();
         return isolation;
     }
+
+    /** The first time only. */
+    private void askIsolation() throws SQLException {
+        if (defaultIsolation != TRANSACTION_NONE || isolationSet) {
+            return;
+        }
+        try {
+            isolation = levelFrom("select @@session.transaction_isolation");
+        } catch (SQLException unknownVariable) {
+            if (unknownVariable.getErrorCode() != UNKNOWN_SYSTEM_VARIABLE) {
+                throw unknownVariable;
+            }
+            isolation = levelFrom("select @@session.tx_isolation");
+        }
+        defaultIsolation = isolation;
+    }
+
+    private int levelFrom(String question) throws SQLException {
+        try (Statement statement = createStatement();
+             java.sql.ResultSet level = statement.executeQuery(question)) {
+            return switch (level.next() ? level.getString(1) : "") {
+                case "READ-UNCOMMITTED" -> TRANSACTION_READ_UNCOMMITTED;
+                case "READ-COMMITTED" -> TRANSACTION_READ_COMMITTED;
+                case "SERIALIZABLE" -> TRANSACTION_SERIALIZABLE;
+                default -> TRANSACTION_REPEATABLE_READ;
+            };
+        }
+    }
+
+    /** An older MariaDB, which calls it {@code tx_isolation}. */
+    private static final int UNKNOWN_SYSTEM_VARIABLE = 1193;
 
     @Override
     public void setTransactionIsolation(int level) throws SQLException {
         checkOpen();
-        if (level == isolation) {
+        if (level == isolation && (defaultIsolation != TRANSACTION_NONE || isolationSet)) {
             return;                              // nothing to say to the server
         }
 
@@ -629,6 +706,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         session.runLater("session transaction_isolation",
                 "'" + name.toUpperCase(java.util.Locale.ROOT).replace(' ', '-') + "'");
         isolation = level;
+        isolationSet = defaultIsolation == TRANSACTION_NONE;
     }
 
     @Override

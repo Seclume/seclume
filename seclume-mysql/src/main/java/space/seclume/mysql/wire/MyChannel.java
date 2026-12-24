@@ -106,6 +106,14 @@ public final class MyChannel implements AutoCloseable {
     public void startTls(String host, int port, boolean verify,
             space.seclume.internal.jdbc.TlsStack stack,
             space.seclume.tls.ClientIdentity identity) throws IOException {
+        // The server says nothing between its greeting and the handshake. What is here
+        // already came in the clear, from whoever is on the line, and would be read as if
+        // it had come through TLS: an OK for a login that never was, rows of its own.
+        if (messageEnd < filled) {
+            throw new IOException("the server sent " + (filled - messageEnd) + " bytes in the "
+                    + "clear behind its greeting, ahead of the TLS handshake - someone on the "
+                    + "line may have put them there");
+        }
         this.tls = space.seclume.internal.TlsLayers.start(stack, channel, host, port, verify,
                 identity);
     }

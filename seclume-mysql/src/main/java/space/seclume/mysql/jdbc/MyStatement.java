@@ -34,6 +34,8 @@ class MyStatement implements Statement, MySession.RowHandler {
     private boolean collectingBinary;
     private MyResultBlock collected;
     private int collectedRows;
+    /** The rows of the result over all its blocks, which is what setMaxRows counts. */
+    private int keptRows;
     /** The statement being read, for the message of a result-limit failure. */
     private String collectingSql;
 
@@ -69,7 +71,9 @@ class MyStatement implements Statement, MySession.RowHandler {
     private ResultLimit resultLimit = ResultLimit.NONE;
     private MyResultSet resultSet;
     private long updateCount = -1;
-    private long generatedKey;
+    private static final long[] NO_KEYS = {}; // seclume-allow: none
+    /** What auto_increment handed out, a value per statement; null where it is not known. */
+    private long[] generatedKeys = NO_KEYS; // seclume-allow: auto_increment values, not a secret
     private int maxRows;
     private int fetchSize;
     private boolean closed;
@@ -247,7 +251,10 @@ class MyStatement implements Statement, MySession.RowHandler {
         collectingBinary = binary;
         collected = null;
         collectedRows = 0;
+        keptRows = 0;
+        furtherResults = 0;
         execution.run(this);
+        furtherResults = session.furtherResults();
         List<MySession.Field> fields = session.fields();
         if (collected == null && !fields.isEmpty()) {
             collected = blockFor(fields, binary);
@@ -259,7 +266,8 @@ class MyStatement implements Statement, MySession.RowHandler {
         block = target[0];
         resultSet = block == null ? null : new MyResultSet(block, this);
         updateCount = block != null ? -1 : session.affectedRows();
-        generatedKey = session.lastInsertId();
+        long key = session.lastInsertId();
+        generatedKeys = key == 0 ? NO_KEYS : new long[] {key}; // seclume-allow: an auto_increment value, not a secret
     }
 
     /**
@@ -273,9 +281,10 @@ class MyStatement implements Statement, MySession.RowHandler {
         if (collected == null) {
             collected = blockFor(collecting.fields(), collectingBinary);
         }
-        if (maxRows == 0 || collectedRows < maxRows) {
+        if (maxRows == 0 || keptRows < maxRows) {
             collected.append(row);
             collectedRows++;
+            keptRows++;
             // One comparison against a field that is zero when nothing is
             // configured - and the difference between an error that names the
             // query and an OutOfMemoryError that names nothing.
@@ -302,28 +311,33 @@ class MyStatement implements Statement, MySession.RowHandler {
         // with "no open cursor", so a write reported an error after it had
         // happened. A fetch size set on every statement, as frameworks set
         // it, did that to every write.
-        streaming = blockSize() > 0 && !statement.fields().isEmpty();
-        cursor = streaming ? statement : null;
-        if (streaming) {
-            session.executePreparedWithCursor(statement, parameters);
-            collect(session, handler -> session.fetchFromCursor(statement, fetchSize, handler),
-                    true);
+        if (blockSize() > 0 && !statement.fields().isEmpty()) {
+            closeResult();
+            MySession.Cursor opened = session.openCursor(statement, parameters);
+            try {
+                collect(session, handler -> opened.fetch(blockSize(), handler), true);
+            } catch (SQLException | RuntimeException failed) {
+                opened.close();
+                throw failed;
+            }
+            cursor = opened.hasMore() ? opened : null;
             return;
         }
         collect(session, handler -> session.executePrepared(statement, parameters, handler), true);
     }
 
-    /** Whether this result is being read in blocks - see {@code setFetchSize}. */
-    private boolean streaming;
-    /** The statement whose cursor is open, or {@code null}. */
-    private MySession.Prepared cursor;
+    /** The keys of a batch, or {@code null} where the server names only some of them. */
+    void batchKeys(long[] keys) { // seclume-allow: auto_increment values, not a secret
+        generatedKeys = keys;
+    }
+
+    /** What the server still has of this statement's result, or {@code null}. */
+    private MySession.Cursor cursor;
 
     /** Whether {@link #fetchNextBlock} may still bring rows - the server has not said the result ended. */
-    boolean mayFetchNextBlock() throws SQLException {
-        if (!streaming || block == null || cursor == null) {
-            return false;
-        }
-        return connection.session().isCursorOpen();
+    boolean mayFetchNextBlock() {
+        return block != null && cursor != null && cursor.hasMore()
+                && (maxRows == 0 || keptRows < maxRows);
     }
 
     /**
@@ -333,19 +347,16 @@ class MyStatement implements Statement, MySession.RowHandler {
      * emptied and filled again - the memory of one block, not of the result.
      */
     boolean fetchNextBlock() throws SQLException {
-        if (!streaming || block == null || cursor == null) {
+        if (!mayFetchNextBlock()) {
+            closeCursor();
             return false;
         }
-        MySession session = connection.session();
-        if (!session.isCursorOpen()) {
-            return false;
-        }
-        collecting = session;
+        collecting = connection.session();
         collected = block;
         collectedRows = 0;
-        block.reset(session.fields(), true);
+        block.reset(cursor.fields(), true);
         try {
-            session.fetchFromCursor(cursor, fetchSize, this);
+            cursor.fetch(blockSize(), this);
         } finally {
             collected = null;
             collecting = null;
@@ -354,11 +365,17 @@ class MyStatement implements Statement, MySession.RowHandler {
     }
 
     /** Lets go of a cursor the caller stopped reading from. */
-    void closeCursorIfOpen() throws SQLException {
-        if (streaming && cursor != null) {
-            connection.session().closeCursor(cursor);
+    private void closeCursor() {
+        if (cursor != null) {
+            cursor.close();
             cursor = null;
-            streaming = false;
+        }
+    }
+
+    /** The same, by the result set that is closed. */
+    void closeCursor(MyResultSet closed) {
+        if (closed == resultSet) {
+            closeCursor();
         }
     }
 
@@ -431,11 +448,13 @@ class MyStatement implements Statement, MySession.RowHandler {
             resultSet.discard();
             resultSet = null;
         }
+        closeCursor();
         block = null;
+        generatedKeys = NO_KEYS;
     }
 
     /**
-     * The key {@code AUTO_INCREMENT} just handed out.
+     * The keys {@code AUTO_INCREMENT} just handed out: one, or one for each row of a batch.
      *
      * <p>Unlike with PostgreSQL this works here: MySQL sends it along in the OK
      * packet, without an extra query. A result with one column
@@ -444,12 +463,20 @@ class MyStatement implements Statement, MySession.RowHandler {
     @Override
     public ResultSet getGeneratedKeys() throws SQLException {
         checkOpen();
-        MySession session = connection.session();
-        long key = generatedKey;
-        MyStatement helper = new MyStatement(connection);
-        helper.collect(session,
-                handler -> session.query("select " + key + " as GENERATED_KEY", handler), false);
-        return helper.currentResultSet();
+        if (generatedKeys == null) {
+            throw new java.sql.SQLFeatureNotSupportedException("the keys of a batch sent as "
+                    + "multi-row inserts are not known one by one: the server names the first of "
+                    + "each - leave rewriteBatchedInserts off where they are needed");
+        }
+        List<Object[]> rows = new ArrayList<>(generatedKeys.length);
+        for (long key : generatedKeys) {
+            if (key != 0) {
+                rows.add(new Object[] {key > 0 ? (Object) key
+                        : new java.math.BigDecimal(Long.toUnsignedString(key))});
+            }
+        }
+        return new space.seclume.internal.jdbc.ListResultSet(new String[] {"GENERATED_KEY"},
+                new int[] {java.sql.Types.BIGINT}, new String[] {"BIGINT"}, rows);
     }
 
     // ---- batches ---------------------------------------------------------
@@ -490,13 +517,16 @@ class MyStatement implements Statement, MySession.RowHandler {
         List<String> pending = batch;
         batch = null;
         long[] counts = new long[pending.size()];
+        long[] keys = new long[pending.size()]; // seclume-allow: auto_increment values, not a secret
         for (int i = 0; i < counts.length; i++) {
             try {
                 counts[i] = executeLargeUpdate(pending.get(i));
+                keys[i] = generatedKeys.length == 0 ? 0 : generatedKeys[0];
             } catch (SQLException failure) {
                 throw space.seclume.internal.jdbc.BatchStopped.at(i, counts, failure);
             }
         }
+        generatedKeys = keys;
         return counts;
     }
 
@@ -764,10 +794,16 @@ class MyStatement implements Statement, MySession.RowHandler {
         return closed;
     }
 
+    /** That a procedure answered with more results than the one handed out; else null. */
     @Override
     public SQLWarning getWarnings() {
-        return null;
+        return furtherResults == 0 ? null : new SQLWarning("the procedure returned "
+                + furtherResults + " more result" + (furtherResults == 1 ? "" : "s")
+                + " - only the first is handed out", "01000");
     }
+
+    /** See {@link MySession#furtherResults()}. */
+    int furtherResults;
 
     @Override
     public void clearWarnings() {

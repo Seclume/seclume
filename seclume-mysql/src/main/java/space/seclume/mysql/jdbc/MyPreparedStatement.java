@@ -249,6 +249,7 @@ final class MyPreparedStatement extends MyStatement
         if (connection.rewriteBatchedInserts() && rows.size() > 1 && lists == null) {
             InsertBatch shape = InsertBatch.parse(sql);
             if (shape != null) {
+                batchKeys(null);
                 try {
                     return executeRewritten(shape, rows);
                 } catch (SQLException failure) {
@@ -257,6 +258,7 @@ final class MyPreparedStatement extends MyStatement
             }
         }
         MySession.Prepared statement = prepare();
+        MySession session = connection.session();
         // Before anything is sent: a value that was never set would go out as NULL.
         for (int row = 0; row < rows.size(); row++) {
             if (rows.get(row).length < statement.parameterCount()) {
@@ -272,7 +274,7 @@ final class MyPreparedStatement extends MyStatement
         // here is a lost commit - see inDoubt.
         long[] counts;
         try {
-            counts = connection.session().executePreparedBatch(statement, parameters,
+            counts = session.executePreparedBatch(statement, parameters,
                     rows.size(), index -> {
                         Object[] values = rows.get(index);
                         parameters.clear();
@@ -282,6 +284,8 @@ final class MyPreparedStatement extends MyStatement
                     });
         } catch (SQLException failure) {
             throw inDoubt(failure, null);
+        } finally {
+            batchKeys(session.batchKeys());
         }
         return counts;
     }
