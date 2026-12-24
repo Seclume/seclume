@@ -4,6 +4,26 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Upgrading
 
+- **Values the database cannot hold are refused instead of stored as others.** Oracle: numbers from 1E126 on or
+  closer to zero than 1E-130, NaN and infinity, dates outside 4712 BC to 9999. SQL Server: dates outside the years
+  1 to 9999. The error's SQLState begins with 22.
+- **Oracle dates before the year 1 are read and written a year earlier than before**, as other clients see them:
+  `java.time` has a year 0 and Oracle does not. Such dates written by an earlier seclume are one year off.
+- **A failed prepared batch on SQL Server throws `BatchUpdateException`** with a count for every row, as the other
+  drivers do. The rows behind the failed one ran as well.
+- **An `OUT DECIMAL` on SQL Server registered without a scale has four places**, as with the vendor's driver. It had
+  none, and 12.75 came back as 13.
+- **MySQL: `getGeneratedKeys` after a batch returns a key for each row**, no row where none was generated, and refuses
+  after a batch sent as multi-row inserts (`rewriteBatchedInserts`), where the server names only the first of each.
+  The driver asks the server for its isolation level the first time `getTransactionIsolation` is called.
+- **`SeclumeSslEngine` names TLS 1.2 where that was agreed**, and lists it among its protocols. With only `TLSv1.3`
+  enabled it refuses a server that has nothing newer.
+- **At most ten certificates in a server's chain.**
+- **The Spring Boot starter refuses to start with an inline password in an environment variable** next to a seclume
+  URL, as it does with one in a property file.
+- **`seclume-verify --policy` ends with 2 when nothing could be checked.** It ended with 0.
+- **`ColumnRotation` refuses a column whose values are padded** unless it is named with its padding
+  (`column(name, key, mode, context, padding)`).
 - **Key material takes more secret memory.** AES round keys, Diffie-Hellman working values, AES-GCM-SIV's message
   keys and Oracle's network encryption keys are now in secret pages (locked pages where there are none). An
   Oracle connection with native encryption holds about ten small blocks while it is open; the rest is held only
@@ -91,6 +111,32 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **PostgreSQL: getters of another type on binary columns.** From the second execution of a prepared statement on,
+  `getDouble` of an `int`, `getInt` of a `real`, `getBoolean` of a number and `getBigDecimal` of a float read the wrong
+  bytes.
+- **Times around the clock change, fractions and far years.** `LocalDateTime` in the skipped hour, `setTimestamp` and
+  `COPY` in the repeated one, the fraction of a `LocalTime`, dates before the year 1 and after 9999, the scale of
+  `setObject`, and `bytea` under `bytea_output=escape`.
+- **`commit()` reaches the server** on SQL Server when a setting was made after the writes, and on Oracle after
+  `SELECT ... FOR UPDATE`, a query over a database link and in a serializable session.
+- **Results read side by side with a fetch size** keep their own cursors on Oracle and MySQL. The outer one ended after
+  its first block, or the connection broke. On SQL Server a statement run again with a fetch size over a half-read result
+  gave no rows, and `setMaxRows` counts over all blocks on all three.
+- **MySQL: statements after a `CALL` that returns results** got each other's answers.
+- **MySQL: servers with `autocommit=0` or another default isolation level** are told what JDBC promises.
+- **MySQL: bytes in the clear before the TLS handshake are refused**, and `BigDecimal` parameters are compared as decimals.
+- **SQL Server: errors at the end of a result go to that result**, not to the next statement. A row refused in a batch
+  no longer damages the next request. Decimals keep all their places. `setBytes(null)` works.
+- **Oracle: outputs over 252 bytes, `DATE` and `TIMESTAMP` outputs, `IN OUT` text registered as a number, CLOBs of
+  single-byte databases, `RETURNING` over several rows**, and escaped patterns in `getTables` and `getColumns`.
+- **R2DBC: `Result.flatMap` hands each mapping its own row**, also when it answers later.
+- **The echo masks for LDAP and Kafka cover the answer to the login alone** and leave data that follows as it is.
+- **Access log: checkpoints signed by a key service verify**, and signing no longer blocks threads that read secrets.
+- **A write beside a waiting read no longer ends the read's network timeout.**
+- **Metadata calls close their statements** with the result.
+- **`SubjectKeys` keeps a ring open while its key is unchanged**; it was closed under its users once a minute.
+- **Temporary AWS credentials are renewed by one thread** while the others go on with the current ones.
+- **`heapcheck --watch` reads the secret files again for every dump.** `DumpFolder.watch` takes a supplier of settings.
 - **Security: a server's error no longer carries a value bound with `setSensitive`, on any driver and for any row.**
   From 23ai on Oracle quotes the row of a duplicate key (`ORA-03301 ... with column values (K:'...')`), and the Oracle
   driver masked nothing: the value was in the exception's message. The other drivers masked it, but in a batch only the
@@ -509,6 +555,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Performance
 
+- **PostgreSQL: `bytea`, wide rows and `timestamptz`.** Against pgjdbc, reading 1 MB of `bytea` took 5.4 times as long
+  and takes 1.3 times, writing it 4.2 and 1.7, reading 101 columns by name 3.2 and 1.2, `timestamptz` as
+  `OffsetDateTime` 4.8 and 2.0, with a tenth of the memory.
+- **MySQL: `getGeneratedKeys` needs no query.** Oracle: `setMaxRows` stops the fetching.
 - **Oracle: `sessionUser` - the session reset without a login.** With `sessionUser=app` the connection logs in
   as `user` once and each session runs as `app`, opened through that login (proxy authentication; the database
   needs `ALTER USER app GRANT CONNECT THROUGH user`). The pool's reset logs the session off and opens the next

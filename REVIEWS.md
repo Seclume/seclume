@@ -1158,9 +1158,7 @@ except the three recorded test images.
 - `CryptoInventoryTest.aPrivateKeyIsItsAlgorithmAndSize` fails against libssl3 3.0.2
   (Ubuntu 22.04). It passes against 3.0.13 and on Windows.
 
-## The next review
-
-### Round 22 - 19 December 2026 (in progress)
+## Round 22 - 19 to 22 December 2026
 
 This round checked framework startup and cleanup, reactive demand and JDBC statement
 reuse and update counts. The table links the proposed changes. Each regression failed
@@ -1197,6 +1195,107 @@ A synthetic command tag checked the count above the signed 32-bit limit. The Spr
 test advanced a clock during connection creation and checked expiry at two seconds.
 The combined run passed 97 PostgreSQL, ten Spring and two core tests. Six MySQL
 tests selected by the same class name were skipped.
+
+## Round 23 - 24 December 2026
+
+The whole repository was read once more for vulnerabilities and for speed: the TLS stack and
+transports, secrets and field encryption, the pool, the five drivers with R2DBC, the HTTP,
+messaging, mail and LDAP ends, the cloud clients, the command line tools and the Spring Boot
+starter. Unlike the rounds before, it ran the drivers against other implementations: every
+getter in both formats, each vendor's driver beside ours on PostgreSQL 16 and MySQL 8, and
+scripted servers for what a real one says only with another configuration.
+
+Each finding was shown on the code as it was and has a test that fails there. All are fixed in
+[#435](https://github.com/Seclume/seclume/pull/435).
+
+| # | Area | Finding | Severity |
+|---|------|---------|----------|
+| 1 | PostgreSQL | A prepared statement reads its integer, float, boolean and numeric columns in binary from the second execution on, and the getters of another type read those bytes as they lay: `getDouble` of an `int` was 4.9E-324, `getInt` of a `real` 1.5 was 1069547520, `getBoolean` of a 1 was false. Every getter now goes by the column's type in either format. | high |
+| 2 | PostgreSQL, all drivers | A `timestamp` in the hour the clocks skip came back an hour late as `LocalDateTime`, and `setTimestamp` and `COPY` stored the second of two equal hours in autumn an hour late in a `timestamptz`. `LocalTime` lost its fraction, years before 1 and after 9999 were read as others, and `setObject(..., scale)` ignored the scale. | high |
+| 3 | PostgreSQL | `bytea` under `bytea_output=escape` was handed out as the bytes of its escaped text. | medium |
+| 4 | SQL Server | `commit()` returned without a word to the server when an isolation level or a session context had been set after the writes. The writes went with the connection. | high |
+| 5 | SQL Server | A statement run again with a fetch size over a result left half read gave no rows. The error at the end of a result read while it arrives was thrown by whichever statement used the connection next, and the result ended as if complete. | high |
+| 6 | SQL Server | A row refused in a batch left a half-written request that the next one continued. A failed batch threw a plain `SQLException` with no counts. A result over the configured limit lost sight of the transaction its answer had begun. Decimals with more than 30 places were rounded, dates past 9999 stored as others, an `OUT DECIMAL` without a scale rounded to a whole number, and `setBytes(null)` was refused by the server. | medium |
+| 7 | Oracle | Cursor and "more rows" were kept per session. An inner query for each row ended an outer result with a fetch size after its first block, without an error, and two results read in turns got each other's rows. | high |
+| 8 | Oracle | `commit()` and `rollback()` sent nothing after `SELECT ... FOR UPDATE`, a query over a database link or in a serializable session: the rows stayed locked for as long as the connection was in the pool. | high |
+| 9 | Oracle | An output of more than 252 bytes came back cut and shifted what followed it. `DATE` and `TIMESTAMP` outputs failed. Numbers from 1E126 on and dates past 9999 were stored as others. CLOBs of a database with a single-byte character set were read as UTF-16. `RETURNING` over several rows returned one key. A repeated value could be taken over into a row that had none. | high |
+| 10 | MySQL | A procedure that returns results answers several times, and only the first was read: each statement after a `CALL` got the answer of the one before it, on that connection and for every later borrower of it. | high |
+| 11 | MySQL | The next block of a cursor was read with the columns of whatever query had run in between, which broke the connection or ended the result. A cursor closed early stayed open at the server. | high |
+| 12 | MySQL | The server was taken to be configured as it comes. Told to use REPEATABLE READ on one set to READ COMMITTED, the driver sent nothing. On one with `autocommit=0`, nothing was committed. | high |
+| 13 | MySQL | Bytes that arrived in the clear before the TLS handshake were read as if they had come through it. They are refused now. | high |
+| 14 | MySQL | `BigDecimal` parameters went as text and were compared as doubles. The keys of a batch were not reported, and every `getGeneratedKeys` cost a query. | medium |
+| 15 | TLS | A server could present a chain of any length, and checking a hundred certificates took a minute of CPU before the login. Ten at most. | medium |
+| 16 | TLS | `SeclumeSslEngine` accepted TLS 1.2 where only TLS 1.3 was enabled, and its session said 1.3. | medium |
+| 17 | Secrets | A secret with a character past U+00FF could carry a line break into a request to a secret manager. | low |
+| 18 | Secrets | `Authorization` values for Azure and Google key services and the intermediate AWS signing keys were freed without being wiped. | low |
+| 19 | LDAP, Kafka | The mask that hides an echoed password ran over everything a server sent for 64 KB. It changed data that happened to match and thereby said so. It now covers the answer to the login alone. | high |
+| 20 | Access log | A checkpoint signed by a key service could never be verified, and could wait for ever for a thread that was waiting for the log. | high |
+| 21 | Field encryption | A subject's key ring was closed once a minute under whoever was encrypting with it. `ColumnRotation` rewrote padded values without their padding. | medium |
+| 22 | Pool | Lanes of credentials no longer used were kept until the pool closed. | low |
+| 23 | HTTP | `verifyStripe` computed one HMAC for each signature a caller put into the header. | low |
+| 24 | seclume-verify | `--policy` ended with 0 when there was no connection to check. It ends with 2. | medium |
+| 25 | Spring Boot | A password in an environment variable passed the start's check. Protections switched off in YAML were not named, or not switched off. | medium |
+| 26 | Cloud | While one thread renewed temporary AWS credentials, all others waited, though theirs were good for minutes. | low |
+| 27 | heapcheck | `--watch` looked for the secrets as they were when it started, also after a rotation. | medium |
+| 28 | R2DBC | `Result.flatMap` read 32 rows ahead, and a mapping that answers later got another row than its own. | high |
+| 29 | Drivers | A write beside a waiting read, as a cancellation is, took the read's network timeout away. Every metadata call left a statement open until the connection closed. | medium |
+
+Most of the driver findings share one cause. Something that belongs to a result was kept by the
+session: the cursor, its columns, whether rows are left, the error at its end, the count of
+answers still to come. With one statement at a time that is the same thing, and the tests ran
+one statement at a time.
+
+### Speed
+
+Time against pgjdbc on the same PostgreSQL 16, before and after - one run each on a machine with two
+cores, so good for the order of size and no more:
+
+| PostgreSQL | before | after |
+|---|---|---|
+| reading by column name, 101 columns | 3.2 times | 1.2 times |
+| reading `bytea`, 1 MB values | 5.4 times | 1.3 times |
+| writing `bytea`, 1 MB values | 4.2 times | 1.7 times |
+| `timestamptz` to `OffsetDateTime` | 4.8 times, ten times the memory | 2.0 times, the same memory |
+| `LocalDate` | 1.9 times | 1.6 times |
+
+On MySQL, `getGeneratedKeys` no longer costs a round trip. On Oracle, `setMaxRows` ends the
+fetching instead of discarding what comes.
+
+### Open
+
+- `getTime` and `setTime` drop milliseconds, as documented. The vendors' drivers keep them.
+- After `ALTER TABLE ... TYPE`, a PostgreSQL connection that prepared a statement before goes on
+  sending the parameter in the old type.
+- PostgreSQL's isolation level is still assumed to be READ COMMITTED, whatever
+  `default_transaction_isolation` says. An isolation level set as SQL text is not noticed by any
+  driver, and SQL Server's pool reset does not undo it.
+- SQL Server sends a parameter that was skipped in the middle as NULL.
+- MySQL reports the results of a procedure after the first one only as a warning. A cancellation
+  that arrives late can hit the next statement.
+- Oracle's array DML says how many rows it changed in all, not for which set: the counts of such a
+  batch are 1 each when the sum fits, and unknown otherwise. A cancellation during a LOB read can
+  disturb the next call.
+- MongoDB's monitor connection has no read timeout, and a change stream can end without saying so.
+- Closing a RabbitMQ or NATS connection can wait for a server that no longer answers.
+- A data source configured only by `SECRET_URI` in the environment is not expanded by the starter.
+
+Not covered: the Oracle and SQL Server fixes were checked against scripted servers here and against
+real ones in CI only. Windows and macOS paths were read and not run.
+
+### Reviewed, nothing found
+
+- TLS: message order, `Finished` and `CertificateVerify`, the downgrade sentinel, host name matching,
+  SCRAM with channel binding.
+- PostgreSQL and MySQL: lengths a server announces, parameter counts and sizes, `LOAD DATA`, the
+  protocol of a refused login.
+- SQL Server: PLP lengths, wiping of the login packet, the certificate check behind a routing
+  answer. Oracle: the server's proof at login, notification limits, refused redirects.
+- HTTP: which host a placeholder is bound to, plaintext behind STARTTLS, the S3 bucket check.
+- Admission: JSON limits. SPIFFE: bounds of what the workload API sends. Masker: every encoding.
+- `Indexes`, `Bsons`, `SeclumeDatabase` and `EncryptedFields` of the MongoDB driver, and the changes
+  of #433.
+
+## The next review
 
 ### Earlier backlog
 
