@@ -149,4 +149,20 @@ class DeadlineKillTest {
         assertEquals(0, cancelled.get());
         assertEquals(0, killed.get(), "a connection was closed after its statement was over");
     }
+
+    /**
+     * A statement that is done lets go of its deadline: each stayed, with its connection, until
+     * its time would have been up - thirty thousand of them at a thousand a second.
+     */
+    @Test
+    void aDeadlineThatIsOverIsLetGoOf() {
+        int before = Deadline.waiting();
+        for (int i = 0; i < 50; i++) {
+            Deadline.of(600, () -> { }).close();
+        }
+        assertTrue(Deadline.waiting() < before + 10, "kept: " + (Deadline.waiting() - before));
+        try (Deadline open = Deadline.of(600, () -> { })) {
+            assertTrue(Deadline.waiting() > 0, "and one that is not over waits");
+        }
+    }
 }

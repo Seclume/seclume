@@ -1,7 +1,5 @@
 package space.seclume.internal.jdbc;
 
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -61,12 +59,26 @@ public final class Deadline implements AutoCloseable {
      * JVM does not exit.
      */
     private static final class Scheduler {
-        private static final ScheduledExecutorService SERVICE =
-                Executors.newSingleThreadScheduledExecutor(runnable -> {
-                    Thread thread = new Thread(runnable, "seclume-deadlines");
-                    thread.setDaemon(true);
-                    return thread;
-                });
+        private static final java.util.concurrent.ScheduledThreadPoolExecutor SERVICE =
+                service();
+
+        private static java.util.concurrent.ScheduledThreadPoolExecutor service() {
+            java.util.concurrent.ScheduledThreadPoolExecutor service =
+                    new java.util.concurrent.ScheduledThreadPoolExecutor(1, runnable -> {
+                        Thread thread = new Thread(runnable, "seclume-deadlines");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+            // Or each statement that was done in time stays here, its connection with it,
+            // until its time would have been up: 30 000 of them at 1 000 a second.
+            service.setRemoveOnCancelPolicy(true);
+            return service;
+        }
+    }
+
+    /** How many deadlines wait for their time - for the tests. */
+    static int waiting() {
+        return Scheduler.SERVICE.getQueue().size();
     }
 
     private final ScheduledFuture<?> timer;

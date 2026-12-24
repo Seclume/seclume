@@ -245,12 +245,18 @@ public final class Transports {
             new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final class Budget {
-        static final java.util.concurrent.ScheduledExecutorService SERVICE =
-                java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-                    Thread t = new Thread(r, "seclume-login-budget");
-                    t.setDaemon(true);
-                    return t;
-                });
+        static final java.util.concurrent.ScheduledExecutorService SERVICE = service();
+
+        private static java.util.concurrent.ScheduledExecutorService service() {
+            java.util.concurrent.ScheduledThreadPoolExecutor service =
+                    new java.util.concurrent.ScheduledThreadPoolExecutor(1, r -> {
+                        Thread t = new Thread(r, "seclume-login-budget");
+                        t.setDaemon(true);
+                        return t;
+                    });
+            service.setRemoveOnCancelPolicy(true);     // a login that is done is let go of
+            return service;
+        }
     }
 
     /** Runs {@code task} after {@code millis}, on the thread that watches logins. */

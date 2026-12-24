@@ -70,7 +70,7 @@ final class OpenSslP256 implements NativeP256.Backend {
     }
 
     private static MemorySegment importKey(MemorySegment point, MemorySegment scalar) {
-        try (Arena arena = Arena.ofConfined(); SecretScope integer = SecretScope.allocate(32)) {
+        try (Arena arena = Arena.ofConfined(); SecretScope integer = SecretScope.allocateConfined(32)) {
             MemorySegment context = context(arena);
             MemorySegment result = arena.allocate(ADDRESS);
             try {
@@ -138,7 +138,7 @@ final class OpenSslP256 implements NativeP256.Backend {
 
     @Override
     public void privateScalar(MemorySegment out) {
-        try (Arena arena = Arena.ofConfined(); SecretScope integer = SecretScope.allocate(32)) {
+        try (Arena arena = Arena.ofConfined(); SecretScope integer = SecretScope.allocateConfined(32)) {
             MemorySegment params = parameters(arena, 1);
             parameter(arena, params, 0, "priv", 2, integer.segment(), 32);
             ok(GET_PARAMS, key, params);

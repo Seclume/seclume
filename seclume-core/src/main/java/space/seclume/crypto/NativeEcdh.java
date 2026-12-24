@@ -142,7 +142,7 @@ public final class NativeEcdh implements AutoCloseable {
             throw new IllegalArgumentException(group + " requires an uncompressed public point");
         }
         int size = group.secretSize();
-        try (SecretScope secret = SecretScope.allocate(size)) {
+        try (SecretScope secret = SecretScope.allocateConfined(size)) {
             MemorySegment bytes = secret.segment().asSlice(0, size);
             backend.derive(peer, bytes);
             if (group == Group.X25519) {

@@ -292,6 +292,10 @@ public final class EncryptedColumn {
     }
 
     private byte[] encrypt(int keyId, MemorySegment plaintext, byte[] context) {
+        return encrypt(keyId, plaintext, context, padding.pads());
+    }
+
+    private byte[] encrypt(int keyId, MemorySegment plaintext, byte[] context, boolean pads) {
         if (plaintext == null) {
             throw new IllegalArgumentException("a NULL is stored as NULL, not encrypted");
         }
@@ -300,7 +304,7 @@ public final class EncryptedColumn {
             throw new IllegalArgumentException("a field value is at most about 2 GB");
         }
         byte[] context0 = bound(context);
-        if (padding.pads()) {
+        if (pads) {
             long padded = padding.paddedLength(LENGTH_PREFIX + length);
             if (padded > Integer.MAX_VALUE - OVERHEAD - 8) { // mutation-equivalent: the boundary is a value of 2 GiB, which no test can allocate
                 throw new IllegalArgumentException("a field value is at most about 2 GB, padded");
@@ -442,7 +446,8 @@ public final class EncryptedColumn {
      * Every ciphertext {@code plaintext} has in this deterministic column: one
      * per key of the ring, the primary first. While a rotation is under way,
      * {@code where ssn in (?, ?)} with these finds the row whichever key it is
-     * still under.
+     * still under. In a column that pads there are twice as many: a row written before the
+     * padding was turned on is as it was until it is written again, and was not found.
      */
     public List<byte[]> searchTerms(MemorySegment plaintext) {
         if (mode != Mode.DETERMINISTIC) {
@@ -454,6 +459,11 @@ public final class EncryptedColumn {
         for (int keyId : ring.keyIds()) {
             if (keyId != ring.primary()) {
                 terms.add(encrypt(keyId, plaintext, NO_CONTEXT));
+            }
+        }
+        if (padding.pads()) {
+            for (int keyId : ring.keyIds()) {
+                terms.add(encrypt(keyId, plaintext, NO_CONTEXT, false));
             }
         }
         return terms;

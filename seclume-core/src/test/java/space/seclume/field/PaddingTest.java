@@ -127,4 +127,24 @@ class PaddingTest {
         assertThrows(IllegalArgumentException.class, () -> Padding.toMultipleOf(65537));
         assertThrows(IllegalArgumentException.class, () -> Padding.toPowerOfTwo(0));
     }
+
+    /** A row written before the padding was turned on is searched for as well, under every key. */
+    @Test
+    void aSearchFindsWhatWasWrittenBeforeThePadding() {
+        var one = key();
+        var two = key();
+        try (FieldKeys before = FieldKeys.builder().key(1, one).build();
+             FieldKeys keys = FieldKeys.builder().key(1, one).key(2, two).primary(2).build()) {
+            byte[] old = before.column("users.ssn", Mode.DETERMINISTIC).encrypt(text("123-45-6789"));
+            EncryptedColumn padded = keys.column("users.ssn", Mode.DETERMINISTIC, Context.OPTIONAL,
+                    Padding.toMultipleOf(16));
+            java.util.List<byte[]> terms = padded.searchTerms(text("123-45-6789"));
+            assertEquals(4, terms.size());
+            assertArrayEquals(padded.encrypt(text("123-45-6789")), terms.get(0));
+            assertEquals(1, terms.stream().filter(term -> java.util.Arrays.equals(term, old))
+                    .count(), "the old row was not found");
+            assertEquals(2, keys.column("users.ssn", Mode.DETERMINISTIC)
+                    .searchTerms(text("123-45-6789")).size());
+        }
+    }
 }

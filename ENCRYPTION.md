@@ -193,7 +193,8 @@ database does not need renaming it here.
    primary key - the plaintext only in locked native memory on the way.
 3. While rows are under both keys, look up deterministic columns with
    `where col in (?, ?, ...)` and `searchTerms(value)`: one ciphertext per key, the primary's
-   first. A unique index holds within a key, not across two, until the move is done.
+   first - and in a column with a padding one more per key, for rows written before the padding.
+   Make as many `?` as it returns. A unique index holds within a key, not across two, until the move is done.
 4. Drop the old key from the ring when nothing is under it.
 
 `LocalEncryptedColumnTest` does exactly this against all four databases, with the table in use.
