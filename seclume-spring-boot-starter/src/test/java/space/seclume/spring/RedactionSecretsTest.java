@@ -78,4 +78,23 @@ class RedactionSecretsTest {
             assertTrue(labels.containsAll(List.of("api", "smtp")), labels.toString());
         }
     }
+
+    /** Two contexts, each with a "main": one of the two passwords was not looked for. */
+    @Test
+    void twoDataSourcesOfOneNameAreBothLookedFor() {
+        SecretProvider first = decoy("DECOY-first-password-1");
+        SecretProvider second = decoy("DECOY-second-password");
+        RedactionSecrets.register("seclume.datasources.twice", first);
+        RedactionSecrets.register("seclume.datasources.twice", second);
+        RedactionSecrets.register("seclume.datasources.twice", first);
+        try {
+            Map<String, SecretProvider> all = new RedactionSecrets(Map.of()).providers();
+            assertTrue(all.values().containsAll(List.of(first, second)), all.keySet().toString());
+            assertTrue(all.get("seclume.datasources.twice") == first
+                    && all.get("seclume.datasources.twice (2)") == second, all.keySet().toString());
+        } finally {
+            RedactionSecrets.unregister(first);
+            RedactionSecrets.unregister(second);
+        }
+    }
 }

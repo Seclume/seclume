@@ -173,12 +173,22 @@ public final class ReadWriteSplit implements DataSource {
         private boolean autoCommit = true;
         private boolean readOnly;
         private Integer isolation;
+        /** Statements that committed themselves may have written, and close() would not see it. */
+        private boolean mayHaveWritten;
+
+        /** Before auto-commit ends, or the connection becomes read-only, with the primary's in use. */
+        private void rememberWrites() throws SQLException {
+            if (target != null && toThePrimary && !readOnly && readYourWrites != null) {
+                mayHaveWritten |= target.getAutoCommit();
+            }
+        }
 
         @Override
         public void setAutoCommit(boolean value) throws SQLException {
             if (target == null) {
                 autoCommit = value;
             } else {
+                rememberWrites();
                 target.setAutoCommit(value);
             }
         }
@@ -191,6 +201,7 @@ public final class ReadWriteSplit implements DataSource {
         @Override
         public void setReadOnly(boolean value) throws SQLException {
             if (target != null && toThePrimary) {
+                rememberWrites();
                 target.setReadOnly(value);
             }
             readOnly = value;
@@ -609,7 +620,9 @@ public final class ReadWriteSplit implements DataSource {
             try {
                 // In auto-commit every statement committed itself; a
                 // transaction noted its position at commit.
-                if (toThePrimary && !readOnly && readYourWrites != null) {
+                if (toThePrimary && mayHaveWritten) {
+                    noteCommitted(target);
+                } else if (toThePrimary && !readOnly && readYourWrites != null) {
                     boolean autoCommitted;
                     try {
                         autoCommitted = target.getAutoCommit();

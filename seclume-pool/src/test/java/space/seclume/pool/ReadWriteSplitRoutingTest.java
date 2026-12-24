@@ -573,4 +573,41 @@ class ReadWriteSplitRoutingTest {
             assertEquals(0, primary.opened);
         }
     }
+
+    /**
+     * A write in auto-commit, and the connection turned read-only or into a transaction before
+     * it was given back: the write was not noted, and the next read went to a replica that did
+     * not have it.
+     */
+    @Test
+    void aWriteIsNotedHoweverTheConnectionIsGivenBack() throws Exception {
+        replica.inRecovery = true;
+        replica.replayed = "0/0800";
+        split.readYourWrites(Duration.ofMillis(5));
+        int round = 0;
+        for (boolean readOnly : new boolean[] {true, false}) {
+            replica.replayed = "0/" + (++round) + "000";
+            primary.current = replica.replayed;
+            try (Connection connection = split.getConnection()) {
+                connection.createStatement().close();
+                primary.current = "0/" + round + "800";
+                if (readOnly) {
+                    connection.setReadOnly(true);
+                } else {
+                    connection.setAutoCommit(false);
+                }
+            }
+            assertTrue(read().endsWith("primary"), "readOnly=" + readOnly);
+            replica.replayed = primary.current;
+            assertTrue(read().endsWith("replica"));
+        }
+        // A transaction that is given back without a commit has written nothing.
+        primary.current = "0/9000";
+        try (Connection connection = split.getConnection()) {
+            connection.setAutoCommit(false);
+            connection.createStatement().close();
+            connection.setReadOnly(true);
+        }
+        assertTrue(read().endsWith("replica"));
+    }
 }
