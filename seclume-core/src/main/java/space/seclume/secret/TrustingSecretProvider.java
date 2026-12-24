@@ -3,6 +3,7 @@ package space.seclume.secret;
 import java.lang.foreign.MemorySegment;
 import java.time.Instant;
 
+import space.seclume.internal.ProviderFront;
 import space.seclume.internal.TrustChoice;
 
 /**
@@ -11,7 +12,8 @@ import space.seclume.internal.TrustChoice;
  * holds for whatever they ask on the way: the login for a token, the token's own source, a
  * renewed lease.
  */
-final class TrustingSecretProvider implements SecretProvider, ExpiringCredentials, DynamicUser {
+final class TrustingSecretProvider
+        implements SecretProvider, ExpiringCredentials, DynamicUser, ProviderFront {
 
     private final SecretProvider provider;
     private final TrustChoice.Choice trust;
@@ -45,8 +47,23 @@ final class TrustingSecretProvider implements SecretProvider, ExpiringCredential
                 ? TrustChoice.forSecrets(trust, dynamic::currentUser) : null;
     }
 
+    /** Closing asks too: a token and a leased user are revoked. */
     @Override
     public void close() {
-        provider.close();
+        TrustChoice.forSecrets(trust, () -> {
+            provider.close();
+            return null;
+        });
+    }
+
+    @Override
+    public SecretProvider behind() {
+        return provider;
+    }
+
+    /** The provider's own: it says where the secret comes from. */
+    @Override
+    public String toString() {
+        return provider.toString();
     }
 }

@@ -371,6 +371,76 @@ class SecretManagerTrustTest {
         }
     }
 
+    /** The token of a login and a leased user are given back over a connection that is trusted. */
+    @ParameterizedTest
+    @ValueSource(strings = {"tlsRootCert", "secret-tlsRootCert"})
+    void closingRevokesWhereReadingWasAllowed(String option) throws Exception {
+        FakeVaultServer.Script script = new FakeVaultServer.Script()
+                .on("POST", "/v1/auth/approle/login", 200, "{\"auth\":{\"client_token\":"
+                        + "\"hvs.login\",\"lease_duration\":3600,\"renewable\":true}}")
+                .on("GET", "/v1/database/creds/app", 200, "{\"lease_id\":"
+                        + "\"database/creds/app/x\",\"renewable\":true,\"lease_duration\":3600,"
+                        + "\"data\":{\"username\":\"v-app-1\",\"password\":\"leased\"}}")
+                .on("PUT", "/v1/sys/leases/revoke", 204, "")
+                .on("POST", "/v1/auth/token/revoke-self", 204, "");
+        try (FakeVaultServer vault = new FakeVaultServer(byVaultCa, script)) {
+            try (SecretProvider provider = SecretProviders.of(approle(vault, option))) {
+                assertEquals("leased", read(provider));
+            }
+            assertEquals(List.of("/v1/auth/approle/login", "/v1/database/creds/app",
+                    "/v1/sys/leases/revoke", "/v1/auth/token/revoke-self"), paths(vault));
+        }
+    }
+
+    private static Map<String, String> approle(FakeVaultServer vault, String option) {
+        return new LinkedHashMap<>(Map.of("provider", "vault", "address", vault.address(),
+                "path", "database/creds/app", "auth-method", "approle", "auth-role-id", "r",
+                "secret-id-provider", "file", "secret-id-path", token, option, vaultCaFile));
+    }
+
+    private static List<String> paths(FakeVaultServer vault) {
+        return vault.requests().stream().map(FakeVaultServer.Request::path).toList();
+    }
+
+    /** Vault's PKI and its transit keys log in as well, and give that login back. */
+    @Test
+    void theIssuerAndAKeyGiveTheirLoginBack() throws Exception {
+        FakeVaultServer.Script script = new FakeVaultServer.Script()
+                .on("POST", "/v1/auth/approle/login", 200, "{\"auth\":{\"client_token\":"
+                        + "\"hvs.login\",\"lease_duration\":3600,\"renewable\":true}}")
+                .on("POST", "/v1/auth/token/revoke-self", 204, "");
+        try (FakeVaultServer vault = new FakeVaultServer(byVaultCa, script)) {
+            Map<String, String> settings = approle(vault, "secret-tlsRootCert");
+            settings.put("pki-role", "db");
+            settings.put("common-name", "app");
+            try (VaultPkiIssuer issuer = new VaultPkiIssuer(settings)) {
+                assertThrows(IOException.class, issuer::issue);   // it knows no such role
+            }
+            assertEquals("/v1/auth/token/revoke-self", paths(vault).getLast());
+            int before = vault.requests().size();
+            settings.put("kms", "vault-transit");
+            settings.put("key-name", "tls");
+            assertThrows(IllegalArgumentException.class, () -> KmsSigningKey.of(settings));
+            assertTrue(vault.requests().size() > before);
+            assertEquals("/v1/auth/token/revoke-self", paths(vault).getLast());
+        }
+    }
+
+    /** A policy against passwords in files sees a file, whatever stands in front of it. */
+    @Test
+    void theProviderBehindIsTheOneThatIsNamed() {
+        try (SecretProvider file = SecretProviders.of(Map.of("provider", "file", "path", token,
+                "tlsRootCert", databaseCaFile));
+                SecretProvider plain = SecretProviders.of(Map.of("provider", "file", "path",
+                        token))) {
+            assertEquals("file", space.seclume.inventory.CryptoInventory.kindOf(file));
+            assertEquals(plain.toString(), file.toString());
+            assertSame(plain, space.seclume.internal.ProviderFront.behind(plain));
+            assertInstanceOf(FileSecretProvider.class,
+                    space.seclume.internal.ProviderFront.behind(file));
+        }
+    }
+
     /** A provider that neither expires nor names a user is not made to by the wrapper. */
     @Test
     void aFilesPasswordHasNoUserAndNoEnd() throws Exception {

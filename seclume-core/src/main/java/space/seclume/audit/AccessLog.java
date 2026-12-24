@@ -541,7 +541,8 @@ public final class AccessLog implements AutoCloseable {
         return out.append('"').toString();
     }
 
-    private static String describe(SecretProvider provider) {
+    private static String describe(SecretProvider asked) {
+        SecretProvider provider = space.seclume.internal.ProviderFront.behind(asked);
         String said;
         try {
             said = provider.toString();

@@ -326,7 +326,8 @@ public final class CryptoInventory {
     }
 
     /** {@code VaultSecretProvider} -> {@code vault}, {@code KmsDecryptSecretProvider} -> {@code kms-decrypt}. */
-    public static String kindOf(SecretProvider provider) {
+    public static String kindOf(SecretProvider asked) {
+        SecretProvider provider = space.seclume.internal.ProviderFront.behind(asked);
         String name = provider.getClass().getSimpleName();
         if (name.isEmpty()) {
             return "callback";
@@ -336,7 +337,8 @@ public final class CryptoInventory {
     }
 
     /** The provider's own description, when it has one - a path, a URL, a key's name. */
-    private static String describe(SecretProvider provider) {
+    private static String describe(SecretProvider asked) {
+        SecretProvider provider = space.seclume.internal.ProviderFront.behind(asked);
         try {
             String said = provider.toString();
             // Object's own toString says nothing - and asking whether it is that one

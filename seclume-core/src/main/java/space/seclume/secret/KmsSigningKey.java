@@ -150,13 +150,21 @@ public final class KmsSigningKey implements PrivateSigningKey {
                     service.describe());
             return key;
         } catch (IOException e) {
-            service.close();
+            close(service, trust);
             throw new IllegalArgumentException(service.describe() + " cannot be used: "
                     + e.getMessage(), e);
         } catch (RuntimeException e) {
-            service.close();
+            close(service, trust);
             throw e;
         }
+    }
+
+    /** Closing may revoke a token, which the service is asked for as well. */
+    private static void close(Service service, space.seclume.internal.TrustChoice.Choice trust) {
+        space.seclume.internal.TrustChoice.forSecrets(trust, () -> {
+            service.close();
+            return null;
+        });
     }
 
     /**
@@ -358,7 +366,7 @@ public final class KmsSigningKey implements PrivateSigningKey {
     public void close() {
         if (!closed) {
             closed = true;
-            service.close();
+            close(service, trust);
         }
     }
 

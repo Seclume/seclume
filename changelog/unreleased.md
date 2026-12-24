@@ -451,6 +451,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **`tlsRootCert` holds for every read of a secret, not only during a login.** The pool's watch for a rotated
   password reads on a thread of its own and checked the secret manager against the JVM's trust store: with a Vault
   whose CA only `tlsRootCert` names it never read anything, and a rotation went unnoticed.
+  Closing a provider asks the secret manager as well: the token of a login and a leased database user were not
+  revoked with such a Vault, and lived on until their time was up.
 
 ## Compatibility
 

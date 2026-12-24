@@ -258,7 +258,8 @@ public final class SecretScope implements AutoCloseable {
         }
         try {
             space.seclume.jfr.Observed.endCredential(event,
-                    provider.getClass().getSimpleName(), expiryOf(provider), succeeded);
+                    space.seclume.internal.ProviderFront.behind(provider).getClass()
+                            .getSimpleName(), expiryOf(provider), succeeded);
         } catch (RuntimeException e) {
             if (failure != null) {
                 failure.addSuppressed(e);

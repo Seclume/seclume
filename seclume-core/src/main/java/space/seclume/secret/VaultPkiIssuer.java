@@ -330,6 +330,9 @@ public final class VaultPkiIssuer implements AutoCloseable {
     /** Lets go of the token - a login's is revoked. */
     @Override
     public void close() {
-        token.close();
+        space.seclume.internal.TrustChoice.forSecrets(trust, () -> {
+            token.close();
+            return null;
+        });
     }
 }
