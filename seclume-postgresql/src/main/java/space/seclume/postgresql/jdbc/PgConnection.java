@@ -216,6 +216,7 @@ public final class PgConnection
         // where nobody needs it.
         session.discardAllLater();
         idlePlans.clear();
+        idleCount = 0;
         sessionState.clear();
         if (isolation != TRANSACTION_READ_COMMITTED) {
             int wanted = isolation;
@@ -318,6 +319,7 @@ public final class PgConnection
         connection.transactionPooler("transaction".equals(facts.option("proxyMode")));
         connection.rewriteBatchedInserts(Boolean.parseBoolean(
                 facts.option("rewriteBatchedInserts")));
+        connection.typedParameters(!"false".equals(facts.option("typedParameters")));
         String autosave = facts.option("autosave");
         if (autosave != null) {
             session.autosave(PgSession.Autosave.valueOf(autosave));
@@ -341,9 +343,11 @@ public final class PgConnection
         // The idle plans by name, for the taker to close: still valid only if
         // no DISCARD ALL or DEALLOCATE ALL came after them.
         StringBuilder idle = new StringBuilder();
-        for (Idle plan : idlePlans.values()) {
-            if (plan.parsedIn() == session.deallocations()) {
-                idle.append(idle.length() == 0 ? "" : ",").append(plan.name());
+        for (List<Idle> plans : idlePlans.values()) {
+            for (Idle plan : plans) {
+                if (plan.parsedIn() == session.deallocations()) {
+                    idle.append(idle.length() == 0 ? "" : ",").append(plan.name());
+                }
             }
         }
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
@@ -352,6 +356,7 @@ public final class PgConnection
                         "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts),
                         "statementCacheSize", Integer.toString(statementCacheSize),
                         "autosave", session.autosave().name(),
+                        "typedParameters", Boolean.toString(typedParameters),
                         "idlePlans", idle.toString()));
     }
 
@@ -398,8 +403,9 @@ public final class PgConnection
      * is kept - a statement whose Parse failed has no plan on the server, and
      * caching that name would hand the next caller a Bind against nothing.
      */
-    private final java.util.LinkedHashMap<String, Idle> idlePlans =
+    private final java.util.LinkedHashMap<String, List<Idle>> idlePlans =
             new java.util.LinkedHashMap<>(16, 0.75f, true);
+    private int idleCount;
     private final int statementCacheSize;
     /** The deallocation count the idle plans were last checked against. */
     private long plansCheckedIn;
@@ -408,11 +414,25 @@ public final class PgConnection
      * A parsed plan, with what the server said its columns are, and the
      * session's {@link PgSession#deallocations()} when it was parsed.
      */
-    private record Idle(String name, List<PgSession.Field> described, long parsedIn) {
+    record Idle(String name, List<PgSession.Field> described, long parsedIn, int[] types) {
+
+        /** Whether the plan's parameters are of these types; NULL is of any. */
+        static boolean fits(int[] types, int[] wanted) {
+            for (int i = 0; i < wanted.length; i++) {
+                if (wanted[i] != space.seclume.postgresql.PgParameters.ANY
+                        && wanted[i] != types[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
-    /** Takes an idle plan for this SQL, or null when there is none. */
-    private Idle takePlan(String sql) {
+    /** At most this many plans of one text, for parameters of different types. */
+    private static final int PLANS_OF_ONE_TEXT = 4;
+
+    /** Takes an idle plan for this SQL and parameters of these types, or null for none. */
+    Idle takePlan(String sql, int[] wanted) {
         if (statementCacheSize == 0) {
             return null;
         }
@@ -420,9 +440,25 @@ public final class PgConnection
             // A DISCARD ALL or DEALLOCATE ALL since: the server holds none of
             // the plans parsed before it any more.
             plansCheckedIn = session.deallocations();
-            idlePlans.values().removeIf(idle -> idle.parsedIn() != plansCheckedIn);
+            idlePlans.values().removeIf(plans -> {
+                plans.removeIf(idle -> idle.parsedIn() != plansCheckedIn);
+                return plans.isEmpty();
+            });
+            idleCount = idlePlans.values().stream().mapToInt(List::size).sum();
         }
-        Idle plan = idlePlans.remove(sql);
+        Idle plan = null;
+        List<Idle> plans = idlePlans.get(sql);
+        if (plans != null) {
+            for (int i = plans.size() - 1; i >= 0 && plan == null; i--) {
+                if (Idle.fits(plans.get(i).types(), wanted)) {
+                    plan = plans.remove(i);
+                    idleCount--;
+                }
+            }
+            if (plans.isEmpty()) {
+                idlePlans.remove(sql);
+            }
+        }
         // Recorded by fingerprint, like everything else: a cache report that
         // listed the statements by their text would carry every value in
         // them, which is precisely the report nobody could then share.
@@ -437,8 +473,8 @@ public final class PgConnection
      * @param described what the statement returns, or null when it never ran -
      *                  in that case the plan is released rather than kept
      */
-    void releasePlan(String sql, String name, List<PgSession.Field> described, long parsedIn)
-            throws SQLException {
+    void releasePlan(String sql, String name, List<PgSession.Field> described, long parsedIn,
+            int[] types) throws SQLException {
         if (parsedIn != session.deallocations()) {
             session.closeStatementLater(name);   // most likely dropped already; no harm
             return;
@@ -447,18 +483,75 @@ public final class PgConnection
             session.closeStatementLater(name);
             return;
         }
-        Idle previous = idlePlans.put(sql, new Idle(name, described, parsedIn));
-        if (previous != null) {
-            // Two statements on the same SQL were open at once; only one plan
-            // is worth keeping.
-            session.closeStatementLater(previous.name());
+        List<Idle> plans = idlePlans.computeIfAbsent(sql, text -> new ArrayList<>(1));
+        for (Idle other : plans) {
+            if (java.util.Arrays.equals(other.types(), types)) {
+                // Two statements on the same SQL were open at once; only one plan
+                // is worth keeping.
+                session.closeStatementLater(name);
+                return;
+            }
         }
-        while (idlePlans.size() > statementCacheSize) {
-            var oldest = idlePlans.entrySet().iterator();
-            Idle evicted = oldest.next().getValue();
+        plans.add(new Idle(name, described, parsedIn, types));
+        idleCount++;
+        if (plans.size() > PLANS_OF_ONE_TEXT) {
+            session.closeStatementLater(plans.remove(0).name());
+            idleCount--;
+        }
+        while (idleCount > statementCacheSize) {
+            var oldest = idlePlans.values().iterator();
+            for (Idle evicted : oldest.next()) {
+                session.closeStatementLater(evicted.name());
+                idleCount--;
+            }
             oldest.remove();
-            session.closeStatementLater(evicted.name());
         }
+    }
+
+    /** What the types of this text's latest plan were, for the parameters that are NULL now. */
+    int[] latestTypes(String sql) {
+        List<Idle> plans = idlePlans.get(sql);
+        return plans == null ? null : plans.get(plans.size() - 1).types();
+    }
+
+    /** The table under this text's plans has changed: none of them can run any more. */
+    void dropPlans(String sql) throws SQLException {
+        List<Idle> plans = idlePlans.remove(sql);
+        if (plans != null) {
+            idleCount -= plans.size();
+            for (Idle plan : plans) {
+                session.closeStatementLater(plan.name());
+            }
+        }
+    }
+
+    /**
+     * Texts with a parameter the server could not tell the type of. They are told that a text
+     * is one from the start: found out again each time, it failed each time.
+     */
+    private final java.util.Set<String> textsToSay = new java.util.LinkedHashSet<>();
+
+    void sayTexts(String sql) {
+        if (textsToSay.size() >= 256) {
+            textsToSay.remove(textsToSay.iterator().next());
+        }
+        textsToSay.add(sql);
+    }
+
+    boolean saysTexts(String sql) {
+        return textsToSay.contains(sql);
+    }
+
+    private boolean typedParameters = true;
+
+    /** {@code parameterTypes=unspecified}: every parameter is the server's to type. */
+    PgConnection typedParameters(boolean typed) {
+        this.typedParameters = typed;
+        return this;
+    }
+
+    boolean typedParameters() {
+        return typedParameters;
     }
 
     /** A result block a closed statement left behind - see takeSpareBlock. */
@@ -524,12 +617,7 @@ public final class PgConnection
         sql = space.seclume.internal.jdbc.JdbcEscapes.translate(sql,
                 space.seclume.internal.jdbc.JdbcEscapes.Dialect.POSTGRESQL);
         checkOpen();
-        Idle idle = takePlan(sql);
-        PgPreparedStatement statement = idle == null
-                ? new PgPreparedStatement(this, sql,
-                        newStatementName(), null)
-                : new PgPreparedStatement(this, sql, idle.name(), idle.described(),
-                        idle.parsedIn());
+        PgPreparedStatement statement = new PgPreparedStatement(this, sql);
         open.add(statement);
         return statement;
     }
@@ -627,13 +715,7 @@ public final class PgConnection
         // The plan cache is keyed by the statement that goes to the server,
         // not by what the caller wrote - two callers writing the same call
         // with and without braces share one plan, which is right.
-        String statement = PgCallableStatement.statementFor(call);
-        Idle idle = takePlan(statement);
-        PgCallableStatement prepared = idle == null
-                ? new PgCallableStatement(this, call,
-                        newStatementName(), null)
-                : new PgCallableStatement(this, call, idle.name(), idle.described(),
-                        idle.parsedIn());
+        PgCallableStatement prepared = new PgCallableStatement(this, call);
         open.add(prepared);
         return prepared;
     }

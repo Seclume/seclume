@@ -60,7 +60,7 @@ class PgUpdateOptionsTest {
 
     @Test
     void preparedStatementsRejectReplacementSqlBeforeUsingTheSession() throws SQLException {
-        var prepared = new PgPreparedStatement(new PgConnection(null, "test"), "select ?", "test", null);
+        var prepared = new PgPreparedStatement(new PgConnection(null, "test"), "select ?");
         assertThrows(SQLException.class, () -> prepared.executeLargeUpdate(UPDATE));
         assertThrows(SQLException.class, () -> prepared.executeLargeUpdate(UPDATE, Statement.NO_GENERATED_KEYS));
     }

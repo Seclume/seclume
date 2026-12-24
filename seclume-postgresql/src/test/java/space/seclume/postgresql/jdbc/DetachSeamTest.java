@@ -181,9 +181,8 @@ class DetachSeamTest {
         connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
         connection.setReadOnly(true);
         connection.setAutoCommit(false);
-        try (java.sql.PreparedStatement prepared = connection.prepareStatement("select 1")) {
-            assertFalse(prepared.isClosed());
-        }
+        // Left open: closed, its plan would be among the facts, for the taker to close.
+        assertTrue(connection.prepareStatement("select 1").execute());
         ConnectionFacts facts = connection.unwrap(PgConnection.class).facts();
         assertFalse(facts.autoCommit());
         assertTrue(facts.readOnly());

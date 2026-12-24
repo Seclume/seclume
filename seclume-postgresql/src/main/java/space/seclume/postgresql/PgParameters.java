@@ -92,6 +92,44 @@ public final class PgParameters {
         };
     }
 
+    /** A NULL: it goes with any type. */
+    public static final int ANY = -1;
+    /** Left to the server: a text, a date - what stands beside the parameter says what it is. */
+    public static final int UNSAID = 0;
+    /** {@code text}, for a parameter with nothing beside it that would say. */
+    public static final int TEXT = 25;
+
+    /**
+     * What the first {@code expected} values are to the server: the oid of the type for a
+     * number, a boolean, bytes and a UUID, {@link #UNSAID} for the others, {@link #ANY} for
+     * NULL. Left to the server, a number was a text wherever no column stood beside it:
+     * {@code greatest(?, ?)} of 9 and 10 was 9, and {@code ? + ?} no operator at all.
+     */
+    public int[] types(int expected) {
+        int[] types = new int[expected];
+        for (int i = 0; i < expected; i++) {
+            types[i] = typeOf(i < count ? values[i] : null);
+        }
+        return types;
+    }
+
+    /** The type one value is sent as - see {@link #types}. */
+    public static int typeOf(Object value) {
+        return switch (value) {
+            case null -> ANY;
+            case Integer _ -> 23;                                       // int4
+            case Long _ -> 20;                                          // int8
+            case Short _, Byte _ -> 21;                                 // int2
+            case BigDecimal _, java.math.BigInteger _ -> 1700;          // numeric
+            case Double _ -> 701;                                       // float8
+            case Float _ -> 700;                                        // float4
+            case Boolean _ -> 16;                                       // bool
+            case byte[] _ -> 17;                                        // bytea
+            case UUID _ -> 2950;                                        // uuid
+            default -> UNSAID;
+        };
+    }
+
     public Object get(int index) {
         return index >= 1 && index <= count ? values[index - 1] : null;
     }

@@ -227,9 +227,9 @@ class PgStatement implements Statement, PgSession.RowHandler {
      * find that out for itself, which is not a thing a drop-in replacement
      * may ask of anybody.
      *
-     * <p>The unnamed statement and portal are used, so nothing is left on the
-     * server: this is a one-shot execution, not a plan worth keeping. The
-     * blocks themselves are fetched by {@code fetchNextBlock}, the same code
+     * <p>The unnamed statement is used, so no plan is left on the server: this
+     * is a one-shot execution. The portal has a name of its own, because other
+     * statements run while its rows are read. The blocks themselves are fetched by {@code fetchNextBlock}, the same code
      * a prepared statement uses.
      */
     private void runInBlocks(PgSession session, String sql) throws SQLException {
@@ -277,6 +277,33 @@ class PgStatement implements Statement, PgSession.RowHandler {
         return max > 0 ? Math.min(max, fetchSize) : fetchSize;
     }
 
+    /** The portal the rows come from, a block at a time; null when none is open. */
+    private String portal;
+    private PgSession portalOn;
+    /** The server has more rows in {@link #portal}. */
+    private boolean suspended;
+    /** The rows of the blocks read so far - {@link #setMaxRows} counts over all of them. */
+    private long blockRows;
+
+    /** What the last execute of {@link #portal} came to. */
+    private void blockRead(PgSession session) {
+        blockRows += collectedRows;
+        suspended = portal != null && session.isPortalSuspended();
+        if (!suspended) {
+            releasePortal();
+        }
+    }
+
+    /** Lets go of the portal: read to its end, or nobody reads on. */
+    void releasePortal() {
+        if (portal != null) {
+            portalOn.closePortalLater(portal);
+            portal = null;
+            portalOn = null;
+        }
+        suspended = false;
+    }
+
     /** Decides once per execution whether the rows come in blocks. */
     void decideStreaming(boolean prepared) throws SQLException {
         streaming = prepared && blockSize() > 0 && !connection.getAutoCommit();
@@ -284,12 +311,14 @@ class PgStatement implements Statement, PgSession.RowHandler {
 
     /** Whether {@link #fetchNextBlock} may still bring rows - the server has not said the result ended. */
     boolean mayFetchNextBlock() throws SQLException {
-        if (!streaming || block == null) {
-            return false;
-        }
         // A portal is suspended when the row limit was reached - also when no
         // row is left: PostgreSQL does not look ahead.
-        return connection.session().isPortalSuspended();
+        return block != null && suspended && !enough();
+    }
+
+    private boolean enough() throws SQLException {
+        int max = getMaxRows();
+        return max > 0 && blockRows >= max;
     }
 
     /**
@@ -301,20 +330,20 @@ class PgStatement implements Statement, PgSession.RowHandler {
      * therefore cost the memory of one block, not of a million rows.
      */
     boolean fetchNextBlock() throws SQLException {
-        if (!streaming || block == null) {
+        if (!mayFetchNextBlock()) {
             return false;
         }
         PgSession session = connection.session();
-        if (!session.isPortalSuspended()) {
-            return false;
-        }
+        int max = getMaxRows();
+        int limit = max > 0 ? (int) Math.min(max - blockRows, executeLimit()) : executeLimit();
         collecting = session;
         collected = block;
         collectedRows = 0;
         block.reset(block.fields());
         session.beginCollect();
         try {
-            session.executeMore(executeLimit(), this);
+            session.executeMore(portal, block.fields(), limit, this);
+            blockRead(session);
         } finally {
             session.endCollect();
             if (session.isOpen()) {
@@ -327,14 +356,6 @@ class PgStatement implements Statement, PgSession.RowHandler {
             collecting = null;
         }
         return block.rowCount() > 0;
-    }
-
-    /** Lets go of a portal the caller stopped reading from. */
-    void closePortalIfOpen() throws SQLException {
-        if (streaming) {
-            connection.session().closePortal();
-            streaming = false;
-        }
     }
 
     /**
@@ -384,6 +405,7 @@ class PgStatement implements Statement, PgSession.RowHandler {
         session.beginCollect();
         try {
             execution.run(this);
+            blockRead(session);
         } catch (SQLException | RuntimeException e) {
             dropMoreResults();
             throw e;
@@ -570,8 +592,14 @@ class PgStatement implements Statement, PgSession.RowHandler {
                         String statementName, int limit, String sql,
                         java.util.List<PgSession.Field> known) throws SQLException {
         collectingSql = sql;
-        collect(session, handler ->
-                session.bindAndExecute(statementName, params, limit, handler, known));
+        String opened = streaming ? PgSession.newPortalName() : null;
+        collect(session, handler -> {
+            portal = opened;                    // the one before has been let go of by now
+            portalOn = session;
+            blockRows = 0;
+            session.bindAndExecute(statementName, params, limit, handler, known,
+                    opened == null ? PgSession.UNNAMED_PORTAL : opened);
+        });
     }
 
     ResultSet currentResultSet() {
@@ -689,6 +717,7 @@ class PgStatement implements Statement, PgSession.RowHandler {
     }
 
     private void closeCurrentResult() {
+        releasePortal();
         if (resultSet != null) {
             resultSet.discard();
             resultSet = null;

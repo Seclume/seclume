@@ -69,19 +69,12 @@ class PgPreparedStatement extends PgStatement
     /** The session's deallocation count when the plan was parsed - see PgSession#deallocations. */
     private long parsedIn;
 
-    /**
-     * @param cached what the server already said about this plan, when the
-     *               connection handed back one it had parsed before - null for
-     *               a plan that does not exist on the server yet
-     */
-    PgPreparedStatement(PgConnection connection, String sql, String name,
-            List<PgSession.Field> cached) throws SQLException {
-        this(connection, sql, name, cached, 0);
-    }
+    /** What the parameters of the plan are to the server - see {@link PgParameters#types}. */
+    private int[] types;
+    /** The parameters nothing beside them says the type of - see {@link PgSqlRewriter}. */
+    private final java.util.BitSet alone;
 
-    /** @param parsedIn the deallocation count the cached plan was parsed at */
-    PgPreparedStatement(PgConnection connection, String sql, String name,
-            List<PgSession.Field> cached, long parsedIn) throws SQLException {
+    PgPreparedStatement(PgConnection connection, String sql) throws SQLException {
         super(connection);
         // PostgreSQL knows no question marks; $1, $2 ... are its placeholders.
         PgSqlRewriter.Rewritten rewritten = PgSqlRewriter.rewrite(sql);
@@ -89,16 +82,8 @@ class PgPreparedStatement extends PgStatement
         this.planSql = sql;
         this.sql = rewritten.sql();
         this.expectedParameters = rewritten.parameters();
-        this.name = name;
+        this.alone = rewritten.alone();
         this.parameters = new PgParameters(Math.max(rewritten.parameters(), 8));
-        if (cached != null) {
-            // The plan is on the server and its shape is known. Nothing has to
-            // be announced and nothing has to be described - the first Bind can
-            // go straight out.
-            this.described = cached;
-            this.prepared = true;
-            this.parsedIn = parsedIn;
-        }
     }
 
     /**
@@ -109,8 +94,15 @@ class PgPreparedStatement extends PgStatement
      * {@code Execute}, it costs nothing. Whoever asks for the column
      * description before running the statement gets it, and pays the round
      * trip then; see {@link #getMetaData()}.
+     *
+     * <p>A plan belongs to the types its parameters were announced with. Values of others get
+     * a plan of their own, from the connection's cache where one is idle.
      */
     private void prepare() throws SQLException {
+        prepare(said(parameters.types(expectedParameters)));
+    }
+
+    private void prepare(int[] wanted) throws SQLException {
         followLists();
         PgSession session = connection.session();
         // A reset the pool sent at the last return is answered first, so that
@@ -121,15 +113,81 @@ class PgPreparedStatement extends PgStatement
             // Parsed again under a new name; the Close is for a plan the
             // server no longer has, which it does not mind.
             session.closeStatementLater(name);
-            name = connection.newStatementName();
             described = null;
             prepared = false;
         }
-        if (!prepared) {
-            session.parseLater(name, sql);
-            parsedIn = session.deallocations();
-            prepared = true;
+        int[] before = types;
+        if (prepared && !PgConnection.Idle.fits(types, wanted)) {
+            connection.releasePlan(planSql, name, described, parsedIn, types);
+            described = null;
+            prepared = false;
         }
+        if (prepared) {
+            return;
+        }
+        PgConnection.Idle idle = connection.takePlan(planSql, wanted);
+        if (idle != null) {
+            // The plan is on the server and its shape is known. Nothing has to
+            // be announced and nothing has to be described - the Bind can go
+            // straight out.
+            name = idle.name();
+            described = idle.described();
+            parsedIn = idle.parsedIn();
+            types = idle.types();
+        } else {
+            name = connection.newStatementName();
+            types = announced(wanted, before != null ? before : connection.latestTypes(planSql));
+            session.parseLater(name, sql, types);
+            parsedIn = session.deallocations();
+        }
+        prepared = true;
+    }
+
+    /** {@code types} with a text for a parameter the server cannot tell the type of. */
+    private int[] said(int[] types) {
+        if (!connection.typedParameters()) {
+            java.util.Arrays.fill(types, PgParameters.ANY);
+            return types;
+        }
+        boolean all = connection.saysTexts(originalSql);
+        for (int i = 0; i < types.length; i++) {
+            if (types[i] == PgParameters.UNSAID && (all || alone.get(i))) {
+                types[i] = PgParameters.TEXT;
+            }
+        }
+        return types;
+    }
+
+    /**
+     * What a new plan is announced with. A NULL has no type to say, and is what the parameter
+     * was the last time: announced with none, a column that is NULL now and then had a plan
+     * for every combination of NULLs.
+     */
+    private int[] announced(int[] wanted, int[] before) {
+        int[] announced = wanted.clone();
+        for (int i = 0; i < announced.length; i++) {
+            if (announced[i] == PgParameters.ANY) {
+                announced[i] = before != null ? before[i]
+                        : alone.get(i) && connection.typedParameters() ? PgParameters.TEXT
+                        : PgParameters.UNSAID;
+            }
+        }
+        return announced;
+    }
+
+    /** The types of a batch's rows: of a parameter that is not the same in all, none. */
+    private int[] typesOf(List<Object[]> rows) {
+        int[] types = new int[expectedParameters];
+        java.util.Arrays.fill(types, PgParameters.ANY);
+        for (Object[] row : rows) {
+            for (int i = 0; i < types.length; i++) {
+                int type = i < row.length ? PgParameters.typeOf(row[i]) : PgParameters.ANY;
+                if (type != PgParameters.ANY && type != types[i]) {
+                    types[i] = types[i] == PgParameters.ANY ? type : PgParameters.UNSAID;
+                }
+            }
+        }
+        return said(types);
     }
 
     /**
@@ -145,11 +203,10 @@ class PgPreparedStatement extends PgStatement
             return;
         }
         if (prepared) {
-            connection.releasePlan(planSql, name, described, parsedIn);
+            connection.releasePlan(planSql, name, described, parsedIn, types);
         }
         planSql = wanted;
         sql = PgSqlRewriter.rewrite(wanted).sql();
-        name = connection.newStatementName();
         prepared = false;
         described = null;
     }
@@ -158,7 +215,7 @@ class PgPreparedStatement extends PgStatement
     private void describeNow() throws SQLException {
         prepare();
         if (described == null && connection.session().hasPendingParse(name)) {
-            described = connection.session().parse(name, sql);
+            described = connection.session().parse(name, sql, types);
         }
     }
 
@@ -256,7 +313,13 @@ class PgPreparedStatement extends PgStatement
         try {
             beginExecution(session, parameters, name, executeLimit(), sql, described);
         } catch (SQLException e) {
-            if (described == null || !"0A000".equals(e.getSQLState())) {
+            boolean untold = "42P18".equals(e.getSQLState()) && connection.typedParameters()
+                    && !connection.saysTexts(originalSql);
+            if (untold) {
+                // "could not determine data type of parameter": said to be a text from now
+                // on, in this statement and the next with this text.
+                connection.sayTexts(originalSql);
+            } else if (described == null || !"0A000".equals(e.getSQLState())) {
                 throw e;
             }
             // "cached plan must not change result type": the table under the
@@ -269,9 +332,10 @@ class PgPreparedStatement extends PgStatement
             // transaction is aborted and only its owner can decide, so the
             // error goes out - and the retry after the rollback parses afresh.
             session.closeStatementLater(name);
-            name = connection.newStatementName();
+            connection.dropPlans(planSql);
             described = null;
             prepared = false;
+            types = null;
             // With autosave the savepoint before it takes the failure back,
             // and the statement runs again in the same transaction.
             if (!connection.getAutoCommit() && (session.autosave() == PgSession.Autosave.NEVER
@@ -342,7 +406,7 @@ class PgPreparedStatement extends PgStatement
                 }
             }
         }
-        prepare();
+        prepare(typesOf(batch));
         closeResult();
         List<Object[]> rows = batch;
         batch = null;
@@ -955,7 +1019,7 @@ class PgPreparedStatement extends PgStatement
                 // described is the condition, not a convenience: it is set once
                 // the statement has run, so a plan whose Parse failed is never
                 // offered to anybody.
-                connection.releasePlan(planSql, name, described, parsedIn);
+                connection.releasePlan(planSql, name, described, parsedIn, types);
             } catch (SQLException ignored) {
                 // On close the server plan is the lesser problem; it goes
                 // away with the connection at the latest anyway.

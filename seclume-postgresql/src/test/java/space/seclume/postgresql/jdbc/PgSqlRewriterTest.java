@@ -58,6 +58,31 @@ class PgSqlRewriterTest {
         assertEquals("select data ? array['a']", rewrite("select data ?? array['a']"));
     }
 
+    /** {@code ?|} is an operator, and in {@code ?||} the bars are the joining of texts. */
+    @Test
+    void aPlaceholderMayBeJoinedToWhatFollows() throws Exception {
+        assertEquals("select '%'||$1||'%'", rewrite("select '%'||?||'%'"));
+        assertEquals("select a ?| array[$1]", rewrite("select a ?| array[?]"));
+        assertEquals("select a ?& $1", rewrite("select a ?& ?"));
+        assertEquals("select $1||$2", rewrite("select ?||?"));
+    }
+
+    private static String alone(String sql) throws Exception {
+        return PgSqlRewriter.rewrite(sql).alone().toString();
+    }
+
+    @Test
+    void aPlaceholderWithNothingBesideItIsNamed() throws Exception {
+        assertEquals("{0, 2}", alone("select 1 where ? is null or a = ? or ?  IS NOT  NULL"));
+        assertEquals("{}", alone("select ? isnull, ? is distinct from 1, ? is nullable"));
+        assertEquals("{0, 1}", alone("select concat('%', ?, ?), upper(?), (?)"));
+        assertEquals("{0}", alone("select pg_catalog.CONCAT_WS ( ? , x || ?, lower(?))"));
+        assertEquals("{1}", alone("select format(lower(?), ?, ? + 1)"));
+        assertEquals("{}", alone("select ')', concatenate(?), \"concat\", (?), ?"));
+        assertEquals("{0}", alone("? is null"));
+        assertEquals("{}", alone("), (?), ?) is"));
+    }
+
     @Test
     void castsAreNotPlaceholders() throws Exception {
         assertEquals("select $1::text, x::int", rewrite("select ?::text, x::int"));

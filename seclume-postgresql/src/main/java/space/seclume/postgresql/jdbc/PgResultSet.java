@@ -667,6 +667,9 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
      */
     @Override
     protected void release() {
+        if (owner != null) {
+            owner.releasePortal();                  // nobody reads on
+        }
         if (released != null) {
             released.run();
         }

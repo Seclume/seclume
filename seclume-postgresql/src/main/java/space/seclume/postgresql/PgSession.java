@@ -388,7 +388,13 @@ public final class PgSession implements AutoCloseable {
      * sends its own Parse with its own first execution, and nothing else's.
      * Found by Liquibase, which prepares two statements before it runs either.
      */
-    private final java.util.Map<String, String> pendingParses = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, Announced> pendingParses = new java.util.LinkedHashMap<>();
+
+    /** A statement's text and the type of each parameter; 0 leaves one to the server. */
+    private record Announced(String sql, int[] types) {
+    }
+
+    private static final int[] NO_TYPES = new int[0];
     /** More than this many settings waiting means: send them now. */
     private static final int PENDING_LIMIT = 16;
     /**
@@ -1662,12 +1668,17 @@ public final class PgSession implements AutoCloseable {
      * the normal case wherever a pool hands out fresh connections.
      */
     public void parseLater(String name, String sql) throws SQLException {
+        parseLater(name, sql, NO_TYPES);
+    }
+
+    /** @param types the type of each parameter as an oid, 0 where the server is to say */
+    public void parseLater(String name, String sql, int[] types) throws SQLException {
         noNul(sql);
         if (!defer) {
-            fields = parse(name, sql);
+            fields = parse(name, sql, types);
             return;
         }
-        pendingParses.put(name, sql);
+        pendingParses.put(name, new Announced(sql, types));
     }
 
     /**
@@ -1683,14 +1694,14 @@ public final class PgSession implements AutoCloseable {
     private final java.util.ArrayDeque<InFlightParse> unconfirmedParses =
             new java.util.ArrayDeque<>();
 
-    private record InFlightParse(String name, String sql) {
+    private record InFlightParse(String name, Announced statement) {
     }
 
     /** At ReadyForQuery every Parse still unconfirmed was skipped or failed. */
     private void settleParses() {
         while (!unconfirmedParses.isEmpty()) {
             InFlightParse unconfirmed = unconfirmedParses.poll();
-            pendingParses.putIfAbsent(unconfirmed.name(), unconfirmed.sql());
+            pendingParses.putIfAbsent(unconfirmed.name(), unconfirmed.statement());
         }
     }
 
@@ -1701,17 +1712,17 @@ public final class PgSession implements AutoCloseable {
 
     /** The Parse of the statement about to run - if it is still owed - and no other. */
     private void writePendingParse(String statement) throws SQLException {
-        String pendingSql = pendingParses.remove(statement);
-        if (pendingSql == null) {
+        Announced owed = pendingParses.remove(statement);
+        if (owed == null) {
             return;
         }
         // The previous borrow's reset has its own ReadyForQuery.
         settleDiscard();
-        unconfirmedParses.add(new InFlightParse(statement, pendingSql));
+        unconfirmedParses.add(new InFlightParse(statement, owed));
         WireBuffer out = command(PgProtocol.PARSE);
         out.putCString(statement);
-        out.putCString(pendingSql);
-        out.putShort((short) 0);              // Typen ueberlaesst der Treiber dem Server
+        out.putCString(owed.sql());
+        putTypes(out, owed.types());
         channel.end();
 
         out = command(PgProtocol.DESCRIBE);
@@ -1735,6 +1746,18 @@ public final class PgSession implements AutoCloseable {
         // actually happened.
     }
 
+    /** The types a Parse names; none at all where every one is left to the server. */
+    private static void putTypes(WireBuffer out, int[] types) {
+        int named = types.length;
+        while (named > 0 && types[named - 1] == 0) {
+            named--;
+        }
+        out.putShort((short) named);
+        for (int i = 0; i < named; i++) {
+            out.putInt(types[i]);
+        }
+    }
+
     /**
      * Parses now and answers what the statement will return.
      *
@@ -1746,6 +1769,11 @@ public final class PgSession implements AutoCloseable {
      * @return the columns the statement returns - empty for INSERT/UPDATE
      */
     public List<Field> parse(String name, String sql) throws SQLException {
+        return parse(name, sql, NO_TYPES);
+    }
+
+    /** The same with the types of the parameters, as {@link #parseLater(String, String, int[])}. */
+    public List<Field> parse(String name, String sql, int[] types) throws SQLException {
         noNul(sql);
         flushPipeline();
         beforeStatement();
@@ -1754,7 +1782,7 @@ public final class PgSession implements AutoCloseable {
             WireBuffer out = command(PgProtocol.PARSE);
             out.putCString(name);
             out.putCString(sql);
-            out.putShort((short) 0);          // Typen ueberlaesst der Treiber dem Server
+            putTypes(out, types);
             channel.end();
 
             out = command(PgProtocol.DESCRIBE);
@@ -1798,6 +1826,31 @@ public final class PgSession implements AutoCloseable {
      */
     public void bindAndExecute(String statement, PgParameters parameters, int maxRows,
                                RowHandler handler, List<Field> known) throws SQLException {
+        bindAndExecute(statement, parameters, maxRows, handler, known, UNNAMED_PORTAL);
+    }
+
+    /** The portal of an execution that is read to its end at once. */
+    public static final String UNNAMED_PORTAL = "";
+
+    private static final java.util.concurrent.atomic.AtomicLong PORTALS =
+            new java.util.concurrent.atomic.AtomicLong(
+                    java.util.concurrent.ThreadLocalRandom.current().nextLong(1L << 48));
+
+    /**
+     * A name for a portal that is read in blocks. No other has it, on this session or on one
+     * that was handed over with a portal of its own still open.
+     */
+    public static String newPortalName() {
+        return "seclume_c" + Long.toString(PORTALS.incrementAndGet(), Character.MAX_RADIX);
+    }
+
+    /**
+     * The same into a portal of this name - for a result read in blocks: the unnamed portal
+     * is gone with the next statement on the session, whoever runs it, and its rows with it.
+     */
+    public void bindAndExecute(String statement, PgParameters parameters, int maxRows,
+                               RowHandler handler, List<Field> known, String portal)
+            throws SQLException {
         // Anything that really needs an answer sends the block first - that
         // is the promise of the pipeline: it saves round trips nobody waited
         // for, never a value somebody asked for.
@@ -1808,7 +1861,7 @@ public final class PgSession implements AutoCloseable {
             sensitive = values;
             writePendingParse(statement);
             WireBuffer out = command(PgProtocol.BIND);
-            out.putCString("");                       // the unnamed portal
+            out.putCString(portal);
             out.putCString(statement);
             parameters.write(out);
             List<Field> asked = writeResultFormats(out, known);
@@ -1824,12 +1877,12 @@ public final class PgSession implements AutoCloseable {
                 // cached on the server all along.
                 out = command(PgProtocol.DESCRIBE);
                 out.putByte((byte) 'P');
-                out.putCString("");
+                out.putCString(portal);
                 channel.end();
             }
 
             out = command(PgProtocol.EXECUTE);
-            out.putCString("");
+            out.putCString(portal);
             out.putInt(maxRows);
             channel.end();
 
@@ -2050,7 +2103,7 @@ public final class PgSession implements AutoCloseable {
         flushPipeline();
         try {
             int beginAt = pending.indexOf("BEGIN");
-            boolean closing = !pendingCloses.isEmpty();
+            boolean closing = !pendingCloses.isEmpty() || !portalsToClose.isEmpty();
             int carried = writePending();
             if (closing) {
                 // CloseComplete follows any simple queries and needs its own Sync.
@@ -2184,6 +2237,13 @@ public final class PgSession implements AutoCloseable {
             channel.end();
         }
         pendingCloses.clear();
+        for (String portal : portalsToClose) {
+            WireBuffer out = command(PgProtocol.CLOSE);
+            out.putByte((byte) 'P');
+            out.putCString(portal);
+            channel.end();
+        }
+        portalsToClose.clear();
     }
 
     /**
@@ -2466,7 +2526,8 @@ public final class PgSession implements AutoCloseable {
 
 
     /**
-     * Whether the server stopped at the row limit and the portal is still open.
+     * Whether the server stopped the last execution at its row limit, with the portal still
+     * open. Of the last one: whoever reads in blocks asks right behind its own.
      *
      * <p>That is what block cursors are made of: an {@code Execute} with a
      * limit answers with {@code PortalSuspended} instead of
@@ -2480,16 +2541,21 @@ public final class PgSession implements AutoCloseable {
     /**
      * Reads the next block from the portal that is still open.
      *
-     * <p>Only meaningful after an execution that ended suspended. The portal
-     * is the unnamed one, which lives until the end of the transaction - and
-     * that is why a fetch size only works inside one. Outside, the
-     * {@code Sync} ends the implicit transaction and takes the portal with it.
+     * <p>Only meaningful after an execution that ended suspended. A portal
+     * lives until the end of the transaction, and that is why a fetch size
+     * only works inside one. Outside, the {@code Sync} ends the implicit
+     * transaction and takes the portal with it.
+     *
+     * @param columns what the portal's rows look like - the session by now may
+     *                have those of another statement
      */
-    public void executeMore(int rows, RowHandler handler) throws SQLException {
+    public void executeMore(String portal, List<Field> columns, int rows, RowHandler handler)
+            throws SQLException {
         flushPipeline();
         try {
+            fields = columns;
             WireBuffer out = command(PgProtocol.EXECUTE);
-            out.putCString("");
+            out.putCString(portal);
             out.putInt(rows);
             channel.end();
             command(PgProtocol.SYNC);
@@ -2502,30 +2568,15 @@ public final class PgSession implements AutoCloseable {
     }
 
     /**
-     * Closes a portal that is still open - a result set given back early.
-     *
-     * <p>Without this the rest of the rows would sit in the server until the
-     * transaction ends, and the next statement on the unnamed portal would
-     * silently throw them away.
+     * Closes a portal with the next statement, not now: the answer says nothing, and a name
+     * the server no longer knows - the transaction has ended - is not an error. Left open, the
+     * rest of the rows stays with the server until the transaction ends.
      */
-    public void closePortal() throws SQLException {
-        if (!portalSuspended) {
-            return;
-        }
-        try {
-            WireBuffer out = command(PgProtocol.CLOSE);
-            out.putByte((byte) 'P');
-            out.putCString("");
-            channel.end();
-            command(PgProtocol.SYNC);
-            channel.end();
-            channel.flush();
-            runUntilReady(null);
-            portalSuspended = false;
-        } catch (IOException | WireBuffer.Truncated e) {
-            throw brokenConnection("the connection broke while closing a portal", e);
-        }
+    public void closePortalLater(String portal) {
+        portalsToClose.add(portal);
     }
+
+    private final List<String> portalsToClose = new ArrayList<>();
 
     /** Fills the parameters for one row of a batch. */
     @FunctionalInterface

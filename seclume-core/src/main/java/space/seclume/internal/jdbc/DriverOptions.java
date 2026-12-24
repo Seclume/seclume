@@ -75,6 +75,8 @@ public final class DriverOptions {
         add(PG, "replication", "database for a logical replication connection");
         add(PG, "autosave", "what a failed statement in a transaction takes back",
                 "never", "always", "conservative");
+        add(PG, "parameterTypes", "whether the server is told the types of numbers, booleans, "
+                + "bytes and UUIDs", "java", "unspecified");
         add(PG, "stringtype", "unspecified, as seclume always sends a string parameter");
         add(PG, "statementCacheSize", "prepared statements kept per connection; 0 for none");
         add(PG, "proxyMode", "transaction behind a transaction pooler", "none", "transaction");

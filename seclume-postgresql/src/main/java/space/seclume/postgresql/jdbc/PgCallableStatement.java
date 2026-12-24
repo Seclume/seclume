@@ -47,14 +47,8 @@ final class PgCallableStatement extends PgPreparedStatement implements OutParame
     private Object[] values = new Object[0];
     private boolean lastWasNull;
 
-    PgCallableStatement(PgConnection connection, CallSyntax call, String name,
-            List<PgSession.Field> cached) throws SQLException {
-        this(connection, call, name, cached, 0);
-    }
-
-    PgCallableStatement(PgConnection connection, CallSyntax call, String name,
-            List<PgSession.Field> cached, long parsedIn) throws SQLException {
-        super(connection, statementFor(call), name, cached, parsedIn);
+    PgCallableStatement(PgConnection connection, CallSyntax call) throws SQLException {
+        super(connection, statementFor(call));
         this.call = call;
     }
 

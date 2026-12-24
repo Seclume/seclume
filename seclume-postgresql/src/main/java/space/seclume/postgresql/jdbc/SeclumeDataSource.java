@@ -307,6 +307,7 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
         this.statementCacheSize = SeclumeUrl.statementCacheSize(url, properties);
         this.rewriteBatchedInserts = SeclumeUrl.rewriteBatchedInserts(url, properties);
         this.autosave = SeclumeUrl.autosave(url, properties);
+        this.parameterTypes = SeclumeUrl.parameterTypes(url, properties);
     }
 
     /**
@@ -355,6 +356,7 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
         }
         // Refused before a connection is opened for it.
         PgSession.Autosave autosaveMode = SeclumeUrl.autosaveMode(autosave);
+        boolean typed = SeclumeUrl.typedParameters(parameterTypes);
         SecretProvider provider = resolvedSecret();
         PgSession.Settings settings = new PgSession.Settings(host, port, database, user,
                 provider, applicationName, connectTimeoutMillis,
@@ -374,6 +376,7 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
                 statementCacheSize);
         connection.transactionPooler(transactionPooler);
         connection.rewriteBatchedInserts(rewriteBatchedInserts);
+        connection.typedParameters(typed);
         session.autosave(autosaveMode);
         return connection;
     }
@@ -387,6 +390,17 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
 
     public String getAutosave() {
         return autosave;
+    }
+
+    /** {@code java} (null) or {@code unspecified} - see {@code parameterTypes} in the URL. */
+    private String parameterTypes;
+
+    public void setParameterTypes(String parameterTypes) {
+        this.parameterTypes = parameterTypes;
+    }
+
+    public String getParameterTypes() {
+        return parameterTypes;
     }
 
     private boolean rewriteBatchedInserts;
