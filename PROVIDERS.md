@@ -631,7 +631,7 @@ alternative yet, and a guard that blocks what cannot be fixed gets switched off.
 logged, never values.**
 
 ```properties
-# warn (default), fail, off
+# warn (default), fail, off - any other word stops the start
 seclume.secret-guard=warn
 seclume.secret-guard-allow=spring.mail.password
 ```

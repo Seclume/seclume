@@ -142,10 +142,19 @@ How it works:
   record HotSpot writes last, a recording when every chunk in it is marked finished and the
   last one ends where the file does. `--watch` also waits until the size has not changed
   between two looks (`--interval`, 10s).
+  One that has not grown for a minute and still has no end is named: what wrote it has probably
+  ended, and what it holds it holds.
+- **Not packed ones.** `-XX:HeapDumpGzipLevel` makes the JVM write a `.hprof.gz`. Nothing is found
+  in a packed file, so it is named as not redacted, and `--dump` refuses one with exit 2. The
+  starter warns of the option when the application starts.
+- **Out of memory.** The redaction itself needs some heap. When there is none it is tried again on
+  the next looks, up to ten times.
+- **A secret file that cannot be read** makes `--watch` leave the dumps as they are until it can:
+  looked for with the secrets known before, one that had been rotated would stay in the copy.
 - **Partial copies.** Copies left by a redaction that died are removed after an hour.
 - **When a dump cannot be made clean.** It stays, and the failure is reported once, not on
   every look. `--delete-unredactable` deletes it instead, which loses the dump but not the
-  secrets. `--redact-dir` exits 2 if any dump failed.
+  secrets. `--redact-dir` exits 2 if any dump failed, or has no end.
 
 **In the application itself.** The Spring Boot starter does the same in the application's own
 JVM. It watches wherever the JVM writes its dumps, if it writes any:
@@ -330,7 +339,8 @@ every credential the process held. `--redact` writes a copy with each of them ov
 
 - **What goes:** every occurrence of each named secret, in every encoding it can lie in
   (UTF-8, UTF-16 in both byte orders, Base64, percent-encoded as `URLEncoder` and as RFC 3986
-  strictly write it, hex digits in either case; a binary secret as its bytes and as Base64),
+  strictly write it, hex digits in either case, as a JSON string and as `.properties` write it,
+  each with one byte to a character and with two; a binary secret as its bytes and as Base64),
   and with `--discover` the value of every credential of a known shape - the password of a
   URL rather than the URL, all of a PEM block.
 - **Echoes too:** what discovery found is then looked for where it has no shape - the URL's

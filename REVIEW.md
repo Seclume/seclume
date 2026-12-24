@@ -2,43 +2,48 @@
 
 What this pull request changes, why, and what shows that it works. It is kept up to date while the
 pull request is open, and it is rewritten for the next one. The user-facing account is
-`changelog/unreleased.md`, the findings are Round 23 in `REVIEWS.md`.
+`changelog/unreleased.md`, the findings are Round 24 in `REVIEWS.md`.
 
-A counter-check means the test was run once more with the change taken out, and it failed there.
+It stands behind #435 and has a commit for each area, to be read one by one. The drivers share
+`ConnectionFacts`, `Given`, `Validation`, `AbstractXaResource` and the time limits in
+`seclume-core`, so their commits cannot be merged apart.
 
-It is one pull request with a commit for each area, to be read one by one. The drivers share the
-result set, the parameters and the output getters in `seclume-core`, so they cannot be merged apart.
-
-## Values (`seclume-core`, `seclume-postgresql`)
-
-| Change | Evidence |
-|---|---|
-| **Getters go by the column's type** in both formats (`PgResultSet`). `bytea` is read and sent in binary, and its escaped text is understood (`ByteaText`). | `BinaryResultsTest.everyGetterAgreesInBothFormats`, `ByteaTextTest`, `PgArrayTextTest`. |
-| **Date and time fields are read as fields** (`TemporalText`, `ReadOnlyResultSet`) and sent with the offset they mean (`PostgresTime`). | `TemporalTextTest`, `PostgresTimeTest`, `UnreadableTemporalTest`. Counter-check: 6 tests fail. |
-
-## Security and what surrounds the drivers
-
-| Change | Evidence |
-|---|---|
-| Ten certificates at most; `SeclumeSslEngine` names the version there is and refuses TLS 1.2 where it is off. | `ServerCertificateShapeTest`, `Tls12ServerCertificateAlertTest`, `SeclumeSslEngineTest.aServerOfTls12IsNotSaidToBeOfTls13`. |
-| LDAP and Kafka mask the answer to the login and nothing else. | `LdapAnswersTest`, `SaslAuthenticateRewriterTest` (CI). |
-| The access log signs outside its lock and puts what happens meanwhile behind the checkpoint. | `AccessLogTest` (2 new). Counter-check: both fail. |
-| Key rings, credentials, `--watch` and the read timeout beside a write. | `SubjectKeysTest`, `TemporaryCredentialsRefreshTest`, `DumpFolderTest`, `SocketTransportBusyTest`. |
-| `ColumnRotation` keeps the padding or refuses. | `ColumnRotationTest.aPaddedColumnIsRotatedWithItsPaddingOrNotAtAll`. |
-| `Result.flatMap` asks for one row at a time. | `ResultTest.aMappingThatAnswersLaterReadsItsOwnRow` (CI). |
+Tests named `Local...` run against a server; here PostgreSQL 16 and MySQL 8.0, in CI all four. The
+others need none.
 
 ## Drivers
 
 | Change | Evidence |
 |---|---|
-| **Oracle**: a result owns its cursor and the last row sent (`OracleSession.Reading`), a statement asks for no more than `maxRows`, commit after a locking query, outputs, numbers, dates, CLOBs. | `ScriptedAnswersTest` against a scripted server. Counter-check: 10 of 11 fail; the eleventh keeps a plain query from costing a commit. |
-| **SQL Server**: commit with a setting waiting, late failures kept for their result, `BatchUpdateException`, decimals, dates. | `ScriptedAnswersTest`, `CommitReachesTheServerTest`. Counter-check: 12 of 13 fail; the thirteenth keeps an empty commit free. |
-| **MySQL**: a cursor owns its plan and columns (`MySession.Cursor`), all answers of a `CALL` are read, the server's defaults, keys without a query, no bytes from before TLS. | `LocalCursorsAndDefaultsTest`, `LocalCallResultsTest`, `AnnouncedLengthTest`. Counter-check on MySQL 8: the first six of `LocalCursorsAndDefaultsTest` fail. |
+| **MySQL**: a plan is found by text, types and database (`MySession`), decimals that do not fit go as text, the reset chooses the database again behind `SET ROLE`. | `LocalSessionStateTest` (14 tests), `ProtocolTest`, `SessionResetTest` in the pool. |
+| **MySQL**: messages of several packets are joined (`MyChannel.joined`), a load whose source fails is ended. | `AnnouncedLengthTest`, `LoadSourceTest`. |
+| **SQL Server**: a transaction that ended while an answer was skipped is told by the next statement or `commit()`, nulls keep their type, handles know their database. | `ScriptedAnswersTest`, against a scripted server. |
+| **PostgreSQL**: a portal for each result with a fetch size, types for numbers, `COPY` refused as a statement, `CancelGate` between a cancellation and the next statement. | `LocalResultsInTurnsTest`, `LocalParameterTypesTest`, `LocalLateCancelTest`, `LocalKeysAndCallsTest`, `LocalSettingsAndCopyTest`. |
+| **Oracle**: types over all rows of a batch, split where they do not fit together, counts and the commit of done rows, cursors forgotten after `alter session`. | `ScriptedAnswersTest`, the batch tests of the testkit. |
+| **XA**: codes, read-only branches, failed branches, auto-commit. | `XaCodesTest`, `AbstractXaResourceBranchTest`, `LocalXaTest` and its siblings for each driver. |
+| **Hand-over**: transaction status, limits, options, roles, database. | `DetachSeamTest`, `LocalSessionStateTest`, `AdoptRefusalTest`. |
+
+## Security and what surrounds the drivers
+
+| Change | Evidence |
+|---|---|
+| Heap dumps: one search for all secrets, two-byte forms, another try after an error, packed and unfinished dumps. | `DumpFolderTest`, `RedactorEncodingsTest`, `EncodingsTest`, `CommandLineTest` of heapcheck. |
+| No password in what a refused URL is answered with. | `HostListTest`, `JdbcUrlRedactSyntaxTest`, `VerifyTest`. |
+| Access log: closing waits for the checkpoint, an interrupted thread writes. | `AccessLogTest`, `InterruptedBeforeTest`. |
+| HTTP: a kept connection is looked at before it is used, the head of an answer has an end. | `SeclumeHttpTest` (3 new). |
+| Vault, AWS, PKCS#11, Patroni. | `VaultSecretProviderTest`, `VaultLoginTest`, `AwsInstanceRoleRefreshTest`, `TemporaryCredentialsRefreshTest`, `Pkcs11ClientIdentityTest` (SoftHSM, CI), `PatroniTopologyTest`. |
+| MongoDB. | `LostAnswerTest` (CI); the sharded and the removed server were run against a scripted topology by hand. |
+| Tools and switches: exit codes and refusals. | `AuditVerifyTest`, `PolicyTest`, `StrictLogRedactionTest`, `ConnectionDetailsTest`, `ClientAuthTrustTest` (CI). |
 
 ## Worth a look
 
-- The CLOB's character set is taken from a bit of its locator, as python-oracledb does. Two recorded locators
-  of an AL32UTF8 database have it set; a database without it was not at hand.
-- Handed-over sessions: MySQL's `ConnectionFacts` carry two more options (`defaultIsolation`,
-  `isolationSet`). Facts written by an older version are read as before. An open cursor is given back when its
-  session is handed over, on Oracle and MySQL alike, and reading on in it is an error rather than an early end.
+- `parameterTypes`: numbers are announced with their type now. A statement that compared a text column
+  with `setInt` is refused by the server, and works again with `parameterTypes=unspecified`.
+- `searchTerms` returns twice as many values in a column with a padding.
+- While Vault does not answer, a password without a lease is used for as long as that lasts. A rotated
+  one is refused by the database then, as it would be without this.
+- `SecretScope.fromProviderConfined` takes the caller's own arena only for the file, environment file
+  and Vault providers. Another provider may ask a thread of its own, which could not write there.
+- `Transports.within`: a borrower waits a second at least for a server that is silent, also when its
+  own time is over. A login that answers may finish late, so that a pool whose logins are slower than
+  its timeout still fills.

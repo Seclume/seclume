@@ -4,6 +4,42 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Upgrading
 
+- **PostgreSQL: numbers, booleans, `bytea` and UUIDs are sent with their types.** `where text_column = ?` with
+  `setInt` is refused by the server now (`42883`), as in SQL; cast, bind a text, or go back with
+  `parameterTypes=unspecified` in the URL.
+- **A parameter that was never set is refused** (`07001`) by every driver. It went as NULL on some.
+- **PostgreSQL: an isolation level or read-only set inside an open transaction is refused** (`25001`), as pgjdbc
+  does. It had no effect.
+- **`executeUpdate` of a prepared statement that returns rows is refused** (`0100E`), and PostgreSQL's `oid[]` is a
+  `Long[]`; nested arrays have the element's type. `infinity` in a date or timestamp is a value, not an error.
+- **A write that finished as its query timeout ran out is reported as done**, not as cancelled.
+- **XA: error codes say what happened** - `XAER_RMFAIL` for a lost connection, `XAER_NOTA`, `XA_RB*` - and a branch
+  that wrote nothing answers `XA_RDONLY`. `TMJOIN` is refused where the driver cannot join (`XAER_INVAL`).
+- **Oracle: a failed batch is a `BatchUpdateException`** with a count for each row, and in auto-commit the rows ahead
+  of the failed one are committed, as on the other drivers.
+- **A connection that is loading rows takes no other statement** (`55000`). One whose rows are read from the
+  connection itself waited for good.
+- **MySQL: `getGeneratedKeys` after an insert of several rows returns a key for each.**
+- **A URL whose options stand behind `;` is refused.** seclume's stand behind `?`, with `&` between them.
+- **`seclume-verify`:** `--audit-verify` with a key ends with 3 for an empty log, `--policy` and `--quantum` with 2 for
+  an inventory without a cryptographic asset. **heapcheck** ends with 2 for a packed dump (`.hprof.gz`) and for a
+  folder with an unfinished one.
+- **`searchTerms` of a deterministic column with a padding returns twice as many values**, for the rows written
+  before the padding. Make as many `?` as it returns.
+- **Starter: switches take their own words only.** `seclume.logging.redact` is `true` or `false`,
+  `seclume.secret-guard` is `warn`, `fail` or `off`; anything else stops the start, and so do
+  `seclume.logging.redact.strict=true` without `redact=true` and half a `seclume.read-write-split`. The same for
+  `seclume.kafka.bind-to-key` and `read-unbound`.
+- **Starter: `management.server.ssl.client-auth` needs the bundle's `trust-certificates`**, as
+  `server.ssl.client-auth` does.
+- **HTTP client: `timeout` is the limit for the head of an answer as a whole**, interim answers included. For a body
+  it still counts silence. The token endpoint has it for the whole answer.
+- **Vault: while it does not answer** (unreachable, 429, 5xx), the secret and the token in hand are used - a leased one
+  to its end. A refusal is a refusal. The duration of a KV version 1 secret is no lease any more: it is read again
+  after `seclume.vault.kvMaxAgeSeconds`, or sooner when it says so.
+- **Pool: `connectionTimeout` bounds the wait for a server that says nothing**, a second at least. The connect
+  timeout did, for each host.
+- **A presigned S3 URL of a bucket with a dot in its name has the bucket in its path.**
 - **Values the database cannot hold are refused instead of stored as others.** Oracle: numbers from 1E126 on or
   closer to zero than 1E-130, NaN and infinity, dates outside 4712 BC to 9999. SQL Server: dates outside the years
   1 to 9999. The error's SQLState begins with 22.
@@ -111,6 +147,58 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **Security: heap dumps.**
+  - After an `OutOfMemoryError` the starter's redaction thread could die of the next one, and the dump stayed as it
+    was. It tries again, up to ten times.
+  - Base64, percent, JSON and `.properties` forms of a secret are looked for with two bytes to a character as well. In
+    a `String` that is not Latin-1 they were missed, and the dump was said to hold none. The testkit looks for them too.
+  - A dump packed by the JVM is named as not redacted, and the starter warns of `-XX:HeapDumpGzipLevel`. A dump that is
+    never finished is named after a minute. While a secret file cannot be read, `--watch` leaves dumps alone.
+- **Security: a URL refused for another vendor's form is not quoted.** `;password=...` stood in the exception, and in
+  `seclume-verify`'s report.
+- **Security: the access log no longer ends in silence.** Closing it interrupted its checkpoint, and a thread with its
+  interrupt flag set closed the file for all.
+- **HTTP: an answer nobody asked for is nobody's.** On a kept connection it was taken for the answer to the next request,
+  and every later request got the one before. A `POST` no longer fails on a connection the server has closed.
+- **MySQL: a prepared statement keeps to the types and the database it runs with.** After a number a text was compared
+  as a number, and after `setCatalog` or `USE` it ran in the database before. `BigDecimal` beyond 65 digits is no longer
+  cut. The pool's reset on 8.0 no longer takes away the rights granted on a database.
+- **MySQL: smaller fixes.** `setAutoCommit(true)` after a failed statement, the count of a call, the types of its outputs,
+  statements that cannot be prepared, values of 16 MB and more.
+- **SQL Server: a transaction the server ended is told.** After a deadlock in a part of an answer that was skipped,
+  `commit()` returned. Nulls without a type, long outputs, statements after `setCatalog`, and statements that write and
+  return rows.
+- **PostgreSQL: results with a fetch size have a portal each**; read side by side they ended early or mixed.
+- **PostgreSQL: a `COPY` run as a statement is refused instead of waiting for good**, and a stream that fails leaves the
+  connection usable. A late cancellation no longer hits the next statement. Keys after a batch, calls of functions, typed
+  arrays, JDBC escapes, session context after a rollback, and the reason of a fatal error. A host that is starting,
+  stopping or full is skipped in a list of hosts.
+- **Oracle: a batch takes a column's type from all its rows.** A null in the last one made texts of the numbers. After
+  `setSchema` a statement no longer runs in the schema before.
+- **XA: a PostgreSQL transaction that failed is not answered as prepared**, a MySQL connection is usable after a deadlock,
+  and auto-commit is put back.
+- **A session that is handed over knows its transaction**, its options, result limits, roles and database. On MySQL a
+  commit after a hand-over sent nothing. The pool puts back a network timeout that came along.
+- **All drivers: `isValid` keeps to its time, and the query timeout holds for batches and calls.** An interrupt flag from
+  before no longer costs the connection.
+- **MongoDB: a transaction whose first statement lost its answer is known to the server**, and its commit asks it. A commit
+  sent again goes to another router. A server that is not there is waited for once, a command to a secondary needs no
+  primary, `withTransaction` aborts after an `Error`, and connections to servers that left the set are closed.
+- **AWS: requests with a role no longer wait for each other**, and `seclume-cloud` knows
+  `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (`container-relative-uri=`), which is all ECS sets.
+- **PKCS#11: closing one identity no longer logs the others out**, and a session the token lost is opened again.
+- **Patroni: an endpoint that is silent is left alone for five seconds**, an answer has three seconds in all, and what it
+  said is kept across connections. A member without a port is left out.
+- **TLS to a host with an underscore in its name or a dot at its end.**
+- **Vault: a login goes to the port the request after it goes to.**
+- **Inventory and policy:** a replaced certificate is forgotten; `CbomDiff` calls a server that is no longer checked a step
+  back; `tls.require-hybrid` is not asked of it; RSA keys for PSS alone have their size.
+- **Read-write split: a write in auto-commit is noted** also when the connection becomes read-only or begins a transaction
+  afterwards.
+- **Starter:** two data sources of one name are both looked for in dumps and logs; options of connection details that are
+  not carried over are named.
+- **Smaller fixes.** A long token in a request to a secret manager; the pause of a SPIFFE watch; statements that stayed in
+  the timer's queue; a request path that begins with two slashes under SigV4.
 - **PostgreSQL: getters of another type on binary columns.** From the second execution of a prepared statement on,
   `getDouble` of an `int`, `getInt` of a `real`, `getBoolean` of a number and `getBigDecimal` of a float read the wrong
   bytes.
@@ -570,6 +658,11 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Performance
 
+- **Heap-dump redaction looks for all secrets in one pass.** 197 MB with five secrets: 2.3 s instead of 55.9 s. heapcheck
+  uses the same search.
+- **Log masking: a line with `&` or `%` in it takes 10 µs**, not 149, with five secrets.
+- **A credential in a request header takes 16 µs with 200 threads beside it**, not 215. `SecretScope.allocateConfined` and
+  `fromProviderConfined` are for what one thread fills, reads and wipes.
 - **PostgreSQL: `bytea`, wide rows and `timestamptz`.** Against pgjdbc, reading 1 MB of `bytea` took 5.4 times as long
   and takes 1.3 times, writing it 4.2 and 1.7, reading 101 columns by name 3.2 and 1.2, `timestamptz` as
   `OffsetDateTime` 4.8 and 2.0, with a tenth of the memory.

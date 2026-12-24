@@ -1297,6 +1297,99 @@ real ones in CI only. Windows and macOS paths were read and not run.
 - `Indexes`, `Bsons`, `SeclumeDatabase` and `EncryptedFields` of the MongoDB driver, and the changes
   of #433.
 
+## Round 24 - 24 December 2026
+
+The changes of round 23 were read again, and with them the whole repository in six parts, each by a
+reader of its own: the core with round 23's changes, PostgreSQL beside pgjdbc, the other drivers with
+XA, the integrations with MongoDB, the TLS stack with pool and failover, and the tools with the CI.
+A finding counted once it had been run: against PostgreSQL 16 and MySQL 8, a scripted server, or the
+class itself.
+
+All are fixed in [#436](https://github.com/Seclume/seclume/pull/436), each with a test.
+
+| # | Area | Finding | Severity |
+|---|------|---------|----------|
+| 1 | MySQL | A statement's plan was kept under its text alone. Bound to a number first, a parameter stayed one: a text bound later was compared as a number, and `'007'` found the row of `7`. After a change of database the statement went on in the one before. | high |
+| 2 | MySQL | A `BigDecimal` beyond 65 digits was cut: `1E100` was stored as `1E65`, `1E-100` as 0. | high |
+| 3 | MySQL | The pool's reset puts the login's roles back. On MySQL 8.0 that takes the rights granted on a database away until the database is chosen again, and the second borrower of a connection was refused. | high |
+| 4 | MySQL | Auto-commit switched on after a failed statement did not end its transaction. An insert of several rows had one key, a call no count, and outputs not the type they were registered with. Statements the server cannot prepare lost their parameters, and a value of 16 MB and more broke the connection. | medium |
+| 5 | SQL Server | A transaction the server ended while the rest of an answer was being skipped, as after a deadlock, was not told: `commit()` returned and the work was gone. | high |
+| 6 | SQL Server | A null without a type went as text. Long outputs were cut at 4000 characters. A prepared statement ran in the database it was prepared in. Statements that write and return rows were opened as cursors. | medium |
+| 7 | PostgreSQL | All results with a fetch size shared the one unnamed portal: an inner query ended the outer result without an error, and two results read in turns got each other's rows. | high |
+| 8 | PostgreSQL | Numbers were sent without their type, so `greatest(?, ?)` compared them as texts, and `? is null or n = ?` was refused. | high |
+| 9 | PostgreSQL | A `COPY` run as an ordinary statement waited for good. A stream that failed during one left the connection out of step. | high |
+| 10 | PostgreSQL | A cancellation that came late hit the next statement. The reason of a fatal error was lost, and a host that was starting or full was not skipped in a list of hosts. | medium |
+| 11 | PostgreSQL | Keys after a batch, `executeUpdate` with rows, a parameter that was left out, functions called with `{call f()}`, typed arrays, infinity and JDBC escapes did not do what they say. An isolation level set within a transaction changed nothing, and a session context did not outlive a rollback. | medium |
+| 12 | Oracle | The types of a batch were taken from its last row: a null there made texts of the numbers before it. A batch that failed said neither which rows were done nor committed them. After `setSchema` a statement went on in the schema before. | high |
+| 13 | XA | A PostgreSQL transaction that had failed was answered as prepared, though the server had rolled it back. Every error had the same code, so a transaction manager gave up what it should have asked for again. A MySQL connection was unusable after a deadlock, and auto-commit was not put back. | high |
+| 14 | Hand-over | A MySQL transaction handed over was not known to be one: `commit()` sent nothing. Result limits, options and the network timeout were lost, or stayed with the wrong borrower. | high |
+| 15 | Drivers | `isValid(timeout)` did not keep to its time, and a pool hung with a server that had stopped answering. The query timeout had no effect on batches and calls. A write that was done as its time ran out was reported as cancelled. | medium |
+| 16 | Drivers | A load whose rows are read from the same connection waited for good on both sides, and one whose source failed left the server waiting. | medium |
+| 17 | Heap dumps | The thread that redacts a dump after an `OutOfMemoryError` died of the next one, and the dump stayed as it was. | high |
+| 18 | Heap dumps | Base64, percent and JSON forms of a secret were looked for with one byte to a character only. A `String` that is not Latin-1 has two, and the dump was said to hold none. | high |
+| 19 | Heap dumps | A dump the JVM had packed (`HeapDumpGzipLevel`) or not finished was passed over, or searched as it was and found clean. While a secret file could not be read, `--watch` looked for the old secret alone and deleted the original. | medium |
+| 20 | Access log | Closing the log interrupted its checkpoint, and a thread that had been interrupted closed the file under everybody: nothing was recorded from then on, and nothing said so. | high |
+| 21 | Drivers, secrets | A thread that came with its interrupt flag set lost its connection, or could not read the password. | medium |
+| 22 | URLs | A URL in another vendor's form (`;password=...`) was refused with a message that quoted it. `seclume-verify` printed it in its report. | high |
+| 23 | seclume-verify | An access log that had been emptied held, with the key given. An inventory of nothing met every policy and was fully quantum-safe. | medium |
+| 24 | HTTP | An answer nobody had asked for was taken for the one to the next request, and each request after it got the answer to the one before. A `POST` failed on a connection the server had closed. Interim answers without end held the caller. | high |
+| 25 | MongoDB | The answer to the first statement of a transaction was lost, and the commit returned without asking a server. | high |
+| 26 | MongoDB | A commit sent again went to the router that had gone. A server that was not there was waited for twice, and a command to a secondary for a primary. Connections to servers that had left the set stayed open. | medium |
+| 27 | Vault | The advice of a KV version 1 secret was taken for a lease, and a rotated password was not seen for sixteen days. While Vault restarted, no connection could be opened, though the password in hand was good. A login could go to another port than the request after it. | medium |
+| 28 | AWS | All requests with an instance's or a container's role waited for each other, over the network. `seclume-cloud` did not know the address ECS gives. A path beginning with two slashes was signed as another, and a presigned URL of a bucket with a dot in its name did not match S3's certificate. | medium |
+| 29 | PKCS#11 | Closing one identity, or mistyping the label of one, logged all others on the token out. A session the token had lost was kept, and no connection could be opened until the next start. | medium |
+| 30 | Failover | Each connection waited for each Patroni endpoint that was silent, and for one that sent a byte now and then for good. | medium |
+| 31 | TLS | A host with an underscore in its name or a dot at its end could not be connected to. | medium |
+| 32 | Inventory | A replaced certificate stayed and failed the policy for its expiry. Turning the server check off was no step back in a comparison, and an RSA key for PSS alone had no size. | medium |
+| 33 | Field encryption | In a column that was given a padding later, a search did not find the rows written before. | medium |
+| 34 | Read-write split | A write in auto-commit was not noted when the connection became read-only or began a transaction before it was given back. The next read could miss it. | medium |
+| 35 | Pool | A server that says nothing was waited for as long as the connect timeout, whatever the pool's own said. | medium |
+| 36 | Spring Boot | `redact=on`, `secret-guard=error` and half a read-write split were a quiet no. The actuator's own port took client certificates of any public CA. Of two data sources with one name, one password was looked for. Options of connection details were dropped without a word. | medium |
+| 37 | Kafka | `bind-to-key=yes` was a quiet no: values a broker can move between keys. | low |
+| 38 | Drivers | Each statement with a query timeout stayed in the timer's queue, its connection with it, until its time would have been up. | low |
+| 39 | Secrets | A token of more than 8 KB could not be sent. After a few restarts of a SPIFFE agent a new certificate was seen half a minute late. | low |
+| 40 | CI | What came from the mirror of Maven Central was not checked against the recorded checksums. | process |
+
+Two causes stand out. In the drivers, something that depends on more than the statement's text - the
+types bound, the database, the schema, the role - was kept under the text alone. And in the tools and
+switches, "not looked at" was reported as "nothing found".
+
+### Speed
+
+One run each on a machine with two cores:
+
+| | before | after |
+|---|---|---|
+| Redacting a dump of 197 MB, five secrets | 55.9 s | 2.3 s |
+| The same with one secret | 8.4 s | 1.2 s |
+| Masking a log line with `&` or `%` in it, five secrets | 149 µs | 10 µs |
+| Writing a credential into a request header, 200 idle threads beside it | 215 µs | 16 µs |
+
+The last two closed a shared arena for each call, which makes every thread of the process stop for a
+moment.
+
+### Open
+
+- `commit()` on a PostgreSQL transaction that has failed returns normally, although the server rolls
+  back. pgjdbc 42.7.2 does the same.
+- MySQL's cancellation ends the row of a batch that is running. The batch is ended by closing the
+  connection, about three seconds later.
+- PostgreSQL notifications that have arrived but were not taken are lost when a session is handed over.
+- PostgreSQL's metadata does not know every type. A result closed by another thread can fail with an
+  exception that is no `SQLException`.
+- R2DBC: `$1` used twice in a statement, and `getRowsUpdated` of a statement that returns rows.
+- Oracle: a CLOB output registered as a number, limits on a `REF CURSOR`, and a `DESCRIPTION_LIST` in
+  `tnsnames.ora`. MySQL: the target type of `setObject`, and a call costs six round trips.
+- A subject's ring that falls out of the cache of `SubjectKeys` is closed, also under who is using it,
+  as documented.
+- Field encryption uses Java's AES also where OpenSSL's is loaded. A trial was three to five times as
+  fast.
+- `--discover` has no detector for `password=` in a text, nor for `IDENTIFIED BY`.
+
+Not covered: Windows and macOS were not run here. SQL Server, Oracle and MongoDB were checked against
+scripted servers, and against real ones in CI only; so were the starter's changes. What each reader
+found sound was not written down, so this section does not claim it.
+
 ## The next review
 
 ### Earlier backlog
