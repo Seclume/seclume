@@ -236,7 +236,13 @@ final class HttpFraming {
      * native memory; its length is the scope's.
      */
     static SecretScope rewrite(byte[] bytes, String server) throws IOException {
-        Room out = new Room(bytes.length + 1024);
+        return rewrite(bytes, server, false);
+    }
+
+    /** As {@link #rewrite(byte[], String)}; {@code confined} for the calling thread alone. */
+    static SecretScope rewrite(byte[] bytes, String server, boolean confined)
+            throws IOException {
+        Room out = new Room(bytes.length + 1024, confined);
         try {
             // The request line as it is: its target is where an application
             // puts what its users typed - a search, a path - and the
@@ -272,11 +278,18 @@ final class HttpFraming {
      * assertion. Grown into a new scope, the old one closed and so wiped.
      */
     private static final class Room implements AutoCloseable {
+        private final boolean confined;
         private SecretScope scope;
         private int at;
 
-        Room(int size) {
-            scope = SecretScope.allocateShared(size);
+        Room(int size, boolean confined) {
+            this.confined = confined;
+            this.scope = scope(size);
+        }
+
+        private SecretScope scope(int size) {
+            return confined ? SecretScope.allocateConfined(size)
+                    : SecretScope.allocateShared(size);
         }
 
         private MemorySegment room(int more) {
@@ -285,7 +298,7 @@ final class HttpFraming {
                 if (needed > Integer.MAX_VALUE / 2) {
                     throw new IllegalStateException("a request head of " + needed + " bytes");
                 }
-                SecretScope bigger = SecretScope.allocateShared((int) Math.max(needed,
+                SecretScope bigger = scope((int) Math.max(needed,
                         2 * scope.segment().byteSize()));
                 MemorySegment.copy(scope.segment(), 0, bigger.segment(), 0, at);
                 scope.close();
@@ -386,10 +399,10 @@ final class HttpFraming {
                 SecretProvider provider = found < 0 ? null
                         : provider(plain, found, placeholderEnd, server);
                 if (provider != null) {
-                    try (SecretScope secret = SecretScope.fromProvider(provider);
-                         SecretScope credentials = SecretScope.allocate(
+                    try (SecretScope secret = SecretScope.fromProviderConfined(provider);
+                         SecretScope credentials = SecretScope.allocateConfined(
                                  found + secret.length() + plain.length - placeholderEnd);
-                         SecretScope base64 = SecretScope.allocate(Base64Off.encodedLength(
+                         SecretScope base64 = SecretScope.allocateConfined(Base64Off.encodedLength(
                                  found + secret.length() + plain.length - placeholderEnd))) {
                         MemorySegment c = credentials.segment();
                         MemorySegment.copy(plain, 0, c, ValueLayout.JAVA_BYTE, 0, found);
@@ -420,7 +433,7 @@ final class HttpFraming {
                 // Not this server's secret: the placeholder goes as it is.
                 out.put(bytes, found, placeholderEnd - found);
             } else {
-                try (SecretScope secret = SecretScope.fromProvider(provider)) {
+                try (SecretScope secret = SecretScope.fromProviderConfined(provider)) {
                     out.put(secret.segment(), secret.length());
                 }
             }

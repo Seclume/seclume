@@ -167,6 +167,16 @@ public final class SecretScope implements AutoCloseable {
     }
 
     /**
+     * An empty segment for the calling thread alone, which alone can use and close it: for
+     * what is filled, read and wiped within one method. Closing a shared arena makes every
+     * thread of the process stop for a moment - 24 microseconds with ten threads, 157 with
+     * three hundred - and a confined one costs two or three.
+     */
+    public static SecretScope allocateConfined(int capacity) {
+        return new SecretScope(Arena.ofConfined(), true, capacity);
+    }
+
+    /**
      * Explicit shared-allocation spelling, equivalent to {@link #allocate}.
      * Kept for callers that already request cross-thread ownership explicitly.
      */
@@ -195,6 +205,22 @@ public final class SecretScope implements AutoCloseable {
      * and released before the exception travels on.
      */
     public static SecretScope fromProvider(SecretProvider provider) {
+        return fromProvider(provider, false);
+    }
+
+    /**
+     * As {@link #fromProvider(SecretProvider)}, for the calling thread alone - see
+     * {@link #allocateConfined}: a secret read for one signature or one request header. A
+     * provider that is not known to write on the thread that asks it gets the shared kind: one
+     * of an application's own may well ask another thread.
+     */
+    public static SecretScope fromProviderConfined(SecretProvider provider) {
+        Class<?> kind = space.seclume.internal.ProviderFront.behind(provider).getClass();
+        return fromProvider(provider, kind == FileSecretProvider.class
+                || kind == EnvFileSecretProvider.class || kind == VaultSecretProvider.class);
+    }
+
+    private static SecretScope fromProvider(SecretProvider provider, boolean confined) {
         // Every credential this library uses is fetched here, which makes it
         // the one place worth recording - and the one place where it has to
         // be said plainly what is recorded: that a fetch happened, from what
@@ -212,7 +238,7 @@ public final class SecretScope implements AutoCloseable {
         space.seclume.jfr.SeclumeEvents.CredentialRotation event = beginRecording();
         SecretScope scope;
         try {
-            scope = read(provider);
+            scope = read(provider, confined);
         } catch (Throwable failure) {
             endRecording(event, provider, false, failure);
             space.seclume.audit.AccessLog.secretRead(provider, failure);
@@ -283,8 +309,9 @@ public final class SecretScope implements AutoCloseable {
                 : java.time.Duration.between(java.time.Instant.now(), until).toSeconds();
     }
 
-    private static SecretScope read(SecretProvider provider) {
-        SecretScope scope = allocate(provider.maxSecretLength());
+    private static SecretScope read(SecretProvider provider, boolean confined) {
+        SecretScope scope = confined ? allocateConfined(provider.maxSecretLength())
+                : allocate(provider.maxSecretLength());
         // An interrupt from before is kept for afterwards: a file channel closes itself under
         // an interrupted thread, and the password file "could not be read".
         boolean interrupted = Thread.interrupted();

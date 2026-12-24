@@ -272,7 +272,7 @@ final class Http2Requests {
                 SecretProvider provider = found < 0 ? null
                         : provider(field.value(), found, end, target);
                 if (provider != null) {
-                    SecretScope secret = SecretScope.fromProvider(provider);
+                    SecretScope secret = SecretScope.fromProviderConfined(provider);
                     secrets.add(secret);
                     spans.add(new int[] {found, end});
                     valueLength += secret.length() - (end - found);
@@ -288,7 +288,7 @@ final class Http2Requests {
             int total = length + 9 * frames + (priority == null ? 0 : 5);
             if (!secrets.isEmpty()) {
                 space.seclume.jfr.Observed.secretUse("h2", target, "header");
-                try (SecretScope out = SecretScope.allocate(total)) {
+                try (SecretScope out = SecretScope.allocateConfined(total)) {
                     write(out.segment(), decoded, spans, secrets, length);
                     sink.write(out.segment().asSlice(0, total).asByteBuffer());
                 }

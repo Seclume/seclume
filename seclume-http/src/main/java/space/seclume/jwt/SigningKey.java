@@ -156,7 +156,7 @@ final class SigningKey implements AutoCloseable {
 
     /** HMAC over the concatenation of {@code parts}, the key read and wiped around it. */
     byte[] mac(byte[]... parts) {
-        try (SecretScope key = SecretScope.fromProvider(secret)) {
+        try (SecretScope key = SecretScope.fromProviderConfined(secret)) {
             if (key.length() < hash.digestLength()) {
                 throw new IllegalStateException(algorithm + " needs a key of at least "
                         + hash.digestLength() + " bytes (RFC 7518 3.2); a shorter one can be "

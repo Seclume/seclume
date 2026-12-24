@@ -307,7 +307,7 @@ public final class EncryptedColumn {
             }
             // The value with its length in front and zeros behind, in a
             // SecretScope: it is the plaintext as much as the value itself.
-            try (SecretScope body = SecretScope.allocate((int) padded)) {
+            try (SecretScope body = SecretScope.allocateConfined((int) padded)) {
                 MemorySegment content = body.segment();
                 content.set(BE_INT, 0, (int) length);
                 MemorySegment.copy(plaintext, 0, content, LENGTH_PREFIX, length);
@@ -381,7 +381,7 @@ public final class EncryptedColumn {
                 throw new FieldEncryptionException("a padded value of " + name + " is shorter "
                         + "than its length prefix");
             }
-            try (SecretScope body = SecretScope.allocate(Math.max(1, length))) {
+            try (SecretScope body = SecretScope.allocateConfined(Math.max(1, length))) {
                 open(ciphertext, keyId, length, context, body.segment());
                 int inside = body.segment().get(BE_INT, 0);
                 if (inside < 0 || inside > length - LENGTH_PREFIX) { // mutation-equivalent: the length comes from authenticated plaintext this column wrote; only a writer holding the key could put one past it
@@ -482,7 +482,8 @@ public final class EncryptedColumn {
         if (!needsReencryption(ciphertext)) {
             return ciphertext;
         }
-        try (SecretScope plain = SecretScope.allocate(Math.max(1, plaintextLength(ciphertext)))) {
+        try (SecretScope plain = SecretScope.allocateConfined(
+                Math.max(1, plaintextLength(ciphertext)))) {
             plain.length(decrypt(ciphertext, context, plain.segment()));
             return encrypt(ring.primary(), plain.secret(), context);
         }

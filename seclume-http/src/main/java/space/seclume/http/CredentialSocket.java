@@ -154,7 +154,7 @@ final class CredentialSocket extends SSLSocket {
         space.seclume.jfr.Observed.secretUse("http", host + ":" + port,
                 text.contains(": basic ") ? "basic" : "header");
         try (SecretScope out = HttpFraming.rewrite(bytes,
-                CredentialPlaceholders.server(host, port))) {
+                CredentialPlaceholders.server(host, port), true)) {
             write(out.segment().asSlice(0, out.length()).asByteBuffer());
         }
     }

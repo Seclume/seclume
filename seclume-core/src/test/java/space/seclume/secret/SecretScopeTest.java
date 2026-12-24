@@ -131,4 +131,41 @@ class SecretScopeTest {
             }
         }
     }
+
+    /** One thread's own: no other can read or close it, and closing it stops no other. */
+    @Test
+    void aConfinedScopeIsItsThreadsAlone(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        java.nio.file.Path file = java.nio.file.Files.writeString(dir.resolve("s"), "geheim\n");
+        long open = SecretScope.open();
+        try (SecretScope own = SecretScope.allocateConfined(8);
+             SecretScope read = SecretScope.fromProviderConfined(new FileSecretProvider(file, 64));
+             SecretScope trusted = SecretScope.fromProviderConfined(new TrustingSecretProvider(
+                     new FileSecretProvider(file, 64), null));
+             SecretScope shared = SecretScope.fromProvider(new FileSecretProvider(file, 64));
+             // It may ask another thread, and that one could not write.
+             SecretScope others = SecretScope.fromProviderConfined(new CallbackSecretProvider(6,
+                     target -> {
+                         var writer = new java.util.concurrent.FutureTask<>(() -> {
+                             target.set(java.lang.foreign.ValueLayout.JAVA_BYTE, 0, (byte) 'x');
+                             return 1;
+                         });
+                         Thread.ofPlatform().start(writer);
+                         try {
+                             return writer.get();
+                         } catch (Exception e) {
+                             throw new IllegalStateException(e);
+                         }
+                     }))) {
+            assertEquals(open + 5, SecretScope.open());
+            assertEquals(6, read.length());
+            assertEquals(6, trusted.length());
+            assertEquals(1, others.length());
+            Thread other = new Thread(() -> { });
+            assertEquals(java.util.List.of(false, false, false, true, true),
+                    java.util.stream.Stream.of(own, read, trusted, shared, others)
+                            .map(scope -> scope.segment().isAccessibleBy(other)).toList());
+        }
+        assertEquals(open, SecretScope.open());
+    }
 }

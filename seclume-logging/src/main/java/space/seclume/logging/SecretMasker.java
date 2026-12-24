@@ -410,14 +410,14 @@ public final class SecretMasker implements AutoCloseable {
             return;
         }
         List<Form> mine = new ArrayList<>();
-        try (SecretScope text = SecretScope.allocate(units * 2)) {
+        try (SecretScope text = SecretScope.allocateConfined(units * 2)) {
             utf16(utf8, length, text.segment());
             mine.add(form(label, text.segment(), units));
         }
         for (boolean url : new boolean[] {false, true}) {
             base64Forms(label, utf8, length, url, mine);
         }
-        try (SecretScope escaped = SecretScope.allocate(length * 3 * 2)) {
+        try (SecretScope escaped = SecretScope.allocateConfined(length * 3 * 2)) {
             for (boolean form : new boolean[] {false, true}) {
                 int count = percent(utf8, length, form, escaped.segment());
                 if (count >= 0) {
@@ -429,7 +429,7 @@ public final class SecretMasker implements AutoCloseable {
                 }
             }
         }
-        try (SecretScope escaped = SecretScope.allocate(units * 2 * 2)) {
+        try (SecretScope escaped = SecretScope.allocateConfined(units * 2 * 2)) {
             int count = json(utf8, length, escaped.segment());
             if (count >= 0) {
                 mine.add(form(label, escaped.segment(), count));
@@ -460,8 +460,8 @@ public final class SecretMasker implements AutoCloseable {
         for (int shift = 0; shift <= 2; shift++) {
             int total = shift + length;
             int encoded = ((total + 2) / 3) * 4;
-            try (SecretScope shifted = SecretScope.allocate(total);
-                 SecretScope base64 = SecretScope.allocate(encoded * 2)) {
+            try (SecretScope shifted = SecretScope.allocateConfined(total);
+                 SecretScope base64 = SecretScope.allocateConfined(encoded * 2)) {
                 MemorySegment.copy(utf8, 0, shifted.segment(), shift, length);
                 base64(shifted.segment(), total, base64.segment());
                 boolean differs = false;
@@ -548,7 +548,7 @@ public final class SecretMasker implements AutoCloseable {
      */
     static int json(MemorySegment utf8, int length, MemorySegment out) {
         int units = utf16Units(utf8, length);
-        try (SecretScope text = SecretScope.allocate(Math.max(1, units * 2))) {
+        try (SecretScope text = SecretScope.allocateConfined(Math.max(1, units * 2))) {
             utf16(utf8, length, text.segment());
             int at = 0;
             boolean changed = false;
@@ -819,8 +819,8 @@ public final class SecretMasker implements AutoCloseable {
         int size = text.length();
         int[] from = new int[size];
         int[] to = new int[size];
-        try (SecretScope decoded = SecretScope.allocate(Math.max(2, size * 2));
-             SecretScope bytes = SecretScope.allocate(Math.max(1, size))) {
+        try (SecretScope decoded = SecretScope.allocateConfined(Math.max(2, size * 2));
+             SecretScope bytes = SecretScope.allocateConfined(Math.max(1, size))) {
             MemorySegment out = decoded.segment();
             int count = switch (view) {
                 case JSON -> unescaped(text, out, from, to);
@@ -1068,7 +1068,7 @@ public final class SecretMasker implements AutoCloseable {
 
     /** Whether the window's tag is the form's - the window copied to native memory and wiped. */
     private boolean confirmed(Chars text, int start, Form form) {
-        try (SecretScope window = SecretScope.allocate(form.length() * 2)) {
+        try (SecretScope window = SecretScope.allocateConfined(form.length() * 2)) {
             for (int i = 0; i < form.length(); i++) {
                 window.segment().set(ValueLayout.JAVA_CHAR_UNALIGNED, 2L * i,
                         text.at(start + i));
