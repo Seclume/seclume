@@ -73,8 +73,17 @@ public final class MySession implements AutoCloseable {
         }
     }
 
-    /** The result of a {@code COM_STMT_PREPARE}. */
-    public record Prepared(int statementId, int parameterCount, List<Field> fields) {
+    /**
+     * The result of a {@code COM_STMT_PREPARE}.
+     *
+     * @param sent what each parameter has been sent as so far - see {@link MyParameters#fits}
+     */
+    public record Prepared(int statementId, int parameterCount, List<Field> fields,
+                           byte[] sent) { // seclume-allow: kinds of parameters, no value
+
+        Prepared(int statementId, int parameterCount, List<Field> fields) {
+            this(statementId, parameterCount, fields, new byte[parameterCount]); // seclume-allow: kinds of parameters, no value
+        }
     }
 
     /** Connection settings. Not the password, only its source. */
@@ -1866,11 +1875,38 @@ public final class MySession implements AutoCloseable {
      * place it can be, because a plan belongs to a session.
      */
     public Prepared prepareCached(String sql) throws SQLException {
+        return prepareCached(sql, sql);
+    }
+
+    /**
+     * A plan for this statement that takes {@code parameters} as they are. A second one is kept
+     * beside the first, so a statement run with a number and a text in turns is not prepared
+     * each time.
+     */
+    public Prepared prepareCached(String sql, MyParameters parameters) throws SQLException {
+        Prepared first = prepareCached(sql, sql);
+        if (parameters.fits(first)) {
+            return first;
+        }
+        String beside = sql + SECOND;
+        Prepared second = prepareCached(sql, beside);
+        if (parameters.fits(second)) {
+            return second;
+        }
+        plans.remove(beside);
+        closeStatementLater(second.statementId());
+        return prepareCached(sql, beside);
+    }
+
+    /** Behind a statement's text in the plan cache; no statement ends with it. */
+    private static final char SECOND = '\0';
+
+    private Prepared prepareCached(String sql, String key) throws SQLException {
         settleReset();                           // the plans prepared again behind it
         if (usedSinceReset.size() < REPREPARED_AT_MOST) {
             usedSinceReset.add(sql);
         }
-        Prepared cached = plans.get(sql);
+        Prepared cached = plans.get(key);
         // Recorded by fingerprint, like everything else: a cache report that
         // listed the statements by their text would carry every value in
         // them, which is precisely the report nobody could then share.
@@ -1889,7 +1925,7 @@ public final class MySession implements AutoCloseable {
                 closeStatementLater(dropped.statementId());
             }
         }
-        plans.put(sql, fresh);
+        plans.put(key, fresh);
         return fresh;
     }
 
@@ -1960,7 +1996,7 @@ public final class MySession implements AutoCloseable {
             out.putIntLe(statement.statementId());
             out.putByte((byte) 0);                   // no cursor
             out.putIntLe(1);                         // iterations, always 1
-            parameters.write(out, statement.parameterCount());
+            parameters.write(out, statement);
             endCommand();
             channel.flush();
             readResult(handler, true);
@@ -2130,7 +2166,7 @@ public final class MySession implements AutoCloseable {
         out.putIntLe(statement.statementId());
         out.putByte((byte) 0);                    // no cursor
         out.putIntLe(1);                          // one repetition
-        parameters.write(out, statement.parameterCount());
+        parameters.write(out, statement);
         endCommand();
         pipelineGroup++;
         pipelineSql.add(sql);
@@ -2334,7 +2370,7 @@ public final class MySession implements AutoCloseable {
             out.putIntLe(statement.statementId());
             out.putByte(CURSOR_TYPE_READ_ONLY);
             out.putIntLe(1);                         // one repetition
-            parameters.write(out, statement.parameterCount());
+            parameters.write(out, statement);
             endCommand();
             channel.flush();
             readResult(null, true);
@@ -2384,8 +2420,9 @@ public final class MySession implements AutoCloseable {
      * connection in a state the next command no longer understands. The
      * failure is kept and raised once the group has been read to the end.
      */
-    public long[] executePreparedBatch(Prepared statement, MyParameters parameters,
+    public long[] executePreparedBatch(String sql, MyParameters parameters,
                                        int count, BatchBinder binder) throws SQLException {
+        Prepared statement = prepareCached(sql);
         flushPipeline();
         long[] counts = new long[count]; // seclume-allow: update counts, not a secret
         batchKeys = new long[count]; // seclume-allow: auto_increment values, not a secret
@@ -2398,6 +2435,7 @@ public final class MySession implements AutoCloseable {
             while (at < count && refused == null) {
                 int start = at;
                 int sent = 0;
+                boolean otherPlan = false;
                 sensitive = java.util.List.of();
                 while (at < count && sent < PIPELINE_ROWS
                         && channel.pending() < PIPELINE_BYTES) {
@@ -2409,11 +2447,15 @@ public final class MySession implements AutoCloseable {
                         refused = e;
                         break;
                     }
+                    if (!parameters.fits(statement)) {
+                        otherPlan = true;            // once the rows before it are answered
+                        break;
+                    }
                     WireBuffer out = command(COM_STMT_EXECUTE);
                     out.putIntLe(statement.statementId());
                     out.putByte((byte) 0);               // no cursor
                     out.putIntLe(1);                     // iterations, always 1
-                    parameters.write(out, statement.parameterCount());
+                    parameters.write(out, statement);
                     refused = dropIfTooLong();
                     if (refused != null) {
                         break;
@@ -2423,6 +2465,10 @@ public final class MySession implements AutoCloseable {
                     sent++;
                 }
                 if (sent == 0) {
+                    if (otherPlan) {
+                        statement = prepareCached(sql, parameters);
+                        continue;
+                    }
                     break;                           // refused, and nothing is in the buffer
                 }
                 channel.flush();
