@@ -35,14 +35,19 @@ public final class OfflinePrimary {
         Topology topology = Topology.unmonitored(MongoUrl.parse("mongodb://127.0.0.1:1/"
                 + "?replicaSet=rs0&serverSelectionTimeoutMS=300&authMechanism=MONGODB-OIDC"
                 + "&token-provider=file&token-path=" + token.toString().replace('\\', '/')));
-        BsonDocument primary = new BsonDocument("isWritablePrimary", BsonBoolean.TRUE)
+        BsonDocument primary = hello();
+        primary.putAll(hello);
+        topology.heard(ADDRESS, primary, 1_000_000);
+        return topology;
+    }
+
+    /** What the primary answers. */
+    static BsonDocument hello() {
+        return new BsonDocument("isWritablePrimary", BsonBoolean.TRUE)
                 .append("setName", new BsonString("rs0"))
                 .append("hosts", new BsonArray(List.of(new BsonString("127.0.0.1:1"))))
                 .append("maxWireVersion", new BsonInt32(25))
                 .append("logicalSessionTimeoutMinutes", new BsonInt32(30))
                 .append("ok", new BsonInt32(1));
-        primary.putAll(hello);
-        topology.heard(ADDRESS, primary, 1_000_000);
-        return topology;
     }
 }
