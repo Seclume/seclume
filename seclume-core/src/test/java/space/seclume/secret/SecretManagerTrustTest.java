@@ -261,6 +261,13 @@ class SecretManagerTrustTest {
         String pem = "-----BEGIN PUBLIC KEY-----\\n" + java.util.Base64.getEncoder()
                 .encodeToString(pair.getPublic().getEncoded()) + "\\n-----END PUBLIC KEY-----";
         FakeVaultServer.Handler transit = request -> {
+            if (request.path().endsWith("/login")) {
+                return new FakeVaultServer.Answer(200, "{\"auth\":{\"client_token\":"
+                        + "\"hvs.login\",\"lease_duration\":3600,\"renewable\":true}}");
+            }
+            if (request.path().endsWith("/revoke-self")) {
+                return new FakeVaultServer.Answer(204, "");
+            }
             if (request.method().equals("GET")) {
                 return new FakeVaultServer.Answer(200, "{\"data\":{\"type\":\"ecdsa-p256\","
                         + "\"latest_version\":1,\"keys\":{\"1\":{\"public_key\":\"" + pem
@@ -292,6 +299,12 @@ class SecretManagerTrustTest {
                 assertTrue(written > 0);
             }
             assertEquals(3, vault.requests().size(), "opened, tested and signed");
+            Map<String, String> loggedIn = approle(vault, "secret-tlsRootCert");
+            loggedIn.put("kms", "vault-transit");
+            loggedIn.put("key-name", "tls");
+            KmsSigningKey.of(loggedIn).close();
+            assertEquals("/v1/auth/token/revoke-self", paths(vault).getLast(),
+                    "a key that is closed gives its login back");
         }
     }
 
@@ -338,12 +351,10 @@ class SecretManagerTrustTest {
     /** A Vault that is not there has nothing to do with its certificate. */
     @Test
     void anUnreachableVaultIsNotToldAboutCertificates() throws Exception {
-        int port;
-        try (FakeVaultServer vault = vault(byVaultCa)) {
-            port = vault.port();
-        }
+        // Port 1, where nobody listens: one that had just been closed was another test's a
+        // moment later, and that one's certificate was refused.
         Map<String, String> settings = new LinkedHashMap<>(Map.of("provider", "vault", "address",
-                "https://127.0.0.1:" + port, "path", "secret/data/db", "token-provider", "file",
+                "https://127.0.0.1:1", "path", "secret/data/db", "token-provider", "file",
                 "token-path", token, "tlsRootCert", databaseCaFile));
         String said = refusal(settings);
         assertFalse(said.contains("secret-tlsRootCert"), said);
