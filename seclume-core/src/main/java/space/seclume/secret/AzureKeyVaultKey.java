@@ -148,13 +148,13 @@ final class AzureKeyVaultKey implements KmsSigningKey.Service {
 
     private String call(String method, String path, String body) throws IOException {
         try (Arena arena = Arena.ofConfined();
-             SecretScope bearer = SecretScope.fromProvider(token)) {
+             SecretScope bearer = SecretScope.fromProvider(token);
+             SecretScope header = AzureKeyVaultKey.bearer(bearer)) {
             MemorySegment answer = arena.allocate(SecretFetch.MAX_RESPONSE);
             SecretFetch.Response response = SecretFetch.send(host, port, verify, timeoutMillis,
                     method, path, body == null ? Map.of()
                             : Map.of("Content-Type", "application/json"),
-                    List.of(new SecretFetch.SecretHeader("Authorization", bearer(arena, bearer),
-                            7 + bearer.length())),
+                    List.of(new SecretFetch.SecretHeader("Authorization", header.segment(), header.length())),
                     body, answer);
             // seclume-allow: Key Vault's answer about a key - a public key, a signature or an error
             String text = new String(answer.asSlice(0, response.bodyLength())
@@ -179,13 +179,15 @@ final class AzureKeyVaultKey implements KmsSigningKey.Service {
         return said.length() > 300 ? said.substring(0, 300) + "..." : said;
     }
 
-    /** {@code Bearer } and the token, joined in native memory. */
-    static MemorySegment bearer(Arena arena, SecretScope bearer) {
-        MemorySegment value = arena.allocate(7L + bearer.length());
+    /** {@code Bearer } and the token, joined in native memory that is wiped with the scope. */
+    static SecretScope bearer(SecretScope bearer) {
+        SecretScope header = SecretScope.allocate(7 + bearer.length());
+        header.length(7 + bearer.length());
+        MemorySegment value = header.segment();
         byte[] word = {'B', 'e', 'a', 'r', 'e', 'r', ' '}; // seclume-allow: a constant word, not a secret
         MemorySegment.copy(word, 0, value, ValueLayout.JAVA_BYTE, 0, 7);
         MemorySegment.copy(bearer.segment(), 0, value, 7, bearer.length());
-        return value;
+        return header;
     }
 
     private static String field(String answer, String... path) throws IOException {

@@ -127,9 +127,12 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
         if (ignore != null && !ignore.isBlank()) {
             found.add("seclume.heapdump.ignore=" + ignore.strip());
         }
+        // YAML reads an off without quotes as the boolean, and it arrives here as "false".
         flag(found, setting, "seclume.secret-guard", "off");
+        flag(found, setting, "seclume.secret-guard", "false");
         flag(found, setting, "seclume.crypto-policy.enabled", "false");
         flag(found, setting, "seclume.crypto-policy.on-start", "off");
+        flag(found, setting, "seclume.crypto-policy.on-start", "false");
         flag(found, systemProperty, "seclume.crac.holdSecrets", "false");
         flag(found, systemProperty, "seclume.crac.holdExpiry", "release");
         flag(found, systemProperty, "seclume.allowUnverifiedSecretSources", "true");
@@ -181,7 +184,11 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
         return option(url, "tls");
     }
 
-    /** A query option of a URL, decoded and lower-cased; null when it is not there. */
+    /**
+     * A query option of a URL, decoded and lower-cased; null when it is not there. Its name
+     * is compared as the drivers compare it: {@code trust-server-certificate} is one of its
+     * spellings, and a check switched off in that one was not named here.
+     */
     static String option(String url, String name) {
         int question = url.indexOf('?');
         if (question < 0) {
@@ -191,11 +198,16 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
         String query = hash < 0 ? url.substring(question + 1) : url.substring(question + 1, hash);
         for (String pair : query.split("&")) {
             int equals = pair.indexOf('=');
-            if (equals > 0 && name.equalsIgnoreCase(pair.substring(0, equals))) {
+            if (equals > 0 && normalized(name).equals(normalized(java.net.URLDecoder.decode(
+                    pair.substring(0, equals), java.nio.charset.StandardCharsets.UTF_8)))) {
                 return java.net.URLDecoder.decode(pair.substring(equals + 1),
                         java.nio.charset.StandardCharsets.UTF_8).toLowerCase(java.util.Locale.ROOT);
             }
         }
         return null;
+    }
+
+    private static String normalized(String option) {
+        return space.seclume.internal.JdbcUrl.normalize(option);
     }
 }

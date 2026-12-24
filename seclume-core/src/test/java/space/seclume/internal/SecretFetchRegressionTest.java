@@ -163,12 +163,29 @@ class SecretFetchRegressionTest {
 
     @Test
     void aPathWithALineBreakIsRefused() throws IOException {
-        ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+        ServerSocket server = new ServerSocket(0, 5, InetAddress.getLoopbackAddress());
         try (server; Arena arena = Arena.ofConfined()) {
             assertThrows(IllegalArgumentException.class, () -> SecretFetch.sendLinkLocal(
                     "127.0.0.1", server.getLocalPort(), 2000, "GET",
                     "/x HTTP/1.1\r\nHost: elsewhere\r\n\r\nGET /y", Map.of(),
                     java.util.List.of(), arena.allocate(64)));
+            // Two characters whose lower byte is a CR and an LF: only that byte goes out.
+            for (Map<String, String> headers : java.util.List.of(Map.of("X-Vault-Namespace",
+                    "a\u010d\u010aX-Evil: 1"), Map.<String, String>of())) {
+                String path = headers.isEmpty() ? "/x\u010d\u010aX-Evil: 1" : "/x";
+                assertThrows(IllegalArgumentException.class, () -> SecretFetch.sendLinkLocal(
+                        "127.0.0.1", server.getLocalPort(), 2000, "GET", path, headers,
+                        java.util.List.of(), arena.allocate(64)));
+            }
+            // U+0100 is the first character that does not fit; U+00FF goes out as it is.
+            assertThrows(IllegalArgumentException.class, () -> SecretFetch.sendLinkLocal(
+                    "127.0.0.1", server.getLocalPort(), 2000, "GET", "/\u0100", Map.of(),
+                    java.util.List.of(), arena.allocate(64)));
+            Exception noAnswer = assertThrows(Exception.class, () -> SecretFetch.sendLinkLocal(
+                    "127.0.0.1", server.getLocalPort(), 200, "GET", "/\u00ff", Map.of(),
+                    java.util.List.of(), arena.allocate(64)));
+            org.junit.jupiter.api.Assertions.assertFalse(
+                    noAnswer instanceof IllegalArgumentException, noAnswer.toString());
         }
     }
 }

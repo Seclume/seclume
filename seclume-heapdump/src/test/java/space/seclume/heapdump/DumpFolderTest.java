@@ -209,6 +209,25 @@ class DumpFolderTest {
         }
     }
 
+    /** A secret rotated while the watch runs is looked for from the next dump on. */
+    @Test
+    void theWatchAsksForItsSettingsWithEveryDump(@TempDir Path folder) throws IOException {
+        java.util.concurrent.atomic.AtomicInteger asked =
+                new java.util.concurrent.atomic.AtomicInteger();
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder, name -> false, () -> {
+            asked.incrementAndGet();
+            return DumpFolder.Settings.discovery(Set.of());
+        }, Duration.ofHours(1), outcome -> { })) {
+            for (int dump = 1; dump <= 2; dump++) {
+                Files.write(folder.resolve("java_pid" + dump + ".hprof"),
+                        dump("ghp_" + alnum(36), true));
+                watch.checkNow();
+                assertEquals(1, watch.checkNow());
+                assertEquals(dump, asked.get());
+            }
+        }
+    }
+
     /** Watching: a dump is taken once it is finished and has stopped growing - and a failure is said once. */
     @Test
     void theWatchTakesADumpOnceItHasStoppedGrowing(@TempDir Path folder) throws Exception {

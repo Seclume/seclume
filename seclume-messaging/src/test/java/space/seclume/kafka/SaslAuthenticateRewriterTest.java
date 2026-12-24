@@ -80,23 +80,45 @@ class SaslAuthenticateRewriterTest {
             assertNotNull(out);
         }
         assertTrue(rewriter.guarding(), "nothing guards the broker's answer");
-        byte[] answer = ("Authentication failed: invalid password " + password + " for orders")
-                .getBytes(StandardCharsets.US_ASCII);
+        // The answer to request 7, between two others: a broker's name and a topic's that
+        // have four characters and more in common with the password go through as they are.
+        byte[] metadata = response(6, "Kafka-echo-broker-1.example.com topic orders-7d1e0b");
+        byte[] failed = response(7, "Authentication failed: invalid password " + password
+                + " for orders");
+        byte[] all = new byte[metadata.length * 2 + failed.length];
+        System.arraycopy(metadata, 0, all, 0, metadata.length);
+        System.arraycopy(failed, 0, all, metadata.length, failed.length);
+        System.arraycopy(metadata, 0, all, metadata.length + failed.length, metadata.length);
+        int cut = metadata.length + 5;                       // within the answer's own head
+        // What came before is passed; the guard has to know where in the stream it is.
+        rewriter.passed(ByteBuffer.wrap(all), 0, 0);
+        byte[] seen = new byte[all.length];
         try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
-            java.lang.foreign.MemorySegment plain = arena.allocate(answer.length);
-            java.lang.foreign.MemorySegment.copy(answer, 0, plain,
-                    java.lang.foreign.ValueLayout.JAVA_BYTE, 0, answer.length);
-            rewriter.mask(plain, answer.length);
-            String seen = new String(plain.toArray(java.lang.foreign.ValueLayout.JAVA_BYTE),
-                    StandardCharsets.US_ASCII);
-            assertFalse(seen.contains(password) || seen.contains("echo-7d1e"), seen);
-            assertTrue(seen.startsWith("Authentication failed"), seen);
-            java.lang.foreign.MemorySegment rest = arena.allocate(
-                    SaslAuthenticateRewriter.ECHO_GUARD_BYTES);
-            rewriter.mask(rest, SaslAuthenticateRewriter.ECHO_GUARD_BYTES);
+            for (int[] part : new int[][] {{0, cut}, {cut, all.length}}) {
+                int size = part[1] - part[0];
+                java.lang.foreign.MemorySegment plain = arena.allocate(size);
+                java.lang.foreign.MemorySegment.copy(all, part[0], plain,
+                        java.lang.foreign.ValueLayout.JAVA_BYTE, 0, size);
+                rewriter.mask(plain, size);
+                java.lang.foreign.MemorySegment.copy(plain,
+                        java.lang.foreign.ValueLayout.JAVA_BYTE, 0, seen, part[0], size);
+            }
         }
+        String text = new String(seen, metadata.length, failed.length, StandardCharsets.US_ASCII);
+        assertFalse(text.contains(password) || text.contains("echo-7d1e"), text);
+        assertTrue(text.contains("Authentication failed"), text);
+        assertArrayEquals(metadata, java.util.Arrays.copyOf(seen, metadata.length));
+        assertArrayEquals(metadata, java.util.Arrays.copyOfRange(seen,
+                metadata.length + failed.length, seen.length));
         assertFalse(rewriter.guarding(), "the copy of the secret was kept past its guard");
         client.dispose();
+    }
+
+    /** A response as a broker sends it: its size, the request's number, and what it says. */
+    private static byte[] response(int correlation, String text) {
+        byte[] body = text.getBytes(StandardCharsets.US_ASCII);
+        return ByteBuffer.allocate(8 + body.length).putInt(4 + body.length).putInt(correlation)
+                .put(body).array();
     }
 
     @Test

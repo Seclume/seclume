@@ -31,16 +31,22 @@ final class SaslAuthenticateRewriter implements SeclumeSslEngine.Outgoing,
 
     static final short SASL_AUTHENTICATE = 36;
 
-    /** The bytes after a secret went out that are masked before Kafka reads them. */
-    static final int ECHO_GUARD_BYTES = 65_536;
-
     /**
      * The secret just written, kept in native memory while the broker's answer
      * to it arrives: a broker that repeats it in its error message would put
      * it into a String of Kafka's, and into every log of the failure.
      */
     private SecretScope echoed;
-    private long echoLeft;
+    /** The request that carried it: its answer says the same number. */
+    private int echoedCorrelation;
+
+    /** The size and the correlation id every response begins with, as far as it is here. */
+    private final byte[] answerHead = new byte[8]; // seclume-allow: a size and a number, no secret
+    private int answerHeld;
+    /** Bytes of the current response still to come. */
+    private long answerLeft;
+    /** Whether that response is the one to the secret. */
+    private boolean answersTheSecret;
 
     @Override
     public synchronized boolean guarding() {
@@ -60,23 +66,64 @@ final class SaslAuthenticateRewriter implements SeclumeSslEngine.Outgoing,
         if (echoed == null) {
             return;
         }
-        space.seclume.internal.EchoMask.mask(plain, length, echoed.segment(), echoed.length());
-        echoLeft -= length;
-        if (echoLeft <= 0) {
-            echoed.close();
-            echoed = null;
+        follow(plain, length);
+    }
+
+    @Override
+    public synchronized void passed(ByteBuffer plain, int from, int length) {
+        // A view of the buffer, wherever its position is by now: only looked at.
+        follow(MemorySegment.ofBuffer(plain.duplicate().clear()).asSlice(from, length), length);
+    }
+
+    /**
+     * Goes from response to response, and masks the one to the secret.
+     *
+     * <p>That one alone. The 64 KB after a login were searched whole, and every four bytes a
+     * topic's name, a host or a record had in common with the password were starred out:
+     * brokers nobody can reach, records whose checksum is wrong.
+     */
+    private void follow(MemorySegment plain, int length) {
+        int at = 0;
+        while (at < length) {
+            if (answerLeft == 0) {
+                answerHead[answerHeld++] = plain.get(java.lang.foreign.ValueLayout.JAVA_BYTE,
+                        at++);
+                if (answerHeld < answerHead.length) {
+                    continue;
+                }
+                answerHeld = 0;
+                ByteBuffer head = ByteBuffer.wrap(answerHead);
+                int size = head.getInt(0);
+                answersTheSecret = echoed != null
+                        && (head.getInt(4) == echoedCorrelation || size < 4);
+                // Less than a header is no Kafka, and the client says so and closes. What
+                // comes until then counts as the answer.
+                answerLeft = size < 4 ? Long.MAX_VALUE : size - 4L;
+            }
+            int run = (int) Math.min(answerLeft, length - at);
+            answerLeft -= run;
+            if (answersTheSecret && echoed != null) {
+                if (run > 0) {
+                    space.seclume.internal.EchoMask.mask(plain.asSlice(at, run), run,
+                            echoed.segment(), echoed.length());
+                }
+                if (answerLeft == 0) {
+                    forgetEcho();
+                }
+            }
+            at += run;
         }
     }
 
     /** A copy of {@code secret}, kept while the broker's answer to it arrives. */
-    private synchronized void keepForTheAnswer(SecretScope secret) {
+    private synchronized void keepForTheAnswer(SecretScope secret, int correlation) {
         if (echoed != null) {
             echoed.close();
         }
         echoed = SecretScope.allocate(secret.length());
         MemorySegment.copy(secret.segment(), 0, echoed.segment(), 0, secret.length());
         echoed.length(secret.length());
-        echoLeft = ECHO_GUARD_BYTES;
+        echoedCorrelation = correlation;
     }
 
     /** Bytes of the current request not yet passed on; 0 at the start of the next. */
@@ -240,7 +287,7 @@ final class SaslAuthenticateRewriter implements SeclumeSslEngine.Outgoing,
                 MemorySegment.copy(source, placeholderEnd, o, w, end - placeholderEnd);
                 w += end - placeholderEnd;
                 out.length((int) w);
-                keepForTheAnswer(secret);
+                keepForTheAnswer(secret, plain.getInt(at + 8));
             } catch (RuntimeException e) {
                 out.close();
                 throw e;

@@ -105,6 +105,104 @@ class AccessLogTest {
         Files.writeString(file, String.join("\n", lines) + "\n", StandardCharsets.US_ASCII);
     }
 
+    /** A key that does what {@code before} does, then signs with the other. */
+    private static PrivateSigningKey asking(PrivateSigningKey key, Runnable before) {
+        return new PrivateSigningKey() {
+            @Override
+            public boolean is(String type) {
+                return key.is(type);
+            }
+
+            @Override
+            public byte[] publicKey() {
+                return key.publicKey();
+            }
+
+            @Override
+            public int sign(String digest, boolean pss, MemorySegment message, long length,
+                            MemorySegment signature) {
+                before.run();
+                return key.sign(digest, pss, message, length, signature);
+            }
+
+            @Override
+            public void close() {
+                key.close();
+            }
+        };
+    }
+
+    /**
+     * A key in a key service reads its credentials to sign a checkpoint, and that read is an
+     * entry of the very log being signed: it stood between the checkpoint's hash and the
+     * checkpoint, and no such log ever verified.
+     */
+    @Test
+    void aKeyThatReadsASecretToSignLeavesALogThatHolds() throws IOException {
+        try (PrivateSigningKey key = key()) {
+            Path file = signedLog(asking(key,
+                    () -> read(provider("InstanceRole[signing]"))), 4);
+            AccessLogVerifier.Result result = AccessLogVerifier.verify(file, key.publicKey());
+            assertTrue(result.holds(), result.toString());
+            assertTrue(Files.readString(file).contains("InstanceRole[signing]"),
+                    "the read of the signer's own credentials is missing");
+        }
+    }
+
+    /**
+     * And it may wait for another thread that reads a secret at that moment - a credentials
+     * source refreshing under its lock. The checkpoint held the log's, and both stood still
+     * for good.
+     */
+    @Test
+    void aCheckpointDoesNotHoldUpWhoeverItsKeyWaitsFor() throws Exception {
+        try (PrivateSigningKey key = key()) {
+            Object source = new Object();
+            java.util.concurrent.CountDownLatch signing =
+                    new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+            Path file = directory.resolve("waiting.jsonl");
+            AccessLog log = AccessLog.open(file, asking(key, () -> {
+                signing.countDown();
+                try {
+                    held.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                synchronized (source) {
+                    // The credentials to sign with.
+                }
+            }), null);
+            AccessLog.install(log);
+            Thread refresh = Thread.ofPlatform().daemon().start(() -> {
+                synchronized (source) {
+                    held.countDown();
+                    try {
+                        signing.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                        // A moment more, and the signer is at the lock.
+                        new java.util.concurrent.CountDownLatch(1).await(100,
+                                java.util.concurrent.TimeUnit.MILLISECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    read(provider("InstanceRole[refresh]"));
+                }
+            });
+            Thread checkpoint = Thread.ofPlatform().daemon().start(() -> {
+                try {
+                    log.checkpoint();
+                } catch (IOException | RuntimeException failed) {
+                    // Seen below: the log does not hold then.
+                }
+            });
+            refresh.join(20_000);
+            checkpoint.join(20_000);
+            assertFalse(refresh.isAlive() || checkpoint.isAlive(), "they wait for each other");
+            log.close();
+            assertTrue(AccessLogVerifier.verify(file, key.publicKey()).holds());
+        }
+    }
+
     @Test
     void readsAreRecordedAsFactsAndTheLogHolds() throws IOException {
         try (PrivateSigningKey key = key()) {

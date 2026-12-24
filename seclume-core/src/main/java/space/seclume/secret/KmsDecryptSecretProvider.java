@@ -329,12 +329,12 @@ public final class KmsDecryptSecretProvider implements SecretProvider {
 
         @Override
         public SecretFetch.Response send(MemorySegment answer) throws IOException {
-            try (Arena arena = Arena.ofConfined();
-                 SecretScope bearer = SecretScope.fromProvider(token)) {
+            try (SecretScope bearer = SecretScope.fromProvider(token);
+             SecretScope header = AzureKeyVaultKey.bearer(bearer)) {
                 return SecretFetch.send(host, port, verify, timeoutMillis, "POST",
                         "/v1/" + key + ":decrypt", Map.of("Content-Type", "application/json"),
                         List.of(new SecretFetch.SecretHeader("Authorization",
-                                AzureKeyVaultKey.bearer(arena, bearer), 7 + bearer.length())),
+                                header.segment(), header.length())),
                         body, answer);
             }
         }
@@ -410,12 +410,12 @@ public final class KmsDecryptSecretProvider implements SecretProvider {
 
         @Override
         public SecretFetch.Response send(MemorySegment answer) throws IOException {
-            try (Arena arena = Arena.ofConfined();
-                 SecretScope bearer = SecretScope.fromProvider(token)) {
+            try (SecretScope bearer = SecretScope.fromProvider(token);
+             SecretScope header = AzureKeyVaultKey.bearer(bearer)) {
                 return SecretFetch.send(host, port, verify, timeoutMillis, "POST", path,
                         Map.of("Content-Type", "application/json"),
                         List.of(new SecretFetch.SecretHeader("Authorization",
-                                AzureKeyVaultKey.bearer(arena, bearer), 7 + bearer.length())),
+                                header.segment(), header.length())),
                         body, answer);
             }
         }

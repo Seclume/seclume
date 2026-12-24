@@ -95,6 +95,42 @@ class ServerCertificateShapeTest {
         }, TlsAlertException.UNSUPPORTED_EXTENSION);
     }
 
+    /**
+     * A path is looked for through all that came, before anything says who the server is.
+     * A hundred certificates that could each have issued the others - 29 KB - took a minute
+     * of CPU, past every timeout of the login.
+     */
+    @Test
+    void anEleventhCertificateIsRefusedBeforeAnyIsRead() {
+        TlsProtocolException refused = refused(message -> times(11, message),
+                TlsAlertException.BAD_CERTIFICATE);
+        assertTrue(refused.getMessage().contains("more than 10"), refused.getMessage());
+    }
+
+    /** Ten are read and trusted; what fails then is the signature over a message changed here. */
+    @Test
+    void tenAreNotTooMany() {
+        TlsProtocolException refused = refused(message -> times(10, message),
+                TlsAlertException.DECRYPT_ERROR);
+        assertTrue(refused.getMessage().contains("CertificateVerify"), refused.getMessage());
+    }
+
+    /**
+     * The leaf's own entry - three bytes of length, the certificate, two of extensions - so
+     * many times.
+     */
+    private static byte[] times(int count, byte[] message) {
+        int entries = Handshake.HEADER + 1 + 3;
+        int entry = message.length - entries;
+        byte[] changed = java.util.Arrays.copyOf(message, entries + count * entry);
+        for (int i = 1; i < count; i++) {
+            System.arraycopy(message, entries, changed, entries + i * entry, entry);
+        }
+        grow(changed, 1, (count - 1) * entry);
+        grow(changed, Handshake.HEADER + 1, (count - 1) * entry);
+        return changed;
+    }
+
     @Test
     void theSameFlightUnchangedIsAccepted() throws IOException {
         ScriptedTlsServer server = new ScriptedTlsServer(ScriptedTlsServer.COMPLETE, leaf, key, false,

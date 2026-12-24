@@ -119,11 +119,15 @@ final class Policy {
         }
     }
 
-    /** Connects as the report does, and takes the inventory after. */
+    /**
+     * Connects as the report does, and takes the inventory after - or null when no connection
+     * came to be. An inventory of nothing breaks no rule, and a server that was down, or a
+     * URL with a typing error, was reported as one that meets the policy.
+     */
     static List<Asset> connect(String url) {
-        int status = Verify.run(url, new Report());
-        if (status != 0) {
-            System.err.println("the connection did not stand; the inventory holds what it got that far");
+        if (Verify.run(url, new Report()) != 0) {
+            System.err.println("the connection did not stand: there is nothing to judge");
+            return null;
         }
         return CryptoInventory.snapshot();
     }

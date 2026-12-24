@@ -82,6 +82,17 @@ class CryptoPolicyAutoConfigurationTest {
                 "seclume.crypto-policy.on-start", "sometimes")).close());
     }
 
+    /** {@code on-start: off} in application.yml arrives as the boolean false. */
+    @Test
+    void offAsYamlWritesItIsOff() throws Exception {
+        recordAWeakSession();
+        try (AnnotationConfigApplicationContext context = context(Map.of(
+                "seclume.crypto-policy.on-start", "false"))) {
+            context.getBean("seclumeCryptoPolicyCheck", ApplicationRunner.class)
+                    .run(new DefaultApplicationArguments());
+        }
+    }
+
     @Test
     void onStartFailStopsTheApplicationOnAFailingFinding() throws Exception {
         recordAWeakSession();

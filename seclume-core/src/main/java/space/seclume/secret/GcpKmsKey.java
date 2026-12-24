@@ -110,13 +110,14 @@ final class GcpKmsKey implements KmsSigningKey.Service {
 
     private String call(String method, String path, String body) throws IOException {
         try (Arena arena = Arena.ofConfined();
-             SecretScope bearer = SecretScope.fromProvider(token)) {
+             SecretScope bearer = SecretScope.fromProvider(token);
+             SecretScope header = AzureKeyVaultKey.bearer(bearer)) {
             MemorySegment answer = arena.allocate(SecretFetch.MAX_RESPONSE);
             SecretFetch.Response response = SecretFetch.send(host, port, verify, timeoutMillis,
                     method, path, body == null ? Map.of()
                             : Map.of("Content-Type", "application/json"),
                     List.of(new SecretFetch.SecretHeader("Authorization",
-                            AzureKeyVaultKey.bearer(arena, bearer), 7 + bearer.length())),
+                            header.segment(), header.length())),
                     body, answer);
             // seclume-allow: Cloud KMS's answer about a key - a public key, a signature or an error
             String text = new String(answer.asSlice(0, response.bodyLength())

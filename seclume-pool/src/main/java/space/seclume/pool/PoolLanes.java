@@ -19,10 +19,13 @@ final class PoolLanes {
         final String name;
         final int limit;
         final Semaphore free;
+        /** When it was last asked for, by {@link PoolLanes#clock}; a configured one is kept anyway. */
+        volatile long asked;
 
-        Lane(String name, int limit) {
+        Lane(String name, int limit, long asked) {
             this.name = name;
             this.limit = limit;
+            this.asked = asked;
             this.free = new Semaphore(limit);
         }
 
@@ -57,7 +60,7 @@ final class PoolLanes {
         Map<String, Lane> lanes = new java.util.HashMap<>();
         for (Map.Entry<String, Integer> limit : limits.entrySet()) {
             lanes.put(limit.getKey(), new Lane(limit.getKey(), check(limit.getKey(),
-                    limit.getValue(), most)));
+                    limit.getValue(), most), 0));
         }
         if (other != 0) {
             check("for the other lanes", other, most);
@@ -93,7 +96,11 @@ final class PoolLanes {
         }
         lane = others.get(name);
         if (lane != null) {
+            lane.asked = clock.getAsLong();
             return lane;
+        }
+        if (others.size() >= MOST_OTHER_LANES) {
+            dropUnused();
         }
         if (others.size() >= MOST_OTHER_LANES) {
             // Refused rather than let through: a lane that is not counted is
@@ -101,11 +108,36 @@ final class PoolLanes {
             throw new SQLTransientConnectionException(pool + " - more than "
                     + MOST_OTHER_LANES + " lanes; no connection was handed out", "08004");
         }
-        Lane made = others.computeIfAbsent(name, n -> new Lane(n, otherLimit));
+        Lane made = others.computeIfAbsent(name, n -> new Lane(n, otherLimit, clock.getAsLong()));
         if (closed) {
             open(made);
         }
         return made;
+    }
+
+    /** How long a lane is kept after it was last asked for: longer than any borrow is stalled
+     *  between asking for its lane and entering it. */
+    long keptNanos = TimeUnit.MINUTES.toNanos(1);
+    /** The time, for a test to turn. */
+    java.util.function.LongSupplier clock = System::nanoTime;
+    private long lookedAt = System.nanoTime() - TimeUnit.SECONDS.toNanos(2);
+
+    /**
+     * Forgets the lanes nobody uses any more.
+     *
+     * <p>They were kept for the life of the pool: a service whose lane is its tenant, or
+     * anything else a caller names, refused every new one after {@value #MOST_OTHER_LANES} -
+     * until its next restart, with all connections free. A lane without a borrow has nothing
+     * to remember, and is made anew the next time.
+     */
+    private synchronized void dropUnused() {
+        long now = clock.getAsLong();
+        if (now - lookedAt < Math.min(keptNanos, TimeUnit.SECONDS.toNanos(1))) {
+            return;                                // looked a moment ago
+        }
+        lookedAt = now;
+        others.values().removeIf(lane -> lane.inUse() == 0 && !lane.free.hasQueuedThreads()
+                && now - lane.asked >= keptNanos);
     }
 
     private volatile boolean closed;

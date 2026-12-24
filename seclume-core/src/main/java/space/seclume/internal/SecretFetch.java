@@ -699,6 +699,11 @@ public final class SecretFetch {
             if (c == '\r' || c == '\n' || c == 0) {
                 throw new IllegalArgumentException(what + " has a line break or a NUL in it");
             }
+            // One byte goes out for each character, the lower one: U+010A was a line feed.
+            if (c > 0xff) {
+                throw new IllegalArgumentException(what + " has a character in it that is no "
+                        + "part of a request line or a header");
+            }
         }
     }
 

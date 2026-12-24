@@ -121,6 +121,19 @@ class ResultTest {
                         .blockFirst(WAIT).getThrowable());
     }
 
+    /** The row handed to a mapping is the row until that mapping's publisher is done. */
+    @Test
+    void aMappingThatAnswersLaterReadsItsOwnRow() throws Exception {
+        List<Object> atOnce = Flux.from(rows(people()).map((row, metadata) -> row.get(0)))
+                .collectList().block(WAIT);
+        List<Object> later = Flux.from(rows(people()).flatMap(segment ->
+                Mono.delay(java.time.Duration.ofMillis(20)).map(tick ->
+                        ((Result.RowSegment) segment).row().get(0)))).collectList().block(WAIT);
+        assertEquals(atOnce, later);
+        assertTrue(later.size() > 1, "one row shows nothing");
+        awaitClosed();
+    }
+
     @Test
     void aMappingThatAnswersNullIsAnError() throws Exception {
         StepVerifier.create(rows(people()).map((row, metadata) -> null))

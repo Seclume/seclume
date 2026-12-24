@@ -298,7 +298,19 @@ public final class DumpFolder {
      */
     public static Watch watch(Path folder, java.util.function.Predicate<String> named,
             Settings settings, Duration interval, Consumer<Outcome> listener) {
-        return new Watch(folder, java.util.Objects.requireNonNull(named), settings, interval,
+        java.util.Objects.requireNonNull(settings);
+        return watch(folder, named, () -> settings, interval, listener);
+    }
+
+    /**
+     * The same, with the settings asked for anew for every dump it takes on - for a watch that
+     * outlives its secrets: a password rotated since the watch began was not looked for.
+     */
+    public static Watch watch(Path folder, java.util.function.Predicate<String> named,
+            java.util.function.Supplier<Settings> settings, Duration interval,
+            Consumer<Outcome> listener) {
+        return new Watch(folder, java.util.Objects.requireNonNull(named),
+                java.util.Objects.requireNonNull(settings), interval,
                 listener);
     }
 
@@ -307,7 +319,7 @@ public final class DumpFolder {
 
         private final Path folder;
         private final java.util.function.Predicate<String> named;
-        private final Settings settings;
+        private final java.util.function.Supplier<Settings> settings;
         private final Consumer<Outcome> listener;
         private final Map<Path, Long> sizes = new HashMap<>();
         /** Dumps that could not be redacted, by when they were written: tried again only if rewritten. */
@@ -315,8 +327,9 @@ public final class DumpFolder {
         private final Thread thread;
         private volatile boolean closed;
 
-        private Watch(Path folder, java.util.function.Predicate<String> named, Settings settings,
-                Duration interval, Consumer<Outcome> listener) {
+        private Watch(Path folder, java.util.function.Predicate<String> named,
+                java.util.function.Supplier<Settings> settings, Duration interval,
+                Consumer<Outcome> listener) {
             this.folder = folder;
             this.named = named;
             this.settings = settings;
@@ -369,7 +382,7 @@ public final class DumpFolder {
                     seen.put(dump, size);
                     Long before = sizes.get(dump);
                     if (before != null && before == size && due(dump)) {
-                        Outcome outcome = redact(dump, settings);
+                        Outcome outcome = redact(dump, settings.get());
                         if (!outcome.ok() && !outcome.deleted()) {
                             failed.put(dump, written);
                         }

@@ -23,8 +23,14 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
 
     /** See {@link #networkTimeout}; 0 for none. */
     private volatile int timeoutMillis;
-    /** When the current read or write began; 0 while nothing waits. */
-    private volatile long busySince;
+    /** When the read under way began; 0 while none waits. */
+    private volatile long readingSince;
+    /**
+     * And the write. Two, because two threads can be at it - a cancellation writes while the
+     * statement's own thread waits in a read: with one between them, the end of the write
+     * said that nothing was waiting, and the read had no timeout any more.
+     */
+    private volatile long writingSince;
     /** Closed by the watch rather than by anybody else. */
     private volatile boolean timedOut;
     /** When bytes last went either way - for saying why a connection ended. */
@@ -136,14 +142,14 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
                 throw quiet > quietMillis * 1_000_000L ? afterSilence(quiet, e) : e;
             }
         } else {
-            busySince = System.nanoTime();
+            readingSince = System.nanoTime();
             try {
                 read = channel.read(into);
             } catch (IOException e) {
                 throw timedOut ? timeout(e)
                         : quiet > quietMillis * 1_000_000L ? afterSilence(quiet, e) : e;
             } finally {
-                busySince = 0;
+                readingSince = 0;
             }
         }
         if (read < 0 && quiet > quietMillis * 1_000_000L) {
@@ -169,14 +175,14 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
                 throw quiet > quietMillis * 1_000_000L ? afterSilence(quiet, e) : e;
             }
         } else {
-            busySince = System.nanoTime();
+            writingSince = System.nanoTime();
             try {
                 written = channel.write(from);
             } catch (IOException e) {
                 throw timedOut ? timeout(e)
                         : quiet > quietMillis * 1_000_000L ? afterSilence(quiet, e) : e;
             } finally {
-                busySince = 0;
+                writingSince = 0;
             }
         }
         if (written > 0) {
@@ -209,7 +215,10 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
 
     @Override
     public long busySince() {
-        return busySince;
+        long reading = readingSince;
+        long writing = writingSince;
+        // The one that has waited longer; nanoTime has no order but by difference.
+        return reading == 0 || (writing != 0 && writing - reading < 0) ? writing : reading;
     }
 
     @Override
@@ -276,7 +285,7 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
         if (!channel.isOpen()) {
             return true;
         }
-        if (System.nanoTime() - lastTraffic < quietMillis * 1_000_000L || busySince != 0) {
+        if (System.nanoTime() - lastTraffic < quietMillis * 1_000_000L || busySince() != 0) {
             return false;
         }
         try {

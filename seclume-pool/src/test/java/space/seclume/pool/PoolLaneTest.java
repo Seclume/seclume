@@ -253,6 +253,62 @@ class PoolLaneTest {
         }
     }
 
+    /**
+     * The names are the callers' - a tenant, a user: after 4,096 of them every new one was
+     * refused for as long as the pool lived, with all its connections free.
+     */
+    @Test
+    void lanesNobodyUsesAnyMoreMakeRoom() throws Exception {
+        PoolSettings settings = settings();
+        settings.setOtherLaneLimit(1);
+        PoolLanes lanes = PoolLanes.of(settings);
+        lanes.keptNanos = 0;
+        PoolLanes.Lane held = PoolLane.call("held", lanes::current);
+        lanes.enter(held, 0);
+        for (int i = 0; i < 3 * PoolLanes.MOST_OTHER_LANES; i++) {
+            PoolLanes.Lane lane = PoolLane.call("tenant-" + i, lanes::current);
+            lanes.enter(lane, 0);
+            lane.free.release();
+        }
+        // The one in use is still counted: its second borrow finds it full.
+        org.junit.jupiter.api.Assertions.assertSame(held, PoolLane.call("held", lanes::current));
+        assertThrows(SQLTransientConnectionException.class, () -> lanes.enter(held, 0));
+        assertTrue(lanes.inUse().size() <= PoolLanes.MOST_OTHER_LANES, "too many are kept");
+    }
+
+    /** Kept for its time to the nanosecond, and looked through once a second at most. */
+    @Test
+    void aLaneIsForgottenWhenItsTimeIsOver() throws Exception {
+        long kept = java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        long second = java.util.concurrent.TimeUnit.SECONDS.toNanos(1);
+        PoolSettings settings = settings();
+        settings.setOtherLaneLimit(1);
+        // A first look in vain, and then pairs of a time and whether there is room by then.
+        for (long[] look : new long[][] {{0, kept, 1},
+            {kept - 1, kept, 0, kept + second - 2, 0, kept + second - 1, 1}}) {
+            PoolLanes lanes = PoolLanes.of(settings);
+            long began = System.nanoTime();
+            long[] now = {began};
+            lanes.clock = () -> now[0];
+            lanes.keptNanos = kept;
+            for (int i = 0; i < PoolLanes.MOST_OTHER_LANES; i++) {
+                PoolLane.call("tenant-" + i, lanes::current);
+            }
+            now[0] = began + look[0];
+            assertThrows(SQLTransientConnectionException.class,
+                    () -> PoolLane.call("one more", lanes::current));
+            for (int i = 1; i + 1 < look.length; i += 2) {
+                now[0] = began + look[i];
+                if (look[i + 1] == 1) {
+                    assertEquals("one more", PoolLane.call("one more", lanes::current).name);
+                } else {
+                    assertThrows(SQLTransientConnectionException.class,
+                            () -> PoolLane.call("one more", lanes::current));
+                }
+            }
+        }
+    }
+
     @Test
     void aLimitOutsideThePoolIsRefused() {
         PoolSettings settings = settings();

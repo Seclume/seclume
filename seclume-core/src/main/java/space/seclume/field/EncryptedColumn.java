@@ -350,7 +350,7 @@ public final class EncryptedColumn {
         return ciphertext.length - OVERHEAD - (padded(ciphertext) ? LENGTH_PREFIX : 0);
     }
 
-    private static boolean padded(byte[] ciphertext) {
+    static boolean padded(byte[] ciphertext) {
         return (ciphertext[1] & PADDED) != 0;
     }
 
