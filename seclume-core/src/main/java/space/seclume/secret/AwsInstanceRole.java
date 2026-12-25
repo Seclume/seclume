@@ -658,7 +658,7 @@ public final class AwsInstanceRole {
 
     /** Wipes what is kept. */
     synchronized void close() {
-        wipes++;
+        wipes++; // mutation-equivalent: (++ to --) another number is all that counts
         wipe();
     }
 

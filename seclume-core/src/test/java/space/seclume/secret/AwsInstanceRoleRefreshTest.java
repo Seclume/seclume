@@ -223,25 +223,33 @@ class AwsInstanceRoleRefreshTest {
     /** A checkpoint wipes what there is; a set asked for before it came afterwards, and stayed. */
     @Test
     void whatWasAskedForBeforeACheckpointIsNotKept() throws Exception {
-        java.util.concurrent.CountDownLatch asking = new java.util.concurrent.CountDownLatch(1);
-        java.util.concurrent.CountDownLatch answer = new java.util.concurrent.CountDownLatch(1);
+        var ofTwo = new java.util.concurrent.CountDownLatch[] {
+            new java.util.concurrent.CountDownLatch(1), new java.util.concurrent.CountDownLatch(1)};
         java.util.concurrent.atomic.AtomicInteger times =
                 new java.util.concurrent.atomic.AtomicInteger();
         java.util.List<SecretScope> second = new java.util.concurrent.CopyOnWriteArrayList<>();
+        boolean[] refused = {false};
         AwsInstanceRole slow = new AwsInstanceRole(() -> {
             int time = times.incrementAndGet();
             SecretScope key = secret("key-" + time);
-            if (time == 2) {
+            SecretScope token = secret("token-" + time);
+            if (time == 2 || time == 4) {
                 second.add(key);
-                asking.countDown();
+                second.add(token);
+                ofTwo[0].countDown();
                 try {
-                    answer.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                    ofTwo[1].await(30, java.util.concurrent.TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
             }
+            if (refused[0]) {
+                key.close();
+                token.close();
+                throw new SecretUnavailableException("a refusal");
+            }
             return new AwsInstanceRole.Fetched("ASIA" + time, clock.instant().plusSeconds(3600),
-                    key, secret("token-" + time));
+                    key, token);
         }, clock);
         try {
             assertEquals("ASIA1", slow.use((id, key, token) -> id));
@@ -250,14 +258,31 @@ class AwsInstanceRoleRefreshTest {
                     () -> slow.use((id, key, token) -> id));
             Thread.ofPlatform().start(asked);
             org.junit.jupiter.api.Assertions.assertTrue(
-                    asking.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                    ofTwo[0].await(10, java.util.concurrent.TimeUnit.SECONDS));
             slow.close();
-            answer.countDown();
+            ofTwo[1].countDown();
             assertEquals("ASIA3", asked.get(10, java.util.concurrent.TimeUnit.SECONDS));
-            assertThrows(IllegalStateException.class, () -> second.getFirst().segment());
+            for (SecretScope each : second) {
+                assertThrows(IllegalStateException.class, each::segment);
+            }
             assertEquals("ASIA3", slow.use((id, key, token) -> id));
+            // And where none came, the reason is told.
+            clock.later(3600 - 200);
+            refused[0] = true;
+            ofTwo[0] = new java.util.concurrent.CountDownLatch(1);
+            ofTwo[1] = new java.util.concurrent.CountDownLatch(1);
+            var none = new java.util.concurrent.FutureTask<>(
+                    () -> slow.use((id, key, token) -> id));
+            Thread.ofPlatform().start(none);
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    ofTwo[0].await(10, java.util.concurrent.TimeUnit.SECONDS));
+            slow.close();
+            ofTwo[1].countDown();
+            assertEquals("a refusal", assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> none.get(10, java.util.concurrent.TimeUnit.SECONDS)).getCause()
+                    .getMessage());
         } finally {
-            answer.countDown();
+            ofTwo[1].countDown();
             slow.close();
         }
     }

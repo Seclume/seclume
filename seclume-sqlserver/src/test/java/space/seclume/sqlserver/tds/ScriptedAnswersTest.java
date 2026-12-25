@@ -570,6 +570,7 @@ class ScriptedAnswersTest {
         java.util.Map<String, Answer> stopped = new java.util.LinkedHashMap<>();
         stopped.put("a waitfor", new Answer().done(0, 0, 0));
         stopped.put("a write of no row", new Answer().done(COUNT, INSERT, 0));
+        stopped.put("a number that is no count", new Answer().done(0, INSERT, 1));
         stopped.put("a write and what came behind it", new Answer().done(MORE | COUNT, INSERT, 1));
         stopped.put("a write, then a waitfor",
                 new Answer().done(MORE | COUNT, INSERT, 1).done(0, 0, 0));
@@ -590,6 +591,18 @@ class ScriptedAnswersTest {
                 assertEquals("HY008", assertThrows(SQLException.class,
                         () -> statement.execute("a text")).getSQLState(), each.getKey());
             }
+        }
+    }
+
+    /** The server's word for it alone does as well: the ATTENTION went out by another way. */
+    @Test
+    void anAnswerThatSaysItWasCancelledWas() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(
+                request -> new Answer().done(0x20, 0, 0).bytes());
+        try (Connection connection = server.connect();
+             Statement statement = connection.createStatement()) {
+            assertEquals("HY008", assertThrows(SQLException.class,
+                    () -> statement.execute("a text")).getSQLState());
         }
     }
 }
