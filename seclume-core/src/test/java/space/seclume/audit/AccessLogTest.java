@@ -680,7 +680,9 @@ class AccessLogTest {
             assertEquals(0, signers());
         }
         Path descriptors = Path.of("/proc/self/fd");
-        assumeTrue(Files.isDirectory(descriptors), "only Linux lists what is open");
+        if (!Files.isDirectory(descriptors)) {
+            return;                                 // only Linux lists what is open
+        }
         try (var open = Files.list(descriptors)) {
             assertEquals(List.of(), open.map(descriptor -> {
                 try {

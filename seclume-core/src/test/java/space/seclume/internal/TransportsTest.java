@@ -117,7 +117,8 @@ class TransportsTest {
     /** The login is watched with the same bound as the connect. */
     @Test
     void theLoginsSilenceIsBoundToo() throws Exception {
-        try (java.net.ServerSocket server = new java.net.ServerSocket(0, 1,
+        // Nobody accepts them: with room for one, macOS and Windows leave the second outside.
+        try (java.net.ServerSocket server = new java.net.ServerSocket(0, 50,
                 java.net.InetAddress.getLoopbackAddress())) {
             try (Transport opened = Transports.open("socket", "127.0.0.1", server.getLocalPort(),
                     7_000)) {
