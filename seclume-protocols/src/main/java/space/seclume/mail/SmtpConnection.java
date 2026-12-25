@@ -150,7 +150,17 @@ public final class SmtpConnection implements AutoCloseable {
             command("RSET");
             throw new MailException(-1, "the server took none of the recipients: " + refused);
         }
-        expect(command("DATA"), 354, "DATA");
+        Reply data = command("DATA");
+        if (data.code != 354) {
+            // The envelope stands until it is taken back: every message after this one was
+            // refused for a MAIL FROM within another.
+            try {
+                command("RSET");
+            } catch (IOException gone) {
+                abandon();
+            }
+            expect(data, 354, "DATA");
+        }
         try (DotStuffing body = new DotStuffing()) {
             message.writeTo(body);
             body.finish();

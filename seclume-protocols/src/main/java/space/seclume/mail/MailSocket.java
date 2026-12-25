@@ -103,9 +103,9 @@ final class MailSocket extends Socket {
         }
         MailWire opened = settings.protocol == MailSettings.Protocol.IMAP
                 ? ImapLogin.open(settings) : Pop3Login.open(settings);
-        if (timeout > 0) {
-            opened.timeout(timeout);
-        }
+        // The URL's was for the login. From here on it is what this socket was given, none by
+        // default, as getSoTimeout says: an IDLE waits for a message as long as it takes.
+        opened.timeout(timeout);
         String greeting = settings.protocol == MailSettings.Protocol.IMAP
                 ? "* PREAUTH [seclume] logged in as " + settings.user + "\r\n"
                 : "+OK [seclume] logged in as " + settings.user + "\r\n";

@@ -44,6 +44,8 @@ final class FakeSmtpServer implements AutoCloseable {
     boolean smtpUtf8 = false;
     boolean injectAfterStartTls;
     boolean requireAuth = true;
+    /** What the next DATA is refused with, once. */
+    volatile String refuseData;
 
     // what it saw
     final List<Received> received = new CopyOnWriteArrayList<>();
@@ -256,7 +258,10 @@ final class FakeSmtpServer implements AutoCloseable {
                 reply("530 5.7.0 Authentication required");
                 return;
             }
-            reset();
+            if (from != null) {
+                reply("503 5.5.1 nested MAIL command");
+                return;
+            }
             mailCommand = line;
             from = between(line, '<', '>');
             reply("250 OK");
@@ -279,6 +284,12 @@ final class FakeSmtpServer implements AutoCloseable {
         private void data() throws IOException {
             if (recipients.isEmpty()) {
                 reply("503 RCPT first");
+                return;
+            }
+            String refusal = refuseData;
+            if (refusal != null) {
+                refuseData = null;
+                reply(refusal);
                 return;
             }
             reply("354 go ahead");

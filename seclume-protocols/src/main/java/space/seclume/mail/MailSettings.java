@@ -39,7 +39,9 @@ import space.seclume.secret.SecretProviders;
  *       server offers it and LOGIN otherwise; XOAUTH2 is only ever chosen by
  *       name, because its secret is a token, not a password;
  *   <li>{@code tlsRootCert} or {@code tlsPin} for a CA the JVM does not know,
- *       {@code connectTimeout} and {@code timeout} in milliseconds,
+ *       {@code connectTimeout} and {@code timeout} in milliseconds - with
+ *       Jakarta Mail for the login, and {@code mail.imap.timeout} or
+ *       {@code mail.pop3.timeout} from there on,
  *       {@code ehlo} for the name this client gives in EHLO;
  *   <li>everything else is the secret provider's, as in a JDBC URL. A
  *       password in the URL is refused.
