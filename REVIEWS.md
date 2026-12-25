@@ -1297,7 +1297,7 @@ real ones in CI only. Windows and macOS paths were read and not run.
 - `Indexes`, `Bsons`, `SeclumeDatabase` and `EncryptedFields` of the MongoDB driver, and the changes
   of #433.
 
-## Round 24 - 24 December 2026
+## Round 24 - 24 and 25 December 2026
 
 The changes of round 23 were read again, and with them the whole repository in six parts, each by a
 reader of its own: the core with round 23's changes, PostgreSQL beside pgjdbc, the other drivers with
@@ -1305,7 +1305,13 @@ XA, the integrations with MongoDB, the TLS stack with pool and failover, and the
 A finding counted once it had been run: against PostgreSQL 16 and MySQL 8, a scripted server, or the
 class itself.
 
-All are fixed in [#436](https://github.com/Seclume/seclume/pull/436), each with a test.
+The fixes were then read by three more, one for the drivers beside pgjdbc and the MariaDB driver, one
+for the rest of the changes with field encryption and R2DBC, and one for the modules read least, the
+platform code and the workflows. What they found is numbered 41 to 69. Seven of those came in
+with the first fixes and were never released: 41, 42, 43, 45, 46, 53 and 57.
+
+All are fixed in [#436](https://github.com/Seclume/seclume/pull/436), each with a test; 68 and 69 are a
+workflow and a text.
 
 | # | Area | Finding | Severity |
 |---|------|---------|----------|
@@ -1349,6 +1355,35 @@ All are fixed in [#436](https://github.com/Seclume/seclume/pull/436), each with 
 | 38 | Drivers | Each statement with a query timeout stayed in the timer's queue, its connection with it, until its time would have been up. | low |
 | 39 | Secrets | A token of more than 8 KB could not be sent. After a few restarts of a SPIFFE agent a new certificate was seen half a minute late. | low |
 | 40 | CI | What came from the mirror of Maven Central was not checked against the recorded checksums. | process |
+| 41 | PostgreSQL | A tenant's context set in a transaction that ended as text (`commit`) was kept in the driver. A rollback of the next borrower's set it again: he read the rows of the tenant before. | high |
+| 42 | PostgreSQL | When the first run of a batch with generated keys failed, the next one read its keys with the columns of another statement. | high |
+| 43 | Oracle | A batch refused before it was sent gave the counts of the batch before, as if its rows had been written. | high |
+| 44 | PostgreSQL | An `Integer` in one row of a batch and a `Long` in another were compared as texts, and so was everything under `rewriteBatchedInserts`. | high |
+| 45 | PostgreSQL | With auto-commit off, `isValid` and a description of a statement opened the transaction. HikariCP could not start with an isolation level. | medium |
+| 46 | PostgreSQL | A batch with generated keys kept its plan through `ALTER TABLE`, and each later one failed. | medium |
+| 47 | PostgreSQL | A fetch size or a row limit cut the count and the keys of a write. A `COPY` as a prepared statement cost the connection. | medium |
+| 48 | PostgreSQL | `with ... select ... for update` was taken for a write, functions could not be called in a batch, dates and times had no type in `values`, and NaN was refused for a `real`. | low |
+| 49 | SQL Server | Number 15 held for batches only: a single write that was done was still reported as cancelled. | medium |
+| 50 | MySQL | An insert of several rows had one key where a value held the word `select`. | low |
+| 51 | MariaDB | Before 11.1, `setReadOnly` and the isolation level failed: those servers know the variables by their old names only. After a deadlock a branch of a transaction could not be given up there. | medium |
+| 52 | heapcheck | `--dump` with an empty, a cut or another file said that nothing was found, and ended with 0. | medium |
+| 53 | Heap dumps | A redacted copy that was packed afterwards was taken for a raw dump, and deleted with `--delete-unredactable`. | medium |
+| 54 | HTTP | The head of an answer could take twice its limit, and after a time-out on a kept connection the request went out a second time. | medium |
+| 55 | HTTP | The token in hand was given up before the next was there. | low |
+| 56 | Vault | Number 27 did not hold where a login has ended: with Vault sealed, no connection could be opened. All waited while one asked. | medium |
+| 57 | AWS, inventory | Credentials asked for before a checkpoint were kept after it. Of two servers behind one name the one with the old certificate was forgotten at each connection to the other. | low |
+| 58 | Field encryption | A deterministic column whose padding was changed no longer found the rows written before, and a rotation called them current. | medium |
+| 59 | R2DBC | 38 options, `requireAuth` and `maxResultBytes` among them, were dropped without a word. | medium |
+| 60 | R2DBC | The commit of a transaction that had failed was reported as done. `LOCK_WAIT_TIMEOUT` of a transaction had no effect. | medium |
+| 61 | R2DBC | The result of a statement whose caller had given up stayed open until the connection closed. Counts of writes that return rows were missing. Comments within comments, `]]` and `$` in names were read otherwise than by the servers. | low |
+| 62 | JPA | The converters kept the first ring of keys for good. | low |
+| 63 | Mail | After a message that was refused, each further one on the connection was. | medium |
+| 64 | Mail | The login's time limit stayed on the connection and cut an IMAP `IDLE`, while `getSoTimeout` said there was none. | medium |
+| 65 | Metrics | Beside another flight recording every statement counted as slow. | low |
+| 66 | DPAPI | `raw()` lost the entropy, and the blob could not be opened. | low |
+| 67 | Keys in PEM files | A key behind another block, as `openssl ecparam -genkey` writes it, was refused as encrypted. | low |
+| 68 | CI | A gate that was renamed was not named as changed. | process |
+| 69 | Admission chart | That a chart rendered without the cluster makes a new CA each time was written nowhere. | low |
 
 Two causes stand out. In the drivers, something that depends on more than the statement's text - the
 types bound, the database, the schema, the role - was kept under the text alone. And in the tools and
@@ -1364,9 +1399,13 @@ One run each on a machine with two cores:
 | The same with one secret | 8.4 s | 1.2 s |
 | Masking a log line with `&` or `%` in it, five secrets | 149 µs | 10 µs |
 | Writing a credential into a request header, 200 idle threads beside it | 215 µs | 16 µs |
+| MySQL batch of 1000 rows, texts and numbers mixed, 1 ms away | 1519 ms | 23 ms |
+| MySQL, choosing the database it is in already, 20 times with five statements | 220 round trips | 120 |
+| PostgreSQL, allocated for 10 000 rows with a timestamp | 3.4 MB | 2.0 MB |
+| MySQL, the same | 3.0 MB | 1.8 MB |
 
-The last two closed a shared arena for each call, which makes every thread of the process stop for a
-moment.
+The third and the fourth closed a shared arena for each call, which makes every thread of the process
+stop for a moment. The batch of 1000 rows took 58 ms before this round: the fix of number 1 made it slow.
 
 ### Open
 
@@ -1377,7 +1416,13 @@ moment.
 - PostgreSQL notifications that have arrived but were not taken are lost when a session is handed over.
 - PostgreSQL's metadata does not know every type. A result closed by another thread can fail with an
   exception that is no `SQLException`.
-- R2DBC: `$1` used twice in a statement, and `getRowsUpdated` of a statement that returns rows.
+- R2DBC: `$1` used twice in a statement goes as two parameters, and `declare @n` is taken for one.
+- MySQL: the keys of an insert of several rows are asked for before another insert, or there is one only.
+- PostgreSQL allocates 700 bytes more for each execution than before this round, for the types of the
+  parameters. No difference in time could be measured.
+- The TLS stack reads the header and the body of a record with a call each. Reading ahead took ten
+  thousand rows from 180 calls to 37 and little off the time; a hand-over would have to know what was
+  read ahead.
 - Oracle: a CLOB output registered as a number, limits on a `REF CURSOR`, and a `DESCRIPTION_LIST` in
   `tnsnames.ora`. MySQL: the target type of `setObject`, and a call costs six round trips.
 - A subject's ring that falls out of the cache of `SubjectKeys` is closed, also under who is using it,
@@ -1386,9 +1431,33 @@ moment.
   fast.
 - `--discover` has no detector for `password=` in a text, nor for `IDENTIFIED BY`.
 
-Not covered: Windows and macOS were not run here. SQL Server, Oracle and MongoDB were checked against
-scripted servers, and against real ones in CI only; so were the starter's changes. What each reader
-found sound was not written down, so this section does not claim it.
+### Reviewed, nothing found
+
+The first six readers did not write down what they found sound. The three after them did. Run, not
+only read:
+
+- PostgreSQL beside pgjdbc: 84 forms of statements and 1922 combinations of `setObject`, results with a
+  fetch size in turns with failures and savepoints between, keys in batches and out of them, XA with
+  one phase and two, and hand-overs with open results.
+- Cancellations from another thread for four seconds: 825 statements, no neighbour hit.
+- MySQL beside the MariaDB driver: keys, plans by type and database, and values of 20 MB.
+- The search for secrets in a dump against a plain one: 6000 files, 295 273 hits, no difference; and the
+  forms of 20 000 secrets.
+- `seclume-keys` with a certificate and a key exchanged in either order, and with half a file.
+- The admission server at the size of the chart, with 10 000 connections that say nothing.
+
+By reading: confined scopes and their 37 callers, the access log, PKCS#11, the MongoDB changes, field
+encryption in documents and JPA, LDAP and the mail logins, the Kafka, Redis, NATS and RabbitMQ parts,
+the Windows calls against their signatures, and triggers, permissions and pinned actions of the
+workflows.
+
+### Not covered
+
+- Windows and macOS were not run here. SQL Server, Oracle and MongoDB were checked against scripted
+  servers, and against real ones in CI only; so were the starter's and the metrics' changes.
+- No broker was run. Several classes of the messaging module, the stores for IMAP and POP3,
+  `SeclumeSslEngine`, `SecretMasker` and the detectors were not read again.
+- The long workflows were searched for the points above, not read line by line.
 
 ## The next review
 

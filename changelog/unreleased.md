@@ -22,8 +22,15 @@ Everything merged since the last release, in full - each pull request adds its e
 - **MySQL: `getGeneratedKeys` after an insert of several rows returns a key for each.**
 - **A URL whose options stand behind `;` is refused.** seclume's stand behind `?`, with `&` between them.
 - **`seclume-verify`:** `--audit-verify` with a key ends with 3 for an empty log, `--policy` and `--quantum` with 2 for
-  an inventory without a cryptographic asset. **heapcheck** ends with 2 for a packed dump (`.hprof.gz`) and for a
-  folder with an unfinished one.
+  an inventory without a cryptographic asset. **heapcheck** ends with 2 for a dump or a recording that is packed, cut
+  short, empty or something else, and for a folder with an unfinished one. It said that nothing was found.
+- **R2DBC: every option is passed on.** 38 of the drivers' options, `requireAuth`, `maxResultRows` and
+  `sessionVariables` among them, were dropped without a word; what stands in a URL takes effect now.
+- **R2DBC: committing a PostgreSQL transaction in which a statement failed is an `R2dbcRollbackException`**; the server
+  rolls it back, and the commit was reported as done. `LOCK_WAIT_TIMEOUT` of a transaction is honoured, and refused on
+  Oracle, which has no setting for it.
+- **`needsReencryption` is true for a value whose length does not fit the column's padding**, so a rotation rewrites the
+  rows of a padding before. Name it with `Padding.formerly(...)`, so that `searchTerms` finds them until then.
 - **`searchTerms` of a deterministic column with a padding returns twice as many values**, for the rows written
   before the padding. Make as many `?` as it returns.
 - **Starter: switches take their own words only.** `seclume.logging.redact` is `true` or `false`,
@@ -159,16 +166,34 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Security: the access log no longer ends in silence.** Closing it interrupted its checkpoint, and a thread with its
   interrupt flag set closed the file for all.
 - **HTTP: an answer nobody asked for is nobody's.** On a kept connection it was taken for the answer to the next request,
-  and every later request got the one before. A `POST` no longer fails on a connection the server has closed.
+  and every later request got the one before. A `POST` no longer fails on a connection the server has closed. After a
+  time-out a request is not sent again: it was, on a kept connection, a `DELETE` too.
+- **HTTP: an OAuth token is used until the next one is there.** It was given up first, and a token endpoint that was busy for
+  a moment failed every request.
+- **R2DBC: the result of a statement whose caller has given up is closed**, writes that return rows have a count, and
+  comments within comments, `]]` and `$` or `#` in names are read as the servers read them.
+- **Mail: a message the server refuses at `DATA` no longer spoils the ones after it** on that connection, and an IMAP `IDLE`
+  is no longer cut by the login's time limit.
+- **JPA: `EncryptedStringConverter` and `EncryptedBytesConverter` follow `FieldKeys.install`.** They kept the first ring.
+- **Keys: a private key is found behind other blocks of a PEM file**, as `openssl ecparam -genkey` writes it.
+  `DpapiSecretProvider.raw()` keeps the entropy.
+- **`seclume.query.slow` counts what is over its threshold** also beside another flight recording.
 - **MySQL: a prepared statement keeps to the types and the database it runs with.** After a number a text was compared
   as a number, and after `setCatalog` or `USE` it ran in the database before. `BigDecimal` beyond 65 digits is no longer
   cut. The pool's reset on 8.0 no longer takes away the rights granted on a database.
+- **MariaDB before 11.1: `setReadOnly` and the isolation level work.** They failed with `Unknown system variable`. After a
+  deadlock, a branch of an XA transaction can be rolled back.
 - **MySQL: smaller fixes.** `setAutoCommit(true)` after a failed statement, the count of a call, the types of its outputs,
   statements that cannot be prepared, values of 16 MB and more.
 - **SQL Server: a transaction the server ended is told.** After a deadlock in a part of an answer that was skipped,
   `commit()` returned. Nulls without a type, long outputs, statements after `setCatalog`, and statements that write and
   return rows.
 - **PostgreSQL: results with a fetch size have a portal each**; read side by side they ended early or mixed.
+- **PostgreSQL: the rows of a batch are typed together.** An `Integer` in one row and a `Long` in the next were compared as
+  texts, and so was everything under `rewriteBatchedInserts`. `java.time` values and `java.sql.Date` have their types, so
+  that `values (?, ?)` takes them.
+- **PostgreSQL: a write with generated keys under a fetch size or `setMaxRows`** has its whole count and all its keys.
+  `with ... select ... for update` is no write. A function can be called in a batch.
 - **PostgreSQL: a `COPY` run as a statement is refused instead of waiting for good**, and a stream that fails leaves the
   connection usable. A late cancellation no longer hits the next statement. Keys after a batch, calls of functions, typed
   arrays, JDBC escapes, session context after a rollback, and the reason of a fatal error. A host that is starting,
@@ -661,6 +686,10 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Heap-dump redaction looks for all secrets in one pass.** 197 MB with five secrets: 2.3 s instead of 55.9 s. heapcheck
   uses the same search.
 - **Log masking: a line with `&` or `%` in it takes 10 µs**, not 149, with five secrets.
+- **`getTimestamp` allocates less**: 10 000 rows with one take 2.0 MB on PostgreSQL instead of 3.4, 1.8 on MySQL instead
+  of 3.0. The JDK's calendar is asked only near a change of the zone's offset.
+- **MySQL: choosing the database a connection is in already keeps its statements prepared**, and the fingerprint for the
+  flight recorder is made once for each statement.
 - **A credential in a request header takes 16 µs with 200 threads beside it**, not 215. `SecretScope.allocateConfined` and
   `fromProviderConfined` are for what one thread fills, reads and wipes.
 - **PostgreSQL: `bytea`, wide rows and `timestamptz`.** Against pgjdbc, reading 1 MB of `bytea` took 5.4 times as long

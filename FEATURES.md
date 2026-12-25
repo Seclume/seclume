@@ -833,6 +833,12 @@ r2dbc:seclume:postgresql://app@db.internal/orders?provider=file&path=/run/secret
   and `DatabaseClient` on top. A connection given back is reset like a JDBC one.
 - **Transactions, savepoints, isolation, generated keys, batches, BLOB/CLOB, a text of
   several statements** with one result each.
+- **Every option of the JDBC driver**, by its name in the URL or as an option of the factory. A
+  transaction's `LOCK_WAIT_TIMEOUT` is put back at its end; Oracle has no such setting and refuses it.
+- **A statement given up by its caller** runs to its end at the server, and its result is closed.
+  `setStatementTimeout` ends it there.
+- **A commit that is a rollback fails.** PostgreSQL answers the commit of a transaction in which a
+  statement failed with a rollback; the caller gets an `R2dbcRollbackException`.
 - **R2DBC's errors**: SQLSTATE classes become `R2dbcBadGrammarException`,
   `R2dbcDataIntegrityViolationException`, `R2dbcTimeoutException` and the rest.
 

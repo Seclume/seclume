@@ -79,6 +79,10 @@ overlapping windows, which finds what the search array by array would. In `--sec
 entry not starting with a dot is a secret; outside `--in-target`, an entry that is not a readable
 file - a sub-directory included - stops the check with exit code 2 instead of being skipped.
 
+What is searched has to be whole. A heap dump or a recording that was cut short, an empty file and
+one that is neither are refused with exit code 2: "nothing found" in half a dump says nothing of
+the other half.
+
 ## What holds it
 
 An offset says a credential is in the dump; an audit needs the line of code. So for every
@@ -146,7 +150,9 @@ How it works:
   ended, and what it holds it holds.
 - **Not packed ones.** `-XX:HeapDumpGzipLevel` makes the JVM write a `.hprof.gz`. Nothing is found
   in a packed file, so it is named as not redacted, and `--dump` refuses one with exit 2. The
-  starter warns of the option when the application starts.
+  starter warns of the option when the application starts. A redacted copy you pack yourself
+  (`.redacted.hprof.gz`) is left alone, and `--delete-unredactable` waits a minute before it takes a
+  packed one for finished.
 - **Out of memory.** The redaction itself needs some heap. When there is none it is tried again on
   the next looks, up to ten times.
 - **A secret file that cannot be read** makes `--watch` leave the dumps as they are until it can:
