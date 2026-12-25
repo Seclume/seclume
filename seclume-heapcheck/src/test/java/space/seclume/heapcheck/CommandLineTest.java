@@ -101,7 +101,6 @@ class CommandLineTest {
         }
     }
 
-    /** --discover alone is a check; a detector that does not exist is a typo, not a filter. */
     /** With the first and the last record of a heap dump, and {@code text} between them. */
     private static String whole(String text) {
         return "JAVA PROFILE 1.0.2\0" + text + ",\0\0\0\0\0\0\0\0";
@@ -130,6 +129,7 @@ class CommandLineTest {
         }
     }
 
+    /** --discover alone is a check; a detector that does not exist is a typo, not a filter. */
     @Test
     void discoverAloneRunsAndAnUnknownDetectorIsRefused(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
