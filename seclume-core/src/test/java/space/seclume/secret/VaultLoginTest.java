@@ -695,4 +695,71 @@ class VaultLoginTest {
         assertEquals(java.util.Map.of("address", "https://vault.corp:443", "auth-method",
                 "approle"), VaultLogin.at(settings, "vault.corp", 443));
     }
+
+    /**
+     * The token of the login ends while Vault is sealed. The password read with it does not:
+     * the login that got no answer was taken for a refusal, and every new connection failed.
+     */
+    @Test
+    void aStoredSecretOutlivesTheTokenWhileVaultDoesNotAnswer() throws Exception {
+        MovingClock clock = new MovingClock(Instant.parse("2026-12-24T09:00:00Z"));
+        java.util.concurrent.atomic.AtomicInteger status = new java.util.concurrent.atomic.AtomicInteger(200);
+        try (FakeVaultServer vault = new FakeVaultServer(context, request -> new FakeVaultServer.Answer(
+                status.get(), request.path().endsWith("/login") ? login("hvs.a", 1200, false)
+                : "{\"lease_id\":\"\",\"lease_duration\":0,\"data\":{\"data\":{\"password\":\"kv\"}}}"));
+             VaultSecretProvider provider = provider(vault, "secret/data/app", login(vault,
+                     VaultLogin.Method.KUBERNETES, null, "app", fixed(JWT), clock), clock)) {
+            assertEquals("kv", read(provider));
+            for (int answer : new int[] {503, 429}) {
+                status.set(answer);
+                for (int minutes : new int[] {19, 2, 60}) {
+                    clock.advance(Duration.ofMinutes(minutes));
+                    assertEquals("kv", read(provider), answer + " after " + minutes);
+                }
+            }
+            status.set(403);
+            clock.advance(Duration.ofMinutes(2));
+            assertThrows(SecretUnavailableException.class, () -> read(provider),
+                    "a refusal is believed");
+        }
+    }
+
+    /** One thread asks; the others do not wait for Vault's silence, each a timeout long. */
+    @Test
+    void theOthersTakeWhatIsInHandWhileOneAsks() throws Exception {
+        MovingClock clock = new MovingClock(Instant.parse("2026-12-24T09:00:00Z"));
+        java.util.concurrent.CountDownLatch asked = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch answer = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+        try (FakeVaultServer vault = new FakeVaultServer(context, request -> {
+            if (reads.incrementAndGet() > 1) {
+                asked.countDown();
+                try {
+                    answer.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return new FakeVaultServer.Answer(200, "{\"lease_id\":\"\",\"lease_duration\":0,"
+                    + "\"data\":{\"data\":{\"password\":\"kv" + reads.get() + "\"}}}");
+        });
+             VaultSecretProvider provider = provider(vault, "secret/data/app", fixed("hvs.a"),
+                     clock)) {
+            assertEquals("kv1", read(provider));
+            clock.advance(Duration.ofMinutes(2));
+            var first = new java.util.concurrent.FutureTask<>(() -> read(provider));
+            Thread.ofPlatform().start(first);
+            assertTrue(asked.await(20, java.util.concurrent.TimeUnit.SECONDS));
+            var other = new java.util.concurrent.FutureTask<>(() -> provider.currentUser() + " "
+                    + read(provider));
+            Thread.ofPlatform().start(other);
+            assertEquals("null kv1", other.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertFalse(first.isDone());
+            answer.countDown();
+            assertEquals("kv2", first.get(20, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals("kv2", read(provider));
+        } finally {
+            answer.countDown();
+        }
+    }
 }

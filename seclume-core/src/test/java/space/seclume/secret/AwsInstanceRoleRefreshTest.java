@@ -219,4 +219,46 @@ class AwsInstanceRoleRefreshTest {
         assertEquals(clock.instant().plusSeconds(3600), slow.validUntil());
         slow.close();
     }
+
+    /** A checkpoint wipes what there is; a set asked for before it came afterwards, and stayed. */
+    @Test
+    void whatWasAskedForBeforeACheckpointIsNotKept() throws Exception {
+        java.util.concurrent.CountDownLatch asking = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch answer = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger times =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.List<SecretScope> second = new java.util.concurrent.CopyOnWriteArrayList<>();
+        AwsInstanceRole slow = new AwsInstanceRole(() -> {
+            int time = times.incrementAndGet();
+            SecretScope key = secret("key-" + time);
+            if (time == 2) {
+                second.add(key);
+                asking.countDown();
+                try {
+                    answer.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return new AwsInstanceRole.Fetched("ASIA" + time, clock.instant().plusSeconds(3600),
+                    key, secret("token-" + time));
+        }, clock);
+        try {
+            assertEquals("ASIA1", slow.use((id, key, token) -> id));
+            clock.later(3600 - 200);
+            var asked = new java.util.concurrent.FutureTask<>(
+                    () -> slow.use((id, key, token) -> id));
+            Thread.ofPlatform().start(asked);
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    asking.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            slow.close();
+            answer.countDown();
+            assertEquals("ASIA3", asked.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertThrows(IllegalStateException.class, () -> second.getFirst().segment());
+            assertEquals("ASIA3", slow.use((id, key, token) -> id));
+        } finally {
+            answer.countDown();
+            slow.close();
+        }
+    }
 }

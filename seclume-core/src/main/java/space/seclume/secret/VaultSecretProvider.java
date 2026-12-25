@@ -200,7 +200,40 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
     }
 
     @Override
-    public synchronized int writeSecret(MemorySegment target) {
+    public int writeSecret(MemorySegment target) {
+        synchronized (lending) {
+            if (lent != null) {
+                return copy(lent, target);
+            }
+        }
+        return writeCurrent(target);
+    }
+
+    /**
+     * What the others take while one thread asks Vault again: a secret that has no end and no
+     * user of its own. They all waited for that one, and for as long as Vault said nothing it
+     * was the timeout for each connection - to be told that the one in hand is used.
+     */
+    private SecretScope lent;
+    private final Object lending = new Object();
+
+    private void lend(SecretScope secret) {
+        synchronized (lending) {
+            lent = secret;
+        }
+    }
+
+    private int copy(SecretScope secret, MemorySegment target) {
+        int length = secret.length();
+        if (length > target.byteSize()) {
+            throw new SecretUnavailableException("the secret from " + path + " is " + length
+                    + " bytes and does not fit into the " + target.byteSize() + " provided");
+        }
+        MemorySegment.copy(secret.segment(), 0, target, 0, length);
+        return length;
+    }
+
+    private synchronized int writeCurrent(MemorySegment target) {
         if (closed) {
             throw new SecretUnavailableException("this Vault provider is closed");
         }
@@ -209,25 +242,13 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
         if (mine != null && mine != generation && mine == previousGeneration
                 && previousCredential != null) {
             // This thread's user is the one before: its password, not the new one.
-            int length = previousCredential.length();
-            if (length > target.byteSize()) {
-                throw new SecretUnavailableException("the secret from " + path + " is " + length
-                        + " bytes and does not fit into the " + target.byteSize() + " provided");
-            }
-            MemorySegment.copy(previousCredential.segment(), 0, target, 0, length);
-            return length;
+            return copy(previousCredential, target);
         }
         if (cached == null || (dueForRefresh() && !userHandedOut)) {
             renewOrRefresh();
         }
         userHandedOut = false;
-        int length = cached.length();
-        if (length > target.byteSize()) {
-            throw new SecretUnavailableException("the secret from " + path + " is " + length
-                    + " bytes and does not fit into the " + target.byteSize() + " provided");
-        }
-        MemorySegment.copy(cached.segment(), 0, target, 0, length);
-        return length;
+        return copy(cached, target);
     }
 
     @Override
@@ -266,7 +287,16 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
      * together.
      */
     @Override
-    public synchronized String currentUser() {
+    public String currentUser() {
+        synchronized (lending) {
+            if (lent != null) {
+                return null;                    // what is lent has none
+            }
+        }
+        return userNow();
+    }
+
+    private synchronized String userNow() {
         if (closed) {
             throw new SecretUnavailableException("this Vault provider is closed");
         }
@@ -284,6 +314,17 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
      * by its role's {@code max_ttl} ends whatever is asked for.
      */
     private void renewOrRefresh() {
+        // The one that is replaced stays open for as long as this one is current: nobody
+        // reads what is lent after it was wiped.
+        lend(validUntil == null && username == null ? cached : null);
+        try {
+            askVault();
+        } finally {
+            lend(null);
+        }
+    }
+
+    private void askVault() {
         // A lease fetched under a token that has since been replaced is
         // revoked with that token, however often it is renewed: fetch anew.
         // Checked again afterwards, since the renewal itself may have needed
@@ -314,11 +355,15 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
     }
 
     /** Vault was not reached, or could not answer (sealed, a standby, too many requests). */
-    private static final class NoAnswer extends SecretUnavailableException {
+    static final class NoAnswer extends SecretUnavailableException {
         private static final long serialVersionUID = 1L;
 
         NoAnswer(String message, Throwable cause) {
             super(message, cause);
+        }
+
+        static boolean is(int status) {
+            return status >= 500 || status == 429;
         }
     }
 
@@ -414,7 +459,7 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
                 login.forget(true);
                 response = fetch(answer.segment());
             }
-            if (response.status() >= 500 || response.status() == 429) {
+            if (NoAnswer.is(response.status())) {
                 throw new NoAnswer("Vault answered " + response.status() + " for " + path
                         + ": sealed, a standby or overloaded", null);
             }

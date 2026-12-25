@@ -75,6 +75,11 @@ public final class AwsInstanceRole {
     /** What a credentials source answered; package-private for the parser's tests. */
     record Fetched(String accessKeyId, Instant expires, SecretScope secretKey,
                            SecretScope sessionToken) {
+
+        void wipe() {
+            secretKey.close();
+            sessionToken.close();
+        }
     }
 
     /** Where the credentials come from; package-private for the refresh's tests. */
@@ -324,6 +329,7 @@ public final class AwsInstanceRole {
 
     private Held current() {
         Instant now = clock.instant();
+        int before;
         synchronized (this) {
             if (secretKey == null) {
                 refresh(source.fetch(), now);       // none to go on with: everybody waits
@@ -340,6 +346,7 @@ public final class AwsInstanceRole {
                 return held();
             }
             fetching = true;
+            before = wipes;
         }
         // One asks for the next set, outside the lock; the others go on with the one at hand.
         Fetched fetched = null;
@@ -354,7 +361,13 @@ public final class AwsInstanceRole {
             }
         }
         synchronized (this) {
-            if (fetched != null) {
+            if (fetched != null && wipes != before) {
+                // Asked for before a checkpoint, and not to be in its image.
+                fetched.wipe();
+                if (secretKey == null) {
+                    refresh(source.fetch(), now);
+                }
+            } else if (fetched != null) {
                 refresh(fetched, now);
             } else if (secretKey == null || !clock.instant().isBefore(expires)) {
                 throw failure;
@@ -419,7 +432,7 @@ public final class AwsInstanceRole {
     /** Takes {@code fetched} on; under the lock. */
     private void refresh(Fetched fetched, Instant now) {
         askAgain = now.plusSeconds(RETRY_SECONDS);
-        close();
+        wipe();
         accessKeyId = fetched.accessKeyId();
         secretKey = fetched.secretKey();
         sessionToken = fetched.sessionToken();
@@ -640,8 +653,16 @@ public final class AwsInstanceRole {
         return text.toString();
     }
 
+    /** How often what is kept was wiped: one who asks for the next set may hear of it so. */
+    private int wipes;
+
     /** Wipes what is kept. */
     synchronized void close() {
+        wipes++;
+        wipe();
+    }
+
+    private void wipe() {
         if (secretKey != null) {
             secretKey.close();
             sessionToken.close();

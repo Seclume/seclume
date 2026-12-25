@@ -541,10 +541,15 @@ public final class VaultLogin implements SecretProvider, ExpiringCredentials {
                         new SecretFetch.SecretBody(request.segment(), request.length()),
                         answer.segment());
             } catch (IOException e) {
-                throw new SecretUnavailableException("cannot reach Vault at " + host + ":" + port
-                        + " to log in: " + e.getMessage(), e);
+                throw new VaultSecretProvider.NoAnswer("cannot reach Vault at " + host + ":"
+                        + port + " to log in: " + e.getMessage(), e);
             }
             answer.length(response.bodyLength());
+            if (VaultSecretProvider.NoAnswer.is(response.status())) {
+                // Not a refusal: what was read with the last token stays in use where it can.
+                throw new VaultSecretProvider.NoAnswer("Vault answered the login at auth/" + mount
+                        + " with " + response.status() + ": sealed, a standby or overloaded", null);
+            }
             if (!response.ok()) {
                 // The answer is not quoted: an error from a login endpoint is
                 // not a place to go looking for what is in it.

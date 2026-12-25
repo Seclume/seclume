@@ -76,6 +76,9 @@ public final class CryptoInventory {
             Map<String, String> facts) {
     }
 
+    /** How long a certificate is not seen before a newer one of its name replaces it. */
+    static final java.time.Duration REPLACED_AFTER = java.time.Duration.ofDays(1);
+
     /** TLS sessions and certificates kept at most - the oldest are dropped. */
     public static final int MAX_SESSIONS = 512;
 
@@ -220,7 +223,7 @@ public final class CryptoInventory {
         }
     }
 
-    private static void certificate(X509Certificate certificate, String peer, Instant now) {
+    static void certificate(X509Certificate certificate, String peer, Instant now) {
         String[] key = algorithmOf(certificate.getPublicKey().getEncoded());
         Map<String, String> facts = new LinkedHashMap<>();
         facts.put("subject", certificate.getSubjectX500Principal().getName());
@@ -231,11 +234,14 @@ public final class CryptoInventory {
         facts.put("peer", peer);
         String ref = "certificate:" + facts.get("issuer") + ":" + facts.get("serialNumber");
         // The one this peer had for that name before: replaced, it stayed in the inventory for
-        // good, and the policy failed for an expiry that is nobody's any more.
+        // good, and the policy failed for an expiry that is nobody's any more. Not seen for a
+        // day: behind one name may be several servers, and one that still has the old
+        // certificate is what the policy is there to find.
         Instant until = certificate.getNotAfter().toInstant();
         SESSIONS.values().removeIf(old -> old.kind() == Kind.CERTIFICATE && !old.ref().equals(ref)
                 && peer.equals(old.source()) && facts.get("subject").equals(old.name())
-                && old.expires() != null && old.expires().isBefore(until));
+                && old.expires() != null && old.expires().isBefore(until)
+                && old.lastUsed().isBefore(now.minus(REPLACED_AFTER)));
         seen(ref, Kind.CERTIFICATE, facts.get("subject"), key[0], number(key[1]),
                 peer, now, certificate.getNotAfter().toInstant(), facts);
     }
