@@ -271,4 +271,24 @@ class ConvertersTest {
                 null) { });
         assertEquals("Ssn[patient.ssn, deterministic]", new Ssn().toString());
     }
+
+    /** A ring read again - a rotation, a context that starts anew in one JVM - replaces the first. */
+    @Test
+    void theRingInstalledLaterIsTheOneUsed() {
+        Name name = new Name();
+        Scan scan = new Scan();
+        for (int round = 0; round < 2; round++) {
+            try (FieldKeys keys = ring()) {
+                FieldKeys.install(keys);
+                for (int i = 0; i < 2; i++) {
+                    assertEquals("Ada", name.convertToEntityAttribute(
+                            name.convertToDatabaseColumn("Ada")));
+                    assertArrayEquals(new byte[] {1, 2}, scan.convertToEntityAttribute(
+                            scan.convertToDatabaseColumn(new byte[] {1, 2})));
+                }
+            }
+        }
+        FieldKeys.install(null);
+        assertThrows(IllegalStateException.class, () -> name.convertToDatabaseColumn("Ada"));
+    }
 }
