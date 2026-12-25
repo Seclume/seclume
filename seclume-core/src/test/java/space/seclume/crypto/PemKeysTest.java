@@ -25,7 +25,8 @@ class PemKeysTest {
 
     private static String found(String file, int length) {
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment encoded = arena.allocateFrom(file, StandardCharsets.US_ASCII);
+            MemorySegment encoded = arena.allocateFrom(file, StandardCharsets.US_ASCII)
+                    .asSlice(0, length);               // nothing behind it may be read
             return new String(PemKeys.privateKey(encoded, length).toArray(ValueLayout.JAVA_BYTE),
                     StandardCharsets.US_ASCII);
         }
@@ -45,12 +46,26 @@ class PemKeysTest {
         assertEquals(plain, found(CERTIFICATE + plain));
     }
 
+    @Test
+    void blanksBehindALabelAreNoneOfIt() {
+        assertEquals(KEY.replace("KEY-----\nA", "KEY----- \t\nA"),
+                found(CURVE + KEY.replace("KEY-----\nA", "KEY----- \t\nA") + " \n"));
+    }
+
+    /** The end of the block is where it says END, though the file ends there too. */
+    @Test
+    void aFileThatEndsInTheLastLabel() {
+        String cut = KEY.substring(0, KEY.indexOf("EC PRIVATE KEY", 20));
+        assertEquals(cut.strip(), found(CURVE + cut));
+    }
+
     /** Without one it is for the decoder to say what is wrong. */
     @Test
     void whatHoldsNoKeyIsLeftAsItIs() {
         for (String none : new String[] {"", "0\u0003der", CERTIFICATE, CURVE + "-----BEGIN ",
             "-----BEGIN PUBLIC KEY-----\nAA\n-----END PUBLIC KEY-----\n", "-----END PRIVATE KEY-----",
-            KEY.substring(0, KEY.indexOf("-----END")), "PRIVATE KEY-----"}) {
+            KEY.substring(0, KEY.indexOf("-----END")), "PRIVATE KEY-----",
+            "-----BEGIN \n", "\n-----BEGIN \n"}) {
             assertEquals(none, found(none), none);
         }
         assertEquals(CURVE + KEY.substring(0, 40), found(CURVE + KEY, CURVE.length() + 40),

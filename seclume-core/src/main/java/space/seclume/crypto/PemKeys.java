@@ -21,7 +21,7 @@ final class PemKeys {
      */
     static MemorySegment privateKey(MemorySegment encoded, int length) {
         long from = -1;
-        for (long i = 0; i < length; i++) {
+        for (long i = 0; i < length; i++) { // mutation-equivalent: (< to <=) nothing begins at the end
             if (at(encoded, length, i, BEGIN)) {
                 from = at(encoded, length, lineEnd(encoded, length, i) - KEY.length(), KEY) ? i : -1;
             } else if (from >= 0 && at(encoded, length, i, END)) {
@@ -31,20 +31,20 @@ final class PemKeys {
         return encoded.asSlice(0, length);
     }
 
-    /** Behind the last character of the line, blanks and the line break left out. */
+    /** Behind the last character of the line, which has one that is no blank. */
     private static long lineEnd(MemorySegment encoded, int length, long at) {
         long end = at;
         while (end < length && encoded.get(ValueLayout.JAVA_BYTE, end) != '\n') {
             end++;
         }
-        while (end > at && encoded.get(ValueLayout.JAVA_BYTE, end - 1) <= ' ') {
+        while (encoded.get(ValueLayout.JAVA_BYTE, end - 1) <= ' ') {
             end--;
         }
         return end;
     }
 
     private static boolean at(MemorySegment encoded, int length, long at, String text) {
-        if (at < 0 || at + text.length() > length) {
+        if (at < 0 || at > length - text.length()) {
             return false;
         }
         for (int i = 0; i < text.length(); i++) {
