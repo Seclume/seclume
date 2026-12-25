@@ -51,6 +51,10 @@ public final class MySession implements AutoCloseable {
     private static final int SERVER_STATUS_AUTOCOMMIT = 0x0002;
     /** The EOF flag that says this block was the last one. */
     private static final int SERVER_STATUS_LAST_ROW_SENT = 0x0080;
+    /** What the statement changed of the session stands at the end of the packet. */
+    private static final int SERVER_SESSION_STATE_CHANGED = 0x4000;
+    /** Among those changes: the database. */
+    private static final int SESSION_TRACK_SCHEMA = 1;
     private static final byte COM_STMT_CLOSE = 0x19;
     private static final byte COM_STMT_RESET = 0x1a;
     private static final byte COM_RESET_CONNECTION = 0x1f;
@@ -734,6 +738,7 @@ public final class MySession implements AutoCloseable {
             opened.settings = settings;
             opened.loginDatabase = settings.database() == null ? "" : settings.database();
             opened.database = opened.loginDatabase;
+            opened.elsewhere = false;            // the login's own OK says where it is, too
             opened.askServerIdentity();
             return opened;
         } catch (SQLException e) {
@@ -782,6 +787,9 @@ public final class MySession implements AutoCloseable {
             }
             if (Boolean.TRUE.equals(LOCAL_DATA.get())) {
                 wanted |= MyCapabilities.LOCAL_FILES;   // loadDataLocal=true - see loadData
+            }
+            if (greeting.version().contains("MariaDB")) {
+                wanted |= MyCapabilities.SESSION_TRACK;
             }
             int clientCapabilities = wanted & greeting.capabilities();
             if (!MyCapabilities.has(clientCapabilities, MyCapabilities.PROTOCOL_41)) {
@@ -1475,6 +1483,7 @@ public final class MySession implements AutoCloseable {
 
     /** The password itself in a packet of its own - only ever inside TLS. */
     private void sendClearPassword(Settings settings) throws IOException {
+        channel.nextPacketCarriesTheCredential();
         WireBuffer out = channel.beginPacket();
         int at = out.position();
         out.putZeroes(512);
@@ -1754,6 +1763,45 @@ public final class MySession implements AutoCloseable {
     }
 
     /**
+     * The server says which database the session is in now. MariaDB lets dynamic SQL choose one
+     * - {@code execute immediate 'use x'}, and a procedure that does it - and no text here
+     * tells: a pool's next borrower was in the last one's database, reading and writing its
+     * tables, and the plans at hand were still those of the database before.
+     */
+    private void nowIn(String name) {
+        if (!name.equals(database)) {
+            leaveDatabase();
+            if (!staying) {
+                database = name;
+            }
+        }
+    }
+
+    /** The end of an OK packet: its words, and what the statement changed of the session. */
+    private void readSessionState(WireBuffer in) throws IOException {
+        MyPackets.skipLengthEncodedString(in);
+        int end = behind(in, channel.packetRemaining());
+        while (in.position() < end) {
+            int type = in.getByte();
+            int next = behind(in, end - in.position());
+            if (type == SESSION_TRACK_SCHEMA) {
+                nowIn(MyPackets.readLengthEncodedString(in));
+            }
+            in.position(next);
+        }
+    }
+
+    /** Where what begins here with its length ends. */
+    private static int behind(WireBuffer in, int most) throws IOException {
+        int start = in.position();
+        long length = MyPackets.readLengthEncoded(in);
+        if (length < 0 || length > most - (in.position() - start)) {
+            throw new IOException("the server's session state is longer than its packet");
+        }
+        return in.position() + (int) length;
+    }
+
+    /**
      * Chooses a database. Where it is the one the session is in, the plans stay: a pool's
      * tenant chosen at every borrow is, as often as not, the one of the borrow before.
      */
@@ -1802,6 +1850,16 @@ public final class MySession implements AutoCloseable {
         elsewhere = false;
         database = loginDatabase;
         return true;
+    }
+
+    /** Its answer. The name in it is the same database, however the server writes it. */
+    private void readBackInLoginDatabase() throws SQLException, IOException {
+        staying = true;
+        try {
+            readOkOrError("returning to the login's database");
+        } finally {
+            staying = false;
+        }
     }
 
     /** Whether the answer to that is still to be read. */
@@ -2653,6 +2711,7 @@ public final class MySession implements AutoCloseable {
                 long[] keys = new long[sent]; // seclume-allow: auto_increment values, not a secret
                 for (int i = 0; i < sent; i++) {
                     try {
+                        channel.answersToCome(sent - i);
                         readResult(null, true);
                         counts[start + i] = affectedRows;
                         keys[i] = lastInsertId;
@@ -2663,6 +2722,7 @@ public final class MySession implements AutoCloseable {
                         counts[start + i] = java.sql.Statement.EXECUTE_FAILED;
                     }
                 }
+                channel.answersToCome(0);
                 System.arraycopy(keys, 0, batchKeys, start, sent);
             }
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
@@ -3016,7 +3076,7 @@ public final class MySession implements AutoCloseable {
             }
             if (databaseOwed) {
                 databaseOwed = false;
-                readOkOrError("returning to the login's database");
+                readBackInLoginDatabase();
             }
             if (variablesOwed) {
                 variablesOwed = false;
@@ -3243,7 +3303,7 @@ public final class MySession implements AutoCloseable {
                 readOkOrError("putting the login's roles back");
             }
             if (database) {
-                readOkOrError("returning to the login's database");
+                readBackInLoginDatabase();
             }
             if (variables) {
                 readOkOrError("setting the sessionVariables again");
@@ -3335,7 +3395,7 @@ public final class MySession implements AutoCloseable {
             fields = List.of();
             return null;
         }
-        if (first == MyPackets.EOF && channel.packetRemaining() < 9) {
+        if (endsRows(first)) {
             // A short 0xfe packet is an EOF, not a result.
             channel.endPacket();
             fields = List.of();
@@ -3464,10 +3524,7 @@ public final class MySession implements AutoCloseable {
                 closeIfConnectionFailure(failure);
                 throw failure;
             }
-            // A 0xfe packet under nine bytes ends the result. Longer it
-            // would be a row that happens to start with 0xfe - hence the
-            // length check and not just the first byte.
-            if (first == MyPackets.EOF && channel.packetRemaining() < 9) {
+            if (endsRows(first)) {
                 in.skip(1);
                 if (MyCapabilities.has(capabilities, MyCapabilities.DEPRECATE_EOF)) {
                     affectedRows = MyPackets.readLengthEncoded(in);
@@ -3475,6 +3532,9 @@ public final class MySession implements AutoCloseable {
                     statusFlags = in.getShortLe() & 0xffff;
                     channel.answerFinished();
                     warnings = in.getShortLe() & 0xffff;
+                    if (saysWhatChanged()) {
+                        readSessionState(in);
+                    }
                 } else {
                     warnings = in.getShortLe() & 0xffff;
                     statusFlags = in.getShortLe() & 0xffff;
@@ -3495,7 +3555,24 @@ public final class MySession implements AutoCloseable {
         }
     }
 
-    private void readOk(WireBuffer in) {
+    /**
+     * Whether a packet ends the rows. Its first byte is 0xfe, and so is that of a row whose
+     * first value has 16 MB and more: what the server says at the end is never that long, and
+     * has less than nine bytes unless it says what the statement changed of the session.
+     */
+    private boolean endsRows(int first) {
+        int length = channel.packetRemaining();
+        return first == MyPackets.EOF && (length < 9 || length < MyPackets.MAX_PAYLOAD
+                && MyCapabilities.has(capabilities, MyCapabilities.SESSION_TRACK));
+    }
+
+    /** Of the packet just read: whether its end is what {@link #readSessionState} takes. */
+    private boolean saysWhatChanged() {
+        return (statusFlags & SERVER_SESSION_STATE_CHANGED) != 0
+                && MyCapabilities.has(capabilities, MyCapabilities.SESSION_TRACK);
+    }
+
+    private void readOk(WireBuffer in) throws IOException {
         in.skip(1);
         affectedRows = MyPackets.readLengthEncoded(in);
         lastInsertId = MyPackets.readLengthEncoded(in);
@@ -3504,8 +3581,18 @@ public final class MySession implements AutoCloseable {
             channel.answerFinished();
             warnings = in.getShortLe() & 0xffff;
             insertedRows = 1;
-            if (affectedRows > 1 && lastInsertId != 0) {
-                insertedRows = insertedRows(in.readString(channel.packetRemaining()));
+            if (affectedRows > 1 && lastInsertId != 0 && channel.packetRemaining() > 0) {
+                int words = in.position();
+                long length = MyPackets.readLengthEncoded(in);
+                if (length < 0 || length > channel.packetRemaining()) {
+                    in.position(words);          // the protocol's text has it without a length
+                    length = channel.packetRemaining();
+                }
+                insertedRows = insertedRows(in.readString((int) length));
+                in.position(words);
+            }
+            if (saysWhatChanged()) {
+                readSessionState(in);
             }
         }
     }
@@ -3778,9 +3865,12 @@ public final class MySession implements AutoCloseable {
         return major < 11 || major == 11 && Integer.parseInt(mariaDb.group(2)) < 1;
     }
 
-    /** {@code 11.4.2-MariaDB}, and as older ones say it: {@code 5.5.5-10.11.14-MariaDB}. */
+    /**
+     * {@code 11.4.2-MariaDB}, as older ones say it, {@code 5.5.5-10.11.14-MariaDB}, and as the
+     * Enterprise server does, {@code 10.6.15-10-MariaDB-enterprise-log}.
+     */
     private static final java.util.regex.Pattern MARIADB_VERSION = java.util.regex.Pattern.compile(
-            "(?:5\\.5\\.5-)?(\\d{1,3})\\.(\\d{1,3})\\.\\d+-MariaDB");
+            "(?:5\\.5\\.5-)?(\\d{1,3})\\.(\\d{1,3})\\.\\d+(?:-\\d+)?-MariaDB");
 
     public boolean isMariaDb() {
         return serverVersion.contains("MariaDB");

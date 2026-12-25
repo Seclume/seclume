@@ -42,11 +42,12 @@ class ChangesDatabaseTest {
     @Test
     void anOlderMariaDbHasOtherNames() {
         for (String old : new String[] {"10.6.21-MariaDB", "10.11.14-MariaDB-0ubuntu0.24.04.1",
-            "5.5.5-10.4.8-MariaDB-log", "11.0.6-MariaDB", "5.5.68-MariaDB"}) {
+            "5.5.5-10.4.8-MariaDB-log", "11.0.6-MariaDB", "5.5.68-MariaDB",
+            "10.6.15-10-MariaDB-enterprise-log", "5.5.5-10.6.15-10-MariaDB-enterprise-log"}) {
             assertTrue(MySession.saysTx(old), old);
         }
         for (String other : new String[] {"11.1.1-MariaDB", "11.4.2-MariaDB", "12.3.1-MariaDB",
-            "5.5.5-11.4.2-MariaDB", "8.4.0", "8.0.45-0ubuntu0.24.04.1", "26.10.0", "MariaDB"}) {
+            "5.5.5-11.4.2-MariaDB", "11.4.4-2-MariaDB-enterprise", "8.4.0", "8.0.45-0ubuntu0.24.04.1", "26.10.0", "MariaDB"}) {
             assertFalse(MySession.saysTx(other), other);
         }
     }

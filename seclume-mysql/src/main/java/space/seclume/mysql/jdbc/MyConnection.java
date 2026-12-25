@@ -251,6 +251,12 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
      * once per session, for the first who wants to know it.
      */
     private int defaultIsolation = TRANSACTION_NONE;
+    /** That, or what MySQL has out of the box: for who asks and must not wait for the server. */
+    int knownDefaultIsolation() {
+        return defaultIsolation == TRANSACTION_NONE ? TRANSACTION_REPEATABLE_READ
+                : defaultIsolation;
+    }
+
     /** Whether {@link #isolation} was set here, with the server's own level not known. */
     private boolean isolationSet;
     private int savepointCounter;
@@ -274,6 +280,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
                 : Integer.parseInt(level);
         connection.isolationSet = "true".equals(facts.option(ISOLATION_SET));
         connection.savepointCounter = facts.savepoints();
+        connection.serverCommitsByHand = "true".equals(facts.option(COMMITS_BY_HAND));
         String status = facts.option(STATUS);
         session.takenOverWith(new MySession.Known(
                 status == null ? MySession.Known.UNKNOWN_STATUS : Integer.parseInt(status),
@@ -347,6 +354,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         }
         options.put(ELSEWHERE, Boolean.toString(known.elsewhere()));
         options.put("tinyInt1isBit", Boolean.toString(known.tinyInt1isBit()));
+        options.put(COMMITS_BY_HAND, Boolean.toString(serverCommitsByHand));
         space.seclume.internal.jdbc.ConnectionFacts.limit(options, session.resultLimit());
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
                 0, savepointCounter, options);
@@ -362,6 +370,8 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
     private static final String ROLE_KNOWN = "loginRoleKnown";
     private static final String LOGIN_DATABASE = "loginDatabase";
     private static final String ELSEWHERE = "inAnotherDatabase";
+    /** {@link #serverCommitsByHand}: every reset leaves the session without auto-commit. */
+    private static final String COMMITS_BY_HAND = "serverCommitsByHand";
 
     MyConnection(MySession session, String url) {
         this.session = session;

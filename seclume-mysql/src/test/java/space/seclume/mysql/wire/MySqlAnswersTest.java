@@ -93,6 +93,46 @@ class MySqlAnswersTest {
     }
 
     /**
+     * The OK that ends the rows may say what the statement changed of the session: MariaDB's,
+     * which is asked for it. The rest of an answer waited for behind it never came.
+     */
+    @Test
+    void anEndThatSaysWhatChangedIsOne() {
+        int track = 0x0080_0000;
+        for (int length : new int[] {9, 32, 33, 511, 512, 40_000}) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            packet(out, 1, new byte[] {0x01});
+            packet(out, 2, columnDefinition());
+            packet(out, 3, text("a row"));
+            byte[] longText = new byte[600];
+            longText[0] = (byte) 0xfc;
+            longText[1] = (byte) (597 & 0xff);
+            longText[2] = (byte) (597 >>> 8);
+            packet(out, 4, longText);
+            packet(out, 5, java.util.Arrays.copyOf(eofShapedOk(0x4000 | 0x0008), length));
+            packet(out, 6, java.util.Arrays.copyOf(ok(0x4000), length));
+            byte[] answer = out.toByteArray();
+            assertEquals(answer.length, new MySqlAnswers(DEPRECATE_EOF | track)
+                    .endOfAnswer(answer, 0, answer.length), "an end of " + length + " bytes");
+            // A piece at a time, as it arrives.
+            MySqlAnswers pieces = new MySqlAnswers(DEPRECATE_EOF | track);
+            for (int at = 0; at < answer.length; at += 7) {
+                int n = Math.min(7, answer.length - at);
+                assertEquals(at + n == answer.length ? n : -1, pieces.endOfAnswer(answer, at, n));
+            }
+        }
+        // Without it a packet of nine bytes is no end, nor where the EOF is still one.
+        for (int capabilities : new int[] {DEPRECATE_EOF, track}) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            packet(out, 1, new byte[] {0x01});
+            packet(out, 2, columnDefinition());
+            packet(out, 3, java.util.Arrays.copyOf(eofShapedOk(0), 9));
+            assertEquals(-1, new MySqlAnswers(capabilities).endOfAnswer(out.toByteArray(), 0,
+                    out.size()));
+        }
+    }
+
+    /**
      * A procedure's two result sets are one answer.
      *
      * <p>{@code SERVER_MORE_RESULTS_EXISTS} in the first terminator says so,

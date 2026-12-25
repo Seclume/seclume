@@ -138,6 +138,113 @@ class LocalSessionStateTest {
         }
     }
 
+    /**
+     * MariaDB lets dynamic SQL choose the database. No text says so: the plans at hand went on
+     * reading the tables of the one before, and after the reset the next borrower was where
+     * the last one had gone.
+     */
+    @Test
+    void theDatabaseIsFollowedWhereNoTextSaysIt() throws Exception {
+        String text = "select database() where 1 = ?";
+        try (Connection c = connect()) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(c.getMetaData()
+                    .getDatabaseProductVersion().contains("MariaDB"),
+                    "MySQL refuses USE in a prepared statement");
+            try (Statement s = c.createStatement()) {
+                s.execute("create or replace procedure moves_away() begin "
+                        + "execute immediate 'use information_schema'; end");
+                s.execute("create or replace procedure moves_and_reads() begin "
+                        + "select 'rows'; execute immediate 'use information_schema'; "
+                        + "select 'more'; end");
+            }
+            for (String moves : new String[] {"execute immediate 'use information_schema'",
+                "call moves_away()", "call moves_and_reads()",
+                "begin not atomic execute immediate 'use information_schema'; end"}) {
+                for (boolean prepared : new boolean[] {false, true}) {
+                    if (prepared && !moves.startsWith("call")) {
+                        continue;                        // refused in a prepared statement
+                    }
+                    try (PreparedStatement kept = c.prepareStatement(text)) {
+                        kept.setInt(1, 1);
+                        assertEquals(List.of("seclume_test"), texts(kept.executeQuery()));
+                        if (prepared) {
+                            try (PreparedStatement p = c.prepareStatement(moves)) {
+                                p.execute();
+                            }
+                        } else {
+                            try (Statement s = c.createStatement()) {
+                                s.execute(moves);
+                            }
+                        }
+                        assertEquals(List.of("information_schema"), texts(kept.executeQuery()),
+                                moves);
+                        assertEquals("information_schema", c.getCatalog());
+                    }
+                    SessionReset session = c.unwrap(SessionReset.class);
+                    assertTrue(session.resetSessionState());
+                    session.settleReset();
+                    assertEquals(List.of("seclume_test"), all(c, "select database()"),
+                            "after the reset behind " + moves);
+                }
+            }
+            // It goes along with a hand-over, on whose other end the reset is.
+            try (Statement s = c.createStatement()) {
+                s.execute("call moves_away()");
+            }
+            try (Connection taken = handedOver(c)) {
+                assertEquals(List.of("information_schema"), all(taken, "select database()"));
+                SessionReset session = taken.unwrap(SessionReset.class);
+                assertTrue(session.resetSessionState());
+                session.settleReset();
+                assertEquals(List.of("seclume_test"), all(taken, "select database()"));
+                try (Statement s = taken.createStatement()) {
+                    s.execute("call moves_away()");
+                    s.execute("drop procedure seclume_test.moves_away");
+                    s.execute("drop procedure seclume_test.moves_and_reads");
+                }
+                assertEquals("information_schema", taken.getCatalog());
+            }
+        }
+    }
+
+    /** The end of an OK that says what changed is read to its end and no further. */
+    @Test
+    void whatElseChangesOfTheSessionIsPassedOver() throws Exception {
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            for (String sql : List.of("set session time_zone = '+03:00'", "set names utf8mb4",
+                    "set session autocommit = 1", "set session time_zone = default")) {
+                s.execute(sql);
+                assertEquals(List.of("7"), all(c, "select 7"), sql);
+            }
+            assertEquals("seclume_test", c.getCatalog());
+        }
+    }
+
+    /**
+     * A server that begins its sessions without auto-commit does so after each reset as well.
+     * Whoever took the session over did not know: getAutoCommit() said true, and what the
+     * pool's borrowers wrote was committed by nobody.
+     */
+    @Test
+    void aServerThatCommitsByHandIsKnownAfterAHandOver() throws Exception {
+        try (Connection c = DriverManager.getConnection(
+                url + "&sessionVariables=autocommit=0")) {
+            java.lang.reflect.Field byHand = MyConnection.class.getDeclaredField(
+                    "serverCommitsByHand");
+            byHand.setAccessible(true);
+            assertEquals(true, byHand.get(c), "the setting stands for the server's own");
+            assertEquals(List.of("1"), all(c, "select @@autocommit"));
+            try (Connection taken = handedOver(c)) {
+                assertEquals(true, byHand.get(taken));
+                SessionReset session = taken.unwrap(SessionReset.class);
+                assertTrue(session.resetSessionState());
+                session.settleReset();
+                assertTrue(taken.getAutoCommit());
+                assertEquals(List.of("1"), all(taken, "select @@autocommit"));
+            }
+        }
+    }
+
     @Test
     void anyNameOfADatabaseCanBeChosen() throws Exception {
         try (Connection c = connect()) {

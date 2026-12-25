@@ -1265,7 +1265,7 @@ final class MyDatabaseMetaData implements DatabaseMetaData {
 
     @Override
     public int getDefaultTransactionIsolation() {
-        return Connection.TRANSACTION_REPEATABLE_READ;
+        return connection.knownDefaultIsolation();
     }
 
     @Override
