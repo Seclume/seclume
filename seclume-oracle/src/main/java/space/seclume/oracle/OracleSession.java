@@ -2245,14 +2245,14 @@ public final class OracleSession implements AutoCloseable {
     /** How many statements one connection keeps parsed. */
     private static final int CURSOR_CACHE_SIZE = 64;
 
+    private final space.seclume.internal.jdbc.PlanLookups lookups =
+            new space.seclume.internal.jdbc.PlanLookups(
+                    space.seclume.QueryFingerprint.Dialect.ORACLE);
+
     /** The cursor the server has for this text, or 0. */
     public int cursorFor(String sql) {
         OpenCursor open = cursors.get(sql);
-        // Recorded by fingerprint, like everything else: a cache report that
-        // listed the statements by their text would carry every value in
-        // them, which is precisely the report nobody could then share.
-        space.seclume.jfr.Observed.statementCache(sql,
-                space.seclume.QueryFingerprint.Dialect.ORACLE, open != null);
+        lookups.looked(sql, open != null);
         // One a result is still being read from is not for a second execution of the text:
         // that starts the cursor over, and the first result went on with the second's rows.
         return open == null || readingOf(open.id()) != null ? 0 : open.id();

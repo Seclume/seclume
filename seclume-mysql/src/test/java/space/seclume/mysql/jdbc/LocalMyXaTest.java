@@ -271,6 +271,9 @@ class LocalMyXaTest {
             run(connection, "create table " + table + " (id int primary key, n int)");
             run(connection, "insert into " + table + " with recursive t(id) as (select 1 "
                     + "union all select id + 1 from t where id < 300) select id, 0 from t");
+            // MariaDB 11.4 reads the whole table for id > 1, and at the level both servers begin
+            // with it keeps every row it has read: the first one too, which is the branch's.
+            other.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             other.setAutoCommit(false);
             for (String how : new String[] {"end", "prepare", "one phase", "rollback"}) {
                 Xid xid = xid("deadlock " + how);

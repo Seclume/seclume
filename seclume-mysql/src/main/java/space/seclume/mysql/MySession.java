@@ -637,8 +637,9 @@ public final class MySession implements AutoCloseable {
 
     /** How many plans one connection keeps. */
     private static final int PLAN_CACHE_SIZE = 64;
-    /** Of the statements looked up while a recording asks for it: worked out once for each. */
-    private final java.util.Map<String, String> fingerprints = new java.util.HashMap<>();
+    private final space.seclume.internal.jdbc.PlanLookups lookups =
+            new space.seclume.internal.jdbc.PlanLookups(
+                    space.seclume.QueryFingerprint.Dialect.MYSQL);
     private final int capabilities;
     private String serverVersion;
     private final long connectionId;
@@ -2083,17 +2084,7 @@ public final class MySession implements AutoCloseable {
             usedSinceReset.add(sql);
         }
         Prepared cached = plans.get(key);
-        // Recorded by fingerprint, like everything else: a cache report that
-        // listed the statements by their text would carry every value in
-        // them, which is precisely the report nobody could then share.
-        if (space.seclume.jfr.Observed.recordsStatementCache()) {
-            if (fingerprints.size() >= PLAN_CACHE_SIZE) {
-                fingerprints.clear();
-            }
-            space.seclume.jfr.Observed.statementCache(fingerprints.computeIfAbsent(sql,
-                    text -> space.seclume.QueryFingerprint.of(text,
-                            space.seclume.QueryFingerprint.Dialect.MYSQL)), cached != null);
-        }
+        lookups.looked(sql, cached != null);
         if (cached != null) {
             return cached;
         }

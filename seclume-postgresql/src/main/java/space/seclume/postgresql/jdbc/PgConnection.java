@@ -469,6 +469,10 @@ public final class PgConnection
         }
     }
 
+    private final space.seclume.internal.jdbc.PlanLookups lookups =
+            new space.seclume.internal.jdbc.PlanLookups(
+                    space.seclume.QueryFingerprint.Dialect.POSTGRESQL);
+
     /** At most this many plans of one text, for parameters of different types. */
     private static final int PLANS_OF_ONE_TEXT = 4;
 
@@ -500,11 +504,7 @@ public final class PgConnection
                 idlePlans.remove(sql);
             }
         }
-        // Recorded by fingerprint, like everything else: a cache report that
-        // listed the statements by their text would carry every value in
-        // them, which is precisely the report nobody could then share.
-        space.seclume.jfr.Observed.statementCache(sql,
-                space.seclume.QueryFingerprint.Dialect.POSTGRESQL, plan != null);
+        lookups.looked(sql, plan != null);
         return plan;
     }
 
