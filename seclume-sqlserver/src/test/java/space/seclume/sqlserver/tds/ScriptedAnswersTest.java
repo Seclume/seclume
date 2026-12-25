@@ -530,4 +530,66 @@ class ScriptedAnswersTest {
         session.cancel(run);
         assertEquals(2, server.requests().size(), "too late for that one");
     }
+
+    /** Done and committed as its time ran out: said to be cancelled, it is done again. */
+    @Test
+    void aWriteThatWasDoneInTimeIsNotSaidToBeCancelled() throws Exception {
+        for (boolean prepared : new boolean[] {false, true}) {
+            boolean[] slow = {true};
+            ScriptedSqlServer server = new ScriptedSqlServer(request -> {
+                if (request.type() == 6) {
+                    return new Answer().done(0x20, 0, 0).bytes();
+                }
+                if (slow[0]) {
+                    slow[0] = false;
+                    java.util.concurrent.locks.LockSupport.parkNanos(1_300_000_000L);
+                }
+                return request.type() == 1 ? new Answer().done(COUNT, INSERT, 1).bytes()
+                        : new Answer().doneInCall(MORE | COUNT, INSERT, 1).returned(5).doneCall(0)
+                                .bytes();
+            }).patient();
+            try (Connection connection = server.connect()) {
+                try (PreparedStatement insert = connection.prepareStatement(
+                        "insert into t values (?)"); Statement plain = connection.createStatement()) {
+                    Statement one = prepared ? insert : plain;
+                    one.setQueryTimeout(1);
+                    insert.setInt(1, 1);
+                    assertEquals(1, prepared ? insert.executeUpdate()
+                            : plain.executeUpdate("insert into t values (1)"));
+                    assertEquals(1, server.requests().stream().filter(r -> r.type() == 6).count(),
+                            "it was cancelled all the same");
+                    assertEquals(1, plain.executeUpdate("insert into t values (2)"), "in step");
+                }
+            }
+        }
+    }
+
+    /** What the server did not come to the end of is cancelled, rows changed or not. */
+    @Test
+    void whatWasStoppedIsSaidToBeCancelled() throws Exception {
+        java.util.Map<String, Answer> stopped = new java.util.LinkedHashMap<>();
+        stopped.put("a waitfor", new Answer().done(0, 0, 0));
+        stopped.put("a write of no row", new Answer().done(COUNT, INSERT, 0));
+        stopped.put("a write and what came behind it", new Answer().done(MORE | COUNT, INSERT, 1));
+        stopped.put("a write, then a waitfor",
+                new Answer().done(MORE | COUNT, INSERT, 1).done(0, 0, 0));
+        stopped.put("a query", numbers(1, 3).done(COUNT, SELECT, 3));
+        for (var each : stopped.entrySet()) {
+            ScriptedSqlServer server = new ScriptedSqlServer(request -> request.type() == 6
+                    ? new Answer().done(0x20, 0, 0).bytes() : each.getValue().bytes());
+            TdsSession session = server.session();
+            try (Connection connection = ScriptedSqlServer.connect(session);
+                 Statement statement = connection.createStatement()) {
+                server.beforeTheAnswer(() -> {
+                    try {
+                        session.cancel();
+                    } catch (SQLException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+                assertEquals("HY008", assertThrows(SQLException.class,
+                        () -> statement.execute("a text")).getSQLState(), each.getKey());
+            }
+        }
+    }
 }

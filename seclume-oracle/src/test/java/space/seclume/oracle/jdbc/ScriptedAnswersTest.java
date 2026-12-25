@@ -402,6 +402,31 @@ class ScriptedAnswersTest {
         }
     }
 
+    /** A row the driver refuses is refused ahead of the call: no row was changed by it. */
+    @Test
+    void aBatchThatWasNotSentHasChangedNothing() throws Exception {
+        ScriptedOracleServer server = new ScriptedOracleServer(request ->
+                request.function() == EXECUTE ? new Answer().end(0, 3, 6)
+                        : new Answer().end(0, 0, 0));
+        try (Connection connection = server.connect(false);
+             PreparedStatement insert = connection.prepareStatement("insert into t values (?)")) {
+            for (int i = 0; i < 3; i++) {
+                insert.setInt(1, i);
+                insert.addBatch();
+            }
+            assertArrayEquals(new long[] {1, 1, 1}, insert.executeLargeBatch());
+            int sent = server.requests().size();
+            for (String value : new String[] {"4", "5", "6", "1E130"}) {
+                insert.setBigDecimal(1, new BigDecimal(value));
+                insert.addBatch();
+            }
+            BatchUpdateException refused = assertThrows(BatchUpdateException.class,
+                    insert::executeLargeBatch);
+            assertArrayEquals(new long[0], refused.getLargeUpdateCounts());
+            assertEquals(sent, server.requests().size());
+        }
+    }
+
     /** The rows ahead of the refused one are done; in auto-commit mode they were left open. */
     @Test
     void aBatchThatStopsSaysHowFarItCame() throws Exception {

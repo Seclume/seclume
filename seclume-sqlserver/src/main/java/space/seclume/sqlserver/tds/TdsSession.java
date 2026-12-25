@@ -2500,11 +2500,10 @@ public final class TdsSession implements AutoCloseable {
         // are not the same thing: the ATTENTION bit says the server stopped
         // mid-answer, the drain says an ATTENTION was written at all, and a
         // cancellation that arrived just as the statement finished shows only
-        // the second. Both mean the caller asked for this to stop.
-        boolean cancelled = tokens.wasCancelled();
-        if (channel.drainAttention()) {
-            cancelled = true;
-        }
+        // the second. Both mean the caller asked for this to stop - but a write that was done
+        // by then is not said to have been stopped: the caller would do it again.
+        boolean late = channel.drainAttention() && !tokens.wroteToTheEnd();
+        boolean cancelled = tokens.wasCancelled() || late;
         // What a handler refused comes behind all of that and not ahead of it: the answer that
         // held one row too many was also the one that began the transaction, and the requests
         // after it quoted none.

@@ -354,6 +354,7 @@ class OraStatement implements Statement, TtcResult.RowHandler {
     long runArray(String sql, space.seclume.oracle.net.TtcBinds binds,
                   int iterations, space.seclume.oracle.net.TtcQuery.Rows rows)
             throws SQLException {
+        rowsOfArray = 0;                      // a refusal before it is sent has changed none
         checkOpen();
         generatedKeys = null;                 // of the execution before
         OracleSession session = connection.session();

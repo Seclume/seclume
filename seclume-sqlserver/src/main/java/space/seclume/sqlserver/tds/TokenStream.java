@@ -295,6 +295,11 @@ public final class TokenStream {
                         attention = true;
                     }
                     long count = readLong(in, p + 4);
+                    if (token != Tds.TOKEN_DONE_PROC) {
+                        changedRows = (status & DONE_COUNT) != 0 && count > 0
+                                && WRITES.contains(ushort(in, p + 2));
+                    }
+                    ended = (status & (DONE_MORE | DONE_ERROR)) == 0;
                     if (counts != null) {
                         // Measured against a real server: the count arrives in
                         // a DONE_IN_PROC (0xff) and the call is closed by a
@@ -690,6 +695,19 @@ public final class TokenStream {
     /** The first error, with the rest chained behind it; {@code null} if none. */
     public SQLException failure() {
         return failure;
+    }
+
+    /** The commands of insert, delete, update and merge, as a DONE names them. */
+    private static final java.util.Set<Integer> WRITES = java.util.Set.of(0xc3, 0xc4, 0xc5, 0x117);
+    private boolean changedRows;
+    private boolean ended;
+
+    /**
+     * Whether the last statement of the answer changed rows, and the answer came to its end:
+     * it is done, whatever arrived at the server a moment later.
+     */
+    public boolean wroteToTheEnd() {
+        return changedRows && ended;
     }
 
     /** Whether the server stopped because an ATTENTION told it to. */
