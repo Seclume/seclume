@@ -311,7 +311,7 @@ public final class ColumnRotation {
                         current++;
                         continue;
                     }
-                    if (column.column().padding() == EncryptedColumn.Padding.NONE
+                    if (!column.column().padding().everPadded()
                             && EncryptedColumn.padded(row[c])) {
                         throw new IllegalStateException("the values of " + column.sql()
                                 + " are padded, and this rotation would write them without: "

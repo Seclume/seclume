@@ -147,4 +147,62 @@ class PaddingTest {
                     .searchTerms(text("123-45-6789")).size());
         }
     }
+
+    private static boolean finds(EncryptedColumn column, String value, byte[] stored) {
+        return column.searchTerms(text(value)).stream()
+                .anyMatch(term -> java.util.Arrays.equals(term, stored));
+    }
+
+    /**
+     * Another padding, or none any more: a deterministic value is another one then, and the
+     * rows written before were not found - nor named by needsReencryption as to be rewritten.
+     */
+    @Test
+    void aSearchFindsWhatWasWrittenWithAnEarlierPadding() {
+        String value = "123-45-6789";
+        try (FieldKeys keys = FieldKeys.builder().key(1, key()).key(2, key()).build()) {
+            Padding[] all = {Padding.NONE, Padding.toMultipleOf(32), Padding.toMultipleOf(48),
+                Padding.toPowerOfTwo(16), Padding.toPowerOfTwo(24)};
+            for (Padding before : all) {
+                byte[] old = keys.column("users.ssn", Mode.DETERMINISTIC, Context.OPTIONAL, before)
+                        .encrypt(text(value));
+                for (Padding now : all) {
+                    EncryptedColumn told = keys.column("users.ssn", Mode.DETERMINISTIC,
+                            Context.OPTIONAL, now.formerly(before));
+                    assertTrue(finds(told, value, old), before + " to " + now);
+                    assertArrayEquals(told.encrypt(text(value)),
+                            told.searchTerms(text(value)).get(0), "the present one first");
+                    assertEquals(told.searchTerms(text("another")).size(),
+                            told.searchTerms(text(value)).size(), "as many for every value");
+                    assertEquals(value, read(told, told.reencrypt(old)));
+                }
+            }
+            EncryptedColumn now = keys.column("users.ssn", Mode.DETERMINISTIC, Context.OPTIONAL,
+                    Padding.toMultipleOf(48).formerly(all[1], all[3]));
+            assertEquals(2 * 4, now.searchTerms(text(value)).size());
+        }
+    }
+
+    /** What the present padding cannot have written is to be written again; as far as it shows. */
+    @Test
+    void aValueOfAnotherPaddingIsToBeWrittenAgain() {
+        Object[][] cases = {{Padding.toMultipleOf(32), 5, Padding.toMultipleOf(64), true},
+            {Padding.toMultipleOf(32), 50, Padding.toMultipleOf(64), false},
+            {Padding.toMultipleOf(64), 5, Padding.toMultipleOf(32), false},
+            {Padding.toMultipleOf(48), 5, Padding.toPowerOfTwo(16), true},
+            {Padding.toMultipleOf(96), 5, Padding.toPowerOfTwo(24), false},
+            {Padding.toMultipleOf(120), 5, Padding.toPowerOfTwo(24), true},
+            {Padding.toPowerOfTwo(16), 5, Padding.toPowerOfTwo(64), true},
+            {Padding.toPowerOfTwo(16), 5, Padding.toMultipleOf(16), false}};
+        try (FieldKeys keys = FieldKeys.builder().key(1, key()).build()) {
+            for (Object[] c : cases) {
+                byte[] old = keys.column("t.c", Mode.RANDOMIZED, Context.OPTIONAL, (Padding) c[0])
+                        .encrypt(text("a".repeat((int) c[1])));
+                EncryptedColumn now = keys.column("t.c", Mode.RANDOMIZED, Context.OPTIONAL,
+                        (Padding) c[2]);
+                assertEquals(c[3], now.needsReencryption(old), c[0] + " to " + c[2]);
+                assertFalse(now.needsReencryption(now.reencrypt(old)));
+            }
+        }
+    }
 }

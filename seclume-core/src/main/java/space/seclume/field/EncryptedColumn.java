@@ -147,14 +147,26 @@ public final class EncryptedColumn {
     public static final class Padding {
 
         /** No padding: the length shows to the byte. */
-        public static final Padding NONE = new Padding(0, false);
+        public static final Padding NONE = new Padding(0, false, List.of());
 
         private final int size;
         private final boolean powerOfTwo;
+        private final List<Padding> earlier;
 
-        private Padding(int size, boolean powerOfTwo) {
+        private Padding(int size, boolean powerOfTwo, List<Padding> earlier) {
             this.size = size;
             this.powerOfTwo = powerOfTwo;
+            this.earlier = earlier;
+        }
+
+        /**
+         * This padding, in a column that had {@code earlier} ones before. A deterministic
+         * value is another with another padding, and a row still in an earlier one is found
+         * only by a term of that: {@link EncryptedColumn#searchTerms} has them for each.
+         * That a column did not pad at first need not be said.
+         */
+        public Padding formerly(Padding... earlier) {
+            return new Padding(size, powerOfTwo, List.of(earlier));
         }
 
         /**
@@ -166,7 +178,7 @@ public final class EncryptedColumn {
                 throw new IllegalArgumentException("padding to multiples of 2 to 65536 bytes, not "
                         + bytes);
             }
-            return new Padding(bytes, false);
+            return new Padding(bytes, false, List.of());
         }
 
         /**
@@ -179,7 +191,7 @@ public final class EncryptedColumn {
                 throw new IllegalArgumentException("padding to powers of two of at least 2 to "
                         + "65536 bytes, not " + minimum);
             }
-            return new Padding(minimum, true);
+            return new Padding(minimum, true, List.of());
         }
 
         boolean pads() {
@@ -198,9 +210,24 @@ public final class EncryptedColumn {
             return (content + size - 1) / size * size;
         }
 
+        /** Whether this padding pads anything to {@code length} bytes. */
+        boolean padsTo(long length) {
+            return length % size == 0 && (!powerOfTwo || Long.bitCount(length / size) == 1);
+        }
+
+        /** Whether it is said that the column has padded, now or before. */
+        boolean everPadded() {
+            return pads() || !earlier.isEmpty();
+        }
+
         /** Part of the column's identity in its ring's cache. */
         String code() {
-            return size == 0 ? "none" : (powerOfTwo ? "pow2:" : "mul:") + size;
+            StringBuilder code = new StringBuilder(
+                    size == 0 ? "none" : (powerOfTwo ? "pow2:" : "mul:") + size);
+            for (Padding before : earlier) {
+                code.append('<').append(before.code());
+            }
+            return code.toString();
         }
 
         @Override
@@ -292,10 +319,10 @@ public final class EncryptedColumn {
     }
 
     private byte[] encrypt(int keyId, MemorySegment plaintext, byte[] context) {
-        return encrypt(keyId, plaintext, context, padding.pads());
+        return encrypt(keyId, plaintext, context, padding);
     }
 
-    private byte[] encrypt(int keyId, MemorySegment plaintext, byte[] context, boolean pads) {
+    private byte[] encrypt(int keyId, MemorySegment plaintext, byte[] context, Padding padding) {
         if (plaintext == null) {
             throw new IllegalArgumentException("a NULL is stored as NULL, not encrypted");
         }
@@ -304,7 +331,7 @@ public final class EncryptedColumn {
             throw new IllegalArgumentException("a field value is at most about 2 GB");
         }
         byte[] context0 = bound(context);
-        if (pads) {
+        if (padding.pads()) {
             long padded = padding.paddedLength(LENGTH_PREFIX + length);
             if (padded > Integer.MAX_VALUE - OVERHEAD - 8) { // mutation-equivalent: the boundary is a value of 2 GiB, which no test can allocate
                 throw new IllegalArgumentException("a field value is at most about 2 GB, padded");
@@ -447,7 +474,8 @@ public final class EncryptedColumn {
      * per key of the ring, the primary first. While a rotation is under way,
      * {@code where ssn in (?, ?)} with these finds the row whichever key it is
      * still under. In a column that pads there are twice as many: a row written before the
-     * padding was turned on is as it was until it is written again, and was not found.
+     * padding was turned on is as it was until it is written again, and was not found. And as
+     * many again for each padding the column had before - see {@link Padding#formerly}.
      */
     public List<byte[]> searchTerms(MemorySegment plaintext) {
         if (mode != Mode.DETERMINISTIC) {
@@ -462,19 +490,30 @@ public final class EncryptedColumn {
             }
         }
         if (padding.pads()) {
-            for (int keyId : ring.keyIds()) {
-                terms.add(encrypt(keyId, plaintext, NO_CONTEXT, false));
-            }
+            addTerms(terms, plaintext, Padding.NONE);
+        }
+        for (Padding before : padding.earlier) {
+            addTerms(terms, plaintext, before);
         }
         return terms;
     }
 
-    /** True when {@code ciphertext} is under another key than the primary. */
+    private void addTerms(List<byte[]> terms, MemorySegment plaintext, Padding padding) {
+        for (int keyId : ring.keyIds()) {
+            terms.add(encrypt(keyId, plaintext, NO_CONTEXT, padding));
+        }
+    }
+
+    /**
+     * True when {@code ciphertext} is under another key than the primary, or has not the
+     * padding of this column - as far as its length says so: 64 bytes are a multiple of 32
+     * and a power of two as well.
+     */
     public boolean needsReencryption(byte[] ciphertext) {
-        // Under an older key - or unpadded in a column that pads now, whose
-        // length still shows. (Padded in a column without padding stays: taking
-        // it off would show the length it hides.)
-        return header(ciphertext) != ring.primary() || (padding.pads() && !padded(ciphertext));
+        // Unpadded in a column that pads now, its length still shows. (Padded in a column
+        // without padding stays: taking it off would show the length it hides.)
+        return header(ciphertext) != ring.primary() || padding.pads()
+                && !(padded(ciphertext) && padding.padsTo(ciphertext.length - OVERHEAD));
     }
 
     /** {@link #reencrypt(byte[], byte[])} without a context. */

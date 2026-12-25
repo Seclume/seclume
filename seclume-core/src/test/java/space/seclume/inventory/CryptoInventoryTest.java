@@ -319,37 +319,6 @@ class CryptoInventoryTest {
         assertTrue(CryptoInventory.snapshot().stream().noneMatch(a -> a.kind() == Kind.DATA_KEY));
     }
 
-    /**
-     * Replaced, a certificate is no longer in use. It stayed, and a policy failed the
-     * application for an expiry two days after everything was well.
-     */
-    @Test
-    void aReplacedCertificateIsForgotten() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(
-                space.seclume.tls.TestCertificates.available(), "no keytool in this JDK");
-        String tls = "TLSv1.3 / TLS_AES_256_GCM_SHA384 with X25519MLKEM768";
-        try (var authority = space.seclume.tls.TestCertificates.generate();
-             var next = space.seclume.tls.TestCertificates.generate()) {
-            X509Certificate old = authority.issueEc("rotated").certificate();
-            Thread.sleep(1100);                      // an end is given in whole seconds
-            X509Certificate fresh = next.issueEc("rotated").certificate();
-            X509Certificate other = authority.issueEc("other").certificate();
-            CryptoInventory.tls("a.rotation.test", "seclume", tls, old);
-            CryptoInventory.tls("b.rotation.test", "seclume", tls, other);
-            CryptoInventory.tls("a.rotation.test", "seclume", tls, other);
-            assertEquals(2, of(Kind.CERTIFICATE).size(), "another name is another certificate");
-            CryptoInventory.tls("b.rotation.test", "seclume", tls, fresh);
-            assertEquals(3, of(Kind.CERTIFICATE).size(), "and so is the one of another server");
-            CryptoInventory.tls("a.rotation.test", "seclume", tls, fresh);
-            assertEquals(java.util.Set.of(other.getSerialNumber().toString(16),
-                    fresh.getSerialNumber().toString(16)), of(Kind.CERTIFICATE).stream()
-                    .map(asset -> asset.facts().get("serialNumber"))
-                    .collect(java.util.stream.Collectors.toSet()));
-            CryptoInventory.tls("a.rotation.test", "seclume", tls, old);
-            assertEquals(3, of(Kind.CERTIFICATE).size(), "seen again, it is in use");
-        }
-    }
-
     /** An RSA key that may only sign with PSS is an RSA key: too short, it passed as unknown. */
     @Test
     void aPssKeyIsAnRsaKey() throws Exception {
@@ -384,18 +353,23 @@ class CryptoInventoryTest {
         X509Certificate old = renewed(certificate("db-rsa2048.pem"), 1, "40");
         X509Certificate next = renewed(old, 2, "41");
         Instant now = Instant.parse("2026-12-25T00:00:00Z");
+        X509Certificate another = certificate("vault-p384.pem");
+        CryptoInventory.certificate(another, "db:5432", now);
         for (int i = 0; i < 3; i++) {
             CryptoInventory.certificate(old, "db:5432", now);
             CryptoInventory.certificate(next, "db:5432", now.plusSeconds(60));
-            assertEquals(2, of(Kind.CERTIFICATE).size(), "both servers are there");
+            assertEquals(3, of(Kind.CERTIFICATE).size(), "both servers are there");
             now = now.plusSeconds(3600);
         }
         now = now.plus(CryptoInventory.REPLACED_AFTER);
         CryptoInventory.certificate(next, "other:5432", now);
-        assertEquals(2, of(Kind.CERTIFICATE).size(), "another server says nothing of this one");
+        assertEquals(3, of(Kind.CERTIFICATE).size(), "another server says nothing of this one");
         CryptoInventory.certificate(next, "db:5432", now);
-        List<Asset> left = of(Kind.CERTIFICATE);
-        assertEquals(1, left.size(), left.toString());
-        assertEquals(next.getNotAfter().toInstant(), left.getFirst().expires());
+        assertEquals(java.util.Set.of(next.getNotAfter().toInstant(),
+                another.getNotAfter().toInstant()), of(Kind.CERTIFICATE).stream()
+                .map(Asset::expires).collect(java.util.stream.Collectors.toSet()),
+                "and another name is another certificate");
+        CryptoInventory.certificate(old, "db:5432", now);
+        assertEquals(3, of(Kind.CERTIFICATE).size(), "seen again, it is in use");
     }
 }
