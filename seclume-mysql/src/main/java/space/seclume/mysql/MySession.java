@@ -637,6 +637,8 @@ public final class MySession implements AutoCloseable {
 
     /** How many plans one connection keeps. */
     private static final int PLAN_CACHE_SIZE = 64;
+    /** Of the statements looked up while a recording asks for it: worked out once for each. */
+    private final java.util.Map<String, String> fingerprints = new java.util.HashMap<>();
     private final int capabilities;
     private String serverVersion;
     private final long connectionId;
@@ -730,6 +732,7 @@ public final class MySession implements AutoCloseable {
             // answered is not necessarily the first.
             opened.settings = settings;
             opened.loginDatabase = settings.database() == null ? "" : settings.database();
+            opened.database = opened.loginDatabase;
             opened.askServerIdentity();
             return opened;
         } catch (SQLException e) {
@@ -1735,6 +1738,10 @@ public final class MySession implements AutoCloseable {
      * went on reading that one's tables.
      */
     private void leaveDatabase() {
+        if (staying) {
+            return;
+        }
+        database = null;
         elsewhere = true;
         for (Prepared plan : plans.values()) {
             closeStatementLater(plan.statementId());
@@ -1744,6 +1751,24 @@ public final class MySession implements AutoCloseable {
             cursor.stale = true;
         }
     }
+
+    /**
+     * Chooses a database. Where it is the one the session is in, the plans stay: a pool's
+     * tenant chosen at every borrow is, as often as not, the one of the borrow before.
+     */
+    public void useDatabase(String name) throws SQLException {
+        staying = name.equals(database);
+        try {
+            execute("use `" + name.replace("`", "``") + "`");
+        } finally {
+            staying = false;
+        }
+        database = name;
+    }
+
+    /** The database the session is in; null where it is not known. */
+    private String database;
+    private boolean staying;
 
     /** The database of the login; empty for none, null where a hand-over did not say. */
     private String loginDatabase = "";
@@ -1774,6 +1799,7 @@ public final class MySession implements AutoCloseable {
         channel.beginCommand(COM_INIT_DB).putText(loginDatabase);
         channel.end();
         elsewhere = false;
+        database = loginDatabase;
         return true;
     }
 
@@ -1999,27 +2025,57 @@ public final class MySession implements AutoCloseable {
     }
 
     /**
-     * A plan for this statement that takes {@code parameters} as they are. A second one is kept
+     * A plan for this statement that takes {@code parameters} as they are. Others are kept
      * beside the first, so a statement run with a number and a text in turns is not prepared
      * each time.
      */
     public Prepared prepareCached(String sql, MyParameters parameters) throws SQLException {
         Prepared first = prepareCached(sql, sql);
-        if (parameters.fits(first)) {
-            return first;
+        Prepared suited = suited(sql, first, parameters);
+        if (suited != null) {
+            return suited;
         }
-        String beside = sql + SECOND;
-        Prepared second = prepareCached(sql, beside);
-        if (parameters.fits(second)) {
-            return second;
+        String beside = sql + BESIDE;
+        for (int i = 2; i < PLANS_OF_A_TEXT && plans.containsKey(beside); i++) {
+            beside += BESIDE;
         }
-        plans.remove(beside);
-        closeStatementLater(second.statementId());
+        Prepared last = plans.remove(beside);
+        if (last != null) {
+            closeStatementLater(last.statementId());
+        }
         return prepareCached(sql, beside);
     }
 
+    /**
+     * The plan on the server that takes these values; null for none. One that has seen their
+     * like before one that has not: a number sent to the plan of the texts takes it from them,
+     * and in a batch of both in turns every other row had to be prepared for.
+     */
+    private Prepared suited(String sql, Prepared used, MyParameters parameters) {
+        if (parameters.leaves(used)) {
+            return used;
+        }
+        Prepared fits = null;
+        String key = sql;
+        for (int i = 0; i < PLANS_OF_A_TEXT; i++, key += BESIDE) {
+            Prepared plan = plans.get(key);
+            if (plan == null) {
+                break;
+            }
+            if (parameters.leaves(plan)) {
+                return plan;
+            }
+            if (fits == null && parameters.fits(plan)) {
+                fits = plan;
+            }
+        }
+        return fits;
+    }
+
     /** Behind a statement's text in the plan cache; no statement ends with it. */
-    private static final char SECOND = '\0';
+    private static final char BESIDE = '\0';
+    /** A text, a whole number, a decimal, a double. */
+    private static final int PLANS_OF_A_TEXT = 4;
 
     private Prepared prepareCached(String sql, String key) throws SQLException {
         settleReset();                           // the plans prepared again behind it
@@ -2030,8 +2086,14 @@ public final class MySession implements AutoCloseable {
         // Recorded by fingerprint, like everything else: a cache report that
         // listed the statements by their text would carry every value in
         // them, which is precisely the report nobody could then share.
-        space.seclume.jfr.Observed.statementCache(sql,
-                space.seclume.QueryFingerprint.Dialect.MYSQL, cached != null);
+        if (space.seclume.jfr.Observed.recordsStatementCache()) {
+            if (fingerprints.size() >= PLAN_CACHE_SIZE) {
+                fingerprints.clear();
+            }
+            space.seclume.jfr.Observed.statementCache(fingerprints.computeIfAbsent(sql,
+                    text -> space.seclume.QueryFingerprint.of(text,
+                            space.seclume.QueryFingerprint.Dialect.MYSQL)), cached != null);
+        }
         if (cached != null) {
             return cached;
         }
@@ -2211,8 +2273,9 @@ public final class MySession implements AutoCloseable {
         } catch (SQLException failure) {
             // JDBC already reports the requested transaction modes. Retry them before
             // any later work, even if a different assignment in the same SET failed.
-            pending.keySet().retainAll(java.util.Set.of("autocommit", "session transaction_isolation",
-                    "session transaction_read_only"));
+            pending.keySet().retainAll(java.util.Set.of("autocommit",
+                    "session " + transactionVariable("isolation"),
+                    "session " + transactionVariable("read_only")));
             throw failure;
         }
     }
@@ -2569,10 +2632,12 @@ public final class MySession implements AutoCloseable {
                         refused = e;
                         break;
                     }
-                    if (!parameters.fits(statement)) {
+                    Prepared suited = suited(sql, statement, parameters);
+                    if (suited == null) {
                         otherPlan = true;            // once the rows before it are answered
                         break;
                     }
+                    statement = suited;
                     WireBuffer out = command(COM_STMT_EXECUTE);
                     out.putIntLe(statement.statementId());
                     out.putByte((byte) 0);               // no cursor
@@ -3703,6 +3768,28 @@ public final class MySession implements AutoCloseable {
     public boolean noBackslashEscapes() {
         return (statusFlags & 0x0200) != 0;
     }
+
+    /**
+     * The variable of a transaction's {@code isolation} or {@code read_only}. MariaDB calls it
+     * what MySQL does from 11.1 on only; to the versions before it was unknown, and whatever
+     * ran behind {@code setReadOnly} or {@code setTransactionIsolation} failed.
+     */
+    public String transactionVariable(String characteristic) {
+        return (saysTx(serverVersion) ? "tx_" : "transaction_") + characteristic;
+    }
+
+    static boolean saysTx(String version) {
+        java.util.regex.Matcher mariaDb = MARIADB_VERSION.matcher(version);
+        if (!mariaDb.lookingAt()) {
+            return false;
+        }
+        int major = Integer.parseInt(mariaDb.group(1));
+        return major < 11 || major == 11 && Integer.parseInt(mariaDb.group(2)) < 1;
+    }
+
+    /** {@code 11.4.2-MariaDB}, and as older ones say it: {@code 5.5.5-10.11.14-MariaDB}. */
+    private static final java.util.regex.Pattern MARIADB_VERSION = java.util.regex.Pattern.compile(
+            "(?:5\\.5\\.5-)?(\\d{1,3})\\.(\\d{1,3})\\.\\d+-MariaDB");
 
     public boolean isMariaDb() {
         return serverVersion.contains("MariaDB");

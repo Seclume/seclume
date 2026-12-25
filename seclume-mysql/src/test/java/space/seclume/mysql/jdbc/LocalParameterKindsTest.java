@@ -162,4 +162,49 @@ class LocalParameterKindsTest {
             statement.execute("drop table seclume_kinds");
         }
     }
+
+    /**
+     * A column of texts and numbers in turns, as values out of JSON are: a number was sent to
+     * the plan of the texts, which then took none any more, and each change cost a prepare.
+     */
+    @Test
+    void kindsInTurnsNeedAPlanEachAndNoMore() throws Exception {
+        Object[][] turns = {{"007", 7L}, {7L, 0.5}, {"007", 7L, new BigDecimal("2.50"), 0.5},
+            {0.5, new BigDecimal("2.50"), 7L, "007", null}};
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            for (Object[] kinds : turns) {
+                table(statement);
+                long before = prepared(statement);
+                long trips = connection.unwrap(space.seclume.RoundTrips.class).roundTrips();
+                try (PreparedStatement insert = connection.prepareStatement(
+                        "insert into seclume_kinds (v, d) values (?, " + kinds.length + ")")) {
+                    for (int i = 0; i < 200; i++) {
+                        insert.setObject(1, kinds[i % kinds.length]);
+                        insert.addBatch();
+                    }
+                    insert.executeBatch();
+                    trips = connection.unwrap(space.seclume.RoundTrips.class).roundTrips() - trips;
+                    assertTrue(trips <= 12, trips + " round trips");
+                    for (int i = 0; i < 20; i++) {
+                        insert.setObject(1, kinds[i % kinds.length]);
+                        insert.executeUpdate();
+                    }
+                }
+                // MySQL counts one more where it takes a plan's first number for one.
+                assertTrue(prepared(statement) - before <= 8, "prepared "
+                        + (prepared(statement) - before) + " times");
+                for (int k = 0; k < kinds.length; k++) {
+                    String stored = kinds[k] == null ? null : kinds[k].toString();
+                    try (ResultSet rows = statement.executeQuery("select v, count(*) from "
+                            + "seclume_kinds where mod(id - 1, " + kinds.length + ") = " + k
+                            + " group by v")) {
+                        assertTrue(rows.next());
+                        assertEquals(stored, rows.getString(1));
+                        assertEquals(220 / kinds.length, rows.getInt(2));
+                    }
+                }
+            }
+            statement.execute("drop table seclume_kinds");
+        }
+    }
 }

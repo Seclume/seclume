@@ -125,6 +125,20 @@ public final class MyParameters {
         return true;
     }
 
+    /**
+     * Whether {@code statement} takes these values and is afterwards what it was: one that has
+     * been sent texts only goes on taking texts.
+     */
+    boolean leaves(MySession.Prepared statement) {
+        byte[] sent = statement.sent();
+        for (int i = 0; i < sent.length; i++) {
+            if (kindOf(value(i)) > sent[i]) {
+                return false;
+            }
+        }
+        return fits(statement);
+    }
+
     /** What a parameter has been to the server, in the order in which it is never taken back. */
     private static final byte UNSEEN = 0;
     private static final byte TEXT = 1;

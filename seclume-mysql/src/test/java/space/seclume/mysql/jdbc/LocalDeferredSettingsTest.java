@@ -67,9 +67,11 @@ class LocalDeferredSettingsTest {
             connection.setReadOnly(true);
             connection.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
             connection.setAutoCommit(false);
+            var session = connection.unwrap(space.seclume.mysql.MySession.class);
             try (Statement statement = connection.createStatement();
-                 ResultSet row = statement.executeQuery("select @@transaction_read_only, "
-                         + "@@transaction_isolation, @@autocommit")) {
+                 ResultSet row = statement.executeQuery("select @@"
+                         + session.transactionVariable("read_only") + ", @@"
+                         + session.transactionVariable("isolation") + ", @@autocommit")) {
                 row.next();
                 assertEquals(1, row.getInt(1), "read-only did not reach the server");
                 assertEquals("SERIALIZABLE", row.getString(2));

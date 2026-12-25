@@ -278,12 +278,39 @@ class MyStatement implements Statement, MySession.RowHandler {
         long key = session.lastInsertId();
         generatedKeys = key == 0 ? NO_KEYS : new long[] {key}; // seclume-allow: an auto_increment value, not a secret
         // Values only: the keys of "insert ... select" need not follow one another.
-        keysToCome = session.insertedRows() > 1 && !READS.matcher(collectingSql).find()
+        keysToCome = session.insertedRows() > 1 && !reads(collectingSql)
                 ? session.insertedRows() : 0;
     }
 
-    private static final java.util.regex.Pattern READS = java.util.regex.Pattern.compile(
-            "\\b(?:select|table)\\b", java.util.regex.Pattern.CASE_INSENSITIVE);
+    /** Whether an insert takes its rows from a query: not for a "select" in one of its values. */
+    static boolean reads(String sql) {
+        int at = 0;
+        while (at < sql.length()) {
+            char c = sql.charAt(at);
+            if (c == '\'' || c == '"' || c == '`') {
+                at++;
+                while (at < sql.length() && sql.charAt(at) != c) {
+                    at += sql.charAt(at) == '\\' && c != '`' ? 2 : 1;
+                }
+                at++;
+            } else if (sql.startsWith("/*", at)) {
+                int end = sql.indexOf("*/", at + 2);
+                at = end < 0 ? sql.length() : end + 2;
+            } else if (Character.isJavaIdentifierStart(c)) {
+                int from = at;
+                while (at < sql.length() && Character.isJavaIdentifierPart(sql.charAt(at))) {
+                    at++;
+                }
+                String word = sql.substring(from, at);
+                if (word.equalsIgnoreCase("select") || word.equalsIgnoreCase("table")) {
+                    return true;
+                }
+            } else {
+                at++;
+            }
+        }
+        return false;
+    }
 
     /** How many rows an insert of several wrote whose keys nobody has asked for yet; or 0. */
     private int keysToCome;

@@ -694,7 +694,8 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
             return;
         }
         try {
-            isolation = levelFrom("select @@session.transaction_isolation");
+            isolation = levelFrom("select @@session."
+                    + session.transactionVariable("isolation"));
         } catch (SQLException unknownVariable) {
             if (unknownVariable.getErrorCode() != UNKNOWN_SYSTEM_VARIABLE) {
                 throw unknownVariable;
@@ -716,7 +717,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         }
     }
 
-    /** An older MariaDB, which calls it {@code tx_isolation}. */
+    /** An older server that does not say so, a proxy ahead of it perhaps. */
     private static final int UNKNOWN_SYSTEM_VARIABLE = 1193;
 
     @Override
@@ -733,7 +734,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
             case TRANSACTION_SERIALIZABLE -> "serializable";
             default -> throw new SQLException("unknown transaction isolation level: " + level);
         };
-        session.runLater("session transaction_isolation",
+        session.runLater("session " + session.transactionVariable("isolation"),
                 "'" + name.toUpperCase(java.util.Locale.ROOT).replace(' ', '-') + "'");
         isolation = level;
         isolationSet = defaultIsolation == TRANSACTION_NONE;
@@ -749,7 +750,8 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
     public void setReadOnly(boolean value) throws SQLException {
         checkOpen();
         if (value != readOnly) {
-            session.runLater("session transaction_read_only", value ? "1" : "0");
+            session.runLater("session " + session.transactionVariable("read_only"),
+                    value ? "1" : "0");
             readOnly = value;
         }
     }
@@ -827,7 +829,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         if (catalog == null || catalog.isEmpty() || catalog.indexOf('\0') >= 0) {
             throw new SQLException("not a database name", "3D000");
         }
-        session.execute("use `" + catalog.replace("`", "``") + "`");
+        session.useDatabase(catalog);
     }
 
     @Override

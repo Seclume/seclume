@@ -397,4 +397,68 @@ class LocalSessionStateTest {
             assertArrayEquals(new int[] {1, 1, 1}, p.executeBatch());
         }
     }
+
+    /** A pool's tenant chosen at each borrow is often the one before: its plans stay. */
+    @Test
+    void thePlansStayInTheSameDatabase() throws Exception {
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            String home = c.getCatalog();
+            String query = "select database(), 1";
+            for (String[] step : new String[][] {{home, "1"}, {home, "0"}, {home, "0"},
+                {"information_schema", "1"}, {"information_schema", "0"}, {home, "1"},
+                {home, "0"}}) {
+                c.setCatalog(step[0]);
+                long before = prepared(s);
+                try (PreparedStatement p = c.prepareStatement(query)) {
+                    try (ResultSet rows = p.executeQuery()) {
+                        assertTrue(rows.next());
+                        assertEquals(step[0], rows.getString(1));
+                    }
+                }
+                assertEquals(Long.parseLong(step[1]), prepared(s) - before, step[0]);
+            }
+            // As text it is not read: the plans are prepared again, and chosen again they stay.
+            s.execute("use information_schema");
+            c.setCatalog(home);
+            long before = prepared(s);
+            try (PreparedStatement p = c.prepareStatement(query)) {
+                try (ResultSet rows = p.executeQuery()) {
+                    assertTrue(rows.next());
+                    assertEquals(home, rows.getString(1));
+                }
+            }
+            assertEquals(1, prepared(s) - before);
+        }
+    }
+
+    private static long prepared(Statement statement) throws SQLException {
+        try (ResultSet status = statement.executeQuery(
+                "show session status like 'Com_stmt_prepare'")) {
+            assertTrue(status.next());
+            return Long.parseLong(status.getString(2));
+        }
+    }
+
+    /** The word "select" in a value makes no insert from a query of it. */
+    @Test
+    void theKeysOfRowsWhoseTextSaysSelect() throws Exception {
+        for (String none : new String[] {"insert into t values ('select')", "insert into `table` "
+                + "values (1)", "insert into t values (\"a \\\" select\", 'it''s a table')",
+            "/* select */ insert into t values (selected, tables)", "insert into t values ('open",
+            "/* open"}) {
+            org.junit.jupiter.api.Assertions.assertFalse(MyStatement.reads(none), none);
+        }
+        for (String one : new String[] {"insert into t select 1", "insert into t TABLE u",
+            "insert into t values ('a') , ((select 1))", "insert into t(a)select 1",
+            "/* a */insert into t /* b */ select 1"}) {
+            assertTrue(MyStatement.reads(one), one);
+        }
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            s.execute("create temporary table keyed (id int auto_increment primary key, "
+                    + "v varchar(40))");
+            s.executeUpdate("insert into keyed (v) values ('please select one'), ('b'), ('c')",
+                    Statement.RETURN_GENERATED_KEYS);
+            assertEquals(List.of("1", "2", "3"), texts(s.getGeneratedKeys()));
+        }
+    }
 }
