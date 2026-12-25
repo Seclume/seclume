@@ -102,11 +102,39 @@ class CommandLineTest {
     }
 
     /** --discover alone is a check; a detector that does not exist is a typo, not a filter. */
+    /** With the first and the last record of a heap dump, and {@code text} between them. */
+    private static String whole(String text) {
+        return "JAVA PROFILE 1.0.2\0" + text + ",\0\0\0\0\0\0\0\0";
+    }
+
+    /** Nothing is found in what is no dump, and "nothing found" was exit 0. */
+    @Test
+    void whatIsNoFinishedDumpIsNotSearched(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        String whole = whole("nothing");
+        java.util.Map<String, byte[]> files = new java.util.LinkedHashMap<>();
+        files.put("empty.hprof", new byte[0]);
+        files.put("noise.hprof", new byte[300_000]);
+        files.put("cut.hprof", whole.substring(0, whole.length() - 1)
+                .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+        files.put("cut.jfr", ("FLR\0" + "x".repeat(200))
+                .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+        for (var file : files.entrySet()) {
+            java.nio.file.Path dump = java.nio.file.Files.write(dir.resolve(file.getKey()),
+                    file.getValue());
+            ChildJvm.Result refused = ChildJvm.run(HeapCheck.class,
+                    List.of("--dump", dump.toString(), "--discover"), 60);
+            assertEquals(2, refused.exitCode(), file.getKey() + ": " + refused.output());
+            assertTrue(refused.output().contains(file.getKey() + " is no finished "),
+                    refused.output());
+        }
+    }
+
     @Test
     void discoverAloneRunsAndAnUnknownDetectorIsRefused(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
         java.nio.file.Path dump = dir.resolve("app.hprof");
-        java.nio.file.Files.writeString(dump, "\u0001\u0002 nothing like a credential \u0003");
+        java.nio.file.Files.writeString(dump, whole("\u0001\u0002 nothing like a credential \u0003"));
         ChildJvm.Result clean = ChildJvm.run(HeapCheck.class,
                 List.of("--dump", dump.toString(), "--discover"), 60);
         assertEquals(0, clean.exitCode(), clean.output());
@@ -117,7 +145,7 @@ class CommandLineTest {
         byte[] random = new byte[24];
         RANDOM.nextBytes(random);
         String body = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(random);
-        java.nio.file.Files.writeString(dump, "\u0001 hvs." + body + " \u0002");
+        java.nio.file.Files.writeString(dump, whole("\u0001 hvs." + body + " \u0002"));
         ChildJvm.Result found = ChildJvm.run(HeapCheck.class,
                 List.of("--dump", dump.toString(), "--discover"), 60);
         assertEquals(1, found.exitCode(), found.output());

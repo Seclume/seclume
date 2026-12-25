@@ -133,25 +133,44 @@ public final class DumpFolder {
             return Recordings.complete(file);
         }
         try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
-            long size = channel.size();
-            if (size < HEADER.length + 9) {
-                return false;
-            }
-            // seclume-allow: the file's header and last record - structure, no secret
-            ByteBuffer head = ByteBuffer.allocate(HEADER.length);
-            channel.read(head, 0);
-            if (!java.util.Arrays.equals(head.array(), HEADER)) {
-                return false;
-            }
-            // seclume-allow: the file's header and last record - structure, no secret
-            ByteBuffer tail = ByteBuffer.allocate(9);
-            channel.read(tail, size - 9);
-            tail.flip();
-            if ((tail.get() & 0xff) != HEAP_DUMP_END) {
-                return false;
-            }
-            tail.getInt();                        // the time offset, whatever it is
-            return tail.getInt() == 0;            // a record without a body
+            return complete(channel);
+        }
+    }
+
+    /** Whether the file {@code open} is an HPROF dump that was written to its end. */
+    public static boolean complete(FileChannel open) throws IOException {
+        long size = open.size();
+        if (size < HEADER.length + 9) {
+            return false;
+        }
+        // seclume-allow: the file's header and last record - structure, no secret
+        ByteBuffer head = ByteBuffer.allocate(HEADER.length);
+        open.read(head, 0);
+        if (!java.util.Arrays.equals(head.array(), HEADER)) {
+            return false;
+        }
+        // seclume-allow: the file's header and last record - structure, no secret
+        ByteBuffer tail = ByteBuffer.allocate(9);
+        open.read(tail, size - 9);
+        tail.flip();
+        if ((tail.get() & 0xff) != HEAP_DUMP_END) {
+            return false;
+        }
+        tail.getInt();                        // the time offset, whatever it is
+        return tail.getInt() == 0;            // a record without a body
+    }
+
+    /**
+     * Whether {@code dump} is packed and was written to within the last minute. Where a dump
+     * ends is seen in it; of a packed one nothing says that whoever writes it is done, and it
+     * is not deleted from under them.
+     */
+    private static boolean perhapsBeingPacked(Path dump) {
+        try {
+            return packedAs(dump) != null && Files.getLastModifiedTime(dump,
+                    LinkOption.NOFOLLOW_LINKS).toInstant().isAfter(Instant.now().minusSeconds(60));
+        } catch (IOException e) {
+            return false;                         // the redaction says what is wrong with it
         }
     }
 
@@ -204,6 +223,7 @@ public final class DumpFolder {
                         return (name.endsWith(".hprof") || name.endsWith(".jfr")
                                         || name.endsWith(".hprof.gz") || named.test(name))
                                 && !name.endsWith(REDACTED) && !name.endsWith(REDACTED_RECORDING)
+                                && !name.endsWith(REDACTED + ".gz")       // packed since
                                 && !name.startsWith(".");
                     })
                     .sorted()
@@ -245,9 +265,13 @@ public final class DumpFolder {
         try {
             String packed = packedAs(dump);
             if (packed != null) {
-                return refused(dump, settings, "it is packed with " + packed + ", and nothing is "
+                String why = "it is packed with " + packed + ", and nothing is "
                         + "found in it - unpack it, or have the JVM write it without "
-                        + "-XX:HeapDumpGzipLevel");
+                        + "-XX:HeapDumpGzipLevel";
+                return settings.deleteUnredactable() && perhapsBeingPacked(dump)
+                        ? new Outcome(dump, null, null, why + "; written to within the last "
+                                + "minute, it is not deleted yet", false)
+                        : refused(dump, settings, why);
             }
             if (!complete(dump)) {
                 return new Outcome(dump, null, null, recording(dump)
@@ -482,6 +506,9 @@ public final class DumpFolder {
                                     + "now: " + notNow.getMessage() + AGAIN, false));
                         }
                         continue;
+                    }
+                    if (now.deleteUnredactable() && perhapsBeingPacked(dump)) {
+                        continue;             // at a later look, and said then
                     }
                     int tried = tries.merge(dump, 1, Integer::sum);
                     Outcome outcome = redact(dump, now, tried < TRIES);

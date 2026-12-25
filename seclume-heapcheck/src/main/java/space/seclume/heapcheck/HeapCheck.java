@@ -696,8 +696,10 @@ public final class HeapCheck {
                 size = Files.size(dump);
             }
             String packed;
+            boolean whole;
             try (FileChannel open = FileChannel.open(dump)) {
                 packed = DumpFolder.packedAs(open);
+                whole = DumpFolder.complete(open);
             }
             if (packed != null) {
                 // Searched as it is, it holds nothing anybody looks for, and that was exit 0.
@@ -708,6 +710,14 @@ public final class HeapCheck {
             // A recording holds the environment, the system properties and the
             // command line: what is named secret there is looked for as well.
             boolean recording = !takesDump && Recordings.isRecording(dump);
+            if (recording ? !Recordings.complete(dump) : !whole) {
+                // Half of one, or something else altogether: that nothing is found in it says
+                // nothing, and was exit 0.
+                System.err.println((named == null ? dump : named) + " is no finished "
+                        + (recording ? "recording" : "heap dump or recording")
+                        + " - it is empty, cut off or something else, and was not searched");
+                return 2;
+            }
             List<Secret> recorded = new ArrayList<>();
             if (recording) {
                 // The names are the recorded process's: a recording from elsewhere

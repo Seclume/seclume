@@ -431,9 +431,31 @@ class DumpFolderTest {
             assertTrue(Files.exists(outcome.original()));
         }
         DumpFolder.Settings strict = new DumpFolder.Settings(List.of(), true, Set.of(), true);
-        assertTrue(DumpFolder.redactAll(folder, strict).stream()
-                .allMatch(DumpFolder.Outcome::deleted));
+        // Written just now: whoever writes it may not be done, and nothing in it says so.
+        for (DumpFolder.Outcome young : DumpFolder.redactAll(folder, strict)) {
+            assertFalse(young.deleted());
+            assertTrue(young.describe().contains("not deleted yet"), young.describe());
+        }
+        List<DumpFolder.Outcome> told = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder, strict,
+                java.time.Duration.ofHours(1), told::add)) {
+            for (int look = 0; look < 12; look++) {
+                assertEquals(0, watch.checkNow());
+            }
+            assertEquals(List.of(), told);
+            for (String name : names(folder)) {
+                Files.setLastModifiedTime(folder.resolve(name), java.nio.file.attribute.FileTime
+                        .from(java.time.Instant.now().minusSeconds(61)));
+            }
+            assertEquals(2, watch.checkNow());
+            assertTrue(told.size() == 2 && told.stream().allMatch(DumpFolder.Outcome::deleted));
+        }
         assertEquals(List.of(), names(folder));
+        // Redacted, and packed since: nothing to be done about it, and nothing to be deleted.
+        Files.write(folder.resolve("app-20261225T000000Z.redacted.hprof.gz"), packed.toByteArray());
+        assertEquals(List.of(), DumpFolder.candidates(folder, name -> true));
+        assertEquals(List.of(), DumpFolder.unfinished(folder));
+        Files.delete(folder.resolve("app-20261225T000000Z.redacted.hprof.gz"));
         String[][] formats = {{"zip", "504b0304"}, {"zstd", "28b52ffd"}, {"xz", "fd377a585a00"},
             {"lz4", "04224d18"}, {"bzip2", "425a6839"}, {null, "4a415641"}, {null, "1f"}, {null, ""}};
         for (String[] format : formats) {
