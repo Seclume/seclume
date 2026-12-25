@@ -320,4 +320,32 @@ class SeclumeHttpTest {
             assertEquals("xxxxxxxx", text(http.send("GET", "/slow-body", Map.of(), null)));
         }
     }
+
+    /**
+     * What is left of the timeout, and not the whole again for each read; and a server that is
+     * slow has the request: on a kept connection it got a DELETE twice, and the caller waited
+     * twice as long again.
+     */
+    @Test
+    void theTimeoutIsOneAndTheRequestGoesOnce() throws Exception {
+        try (FakeHttpsServer server = new FakeHttpsServer(pki.serverContext());
+             SeclumeHttp http = SeclumeHttp.of(url(server, "", "&timeout=1400"))) {
+            for (boolean kept : new boolean[] {false, true}) {
+                if (kept) {
+                    assertEquals("GET /a", text(http.send("GET", "/a", Map.of(), null)));
+                }
+                int before = server.received.size();
+                long start = System.nanoTime();
+                java.net.SocketTimeoutException late = assertThrows(
+                        java.net.SocketTimeoutException.class,
+                        () -> http.send("DELETE", "/late", Map.of(), null));
+                long millis = (System.nanoTime() - start) / 1_000_000;
+                assertTrue(late.getMessage().contains("within 1400 ms"), late.getMessage());
+                assertTrue(millis >= 1300 && millis < 2300, "kept " + kept + ": " + millis);
+                assertEquals(1, server.received.size() - before, "kept " + kept);
+            }
+            // Behind the head the timeout is one of silence again.
+            assertEquals("xxxxxxxx", text(http.send("GET", "/slow-body", Map.of(), null)));
+        }
+    }
 }

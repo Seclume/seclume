@@ -83,9 +83,7 @@ final class OAuthToken implements BearerSource {
         if (closed) {
             throw new IllegalStateException("this client is closed");
         }
-        if (token == null || System.nanoTime() - refreshAt > 0) {
-            refresh();
-        }
+        renewIfDue();
         int length = HEAD.length + token.length() + 2;
         SecretScope line = SecretScope.allocate(length);
         MemorySegment out = line.segment();
@@ -106,9 +104,7 @@ final class OAuthToken implements BearerSource {
         if (closed) {
             throw new IllegalStateException("this token source is closed");
         }
-        if (token == null || System.nanoTime() - refreshAt > 0) {
-            refresh();
-        }
+        renewIfDue();
         long room = target.byteSize();
         if (token.length() > room) {
             throw new IOException("the access token is longer than the " + room
@@ -116,6 +112,43 @@ final class OAuthToken implements BearerSource {
         }
         MemorySegment.copy(token.segment(), 0, target, 0, token.length());
         return token.length();
+    }
+
+    /**
+     * Due before its end, and good until then: while the token endpoint does not answer the one
+     * in hand is used. Given up before the next was there, every request failed for as long.
+     * A refusal is an answer - the client may be no longer allowed what it was.
+     */
+    private void renewIfDue() throws IOException {
+        long now = System.nanoTime();
+        if (token != null && now - refreshAt <= 0) {
+            return;
+        }
+        try {
+            refresh();
+        } catch (Refused e) {
+            throw e;
+        } catch (IOException | space.seclume.secret.SecretUnavailableException e) {
+            now = System.nanoTime();
+            if (token == null || now - endsAt >= 0) {
+                throw e;
+            }
+            refreshAt = now + RETRY_NANOS;
+        }
+    }
+
+    /** How long the token endpoint is left alone after it did not answer. */
+    private static final long RETRY_NANOS = 5_000_000_000L;
+    /** {@link System#nanoTime()} at which the token in hand is no longer good. */
+    private long endsAt;
+
+    /** The token endpoint said no. */
+    private static final class Refused extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        Refused(String message) {
+            super(message);
+        }
     }
 
     /** The largest token {@link #writeToken} writes. */
@@ -163,7 +196,6 @@ final class OAuthToken implements BearerSource {
     // ---- the token request ---------------------------------------------------
 
     private void refresh() throws IOException {
-        invalidate();
         String publicForm = "grant_type=client_credentials&client_id=" + form(oauth.clientId)
                 + (oauth.scope == null ? "" : "&scope=" + form(oauth.scope))
                 + (oauth.resource == null ? "" : "&resource=" + form(oauth.resource))
@@ -431,7 +463,10 @@ final class OAuthToken implements BearerSource {
             throw e;
         }
         long margin = Math.min(60, lifetime / 10);
-        refreshAt = System.nanoTime() + Math.max(1, lifetime - margin) * 1_000_000_000L;
+        long now = System.nanoTime();
+        refreshAt = now + Math.max(1, lifetime - margin) * 1_000_000_000L;
+        endsAt = now + lifetime * 1_000_000_000L;
+        invalidate();
         token = fresh;
     }
 
@@ -459,9 +494,10 @@ final class OAuthToken implements BearerSource {
     private IOException refusal(int status, MemorySegment json, int length) {
         String error = publicField(json, length, "error");
         String description = publicField(json, length, "error_description");
-        return new IOException("the token endpoint " + oauth.authority + " refused the client "
+        String message = "the token endpoint " + oauth.authority + " refused the client "
                 + oauth.clientId + " (" + status + (error == null ? "" : ", " + error) + ")"
-                + (description == null ? "" : ": " + description));
+                + (description == null ? "" : ": " + description);
+        return status >= 500 || status == 429 ? new IOException(message) : new Refused(message);
     }
 
     /** A field of the answer that is not secret - an error, a type, a lifetime. */

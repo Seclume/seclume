@@ -189,6 +189,17 @@ final class FakeHttpsServer implements AutoCloseable {
                     return false;
                 }
             }
+            case "/late" -> {
+                // Something just in time, and then nothing more.
+                try {
+                    Thread.sleep(1000);
+                    write(out, "H");
+                    Thread.sleep(20_000);
+                } catch (InterruptedException e) {
+                    return false;
+                }
+                return false;
+            }
             case "/slow-body" -> {
                 write(out, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n");
                 try {

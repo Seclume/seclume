@@ -40,6 +40,8 @@ final class FakeTokenServer implements AutoCloseable {
     /** When set, only this much of a response head is written, and the connection closed. */
     String rawHead;
     String tokenType = "Bearer";
+    /** What a good request is answered with. */
+    volatile int status = 200;
     /**
      * When set, the answer goes without a length, and then the TCP connection
      * is closed under TLS - no close_notify: what came may have been cut off.
@@ -146,6 +148,10 @@ final class FakeTokenServer implements AutoCloseable {
             if (!ok) {
                 answer(out, 401, "{\"error\":\"invalid_client\",\"error_description\":"
                         + "\"AADSTS7000215: Invalid client secret provided.\"}");
+                return;
+            }
+            if (status != 200) {
+                answer(out, status, "{\"error\":\"not_now\"}");
                 return;
             }
             String token = tokenPrefix + issued.incrementAndGet();

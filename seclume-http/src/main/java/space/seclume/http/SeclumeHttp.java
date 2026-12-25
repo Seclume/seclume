@@ -149,7 +149,10 @@ public final class SeclumeHttp implements AutoCloseable {
                     wire.close();
                 }
                 if (reused && !retried && IDEMPOTENT.contains(verb)
-                        && !(e instanceof IllegalArgumentException)) {
+                        && !(e instanceof IllegalArgumentException)
+                        // It has the request, and is slow: sent again, it had it twice, and
+                        // the caller waited twice.
+                        && !(e instanceof java.net.SocketTimeoutException)) {
                     retried = true;
                     continue;
                 }
