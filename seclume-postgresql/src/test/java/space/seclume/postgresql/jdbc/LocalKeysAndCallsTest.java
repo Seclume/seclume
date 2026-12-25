@@ -83,6 +83,119 @@ class LocalKeysAndCallsTest {
         }
     }
 
+    /**
+     * A session context waits for the next statement and answers with a column of its own. In
+     * front of a batch whose plan was known the keys were read with that column: the connection
+     * was closed, or the keys were a column "set_config".
+     */
+    @Test
+    void theKeysOfABatchBehindAContextAreItsKeys() throws Exception {
+        for (String keys : List.of("id", "id, v, note")) {
+            try (Connection c = connect(
+                    "create temp table keyed (id serial, v int, note text default 'n')");
+                 PreparedStatement insert = c.prepareStatement("insert into keyed (v) values (?)",
+                         keys.split(", "))) {
+                for (int round = 0; round < 4; round++) {
+                    if (round == 3) {
+                        // A rollback takes the context back, and it is owed again.
+                        c.setAutoCommit(false);
+                        texts(c.createStatement().executeQuery("select 1"));
+                        ((space.seclume.SessionContext) c).setSessionContext("app.tenant", "x");
+                        texts(c.createStatement().executeQuery("select 1"));
+                        c.rollback();
+                    } else {
+                        ((space.seclume.SessionContext) c).setSessionContext("app.tenant", "t" + round);
+                    }
+                    for (int i = 0; i < 2; i++) {
+                        insert.setInt(1, i);
+                        insert.addBatch();
+                    }
+                    assertArrayEquals(new int[] {1, 1}, insert.executeBatch());
+                    ResultSet given = insert.getGeneratedKeys();
+                    assertEquals("id", given.getMetaData().getColumnName(1));
+                    assertTrue(given.next());
+                    assertEquals(round * 2 + 1, given.getInt("id"));
+                    assertEquals(List.of("" + (round * 2 + 2)), texts(given));
+                }
+            }
+        }
+    }
+
+    /** A COPY run in a batch did its work and changed nothing, it said, and gave nothing back. */
+    @Test
+    void aCopyInABatchIsRefused() throws Exception {
+        try (Connection c = connect("create temp table copied (v int)",
+                "insert into copied values (1), (2)")) {
+            for (String copy : List.of("copy copied to stdout", "copy copied from stdin")) {
+                try (PreparedStatement s = c.prepareStatement(copy)) {
+                    s.addBatch();
+                    BatchUpdateException refused = assertThrows(BatchUpdateException.class,
+                            s::executeBatch, copy);
+                    assertEquals("0A000", refused.getSQLState());
+                    assertTrue(refused.getMessage().contains("copyIn or copyOut"));
+                }
+                assertEquals(List.of("2"), texts(c.createStatement().executeQuery(
+                        "select count(*) from copied")), "and the connection goes on");
+            }
+            try (PreparedStatement s = c.prepareStatement("copy copied to stdout");
+                 PreparedStatement insert = c.prepareStatement("insert into copied values (?)")) {
+                c.setAutoCommit(false);
+                space.seclume.Pipeline unit = space.seclume.Pipeline.open(c);
+                s.executeUpdate();
+                SQLException refused = assertThrows(SQLException.class, unit::close);
+                assertEquals("0A000", refused.getSQLState());
+                assertTrue(refused.getMessage().contains("copyIn or copyOut"),
+                        refused.getMessage());
+                c.rollback();
+            }
+            assertEquals(List.of("2"), texts(c.createStatement().executeQuery(
+                    "select count(*) from copied")));
+        }
+    }
+
+    /**
+     * A savepoint of the transaction before is refused, and the transaction announced since
+     * stays one: the work after it had committed by itself, with auto-commit off.
+     */
+    @Test
+    void anOldSavepointDoesNotSwitchAutoCommitOn() throws Exception {
+        try (Connection c = connect("create temp table saved (v int)")) {
+            c.setAutoCommit(false);
+            try (Statement s = c.createStatement()) {
+                s.execute("insert into saved values (1)");
+                java.sql.Savepoint old = c.setSavepoint();
+                c.commit();
+                assertEquals("25P01", assertThrows(SQLException.class, () -> c.rollback(old))
+                        .getSQLState());
+                s.execute("insert into saved values (2)");
+                c.rollback();
+                assertEquals(List.of("1"), texts(s.executeQuery("select v from saved")));
+                // Within its own transaction it works as ever.
+                java.sql.Savepoint own = c.setSavepoint("own");
+                s.execute("insert into saved values (3)");
+                c.rollback(own);
+                assertEquals(List.of("1"), texts(s.executeQuery("select v from saved")));
+            }
+        }
+    }
+
+    /** Begun by a statement it is a transaction as well: nothing is run again in a failed one. */
+    @Test
+    void theReasonIsToldInATransactionBegunAsText() throws Exception {
+        try (Connection c = connect("create temp table shaped (v int)");
+             Statement s = c.createStatement();
+             PreparedStatement read = c.prepareStatement("select * from shaped")) {
+            texts(read.executeQuery());
+            texts(read.executeQuery());
+            s.execute("alter table shaped add column w int");
+            s.execute("begin");
+            assertEquals("0A000", assertThrows(SQLException.class, read::executeQuery)
+                    .getSQLState(), "cached plan must not change result type");
+            s.execute("rollback");
+            assertEquals(2, read.executeQuery().getMetaData().getColumnCount());
+        }
+    }
+
     @Test
     void aStatementWithoutRowsToWriteIsRunAsItIs() throws Exception {
         try (Connection c = connect(); Statement s = c.createStatement()) {

@@ -143,9 +143,12 @@ public final class PgConnection
                 session.execute(sql);
                 return null;
             });
-        } else {
+        } else if (session.transactionStatus() != 'E') {
             session.runLater(sql);
         }
+        // In a transaction that failed the server takes nothing any more: what is noted is
+        // set by the rollback that has to come. Queued, it failed whatever went out next -
+        // that rollback itself, written as a statement, or a hand-over.
         session.noteContext(name, value, within);
     }
 
@@ -343,7 +346,12 @@ public final class PgConnection
         // Without auto-commit a transaction is open: what waited to begin one went out before.
         String status = facts.option(TRANSACTION);
         session.takenOverIn(status == null || status.length() != 1
-                ? facts.autoCommit() ? 'I' : 'T' : status.charAt(0));
+                ? facts.autoCommit() ? 'I' : 'T' : status.charAt(0),
+                Boolean.parseBoolean(facts.option(NOTHING_RUN)));
+        String database = facts.option(DATABASE);
+        if (database != null) {
+            session.database(database);
+        }
         for (java.util.Map.Entry<String, String> each : facts.options().entrySet()) {
             if (each.getKey().startsWith(WITHIN)) {
                 String name = each.getKey().substring(WITHIN.length());
@@ -369,6 +377,10 @@ public final class PgConnection
     private static final String WITHIN = "context.";
     /** Among them as well: what the session says of its transaction, I, T or E. */
     private static final String TRANSACTION = "transactionStatus";
+    /** Whether nothing has run in that transaction, which the hand-over alone began. */
+    private static final String NOTHING_RUN = "transactionUntouched";
+    /** The database the giver logged in to: what getCatalog() answers and setCatalog() takes. */
+    private static final String DATABASE = "databaseName";
 
     /**
      * What this connection knows about itself, for whoever takes its session
@@ -394,7 +406,9 @@ public final class PgConnection
                 "autosave", session.autosave().name(),
                 "parameterTypes", typedParameters ? "java" : "unspecified",
                 "idlePlans", idle.toString(),
-                TRANSACTION, String.valueOf(session.statusHandedOver())));
+                TRANSACTION, String.valueOf(session.statusHandedOver()),
+                NOTHING_RUN, Boolean.toString(session.transactionUntouched()),
+                DATABASE, session.database()));
         session.contextWithin().forEach((name, value) -> options.put(WITHIN + name, value));
         space.seclume.internal.jdbc.ConnectionFacts.limit(options, session.resultLimit());
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
@@ -426,6 +440,31 @@ public final class PgConnection
     }
 
     // ---- the plan cache --------------------------------------------------
+
+    /**
+     * The texts prepared last, with their placeholders already written the server's way: who
+     * prepares the same statement again and again had it read through each time, with its plan
+     * in the cache. As many as plans are kept, and none that is a file in itself.
+     */
+    private final java.util.LinkedHashMap<String, PgSqlRewriter.Rewritten> rewritten =
+            new java.util.LinkedHashMap<>(16, 0.75f, true);
+
+    static final int LONGEST_KEPT = 16 * 1024;
+
+    PgSqlRewriter.Rewritten rewritten(String sql) throws SQLException {
+        if (sql.length() > LONGEST_KEPT) {
+            return PgSqlRewriter.rewrite(sql);
+        }
+        PgSqlRewriter.Rewritten known = rewritten.get(sql);
+        if (known == null) {
+            known = PgSqlRewriter.rewrite(sql);
+            rewritten.put(sql, known);
+            if (rewritten.size() > statementCacheSize) {
+                rewritten.pollFirstEntry();
+            }
+        }
+        return known;
+    }
 
     /**
      * Plans this connection has parsed and nobody is using at the moment.
@@ -1010,7 +1049,7 @@ public final class PgConnection
      * pgjdbc does.
      */
     private void refuseWithin(String what) throws SQLException {
-        if (session.transactionStatus() != 'I') {
+        if (session.transactionStatus() != 'I' && !session.announceAgain()) {
             throw new SQLException(what + " cannot be changed while a transaction is open - "
                     + "commit or roll back first", "25001");
         }
@@ -1044,6 +1083,13 @@ public final class PgConnection
     public void rollback(Savepoint savepoint) throws SQLException {
         checkOpen();
         requireManualCommit("roll back to a savepoint");
+        if (session.transactionUntouched()) {
+            // Nothing has run in this transaction, so no savepoint is of it. The BEGIN that
+            // waits stays: dropped with the rest of what was queued, the work after this
+            // committed by itself while auto-commit was off.
+            throw new SQLException("savepoint \"" + savepoint.getSavepointName() + "\" is not one "
+                    + "of this transaction, which nothing has run in yet", "25P01");
+        }
         // What is queued was sent after the savepoint; it is being undone,
         // and after a failed statement the server would refuse it anyway.
         session.discardPending();

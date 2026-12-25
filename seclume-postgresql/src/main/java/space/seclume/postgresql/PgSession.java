@@ -1461,6 +1461,32 @@ public final class PgSession implements AutoCloseable {
         channel.flush();
     }
 
+    /**
+     * What is no answer of a statement run in a group: a message the server sends on its own -
+     * or a COPY, which was counted as a statement that did its work and changed nothing.
+     *
+     * @return the failure, or null
+     */
+    private SQLException copyAmongExecutions(byte tag) throws IOException, SQLException {
+        switch (tag) {
+            case PgProtocol.COPY_OUT_RESPONSE -> {
+                channel.endMessage();
+                return notACopy();
+            }
+            case PgProtocol.COPY_DATA, PgProtocol.COPY_DONE -> channel.endMessage();
+            case PgProtocol.COPY_IN_RESPONSE -> {
+                channel.endMessage();
+                refuseCopy("it was run in a batch");
+                command(PgProtocol.SYNC);        // it passed over the one that ended the group
+                channel.end();
+                channel.flush();
+                return notACopy();
+            }
+            default -> handleAsynchronous(tag);
+        }
+        return null;
+    }
+
     /** What stopped the caller's stream, once the server's answer has been read to its end. */
     private static SQLException streamFailed(String doing, Throwable failed) {
         if (failed instanceof RuntimeException own) {
@@ -2134,6 +2160,7 @@ public final class PgSession implements AutoCloseable {
      */
     private void ready() {
         transactionStatus = (char) channel.message().getByte();
+        untouched = false;
         boolean over = transactionStatus == 'I';
         if (over ? !"COMMIT".equals(lastCommandTag)
                 : transactionStatus == 'T' && "ROLLBACK".equals(lastCommandTag)) {
@@ -2177,6 +2204,33 @@ public final class PgSession implements AutoCloseable {
      */
     public boolean cancelPendingBegin() {
         return pending.remove("BEGIN");
+    }
+
+    /**
+     * Whether the open transaction was begun by a hand-over and by nothing else: the
+     * {@code BEGIN} that waited for a first statement goes out with the session, because the
+     * other end would not know of it, and nothing has run behind it yet.
+     */
+    private boolean untouched;
+
+    /** Whether a transaction is announced, or open with nothing run in it. */
+    public boolean transactionUntouched() {
+        return untouched || hasPendingBegin() && transactionStatus == 'I';
+    }
+
+    /**
+     * Ends a transaction nothing has run in, and announces it again: what may only be set
+     * between transactions can be set now, as it could before the hand-over.
+     *
+     * @return false where there is none like that - then nothing was done
+     */
+    public boolean announceAgain() throws SQLException {
+        if (!untouched) {
+            return false;
+        }
+        execute("rollback");
+        beginLater();
+        return true;
     }
 
     /** Whether a transaction was announced but not yet opened. */
@@ -2607,7 +2661,13 @@ public final class PgSession implements AutoCloseable {
                      PgProtocol.CLOSE_COMPLETE, PgProtocol.EMPTY_QUERY,
                      PgProtocol.PORTAL_SUSPENDED, PgProtocol.PARAMETER_DESCRIPTION,
                      PgProtocol.NO_DATA -> channel.endMessage();
-                default -> handleAsynchronous(tag);
+                default -> {
+                    SQLException copy = copyAmongExecutions(tag);
+                    if (failure == null && copy != null) {
+                        failure = copy;
+                        failedAt = seen;
+                    }
+                }
             }
         }
     }
@@ -2737,9 +2797,6 @@ public final class PgSession implements AutoCloseable {
         // for, never a value somebody asked for.
         flushPipeline();
         long[] counts = new long[count]; // seclume-allow: update counts, not a secret
-        if (known != null) {
-            fields = known;
-        }
         int at = 0;
         SQLException refused = null;
         try {
@@ -2755,6 +2812,11 @@ public final class PgSession implements AutoCloseable {
                     }
                     if (at == 0) {
                         startExtended();
+                        if (known != null) {
+                            // Behind what waited: a set_config has a column of its own, and
+                            // the keys were read with that one.
+                            fields = known;
+                        }
                         if (!writePendingParse(statement) && rows != null && known == null) {
                             // On the server already, from a run that failed before it was
                             // described: its keys were read as another statement's columns.
@@ -2965,7 +3027,12 @@ public final class PgSession implements AutoCloseable {
                      PgProtocol.CLOSE_COMPLETE, PgProtocol.EMPTY_QUERY,
                      PgProtocol.PORTAL_SUSPENDED, PgProtocol.PARAMETER_DESCRIPTION,
                      PgProtocol.NO_DATA -> channel.endMessage();
-                default -> handleAsynchronous(tag);
+                default -> {
+                    SQLException copy = copyAmongExecutions(tag);
+                    if (failure == null) {
+                        failure = copy;
+                    }
+                }
             }
         }
     }
@@ -3498,6 +3565,7 @@ public final class PgSession implements AutoCloseable {
         try {
             lastCommandTag = "";
             runUntilReady(null);
+            forgetNotifications();               // what came ahead of the UNLISTEN in it
             if (!lastCommandTag.equals("DISCARD ALL")) {
                 // Another statement's answer taken for the reset's: the session is out of
                 // step, and whatever the last borrower left may still be in it.
@@ -3529,6 +3597,7 @@ public final class PgSession implements AutoCloseable {
             channel.end();
             channel.flush();
             discardOwed = true;                   // its answer comes after theirs, whatever they say
+            forgetNotifications();
             readCarried(carried, -1);             // the reset supersedes all earlier settings
         } catch (IOException | WireBuffer.Truncated e) {
             throw brokenConnection("the connection broke while resetting the session", e);
@@ -3864,6 +3933,11 @@ public final class PgSession implements AutoCloseable {
         return new SQLException(message, "08P01");
     }
 
+    /** The database of a session taken over, which its login named elsewhere. */
+    public void database(String name) {
+        database = name;
+    }
+
     /** The database this session is connected to. */
     public String database() {
         return database;
@@ -3905,8 +3979,9 @@ public final class PgSession implements AutoCloseable {
      * too, but what is decided before that - whether a savepoint is due, whether a setting
      * is part of a transaction - took an open transaction for none.
      */
-    public void takenOverIn(char status) {
+    public void takenOverIn(char status, boolean nothingRun) {
         transactionStatus = status;
+        untouched = nothingRun && status == 'T';
     }
 
     public int backendProcessId() {
@@ -4262,7 +4337,7 @@ public final class PgSession implements AutoCloseable {
         // straight after setAutoCommit(false). One round trip, and only when
         // something waits.
         if (!answerOwed) {
-            flushPending();                      // sendForLater sent it already
+            sendWhatWaits();                     // sendForLater sent it already
         }
         space.seclume.internal.Transport stream = channel.transport();
         java.util.Map<String, String> snapshot = java.util.Map.copyOf(parameters);
@@ -4270,6 +4345,12 @@ public final class PgSession implements AutoCloseable {
         channel.release(tls != null);
         return new Detached(stream, snapshot, backendProcessId, backendSecretKey, tls,
                 answerOwed);
+    }
+
+    private void sendWhatWaits() throws SQLException {
+        boolean nothingRun = transactionUntouched();
+        flushPending();
+        untouched = nothingRun && transactionStatus == 'T';
     }
 
     /**
@@ -4294,7 +4375,7 @@ public final class PgSession implements AutoCloseable {
                     + "cannot leave the SSLEngine that holds them", "0A000");
         }
         if (!answerOwed) {
-            flushPending();
+            sendWhatWaits();
         }
         return new Detached(channel.transport(), java.util.Map.copyOf(parameters),
                 backendProcessId, backendSecretKey, channel.tlsLayer(), answerOwed);
@@ -4334,6 +4415,16 @@ public final class PgSession implements AutoCloseable {
         java.util.List<PgNotification> taken = new java.util.ArrayList<>(notifications);
         notifications.clear();
         return taken;
+    }
+
+    /**
+     * What the last borrower listened to is not the next one's: channel and payload of up to
+     * {@value #NOTIFICATIONS_KEPT} of them outlived the reset here, while the server had
+     * forgotten who listened.
+     */
+    private void forgetNotifications() {
+        notifications.clear();
+        notificationsDropped = 0;
     }
 
     /** How many notifications were dropped because nobody took them in time. */

@@ -168,9 +168,12 @@ public final class PgParameters {
     /** The values bound natively - setSensitive's - for a server error that quotes one. */
     java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive()
             throws java.sql.SQLException {
-        java.util.List<space.seclume.internal.jdbc.NativeValue> found = new java.util.ArrayList<>();
-        for (Object value : values) {
-            if (value instanceof space.seclume.internal.jdbc.NativeValue nativeValue) {
+        java.util.List<space.seclume.internal.jdbc.NativeValue> found = java.util.List.of();
+        for (int i = 0; i < count; i++) {
+            if (values[i] instanceof space.seclume.internal.jdbc.NativeValue nativeValue) {
+                if (found.isEmpty()) {
+                    found = new java.util.ArrayList<>();        // hardly any statement has one
+                }
                 found.add(nativeValue.readable());
             }
         }

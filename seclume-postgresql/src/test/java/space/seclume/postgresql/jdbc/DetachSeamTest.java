@@ -295,4 +295,87 @@ class DetachSeamTest {
                     || tooMuch.getMessage().contains("20"), tooMuch.getMessage());
         }
     }
+
+    /**
+     * A transaction that only the hand-over began has nothing in it: the isolation level and
+     * read-only are set in the next one, as they are where the connection stayed. They were
+     * refused with 25001, and with them whatever a framework sets ahead of a transaction.
+     */
+    @Test
+    void whatIsSetBetweenTransactionsCanBeSetAfterAHandOver() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        connection.setAutoCommit(false);
+        try (Connection resumed = handedOver(connection)) {
+            resumed.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            resumed.setReadOnly(true);
+            assertFalse(resumed.getAutoCommit());
+            assertEquals("serializable", ask(resumed, "show transaction_isolation"));
+            assertEquals("on", ask(resumed, "show transaction_read_only"));
+            assertEquals("25001", assertThrows(SQLException.class,
+                    () -> resumed.setReadOnly(false)).getSQLState(), "a statement has run in it");
+            // Handed over with that one open, it is not one that nothing ran in.
+            try (Connection again = handedOver(resumed)) {
+                assertEquals("25001", assertThrows(SQLException.class,
+                        () -> again.setReadOnly(false)).getSQLState());
+                again.rollback();
+                again.setReadOnly(false);
+                assertEquals("off", ask(again, "show transaction_read_only"));
+            }
+        }
+    }
+
+    /** Handed over twice with nothing run between, it is still one that nothing ran in. */
+    @Test
+    void anUntouchedTransactionStaysOneOverSeveralHandOvers() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        connection.setAutoCommit(false);
+        try (Connection second = handedOver(connection); Connection third = handedOver(second)) {
+            third.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            assertEquals("repeatable read", ask(third, "show transaction_isolation"));
+            third.rollback();
+        }
+        // Only described, as for a copy: the session goes on, and the same holds for it.
+        try (Connection described = DriverManager.getConnection(url)) {
+            described.setAutoCommit(false);
+            described.unwrap(PgSession.class).snapshot();
+            described.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            assertEquals("serializable", ask(described, "show transaction_isolation"));
+            described.rollback();
+        }
+    }
+
+    /** The database is known to the login alone, and that was somewhere else. */
+    @Test
+    void theTakerKnowsItsDatabase() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        String database = connection.getCatalog();
+        assertEquals(ask(connection, "select current_database()"), database);
+        try (Connection resumed = handedOver(connection)) {
+            assertEquals(database, resumed.getCatalog());
+            resumed.setCatalog(database);
+            assertThrows(SQLException.class, () -> resumed.setCatalog("another"));
+        }
+    }
+
+    /**
+     * A context said in a failed transaction waits for the rollback. Sent, it was refused like
+     * everything else, and took what went out with it along: the hand-over, or that rollback.
+     */
+    @Test
+    void aContextSaidInAFailedTransactionWaitsForTheRollback() throws Exception {
+        for (boolean handed : new boolean[] {false, true}) {
+            Connection connection = DriverManager.getConnection(url);
+            connection.setAutoCommit(false);
+            assertThrows(SQLException.class, () -> ask(connection, "select 1 / 0"));
+            ((space.seclume.SessionContext) connection).setSessionContext("app.tenant", "said");
+            try (Connection after = handed ? handedOver(connection) : connection) {
+                try (Statement statement = after.createStatement()) {
+                    statement.execute("rollback");
+                }
+                assertEquals("said", ask(after, "select current_setting('app.tenant')"));
+                after.rollback();
+                assertEquals("said", ask(after, "select current_setting('app.tenant')"));
+            }
+        }
+    }
 }

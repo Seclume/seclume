@@ -79,7 +79,7 @@ class PgPreparedStatement extends PgStatement
     PgPreparedStatement(PgConnection connection, String sql) throws SQLException {
         super(connection);
         // PostgreSQL knows no question marks; $1, $2 ... are its placeholders.
-        PgSqlRewriter.Rewritten rewritten = PgSqlRewriter.rewrite(sql);
+        PgSqlRewriter.Rewritten rewritten = connection.rewritten(sql);
         this.originalSql = sql;
         this.planSql = sql;
         this.sql = rewritten.sql();
@@ -362,8 +362,11 @@ class PgPreparedStatement extends PgStatement
         described = null;
         prepared = false;
         types = null;
-        return connection.getAutoCommit() || session.autosave() != PgSession.Autosave.NEVER
-                && session.rollBackToAutosave();
+        // Asked of the server, not of getAutoCommit(): a transaction may have been begun by a
+        // statement, and run again in it, this one failed over the failed transaction and hid
+        // the reason.
+        return session.transactionStatus() == 'I'
+                || session.autosave() != PgSession.Autosave.NEVER && session.rollBackToAutosave();
     }
 
     // ---- batches ---------------------------------------------------------

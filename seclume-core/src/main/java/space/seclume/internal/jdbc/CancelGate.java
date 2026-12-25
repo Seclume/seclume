@@ -1,7 +1,6 @@
 package space.seclume.internal.jdbc;
 
 import java.sql.SQLException;
-import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Keeps a cancellation with the execution it is for.
@@ -14,7 +13,6 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 public final class CancelGate {
 
-    private final ReentrantLock lock = new ReentrantLock();
     private volatile Run current;
 
     /** Nothing runs yet. */
@@ -38,26 +36,20 @@ public final class CancelGate {
          * @return whether it was sent
          */
         public boolean whileRunning(Send send) throws SQLException {
-            lock.lock();
-            try {
+            synchronized (CancelGate.this) {
                 boolean running = !over;
                 if (running) {
                     send.now();
                 }
                 return running;
-            } finally {
-                lock.unlock();
             }
         }
 
         @Override
         public void close() {
-            lock.lock();
-            try {
+            synchronized (CancelGate.this) {
                 over = true;
                 current = outer;
-            } finally {
-                lock.unlock();
             }
         }
     }
