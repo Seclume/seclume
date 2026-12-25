@@ -82,9 +82,10 @@ public final class OpenSslSigningKey implements PrivateSigningKey {
                     PRIVATE_KEY_SELECTION, NULL, NULL);
             try {
                 MemorySegment data = arena.allocate(ADDRESS);
-                data.set(ADDRESS, 0, encoded);
+                MemorySegment block = PemKeys.privateKey(encoded, length);
+                data.set(ADDRESS, 0, block);
                 MemorySegment left = arena.allocate(JAVA_LONG);
-                left.set(JAVA_LONG, 0, length);
+                left.set(JAVA_LONG, 0, block.byteSize());
                 if ((int) Native.invoke(Native.DECODE, decoder, data, left) != 1) {
                     throw new IllegalArgumentException("the private key could not be read - "
                             + "PEM or DER, PKCS#8, PKCS#1 or SEC 1, without a passphrase "

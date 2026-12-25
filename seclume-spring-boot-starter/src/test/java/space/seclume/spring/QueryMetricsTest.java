@@ -73,6 +73,29 @@ class QueryMetricsTest {
         }
     }
 
+    /** Another recording may want every statement; that makes none of them slow. */
+    @Test
+    void aThresholdHoldsBesideARecordingWithALowerOne() throws Exception {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        try (jdk.jfr.Recording all = new jdk.jfr.Recording();
+             SeclumeQueryMetrics metrics = new SeclumeQueryMetrics(Duration.ofMillis(200), 100)) {
+            all.enable("space.seclume.Query").withThreshold(Duration.ZERO);
+            all.start();
+            metrics.bindTo(registry);
+            for (long millis : new long[] {0, 300}) {
+                var event = Observed.beginQuery("postgresql");
+                Thread.sleep(millis);
+                Observed.endQuery(event, "postgresql", "select " + (millis == 0 ? "fast" : "slow")
+                        + " from t", QueryFingerprint.Dialect.POSTGRESQL, 1, false);
+            }
+            until(() -> registry.find("seclume.query.slow").timer() != null,
+                    "the slow statement to reach the registry");
+            assertEquals(java.util.List.of("select slow from t"),
+                    registry.find("seclume.query.slow").timers().stream()
+                            .map(timer -> timer.getId().getTag("fingerprint")).toList());
+        }
+    }
+
     /**
      * A statement that sets a password becomes a meter without it - Oracle's
      * password is an identifier, not a literal, and it was a tag value.

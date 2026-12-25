@@ -107,19 +107,24 @@ public final class DpapiSecretProvider implements SecretProvider {
     }
 
     private DpapiSecretProvider(Path path, String entropy, int maxLength, boolean convertToUtf8) {
+        // seclume-allow: the entropy is an application salt from the configuration, not the secret
+        this(path, maxLength, entropy == null ? null : entropy.getBytes(StandardCharsets.UTF_16LE),
+                convertToUtf8);
+    }
+
+    private DpapiSecretProvider(Path path, int maxLength, byte[] entropy, boolean convertToUtf8) {
         if (maxLength <= 0) {
             throw new IllegalArgumentException("maxLength must be positive");
         }
         this.path = path;
-        // seclume-allow: the entropy is an application salt from the configuration, not the secret
-        this.entropy = entropy == null ? null : entropy.getBytes(StandardCharsets.UTF_16LE);
+        this.entropy = entropy;
         this.maxLength = maxLength;
         this.convertToUtf8 = convertToUtf8;
     }
 
     /** Returns the decrypted raw bytes instead of the UTF-8 form. */
     public DpapiSecretProvider raw() {
-        return new DpapiSecretProvider(path, null, maxLength, false);
+        return new DpapiSecretProvider(path, maxLength, entropy, false);
     }
 
     @Override

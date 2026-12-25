@@ -40,7 +40,9 @@ class OpenSslSigningKeyTest {
 
     private static byte[] sign(KeyPair pair, boolean pem, String digest, boolean pss) {
         byte[] encoded = pair.getPrivate().getEncoded();
-        byte[] input = pem ? ("-----BEGIN PRIVATE KEY-----\n"
+        // The curve ahead of the key, as "openssl ecparam -genkey" writes it.
+        byte[] input = pem ? ("-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n"
+                + "-----END EC PARAMETERS-----\n-----BEGIN PRIVATE KEY-----\n"
                 + Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(encoded)
                 + "\n-----END PRIVATE KEY-----\n").getBytes(StandardCharsets.US_ASCII) : encoded;
         try (Arena arena = Arena.ofConfined()) {
