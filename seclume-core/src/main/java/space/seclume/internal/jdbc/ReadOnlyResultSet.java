@@ -911,7 +911,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         if (!lastWasNull) {
             java.time.LocalDateTime fields = localDateTimeAt(column);
             if (fields != null) {
-                return Timestamp.valueOf(fields);
+                return stampOf(fields);
             }
         }
         String text = getString(columnIndex);
@@ -923,9 +923,10 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             return Timestamp.from(zoned.toInstant());
         }
         if (decoded instanceof java.time.LocalDateTime local) {
-            return Timestamp.valueOf(local);
+            return stampOf(local);
         }
-        Timestamp plain = localTimestamp(text);
+        java.time.LocalDateTime read = localDateTimeIn(text);
+        Timestamp plain = read == null ? null : stampOf(read);
         if (plain != null) {
             return plain;
         }
@@ -973,6 +974,21 @@ public abstract class ReadOnlyResultSet implements ResultSet {
      * before.
      */
     static Timestamp localTimestamp(String text) {
+        java.time.LocalDateTime fields = localDateTimeIn(text);
+        return fields == null ? null : LocalStamps.here().of(fields);
+    }
+
+    private LocalStamps stamps;
+
+    /** {@code Timestamp.valueOf(fields)}; the JVM's zone is the one at this result's first. */
+    protected final Timestamp stampOf(java.time.LocalDateTime fields) {
+        if (stamps == null) {
+            stamps = LocalStamps.here();
+        }
+        return stamps.of(fields);
+    }
+
+    private static java.time.LocalDateTime localDateTimeIn(String text) {
         int length = text.length();
         if (length < 19 || length == 20 || length > 29 || text.charAt(4) != '-'
                 || text.charAt(7) != '-' || (text.charAt(10) != ' ' && text.charAt(10) != 'T')
@@ -1005,7 +1021,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
                 scale /= 10;
             }
         }
-        return Timestamp.valueOf(java.time.LocalDateTime.of(year, month, day, hour, minute, second, nanos));
+        return java.time.LocalDateTime.of(year, month, day, hour, minute, second, nanos);
     }
 
     /**

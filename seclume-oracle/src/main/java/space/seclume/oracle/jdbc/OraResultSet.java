@@ -690,7 +690,7 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
             return zonedAt(column).toOffsetDateTime();
         }
         if (description.type() == OracleColumn.TYPE_TIMESTAMP_LOCAL) {
-            return java.sql.Timestamp.valueOf(localAt(column));
+            return stampOf(localAt(column));
         }
         if (OracleDate.isDate(description.type())) {
             return java.sql.Timestamp.valueOf(stringAt(column));
