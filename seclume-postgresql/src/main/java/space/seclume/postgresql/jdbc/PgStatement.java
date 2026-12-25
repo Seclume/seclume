@@ -214,7 +214,15 @@ class PgStatement implements Statement, PgSession.RowHandler {
      * for the overwhelming majority of statements.
      */
     private boolean wantsBlocks() throws SQLException {
-        return blockSize() > 0 && !connection.getAutoCommit();
+        return blockSize() > 0 && !connection.getAutoCommit() && !wantsGeneratedKeys;
+    }
+
+    /**
+     * How many rows are taken, 0 for all. The keys of what was written are no result: cut off
+     * at a limit, or read in blocks, they were fewer than the rows - and the count with them.
+     */
+    private int rowLimit() {
+        return wantsGeneratedKeys ? 0 : maxRows;
     }
 
     /**
@@ -273,7 +281,7 @@ class PgStatement implements Statement, PgSession.RowHandler {
 
     /** The row limit for the next execution: a block, or the whole result. */
     int executeLimit() throws SQLException {
-        int max = getMaxRows();
+        int max = rowLimit();
         if (!streaming) {
             return max;
         }
@@ -309,7 +317,7 @@ class PgStatement implements Statement, PgSession.RowHandler {
 
     /** Decides once per execution whether the rows come in blocks. */
     void decideStreaming(boolean prepared) throws SQLException {
-        streaming = prepared && blockSize() > 0 && !connection.getAutoCommit();
+        streaming = prepared && wantsBlocks();
     }
 
     /** Whether {@link #fetchNextBlock} may still bring rows - the server has not said the result ended. */
@@ -555,7 +563,7 @@ class PgStatement implements Statement, PgSession.RowHandler {
             }
             // A later statement of the text: its own block, copied - the
             // receive buffer goes to the first result.
-            if (maxRows == 0 || laterRows < maxRows) {
+            if (rowLimit() == 0 || laterRows < rowLimit()) {
                 laterBlock.appendCopy(row);
                 laterRows++;
                 ResultLimit limit = collecting.resultLimit();
@@ -568,7 +576,7 @@ class PgStatement implements Statement, PgSession.RowHandler {
         if (collected == null) {
             collected = blockFor(collecting.fields());
         }
-        if (maxRows == 0 || collectedRows < maxRows) {
+        if (rowLimit() == 0 || collectedRows < rowLimit()) {
             collected.append(row);
             collectedRows++;
             // One comparison against a field that is zero when nothing is
@@ -1075,7 +1083,11 @@ class PgStatement implements Statement, PgSession.RowHandler {
             return resultSet != null;
         }
         wantsGeneratedKeys = true;
-        run(returning);
+        try {
+            run(returning);
+        } finally {
+            wantsGeneratedKeys = false;         // of this one, and not of the next
+        }
         keepAsGeneratedKeys();
         return false;
     }

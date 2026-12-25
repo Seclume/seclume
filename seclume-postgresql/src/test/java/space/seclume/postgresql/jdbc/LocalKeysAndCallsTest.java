@@ -213,4 +213,130 @@ class LocalKeysAndCallsTest {
                     (Object[]) row.getArray(9).getArray());
         }
     }
+
+    /**
+     * The first run fails, and what the plan answers was never told. Another statement runs,
+     * and then the batch again: its keys were read with the other one's columns.
+     */
+    @Test
+    void theKeysAreItsOwnAfterAFirstRunThatFailed() throws Exception {
+        try (Connection c = connect("create temp table keyed (id serial, code text unique)",
+                "insert into keyed (code) values ('taken')");
+             Statement other = c.createStatement();
+             PreparedStatement insert = c.prepareStatement("insert into keyed (code) values (?)",
+                     Statement.RETURN_GENERATED_KEYS)) {
+            insert.setString(1, "taken");
+            insert.addBatch();
+            assertEquals("23505", assertThrows(SQLException.class, insert::executeBatch)
+                    .getSQLState());
+            for (String code : new String[] {"a", "b"}) {
+                other.executeQuery("select 5 as five, 6 as six, 7 as seven").close();
+                insert.setString(1, code);
+                insert.addBatch();
+                assertArrayEquals(new int[] {1}, insert.executeBatch());
+                try (ResultSet keys = insert.getGeneratedKeys()) {
+                    assertTrue(keys.next());
+                    assertEquals(2, keys.getMetaData().getColumnCount());
+                    assertEquals(code, keys.getString("code"));
+                }
+            }
+        }
+    }
+
+    /** A column more, and the plan the server has is of no use: a batch is sent again, too. */
+    @Test
+    void aBatchFollowsATableThatChanged() throws Exception {
+        try (Connection c = connect("create temp table keyed (id serial, v int)");
+             Statement other = c.createStatement();
+             PreparedStatement insert = c.prepareStatement("insert into keyed (v) values (?)",
+                     Statement.RETURN_GENERATED_KEYS);
+             PreparedStatement own = c.prepareStatement("insert into keyed (v) values (?) "
+                     + "returning *")) {
+            for (int columns = 2; columns < 5; columns++) {
+                for (PreparedStatement each : new PreparedStatement[] {insert, own}) {
+                    each.setInt(1, columns);
+                    each.addBatch();
+                    each.addBatch();
+                    assertArrayEquals(new int[] {1, 1}, each.executeBatch(), "columns " + columns);
+                }
+                try (ResultSet keys = insert.getGeneratedKeys()) {
+                    assertEquals(columns, keys.getMetaData().getColumnCount());
+                }
+                other.execute("alter table keyed add column c" + columns + " int");
+            }
+            c.setAutoCommit(false);
+            insert.setInt(1, 9);
+            insert.addBatch();
+            assertEquals("0A000", assertThrows(SQLException.class, insert::executeBatch)
+                    .getSQLState(), "in a transaction its owner decides");
+            c.rollback();
+            insert.setInt(1, 9);
+            insert.addBatch();
+            assertArrayEquals(new int[] {1}, insert.executeBatch());
+            c.rollback();
+            assertEquals(List.of("12"), texts(other.executeQuery("select count(*) from keyed")));
+        }
+    }
+
+    /** All keys of what was written: neither a fetch size nor a limit of rows cuts them. */
+    @Test
+    void theKeysAreNotCutOff() throws Exception {
+        try (Connection c = connect("create temp table keyed (id serial, v int)");
+             PreparedStatement insert = c.prepareStatement("insert into keyed (v) "
+                     + "select generate_series(1, ?)", Statement.RETURN_GENERATED_KEYS);
+             Statement plain = c.createStatement()) {
+            for (boolean autoCommit : new boolean[] {true, false}) {
+                c.setAutoCommit(autoCommit);
+                for (Statement each : new Statement[] {insert, plain}) {
+                    each.setFetchSize(3);
+                    each.setMaxRows(4);
+                }
+                insert.setInt(1, 10);
+                assertEquals(10, insert.executeUpdate());
+                assertEquals(10, texts(insert.getGeneratedKeys()).size());
+                insert.addBatch();
+                insert.addBatch();
+                assertArrayEquals(new int[] {10, 10}, insert.executeBatch());
+                assertEquals(20, texts(insert.getGeneratedKeys()).size());
+                assertEquals(10, plain.executeUpdate("insert into keyed (v) "
+                        + "select generate_series(1, 10)", Statement.RETURN_GENERATED_KEYS));
+                assertEquals(10, texts(plain.getGeneratedKeys()).size());
+                assertEquals(4, texts(plain.executeQuery("select id from keyed")).size(),
+                        "a result has its limit");
+            }
+        }
+    }
+
+    /** Calls of a function in a batch, and a name that is a procedure from one day on. */
+    @Test
+    void aFunctionIsCalledInABatchAndMayBecomeAProcedure() throws Exception {
+        String create = "() language plpgsql as $$ begin insert into called values (1); end $$";
+        try (Connection c = connect("create temp table called (v int)",
+                "create function pg_temp.noted(n int) returns void language sql as "
+                + "$$ insert into called values (n) $$",
+                "create function pg_temp.either() returns void"
+                + create.substring(2));
+             Statement other = c.createStatement()) {
+            try (var call = c.prepareCall("{call pg_temp.noted(?)}")) {
+                for (int i = 1; i <= 3; i++) {
+                    call.setInt(1, i);
+                    call.addBatch();
+                }
+                call.executeBatch();
+            }
+            assertEquals(List.of("1", "2", "3"), texts(other.executeQuery("select v from called")));
+            try (var call = c.prepareCall("{call pg_temp.either()}")) {
+                call.execute();
+            }
+            other.execute("drop function pg_temp.either()");
+            other.execute("create procedure pg_temp.either" + create);
+            try (var call = c.prepareCall("{call pg_temp.either()}")) {
+                assertEquals("42809", assertThrows(SQLException.class, call::execute).getSQLState());
+            }
+            try (var call = c.prepareCall("{call pg_temp.either()}")) {
+                call.execute();
+            }
+            assertEquals(List.of("5"), texts(other.executeQuery("select count(*) from called")));
+        }
+    }
 }

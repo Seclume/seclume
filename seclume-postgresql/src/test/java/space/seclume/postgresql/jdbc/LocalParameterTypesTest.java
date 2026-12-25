@@ -210,4 +210,62 @@ class LocalParameterTypesTest {
         assertEquals("08001", assertThrows(SQLException.class,
                 () -> connect("&parameterTypes=none")).getSQLState());
     }
+
+    /**
+     * A number of one kind in one row and another in the next is a number in both: said to be
+     * nothing, 9 was more than 10. And a rewritten batch says the types as well.
+     */
+    @Test
+    void theNumbersOfABatchAreComparedAsNumbers() throws Exception {
+        Object[][][] batches = {{{9, 10}, {9L, 10L}, {100, 20}},
+            {{9, 10}, {new BigDecimal("9"), new BigDecimal("10")}, {(short) 100, (short) 20}},
+            {{9.0, 10.0}, {9, 10}, {100L, 20L}}, {{9f, 10f}, {9.0, 10.0}, {100f, 20f}},
+            {{null, null}, {9, 10}, {100, 20}}, {{9, 10}, {9, 10}, {100, 20}}};
+        for (String option : new String[] {"", "&rewriteBatchedInserts=true"}) {
+            for (Object[][] rows : batches) {
+                try (Connection connection = connect(option)) {
+                    try (Statement create = connection.createStatement()) {
+                        create.execute("create temp table compared (id serial, n numeric)");
+                    }
+                    try (PreparedStatement insert = connection.prepareStatement(
+                            "insert into compared (n) values (greatest(?, ?))")) {
+                        for (Object[] row : rows) {
+                            insert.setObject(1, row[0]);
+                            insert.setObject(2, row[1]);
+                            insert.addBatch();
+                        }
+                        insert.executeBatch();
+                    }
+                    assertEquals((rows[0][0] == null ? "-1" : "10") + " 10 100", ask(connection,
+                            "select string_agg(trim_scale(coalesce(n, -1))::text, ' ' order by id) "
+                            + "from compared"), option + java.util.Arrays.deepToString(rows));
+                }
+            }
+        }
+    }
+
+    /** What pgjdbc says of the java.time types, where no column stands beside them. */
+    @Test
+    void aDateIsOneWhereNothingElseSaysSo() throws Exception {
+        try (Connection connection = connect("")) {
+            assertEquals("date time without time zone timestamp without time zone "
+                    + "timestamp with time zone", ask(connection, "select pg_typeof(?) || ' ' "
+                    + "|| pg_typeof(?) || ' ' || pg_typeof(?) || ' ' || pg_typeof(?)",
+                    java.time.LocalDate.of(2026, 12, 25), java.time.LocalTime.NOON,
+                    java.time.LocalDateTime.of(2026, 12, 25, 1, 2),
+                    java.time.OffsetDateTime.parse("2026-12-25T01:02Z")));
+        }
+    }
+
+    /** A boolean in a text column is the word, whether it is said to be one or not. */
+    @Test
+    void aBooleanInATextIsTheWord() throws Exception {
+        for (String option : new String[] {"", "&parameterTypes=unspecified"}) {
+            try (Connection connection = connect(option)) {
+                assertEquals("true false", ask(connection, "with t(a, b) as (values ('', '')), "
+                        + "x as (select 1) select cast(? as text) || ' ' || cast(? as text) from t",
+                        true, false));
+            }
+        }
+    }
 }

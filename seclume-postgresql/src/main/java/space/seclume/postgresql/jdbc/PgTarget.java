@@ -25,7 +25,8 @@ final class PgTarget {
                 case Types.TINYINT, Types.SMALLINT -> whole(value).shortValueExact();
                 case Types.INTEGER -> whole(value).intValueExact();
                 case Types.BIGINT -> whole(value).longValueExact();
-                case Types.REAL -> value instanceof Float ? value : number(value).floatValue();
+                case Types.REAL -> value instanceof Number number     // NaN and the infinities too
+                        ? number.floatValue() : Float.valueOf(text(value));
                 case Types.FLOAT, Types.DOUBLE -> value instanceof Number number
                         ? number.doubleValue() : Double.valueOf(text(value));
                 case Types.NUMERIC, Types.DECIMAL -> number(value);

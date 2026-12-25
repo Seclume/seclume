@@ -1283,7 +1283,7 @@ public final class PgSession implements AutoCloseable {
         while (true) {
             byte tag = channel.nextMessage();
             if (tag == PgProtocol.READY_FOR_QUERY) {
-                transactionStatus = (char) channel.message().getByte();
+                ready();
                 channel.endMessage();
                 return;
             }
@@ -1430,7 +1430,7 @@ public final class PgSession implements AutoCloseable {
                         }
                     }
                     case PgProtocol.READY_FOR_QUERY -> {
-                        transactionStatus = (char) channel.message().getByte();
+                        ready();
                         channel.endMessage();
                         settleParses();
                         if (failure != null) {
@@ -1530,7 +1530,7 @@ public final class PgSession implements AutoCloseable {
                         }
                     }
                     case PgProtocol.READY_FOR_QUERY -> {
-                        transactionStatus = (char) channel.message().getByte();
+                        ready();
                         channel.endMessage();
                         settleParses();
                         if (reading != null) {
@@ -1667,7 +1667,7 @@ public final class PgSession implements AutoCloseable {
                         }
                     }
                     case PgProtocol.READY_FOR_QUERY -> {
-                        transactionStatus = (char) channel.message().getByte();
+                        ready();
                         channel.endMessage();
                         settleParses();
                         if (failure != null) {
@@ -1748,16 +1748,27 @@ public final class PgSession implements AutoCloseable {
         }
     }
 
+    private void writeDescribe(String statement) throws SQLException {
+        WireBuffer out = command(PgProtocol.DESCRIBE);
+        out.putByte((byte) 'S');
+        out.putCString(statement);
+        channel.end();
+    }
+
     /** Whether this statement's plan is announced but not yet parsed. */
     public boolean hasPendingParse(String name) {
         return pendingParses.containsKey(name);
     }
 
-    /** The Parse of the statement about to run - if it is still owed - and no other. */
-    private void writePendingParse(String statement) throws SQLException {
+    /**
+     * The Parse of the statement about to run - if it is still owed - and no other.
+     *
+     * @return whether it was owed
+     */
+    private boolean writePendingParse(String statement) throws SQLException {
         Announced owed = pendingParses.remove(statement);
         if (owed == null) {
-            return;
+            return false;
         }
         // The previous borrow's reset has its own ReadyForQuery.
         settleDiscard();
@@ -1767,11 +1778,7 @@ public final class PgSession implements AutoCloseable {
         out.putCString(owed.sql());
         putTypes(out, owed.types());
         channel.end();
-
-        out = command(PgProtocol.DESCRIBE);
-        out.putByte((byte) 'S');
-        out.putCString(statement);
-        channel.end();
+        writeDescribe(statement);
 
         // No Sync of its own. PostgreSQL flushes its output at every Sync, so
         // a second one turns what the driver sends in a single write into two
@@ -1787,6 +1794,7 @@ public final class PgSession implements AutoCloseable {
         // Bind against a statement that was never created. With one, the
         // server skips to the Sync and the caller gets the one error that
         // actually happened.
+        return true;
     }
 
     /** The types a Parse names; none at all where every one is left to the server. */
@@ -1828,11 +1836,7 @@ public final class PgSession implements AutoCloseable {
             putTypes(out, types);
             channel.end();
 
-            out = command(PgProtocol.DESCRIBE);
-            out.putByte((byte) 'S');
-            out.putCString(name);
-            channel.end();
-
+            writeDescribe(name);
             command(PgProtocol.SYNC);
             channel.end();
             channel.flush();
@@ -2072,17 +2076,17 @@ public final class PgSession implements AutoCloseable {
         // inside the transaction it was meant to configure is a setting that
         // does nothing - "set session characteristics" changes the default for
         // the next transaction, not for the running one.
-        int begin = pending.indexOf("BEGIN");
-        if (begin < 0) {
-            pending.add(sql);
-        } else {
-            pending.add(begin, sql);
-        }
+        aheadOfBegin(sql);
         if (pending.size() > PENDING_LIMIT) {
             // Somebody is only ever setting and never running. Send them, or
             // the list grows without bound.
             flushPending();
         }
+    }
+
+    private void aheadOfBegin(String sql) {
+        int begin = pending.indexOf("BEGIN");
+        pending.add(begin < 0 ? pending.size() : begin, sql);
     }
 
     /**
@@ -2091,6 +2095,53 @@ public final class PgSession implements AutoCloseable {
      */
     public void dropPendingContext() {
         pending.removeIf(sql -> sql.startsWith("select set_config("));
+        contextWithin.clear();
+    }
+
+    /**
+     * What was set while a transaction was open, by name. PostgreSQL takes it back with a
+     * rollback, and the connection was then another tenant's than the application had said
+     * last.
+     */
+    private final java.util.Map<String, String> contextWithin = new java.util.LinkedHashMap<>();
+
+    /** What the application says of its context, and whether a rollback would take it back. */
+    public void noteContext(String name, String value, boolean within) {
+        contextWithin.remove(name);
+        if (within) {
+            contextWithin.put(name, value);
+        }
+    }
+
+    /** What a rollback would take back of the context - for whoever this session is handed to. */
+    public java.util.Map<String, String> contextWithin() {
+        return java.util.Map.copyOf(contextWithin);
+    }
+
+    /** The statement that sets it, of a name and value that were checked. */
+    public static String contextSql(String name, String value) {
+        return "select set_config('" + name + "', "
+                + space.seclume.internal.jdbc.ContextValues.dollarQuoted(value) + ", false)";
+    }
+
+    /**
+     * The end of an answer: the server says where the transaction stands. Here, and not where
+     * commit() and rollback() are, is it known that one has ended - {@code begin} and
+     * {@code commit} may come as statements like any other. What was set within it stands
+     * after a commit; after anything else it is owed again, ahead of the next statement. Kept
+     * beyond that end, it was set again by a later rollback: over what the next user of the
+     * connection had said by then.
+     */
+    private void ready() {
+        transactionStatus = (char) channel.message().getByte();
+        boolean over = transactionStatus == 'I';
+        if (over ? !"COMMIT".equals(lastCommandTag)
+                : transactionStatus == 'T' && "ROLLBACK".equals(lastCommandTag)) {
+            contextWithin.forEach((name, value) -> aheadOfBegin(contextSql(name, value)));
+        }
+        if (over) {
+            contextWithin.clear();
+        }
     }
 
     /** What opens a transaction - {@code BEGIN}, or one that carries its own characteristics. */
@@ -2131,6 +2182,29 @@ public final class PgSession implements AutoCloseable {
     /** Whether a transaction was announced but not yet opened. */
     public boolean hasPendingBegin() {
         return pending.contains("BEGIN");
+    }
+
+    /** What is asked with {@link #aheadOfTransaction}. */
+    @FunctionalInterface
+    public interface Question<T> {
+        T ask() throws SQLException;
+    }
+
+    /**
+     * Asks the server something that is no part of a transaction: a {@code BEGIN} that waits
+     * for the first statement goes on waiting. Sent along with a pool's validation it left the
+     * connection in an open transaction, and what may not be changed in one - the isolation
+     * level, read-only - was refused right after it.
+     */
+    public <T> T aheadOfTransaction(Question<T> question) throws SQLException {
+        boolean begin = cancelPendingBegin();
+        try {
+            return question.ask();
+        } finally {
+            if (begin) {
+                pending.add("BEGIN");
+            }
+        }
     }
 
     /** Whether any setting or plan close is pending. */
@@ -2510,7 +2584,7 @@ public final class PgSession implements AutoCloseable {
                     }
                 }
                 case PgProtocol.READY_FOR_QUERY -> {
-                    transactionStatus = (char) channel.message().getByte();
+                    ready();
                     channel.endMessage();
                     settleParses();
                     if (failure != null) {
@@ -2681,7 +2755,11 @@ public final class PgSession implements AutoCloseable {
                     }
                     if (at == 0) {
                         startExtended();
-                        writePendingParse(statement);
+                        if (!writePendingParse(statement) && rows != null && known == null) {
+                            // On the server already, from a run that failed before it was
+                            // described: its keys were read as another statement's columns.
+                            writeDescribe(statement);
+                        }
                     }
                     writeBindAndExecute(statement, parameters);
                     at++;
@@ -2871,7 +2949,7 @@ public final class PgSession implements AutoCloseable {
                     }
                 }
                 case PgProtocol.READY_FOR_QUERY -> {
-                    transactionStatus = (char) channel.message().getByte();
+                    ready();
                     channel.endMessage();
                     settleParses();
                     if (failure != null) {
@@ -3043,13 +3121,26 @@ public final class PgSession implements AutoCloseable {
                      PgProtocol.CLOSE_COMPLETE, PgProtocol.EMPTY_QUERY,
                      PgProtocol.PARAMETER_DESCRIPTION ->
                         channel.endMessage();
-                case PgProtocol.COPY_IN_RESPONSE, PgProtocol.COPY_BOTH_RESPONSE -> {
-                    // The server waits for data nobody here will send: read on, and the
-                    // session waited for ever.
-                    channel.close();
-                    throw new SQLException("the server started a COPY that was not asked for - "
-                            + "the connection is closed", "08006");
+                case PgProtocol.COPY_IN_RESPONSE -> {
+                    // The server waits for data nobody here will send. While it does it passes
+                    // over the Sync that went out with the statement: it gets another.
+                    channel.endMessage();
+                    refuseCopy("it was run as an ordinary statement");
+                    command(PgProtocol.SYNC);
+                    channel.end();
+                    channel.flush();
+                    if (failure == null) {
+                        failure = notACopy();
+                    }
                 }
+                case PgProtocol.COPY_OUT_RESPONSE -> {
+                    channel.endMessage();
+                    if (failure == null) {
+                        failure = notACopy();
+                    }
+                }
+                case PgProtocol.COPY_DATA, PgProtocol.COPY_DONE -> channel.endMessage();
+                case PgProtocol.COPY_BOTH_RESPONSE -> throw unaskedCopyBoth();
                 case PgProtocol.ERROR_RESPONSE -> {
                     SQLException error = readError();
                     if (failure == null) {
@@ -3057,7 +3148,7 @@ public final class PgSession implements AutoCloseable {
                     }
                 }
                 case PgProtocol.READY_FOR_QUERY -> {
-                    transactionStatus = (char) channel.message().getByte();
+                    ready();
                     channel.endMessage();
                     settleParses();
                     if (failure != null) {
@@ -3188,7 +3279,7 @@ public final class PgSession implements AutoCloseable {
                         }
                     }
                     case PgProtocol.READY_FOR_QUERY -> {
-                        transactionStatus = (char) channel.message().getByte();
+                        ready();
                         channel.endMessage();
                         throw failure != null ? failure : new SQLException("the server did "
                                 + "not start a replication stream", "08P01");
@@ -3321,7 +3412,7 @@ public final class PgSession implements AutoCloseable {
                     }
                 }
                 case PgProtocol.READY_FOR_QUERY -> {
-                    transactionStatus = (char) channel.message().getByte();
+                    ready();
                     channel.endMessage();
                     replicating = false;
                     if (failure != null && !doneSent) {

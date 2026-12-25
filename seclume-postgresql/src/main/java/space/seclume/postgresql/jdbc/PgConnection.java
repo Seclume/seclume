@@ -109,7 +109,10 @@ public final class PgConnection
     @Override
     public void confirmSessionContext() throws SQLException {
         checkOpen();
-        session.flushPending();
+        session.aheadOfTransaction(() -> {
+            session.flushPending();
+            return null;
+        });
     }
 
     /**
@@ -126,37 +129,19 @@ public final class PgConnection
                     + "of the same server connection - set it inside the transaction with "
                     + "set_config(name, value, true) instead");
         }
-        String sql = contextSql(name, value);
+        String sql = PgSession.contextSql(name, value);
         sessionState.note(sql);
-        boolean within = !session.hasPendingBegin() && session.transactionStatus() != 'I';
+        // Ahead of a transaction that has not begun: a rollback leaves it alone there.
+        boolean within = session.transactionStatus() != 'I';
         if (name.indexOf('.') < 0) {
-            session.execute(sql);
+            session.aheadOfTransaction(() -> {
+                session.execute(sql);
+                return null;
+            });
         } else {
             session.runLater(sql);
         }
-        if (within || session.transactionStatus() != 'I' && !session.hasPendingBegin()) {
-            contextWithin.put(name, value);
-        }
-    }
-
-    private static String contextSql(String name, String value) {
-        return "select set_config('" + name + "', "
-                + space.seclume.internal.jdbc.ContextValues.dollarQuoted(value) + ", false)";
-    }
-
-    /**
-     * What was set while a transaction was open. PostgreSQL takes it back with a rollback, and
-     * the connection was then another tenant's than the application had said last; it is set
-     * again behind one.
-     */
-    private final java.util.Map<String, String> contextWithin = new java.util.LinkedHashMap<>();
-
-    private void contextAgain() throws SQLException {
-        for (java.util.Map.Entry<String, String> each : contextWithin.entrySet()) {
-            // Checked again: after a hand-over they come from another process.
-            space.seclume.internal.jdbc.ContextValues.check(each.getKey(), each.getValue());
-            session.runLater(contextSql(each.getKey(), each.getValue()));
-        }
+        session.noteContext(name, value, within);
     }
 
     /**
@@ -354,11 +339,18 @@ public final class PgConnection
         String status = facts.option(TRANSACTION);
         session.takenOverIn(status == null || status.length() != 1
                 ? facts.autoCommit() ? 'I' : 'T' : status.charAt(0));
-        facts.options().forEach((name, value) -> {
-            if (name.startsWith(WITHIN)) {
-                connection.contextWithin.put(name.substring(WITHIN.length()), value);
+        for (java.util.Map.Entry<String, String> each : facts.options().entrySet()) {
+            if (each.getKey().startsWith(WITHIN)) {
+                String name = each.getKey().substring(WITHIN.length());
+                try {
+                    // Checked again: it comes from another process, and goes into a statement.
+                    space.seclume.internal.jdbc.ContextValues.check(name, each.getValue());
+                } catch (SQLException refused) {
+                    throw new IllegalArgumentException(refused.getMessage(), refused);
+                }
+                session.noteContext(name, each.getValue(), true);
             }
-        });
+        }
         // The giver's idle plans are on this backend still; its cache did not
         // come along, so they are closed with the first statement.
         String idle = facts.option("idlePlans");
@@ -398,7 +390,7 @@ public final class PgConnection
                 "parameterTypes", typedParameters ? "java" : "unspecified",
                 "idlePlans", idle.toString(),
                 TRANSACTION, String.valueOf(session.statusHandedOver())));
-        contextWithin.forEach((name, value) -> options.put(WITHIN + name, value));
+        session.contextWithin().forEach((name, value) -> options.put(WITHIN + name, value));
         space.seclume.internal.jdbc.ConnectionFacts.limit(options, session.resultLimit());
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
                 statementCounter.get(), savepointCounter, options);
@@ -885,10 +877,6 @@ public final class PgConnection
         } catch (SQLException failure) {
             throw space.seclume.TransactionResolutionUnknownException.duringCommit(failure);
         }
-        if ("ROLLBACK".equals(session.lastCommandTag())) {
-            contextAgain();                     // a failed transaction ends in none other
-        }
-        contextWithin.clear();
     }
 
     private void rollbackPending() throws SQLException {
@@ -900,8 +888,6 @@ public final class PgConnection
         // group and hide the rollback behind its own error.
         session.discardPending();
         session.execute("rollback");
-        contextAgain();
-        contextWithin.clear();
     }
 
     private void requireManualCommit(String what) throws SQLException {
@@ -1058,7 +1044,6 @@ public final class PgConnection
         session.discardPending();
         session.execute("rollback to savepoint "
                 + requirePlainName(savepoint.getSavepointName()));
-        contextAgain();
     }
 
     @Override
@@ -1166,7 +1151,10 @@ public final class PgConnection
         // An empty statement: the server answers it in a failed transaction as well, where
         // "select 1" is refused and the connection was called invalid.
         return space.seclume.internal.jdbc.Validation.answers(session.transport(), timeout,
-                () -> session.execute(""));
+                () -> session.aheadOfTransaction(() -> {
+                    session.execute("");
+                    return null;
+                }));
     }
 
     /**

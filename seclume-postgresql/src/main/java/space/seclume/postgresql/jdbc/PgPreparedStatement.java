@@ -68,6 +68,8 @@ class PgPreparedStatement extends PgStatement
     private boolean released;
     /** The session's deallocation count when the plan was parsed - see PgSession#deallocations. */
     private long parsedIn;
+    /** The plan is of an execution before, of this statement or another with its text. */
+    private boolean parsedBefore;
 
     /** What the parameters of the plan are to the server - see {@link PgParameters#types}. */
     private int[] types;
@@ -122,6 +124,7 @@ class PgPreparedStatement extends PgStatement
             described = null;
             prepared = false;
         }
+        parsedBefore = prepared;
         if (prepared) {
             return;
         }
@@ -130,6 +133,7 @@ class PgPreparedStatement extends PgStatement
             // The plan is on the server and its shape is known. Nothing has to
             // be announced and nothing has to be described - the Bind can go
             // straight out.
+            parsedBefore = true;
             name = idle.name();
             described = idle.described();
             parsedIn = idle.parsedIn();
@@ -175,16 +179,14 @@ class PgPreparedStatement extends PgStatement
         return announced;
     }
 
-    /** The types of a batch's rows: of a parameter that is not the same in all, none. */
+    /** The types of a batch's rows - see {@link PgParameters#common}. */
     private int[] typesOf(List<Object[]> rows) {
         int[] types = new int[expectedParameters];
         java.util.Arrays.fill(types, PgParameters.ANY);
         for (Object[] row : rows) {
             for (int i = 0; i < types.length; i++) {
-                int type = i < row.length ? PgParameters.typeOf(row[i]) : PgParameters.ANY;
-                if (type != PgParameters.ANY && type != types[i]) {
-                    types[i] = types[i] == PgParameters.ANY ? type : PgParameters.UNSAID;
-                }
+                types[i] = PgParameters.common(types[i],
+                        i < row.length ? PgParameters.typeOf(row[i]) : PgParameters.ANY);
             }
         }
         return said(types);
@@ -214,8 +216,9 @@ class PgPreparedStatement extends PgStatement
     /** Forces the announced plan to be parsed now, because somebody asks. */
     private void describeNow() throws SQLException {
         prepare();
-        if (described == null && connection.session().hasPendingParse(name)) {
-            described = connection.session().parse(name, sql, types);
+        PgSession session = connection.session();
+        if (described == null && session.hasPendingParse(name)) {
+            described = session.aheadOfTransaction(() -> session.parse(name, sql, types));
         }
     }
 
@@ -315,33 +318,7 @@ class PgPreparedStatement extends PgStatement
         try {
             beginExecution(session, parameters, name, executeLimit(), sql, described);
         } catch (SQLException e) {
-            boolean untold = "42P18".equals(e.getSQLState()) && connection.typedParameters()
-                    && !connection.saysTexts(originalSql);
-            if (untold) {
-                // "could not determine data type of parameter": said to be a text from now
-                // on, in this statement and the next with this text.
-                connection.sayTexts(originalSql);
-            } else if (described == null || !"0A000".equals(e.getSQLState())) {
-                throw e;
-            }
-            // "cached plan must not change result type": the table under the
-            // plan changed - dropped and re-created, a column added - since it
-            // was parsed, and the server will not run it in the old shape. The
-            // plan is useless from now on, on this statement and in the
-            // connection's cache, so it goes and a new one takes its name.
-            // Outside a transaction nothing was spoilt and the statement runs
-            // again at once, as pgjdbc does with autosave; inside one the
-            // transaction is aborted and only its owner can decide, so the
-            // error goes out - and the retry after the rollback parses afresh.
-            session.closeStatementLater(name);
-            connection.dropPlans(planSql);
-            described = null;
-            prepared = false;
-            types = null;
-            // With autosave the savepoint before it takes the failure back,
-            // and the statement runs again in the same transaction.
-            if (!connection.getAutoCommit() && (session.autosave() == PgSession.Autosave.NEVER
-                    || !session.rollBackToAutosave())) {
+            if (!again(e)) {
                 throw e;
             }
             prepare();
@@ -352,6 +329,41 @@ class PgPreparedStatement extends PgStatement
             // description, and there is no point asking again for that either.
             described = session.fields();
         }
+    }
+
+    /**
+     * Whether the plan is to blame for {@code failure}, and the statement can run again now.
+     *
+     * <p>"cached plan must not change result type": the table under the plan changed -
+     * dropped and re-created, a column added - since it was parsed, and the server will not
+     * run it in the old shape. The plan is useless from now on, on this statement and in the
+     * connection's cache, so it goes and a new one takes its name.
+     *
+     * <p>Outside a transaction nothing was spoilt and the statement runs again at once, as
+     * pgjdbc does with autosave; inside one the transaction is aborted and only its owner can
+     * decide, so the error goes out - and the retry after the rollback parses afresh. With
+     * autosave the savepoint before it takes the failure back, and the statement runs again
+     * in the same transaction.
+     */
+    private boolean again(SQLException failure) throws SQLException {
+        PgSession session = connection.session();
+        if ("42P18".equals(failure.getSQLState()) && connection.typedParameters()
+                && !connection.saysTexts(originalSql)) {
+            // "could not determine data type of parameter": said to be a text from now on,
+            // in this statement and the next with this text.
+            connection.sayTexts(originalSql);
+        } else if (!"0A000".equals(failure.getSQLState()) || !parsedBefore) {
+            return false;
+        }
+        if (prepared) {
+            session.closeStatementLater(name);
+        }
+        connection.dropPlans(planSql);
+        described = null;
+        prepared = false;
+        types = null;
+        return connection.getAutoCommit() || session.autosave() != PgSession.Autosave.NEVER
+                && session.rollBackToAutosave();
     }
 
     // ---- batches ---------------------------------------------------------
@@ -395,23 +407,42 @@ class PgPreparedStatement extends PgStatement
     private long[] executeLargeBatchNow() throws SQLException {
         // Noted like every statement that runs - see collect.
         connection.sessionState().note(originalSql);
-        if (connection.rewriteBatchedInserts() && batch.size() > 1) {
-            InsertBatch shape = InsertBatch.parse(originalSql);
-            if (shape != null && shape.parameters() == expectedParameters) {
-                closeResult();
-                List<Object[]> rows = batch;
-                batch = null;
-                try {
-                    return executeRewritten(shape, rows);
-                } catch (SQLException failed) {
-                    throw connection.afterFailure(failed);
-                }
-            }
+        InsertBatch shape = connection.rewriteBatchedInserts() && batch.size() > 1
+                ? InsertBatch.parse(originalSql) : null;
+        boolean rewritten = shape != null && shape.parameters() == expectedParameters;
+        if (!rewritten) {
+            prepare(typesOf(batch));
         }
-        prepare(typesOf(batch));
         closeResult();
         List<Object[]> rows = batch;
         batch = null;
+        try {
+            return rewritten ? executeRewritten(shape, rows) : executeRows(rows);
+        } catch (SQLException failed) {
+            if (noRowOf(failed) && again(failed)) {
+                try {
+                    return rewritten ? executeRewritten(shape, rows) : executeRows(rows);
+                } catch (SQLException failedAgain) {
+                    throw outOf(failedAgain, rewritten);
+                }
+            }
+            throw outOf(failed, rewritten);
+        }
+    }
+
+    private SQLException outOf(SQLException failed, boolean rewritten) {
+        return rewritten ? connection.afterFailure(failed) : inDoubt(failed, null);
+    }
+
+    /** Whether a batch failed with none of its rows done: it can be sent again as a whole. */
+    private static boolean noRowOf(SQLException failed) {
+        return failed instanceof java.sql.BatchUpdateException batch
+                && java.util.Arrays.stream(batch.getLargeUpdateCounts())
+                        .allMatch(count -> count == java.sql.Statement.EXECUTE_FAILED);
+    }
+
+    private long[] executeRows(List<Object[]> rows) throws SQLException {
+        prepare(typesOf(rows));
         // Pipelined, not one round trip per row: the whole point of a batch.
         // Sent row by row, five hundred inserts cost five hundred times the
         // latency of the network while the database waits - measured at fifty
@@ -432,19 +463,15 @@ class PgPreparedStatement extends PgStatement
         };
         long[] counts;
         PgSession session = connection.session();
-        try {
-            if (wantsGeneratedKeys()) {
-                counts = withKeys(session, handler -> session.bindAndExecuteBatch(name, sending,
-                        rows.size(), binder, handler, described));
-                if (described == null) {
-                    described = session.fields();
-                }
-            } else {
-                counts = session.bindAndExecuteBatch(name, sending, rows.size(), binder, null,
-                        described);
+        if (wantsGeneratedKeys()) {
+            counts = withKeys(session, handler -> session.bindAndExecuteBatch(name, sending,
+                    rows.size(), binder, handler, described));
+            if (described == null) {
+                described = session.fields();
             }
-        } catch (SQLException failure) {
-            throw inDoubt(failure, null);
+        } else {
+            counts = session.bindAndExecuteBatch(name, sending, rows.size(), binder, null,
+                    described);
         }
         for (int i = 0; i < counts.length; i++) {
             counts[i] = Math.max(counts[i], 0);
@@ -510,6 +537,7 @@ class PgPreparedStatement extends PgStatement
                 new space.seclume.postgresql.PgParameters[blocks];
         int[] firstRow = new int[blocks]; // seclume-allow: row positions, not a secret
         java.util.Map<Integer, PgPreparedStatement> statements = new java.util.HashMap<>();
+        int[] types = typesOf(rows);
         long[] counts = new long[rows.size()]; // seclume-allow: update counts, not a secret
         try {
             int row = 0;
@@ -518,8 +546,12 @@ class PgPreparedStatement extends PgStatement
                 PgPreparedStatement statement = statements.get(size);
                 if (statement == null) {
                     statement = (PgPreparedStatement) connection.prepareStatement(shape.sql(size));
-                    statement.prepare();
                     statements.put(size, statement);
+                    int[] all = new int[size * width];
+                    for (int i = 0; i < all.length; i++) {
+                        all[i] = types[i % width];
+                    }
+                    statement.prepare(all);
                 }
                 names[b] = statement.name;
                 parameterSets[b] = statement.parameters;

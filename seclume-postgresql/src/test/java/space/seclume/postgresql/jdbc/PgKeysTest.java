@@ -57,8 +57,14 @@ class PgKeysTest {
             "merge into t using s on true when matched then delete", "-- insert\nselect 1"}) {
             assertNull(all(none), none);
         }
-        assertEquals("with x as (select 1) update t set a = 1 returning *",
-                all("with x as (select 1) update t set a = 1"));
+        assertNull(all("with x as (select 1 as id) select * from t join x using (id) for update"));
+        assertNull(all("with recursive x(n) as (select 1), y as (select 2) table x"));
+        for (String write : new String[] {"with x as (select 1) update t set a = 1",
+            "with insert as (select 1) update t set a = 1",
+            "with a as (select 1), update as (select 2) delete from t",
+            "with recursive \"x\" as (select 1) insert into t select * from \"x\" for update"}) {
+            assertEquals(write + " returning *", all(write));
+        }
     }
 
     @Test

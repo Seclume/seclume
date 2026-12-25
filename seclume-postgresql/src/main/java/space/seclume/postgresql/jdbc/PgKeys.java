@@ -17,6 +17,10 @@ final class PgKeys {
     /** Not {@code merge}: it has a {@code returning} from PostgreSQL 17 on only. */
     private static final Set<String> WRITES = Set.of("insert", "update", "delete");
 
+    private static final Set<String> VERBS = Set.of("insert", "update", "delete", "merge",
+            "select", "values", "table");
+    private static final Set<String> NAMES_BEHIND = Set.of("with", "recursive", ",");
+
     private PgKeys() {
     }
 
@@ -28,7 +32,9 @@ final class PgKeys {
      */
     static String returning(String sql, String[] columns) throws SQLException {
         boolean writes = false;
-        String first = null;
+        String verb = null;
+        // What stood before: behind it, a "with" names its queries - and may name one "insert".
+        String before = "";
         int depth = 0;
         int end = 0;                                    // behind the statement's last character
         int at = 0;
@@ -41,6 +47,7 @@ final class PgKeys {
                 continue;
             }
             if (!Character.isJavaIdentifierStart(c)) {
+                before = depth == 0 && c == ',' ? "," : before;
                 depth += c == '(' ? 1 : c == ')' ? -1 : 0;
                 at++;
                 end = Character.isWhitespace(c) || c == ';' ? end : at;
@@ -55,11 +62,22 @@ final class PgKeys {
                 continue;
             }
             String word = sql.substring(from, at).toLowerCase(Locale.ROOT);
-            first = first == null ? word : first;
+            boolean named = NAMES_BEHIND.contains(before);
+            boolean with = before.isEmpty() && word.equals("with");
+            boolean first = before.isEmpty();
+            before = word;
             if (writes && word.equals("returning")) {
                 return sql;                             // it says so itself
             }
-            writes |= (first.equals(word) || first.equals("with")) && WRITES.contains(word);
+            // The first of them behind the queries is what the statement does: the "update" of
+            // "select ... for update" is none.
+            if (verb == null && !with && (first || !named && VERBS.contains(word))) {
+                verb = word;
+                writes = WRITES.contains(word);
+                if (!writes) {
+                    return null;
+                }
+            }
         }
         if (!writes) {
             return null;

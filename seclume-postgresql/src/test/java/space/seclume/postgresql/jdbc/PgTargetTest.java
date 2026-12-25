@@ -25,6 +25,10 @@ class PgTargetTest {
         assertEquals(12L, PgTarget.of(" 12 ", Types.BIGINT));
         assertEquals(1.5f, PgTarget.of(1.5, Types.REAL));
         assertEquals(Float.NaN, PgTarget.of(Float.NaN, Types.REAL));
+        assertEquals(Float.NaN, PgTarget.of(Double.NaN, Types.REAL));
+        assertEquals(Float.NEGATIVE_INFINITY, PgTarget.of(Double.NEGATIVE_INFINITY, Types.REAL));
+        assertEquals(2.5f, PgTarget.of(" 2.5", Types.REAL));
+        assertEquals(1f, PgTarget.of(true, Types.REAL));
         assertEquals(1.5, PgTarget.of(1.5f, Types.DOUBLE));
         assertEquals(Double.POSITIVE_INFINITY, PgTarget.of(Double.POSITIVE_INFINITY, Types.FLOAT));
         assertEquals(2.5, PgTarget.of("2.5", Types.DOUBLE));

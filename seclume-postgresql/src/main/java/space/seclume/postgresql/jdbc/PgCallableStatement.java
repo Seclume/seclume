@@ -211,7 +211,7 @@ final class PgCallableStatement extends PgPreparedStatement implements OutParame
                         else n.nspname = cast(? as text) end""";
 
     private boolean isFunction() throws SQLException {
-        String key = connection.url() + ' ' + call.name();
+        String key = routine();
         Boolean known = FUNCTIONS.get(key);
         if (known == null && beforeProcedures()) {
             return true;
@@ -283,7 +283,7 @@ final class PgCallableStatement extends PgPreparedStatement implements OutParame
     public boolean execute() throws SQLException {
         asFunction();
         bindUnsetOutputs();
-        boolean hasResult = super.execute();
+        boolean hasResult = called(super::execute);
         takeOutputs();
         // The row carrying the outputs is this call's own bookkeeping, not a
         // result the caller asked for. A procedure that also selects something
@@ -304,7 +304,45 @@ final class PgCallableStatement extends PgPreparedStatement implements OutParame
                     + "read them with the getters");
         }
         asFunction();
-        return super.executeQuery();
+        return called(super::executeQuery);
+    }
+
+    /** A batch is of calls of a function, too. */
+    @Override
+    public void addBatch() throws SQLException {
+        checkOpen();
+        asFunction();
+        super.addBatch();
+    }
+
+    @Override
+    public long[] executeLargeBatch() throws SQLException {
+        return called(super::executeLargeBatch);
+    }
+
+    private interface Call<T> {
+        T run() throws SQLException;
+    }
+
+    /**
+     * Runs it, and forgets what the name was if the server says that it is the other of the
+     * two: a function that has become a procedure was called as one for the life of the JVM.
+     */
+    private <T> T called(Call<T> run) throws SQLException {
+        try {
+            return run.run();
+        } catch (SQLException e) {
+            if (WRONG_OBJECT_TYPE.equals(e.getSQLState())) {
+                FUNCTIONS.remove(routine());
+            }
+            throw e;
+        }
+    }
+
+    private static final String WRONG_OBJECT_TYPE = "42809";
+
+    private String routine() {
+        return connection.url() + ' ' + call.name();
     }
 
     /**

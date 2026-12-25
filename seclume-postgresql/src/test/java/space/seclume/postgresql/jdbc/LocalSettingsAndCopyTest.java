@@ -251,4 +251,122 @@ class LocalSettingsAndCopyTest {
             }
         }
     }
+
+    /**
+     * A transaction may begin and end as text. What was set within it was then kept until the
+     * next rollback, which set it again: over what the next user of the connection had said.
+     */
+    @Test
+    void theContextOfATransactionEndsWithIt() throws Exception {
+        for (String[] texts : new String[][] {{"begin", "commit"}, {"begin; select 1", "commit"},
+            {"begin", "rollback"}, {"begin", "commit; select 1"}, {"begin", "rollback; select 1"},
+            {"begin", "select 1 / 0", "commit"}, {"begin", "savepoint a", "commit"}}) {
+            String how = String.join("|", texts);
+            try (Connection c = connect(); Statement s = c.createStatement()) {
+                tenant(c, "before");
+                s.execute(texts[0]);
+                tenant(c, "one");
+                for (int i = 1; i < texts.length; i++) {
+                    if (texts[i].contains("/ 0")) {
+                        assertEquals("one", one(c, TENANT));    // sent, and then it fails
+                        assertThrows(SQLException.class, () -> s.execute("select 1 / 0"));
+                    } else {
+                        s.execute(texts[i]);
+                    }
+                }
+                assertEquals("one", one(c, TENANT), how);
+                assertTrue(c.unwrap(PgConnection.class).resetSessionState());
+                tenant(c, "two");
+                assertEquals("two", one(c, TENANT), how);
+                c.setAutoCommit(false);
+                assertEquals("two", one(c, TENANT), how);
+                c.rollback();
+                assertEquals("two", one(c, TENANT), how);
+            }
+            try (Connection c = connect(); Statement s = c.createStatement()) {
+                s.execute("begin");
+                tenant(c, "one");
+                s.execute("commit");
+                tenant(c, "two");
+                c.setAutoCommit(false);
+                assertEquals("two", one(c, TENANT));
+                c.rollback();
+                assertEquals("two", one(c, TENANT), "without a pool between");
+            }
+        }
+    }
+
+    /** As text, too, a rollback to a savepoint takes the context back, and it is set again. */
+    @Test
+    void theContextOutlivesARollbackToASavepointAsText() throws Exception {
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            tenant(c, "before");
+            s.execute("begin");
+            s.execute("savepoint a");
+            tenant(c, "one");
+            assertEquals("one", one(c, TENANT));
+            s.execute("rollback to a");
+            assertEquals("one", one(c, TENANT));
+            s.execute("commit and chain");
+            assertEquals("one", one(c, TENANT));
+            s.execute("rollback");
+            assertEquals("one", one(c, TENANT));
+        }
+    }
+
+    /**
+     * A pool asks whether the connection is good, and then sets what the application wants of
+     * its transactions. The question sent the BEGIN that waited, and the settings were refused.
+     */
+    @Test
+    void whatIsAskedAheadOfATransactionDoesNotBeginIt() throws Exception {
+        try (Connection c = connect(); Connection watching = connect();
+             PreparedStatement described = c.prepareStatement("select 1 as a")) {
+            String pid = one(c, "select pg_backend_pid()");
+            c.setAutoCommit(false);
+            tenant(c, "one");
+            assertTrue(c.isValid(5));
+            assertEquals("a", described.getMetaData().getColumnName(1));
+            c.unwrap(space.seclume.internal.jdbc.DeferredSessionContext.class).confirmSessionContext();
+            c.unwrap(SessionContext.class).setSessionContext("application_name", "asked");
+            assertEquals("idle", one(watching, "select state from pg_stat_activity where pid = "
+                    + pid));
+            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            c.setReadOnly(true);
+            assertEquals("serializable", one(c, "show transaction_isolation"));
+            assertEquals("on", one(c, "show transaction_read_only"));
+            assertEquals("idle in transaction", one(watching,
+                    "select state from pg_stat_activity where pid = " + pid));
+            c.rollback();
+            assertEquals("asked", one(c, "show application_name"));
+            assertEquals("one", one(c, TENANT));
+        }
+    }
+
+    /** The same COPY by the other protocol: refused, and the connection goes on. */
+    @Test
+    void aCopyRunAsAPreparedStatementIsRefused() throws Exception {
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            s.execute("create temp table loaded (v int)");
+            for (String copy : new String[] {"copy loaded from stdin",
+                "copy (select generate_series(1, 5000)) to stdout"}) {
+                try (PreparedStatement prepared = c.prepareStatement(copy)) {
+                    for (int i = 0; i < 2; i++) {
+                        assertEquals("0A000", assertThrows(SQLException.class, prepared::execute)
+                                .getSQLState(), copy);
+                        assertEquals("0", one(c, "select count(*) from loaded"));
+                    }
+                }
+                c.setAutoCommit(false);
+                try (Statement blocks = c.createStatement()) {
+                    blocks.setFetchSize(10);
+                    assertEquals("0A000", assertThrows(SQLException.class,
+                            () -> blocks.execute(copy)).getSQLState(), copy);
+                }
+                c.rollback();
+                assertEquals("0", one(c, "select count(*) from loaded"));
+                c.setAutoCommit(true);
+            }
+        }
+    }
 }

@@ -126,9 +126,40 @@ public final class PgParameters {
             case Boolean _ -> 16;                                       // bool
             case byte[] _ -> 17;                                        // bytea
             case UUID _ -> 2950;                                        // uuid
+            // As pgjdbc says them; a java.sql one is left to the server there, too.
+            case LocalDate _ -> 1082;                                   // date
+            case LocalTime _ -> 1083;                                   // time
+            case LocalDateTime _ -> 1114;                               // timestamp
+            case OffsetDateTime _ -> 1184;                              // timestamptz
             default -> UNSAID;
         };
     }
+
+    /**
+     * What a parameter is that is {@code one} in one row of a batch and {@code other} in
+     * another. Two kinds of number are the kind that holds both as they are; said to be
+     * nothing, they were compared as texts, and 9 was more than 10.
+     */
+    public static int common(int one, int other) {
+        if (one == ANY || one == other) {
+            return other;
+        }
+        if (other == ANY) {
+            return one;
+        }
+        int wider = NUMBERS.indexOf(one) > NUMBERS.indexOf(other) ? one : other;
+        if (!NUMBERS.contains(one) || !NUMBERS.contains(other)) {
+            return UNSAID;
+        }
+        // A float holds neither every long nor every numeric. A numeric does, and is what
+        // it was when it is stored as a float again.
+        return wider < 700 || one >= 700 && one < 1700 && other >= 700 && other < 1700
+                ? wider : 1700;
+    }
+
+    /** int2, int4, int8, float4, float8, numeric. */
+    private static final java.util.List<Integer> NUMBERS = java.util.List.of(21, 23, 20, 700, 701,
+            1700);
 
     public Object get(int index) {
         return index >= 1 && index <= count ? values[index - 1] : null;
@@ -179,14 +210,14 @@ public final class PgParameters {
     /**
      * The text representation PostgreSQL expects for this type.
      *
-     * <p>Not {@code toString()}: {@code Boolean.toString()} yields "true", the
-     * server wants "t"; and {@code BigDecimal.toString()} can slip into exponential notation, which
-     * the server does accept as a number but rounds differently.
+     * <p>Not {@code toString()}: {@code BigDecimal.toString()} can slip into exponential
+     * notation, which the server does accept as a number but rounds differently. A boolean is
+     * "true" and not "t": that is what the server stores where one goes into a text.
      */
     private static byte[] encode(Object value) {
         String text;
         if (value instanceof Boolean flag) {
-            text = flag ? "t" : "f";
+            text = flag ? "true" : "false";
         } else if (value instanceof BigDecimal decimal) {
             text = decimal.toPlainString();
         } else if (value instanceof Timestamp timestamp) {
