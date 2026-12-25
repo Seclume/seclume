@@ -131,14 +131,16 @@ public final class TlsLayers {
         space.seclume.jfr.SeclumeEvents.TlsHandshake event =
                 space.seclume.jfr.Observed.beginHandshake();
         TlsLayer layer = null;
-        // A pinned key is the trust: no chain and no host name to check, the
-        // key compared once the handshake has shown it.
+        // A pinned key is the trust: no chain and no host name to check. The own stack compares
+        // it when the certificate arrives, as it checks a chain: compared once the handshake was
+        // over, a client's certificate and a signature by its key had gone to anybody. The JDK's
+        // stack carries no client certificate, and is asked afterwards.
         boolean pinned = TrustChoice.pinned();
-        boolean checkChain = verify && !pinned;
         try {
             layer = stack == TlsStack.SECLUME
-                    ? SeclumeTls.start(transport, host, checkChain, identity, alpn)
-                    : jsse(transport, host, port, checkChain, alpn);
+                    ? SeclumeTls.start(transport, host, TrustChoice.checkedOnArrival(verify),
+                            identity, alpn)
+                    : jsse(transport, host, port, verify && !pinned, alpn);
             try {
                 // seclume-verify --print-pin: the certificate, and no further.
                 TrustChoice.certificateOnly(layer);
@@ -184,32 +186,10 @@ public final class TlsLayers {
         space.seclume.jfr.SeclumeEvents.TlsHandshake event =
                 space.seclume.jfr.Observed.beginHandshake();
         TlsLayer layer = null;
-        boolean pinned = TrustChoice.pinned();
         try {
-            layer = SeclumeTls.startOffering(transport, host, verify && !pinned, identity,
-                    space.seclume.tls.ClientHello.Offer.TLS12);
-            try {
-                // seclume-verify --print-pin: the certificate, and no further.
-                TrustChoice.certificateOnly(layer);
-            } catch (IOException taken) {
-                closeQuietly(layer);
-                layer = null;
-                throw taken;
-            }
-            if (pinned) {
-                try {
-                    TrustChoice.checkPin(layer);
-                } catch (IOException wrongKey) {
-                    try {
-                        layer.close();
-                    } catch (Exception ignored) {
-                        // refused either way
-                    }
-                    layer = null;
-                    throw wrongKey;
-                }
-            }
-            authenticated(layer, verify || pinned, host + ":" + port);
+            layer = SeclumeTls.startOffering(transport, host, TrustChoice.checkedOnArrival(verify),
+                    identity, space.seclume.tls.ClientHello.Offer.TLS12);
+            authenticated(layer, verify || TrustChoice.pinned(), host + ":" + port);
             return layer;
         } finally {
             space.seclume.jfr.Observed.endHandshake(event, host + ":" + port, "seclume",

@@ -57,8 +57,28 @@ public final class CertificateTrust {
 
     private final X509TrustManager trustManager;
 
-    private CertificateTrust(X509TrustManager trustManager) {
+    private final KeyCheck key;
+
+    private CertificateTrust(X509TrustManager trustManager, KeyCheck key) {
         this.trustManager = trustManager;
+        this.key = key;
+    }
+
+    /** Whether a server's own certificate is the one meant. */
+    @FunctionalInterface
+    public interface KeyCheck {
+
+        /** @throws CertificateException if it is not, saying why */
+        void check(X509Certificate leaf) throws CertificateException;
+    }
+
+    /**
+     * The server's own key is the trust: no chain, no name, only {@code check}. Asked as soon as
+     * the certificate is here, as a chain would be, and before the client's certificate and a
+     * signature by its key go to whoever answered.
+     */
+    public static CertificateTrust ofKey(KeyCheck check) {
+        return new CertificateTrust(null, java.util.Objects.requireNonNull(check));
     }
 
     /** Anchored at the JVM's own trust store - {@code cacerts} unless the operator moved it. */
@@ -77,7 +97,7 @@ public final class CertificateTrust {
         factory.init(trustStore);
         for (TrustManager manager : factory.getTrustManagers()) {
             if (manager instanceof X509TrustManager x509) {
-                return new CertificateTrust(x509);
+                return new CertificateTrust(x509, null);
             }
         }
         throw new GeneralSecurityException(
@@ -98,6 +118,10 @@ public final class CertificateTrust {
             throws CertificateException {
         if (chain == null || chain.isEmpty()) {
             throw new CertificateException("the server sent no certificate");
+        }
+        if (key != null) {
+            key.check(chain.get(0));
+            return;
         }
         trustManager.checkServerTrusted(chain.toArray(new X509Certificate[0]), TLS13_AUTH_TYPE);
 

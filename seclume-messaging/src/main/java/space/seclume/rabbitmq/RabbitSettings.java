@@ -2,10 +2,8 @@ package space.seclume.rabbitmq;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Properties;
 
 import space.seclume.internal.TrustChoice;
 import space.seclume.secret.SecretProvider;
@@ -86,25 +84,9 @@ final class RabbitSettings {
         if (user.indexOf('\0') >= 0) {
             throw new IllegalArgumentException("the user name holds a NUL");
         }
-        String rootCert = options.remove(TrustChoice.ROOT_CERT);
-        String pin = options.remove(TrustChoice.PIN);
         int connectTimeout = number(options.remove("connectTimeout"), 10_000, "connectTimeout");
         int timeout = number(options.remove("timeout"), 60_000, "timeout");
-        TrustChoice.Choice trust = null;
-        if (rootCert != null || pin != null) {
-            Properties named = new Properties();
-            if (rootCert != null) {
-                named.setProperty(TrustChoice.ROOT_CERT, rootCert);
-            }
-            if (pin != null) {
-                named.setProperty(TrustChoice.PIN, pin);
-            }
-            try {
-                trust = TrustChoice.of(null, named);
-            } catch (SQLException e) {
-                throw new IllegalArgumentException(e.getMessage(), e);
-            }
-        }
+        TrustChoice.Choice trust = TrustChoice.take(options, "");
         if (!options.containsKey("provider")) {
             throw new IllegalArgumentException("no secret named: add provider= and its options "
                     + "(provider=file&path=/run/secrets/rabbit, provider=vault&...)");

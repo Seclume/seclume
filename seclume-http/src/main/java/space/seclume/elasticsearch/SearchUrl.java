@@ -8,9 +8,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 import space.seclume.http.SeclumeSslSocketFactory;
+import space.seclume.internal.JdbcUrl;
 
 /**
  * seclume's URL for an Elasticsearch or OpenSearch cluster:
@@ -32,9 +32,6 @@ record SearchUrl(List<Host> hosts, String pathPrefix, String authorization, Stri
 
     record Host(String name, int port) {
     }
-
-    private static final Set<String> TLS_OPTIONS = Set.of("tlsRootCert", "tlsPin",
-            "connectTimeout");
 
     static SearchUrl parse(String url) {
         if (url == null || !url.startsWith("https://")) {
@@ -86,7 +83,7 @@ record SearchUrl(List<Host> hosts, String pathPrefix, String authorization, Stri
             if (key.equals("auth")) {
                 auth = URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8)
                         .toLowerCase(Locale.ROOT);
-            } else if (TLS_OPTIONS.contains(key)) {
+            } else if (JdbcUrl.normalize(key).startsWith("tls") || key.equals("connectTimeout")) {
                 tls.append(tls.isEmpty() ? "" : "&").append(pair);
             } else {
                 secret.put(key, URLDecoder.decode(pair.substring(equals + 1),

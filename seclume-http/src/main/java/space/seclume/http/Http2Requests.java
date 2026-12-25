@@ -293,7 +293,7 @@ final class Http2Requests {
                     sink.write(out.segment().asSlice(0, total).asByteBuffer());
                 }
             } else {
-                try (Arena arena = Arena.ofConfined()) {
+                try (Arena arena = space.seclume.internal.SecretMemoryArena.ofScratch()) {
                     MemorySegment out = arena.allocate(total);
                     write(out, decoded, spans, secrets, length);
                     sink.write(out.asSlice(0, total).asByteBuffer());

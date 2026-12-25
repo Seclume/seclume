@@ -4,11 +4,9 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
-import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Properties;
 
 import space.seclume.internal.TrustChoice;
 import space.seclume.secret.SecretProvider;
@@ -141,8 +139,6 @@ final class MailSettings {
         }
         String authName = options.remove("auth");
         String tlsMode = options.remove("tls");
-        String rootCert = options.remove(TrustChoice.ROOT_CERT);
-        String pin = options.remove(TrustChoice.PIN);
         int connectTimeout = Integer.parseInt(remove(options, "connectTimeout", "10000"));
         int timeout = Integer.parseInt(remove(options, "timeout", "60000"));
         String ehlo = options.remove("ehlo");
@@ -200,21 +196,7 @@ final class MailSettings {
                     + "://, or no login");
         }
 
-        TrustChoice.Choice trust = null;
-        if (rootCert != null || pin != null) {
-            Properties named = new Properties();
-            if (rootCert != null) {
-                named.setProperty(TrustChoice.ROOT_CERT, rootCert);
-            }
-            if (pin != null) {
-                named.setProperty(TrustChoice.PIN, pin);
-            }
-            try {
-                trust = TrustChoice.of(null, named);
-            } catch (SQLException e) {
-                throw new IllegalArgumentException(e.getMessage(), e);
-            }
-        }
+        TrustChoice.Choice trust = TrustChoice.take(options, "");
         SecretProvider secret = auth == Auth.NONE ? null : SecretProviders.of(options);
         int port = uri.getPort() >= 0 ? uri.getPort()
                 : implicitTls ? protocol.tlsPort : protocol.plainPort;

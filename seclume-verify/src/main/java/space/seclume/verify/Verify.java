@@ -226,8 +226,10 @@ public final class Verify {
             for (String option : query.split("&")) {
                 String key = option.contains("=") ? option.substring(0, option.indexOf('='))
                         : option;
-                if (key.equalsIgnoreCase("tls") || key.equalsIgnoreCase("tlsPin")
-                        || key.equalsIgnoreCase("tlsRootCert") || option.isBlank()) {
+                // However it is spelt, as the driver reads it.
+                if (option.isBlank() || space.seclume.internal.JdbcUrl.written("?" + key + "=", "tls") != null
+                        || space.seclume.internal.JdbcUrl.written("?" + key + "=", "tlsPin") != null
+                        || space.seclume.internal.JdbcUrl.written("?" + key + "=", "tlsRootCert") != null) {
                     continue;
                 }
                 kept.append(kept.isEmpty() ? "" : "&").append(option);

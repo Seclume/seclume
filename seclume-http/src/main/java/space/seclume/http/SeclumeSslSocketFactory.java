@@ -8,11 +8,9 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
-import java.sql.SQLException;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Properties;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLSocketFactory;
@@ -70,35 +68,29 @@ public final class SeclumeSslSocketFactory extends SSLSocketFactory {
     /** A factory with {@code tlsRootCert}, {@code tlsPin} and {@code connectTimeout} from {@code options}. */
     public static SeclumeSslSocketFactory of(String options) {
         Map<String, String> parsed = parse(options);
-        String rootCert = parsed.remove(TrustChoice.ROOT_CERT);
-        String pin = parsed.remove(TrustChoice.PIN);
+        TrustChoice.Choice trust = TrustChoice.take(parsed, "");
+        String timeout = parsed.remove("connectTimeout");
         int connectTimeout;
         try {
-            connectTimeout = Integer.parseInt(parsed.getOrDefault("connectTimeout", "10000"));
+            connectTimeout = timeout == null ? 10_000 : Integer.parseInt(timeout);
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("connectTimeout is not a number of milliseconds: '"
-                    + parsed.get("connectTimeout") + "'", e);
+                    + timeout + "'", e);
         }
-        return new SeclumeSslSocketFactory(trust(rootCert, pin), connectTimeout, false);
+        if (connectTimeout < 0) {
+            throw new IllegalArgumentException("connectTimeout is 0 or more, not " + timeout);
+        }
+        if (!parsed.isEmpty()) {
+            throw new IllegalArgumentException("there is no option '"
+                    + parsed.keySet().iterator().next() + "' here - tlsRootCert, tlsPin and "
+                    + "connectTimeout are; a secret is named where its placeholder is made");
+        }
+        return new SeclumeSslSocketFactory(trust, connectTimeout, false);
     }
 
-    /** Whom to trust: the JVM's store (null), or {@code tlsRootCert} / {@code tlsPin}. */
-    static TrustChoice.Choice trust(String rootCert, String pin) {
-        if (rootCert == null && pin == null) {
-            return null;
-        }
-        Properties named = new Properties();
-        if (rootCert != null) {
-            named.setProperty(TrustChoice.ROOT_CERT, rootCert);
-        }
-        if (pin != null) {
-            named.setProperty(TrustChoice.PIN, pin);
-        }
-        try {
-            return TrustChoice.of(null, named);
-        } catch (SQLException e) {
-            throw new IllegalArgumentException(e.getMessage(), e);
-        }
+    /** Whom it trusts: the JVM's store (null), or {@code tlsRootCert} / {@code tlsPin}. */
+    TrustChoice.Choice trust() {
+        return trust;
     }
 
     /**

@@ -254,7 +254,7 @@ public final class SeclumeAws {
             }
             String region = options.remove("region");
             String kind = options.remove("credentials");
-            TrustChoice.Choice trust = trust(options);
+            TrustChoice.Choice trust = TrustChoice.take(options, "");
             if (options.containsKey("secret-access-key")) {
                 throw new IllegalArgumentException("the secret access key is not given here: "
                         + "name it with provider= (provider=file&path=..., provider=vault&...)");
@@ -275,26 +275,6 @@ public final class SeclumeAws {
             }
             return new Settings(accessKeyId.trim(), region, SecretProviders.of(options), null,
                     trust);
-        }
-
-        private static TrustChoice.Choice trust(Map<String, String> options) {
-            String rootCert = options.remove(TrustChoice.ROOT_CERT);
-            String pin = options.remove(TrustChoice.PIN);
-            if (rootCert == null && pin == null) {
-                return null;
-            }
-            java.util.Properties named = new java.util.Properties();
-            if (rootCert != null) {
-                named.setProperty(TrustChoice.ROOT_CERT, rootCert);
-            }
-            if (pin != null) {
-                named.setProperty(TrustChoice.PIN, pin);
-            }
-            try {
-                return TrustChoice.of(null, named);
-            } catch (java.sql.SQLException e) {
-                throw new IllegalArgumentException(e.getMessage(), e);
-            }
         }
     }
 }

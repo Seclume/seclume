@@ -149,6 +149,51 @@ public final class TrustChoice {
         }
     }
 
+    /**
+     * Takes {@value #ROOT_CERT} and {@value #PIN} out of the options of a URL whose others are
+     * mostly a secret provider's, however they are spelt. What looks like one and is none is
+     * refused: handed on, nobody knew it, and a pin that was thought to be set was not.
+     *
+     * @param prefix what stands ahead of the names, as {@code token-}; empty for nothing
+     * @return null when neither is there
+     */
+    public static Choice take(java.util.Map<String, String> options, String prefix) {
+        String root = null;
+        String pin = null;
+        String ours = JdbcUrl.normalize(prefix + "tls");
+        for (var each = options.entrySet().iterator(); each.hasNext(); ) {
+            java.util.Map.Entry<String, String> option = each.next();
+            String name = JdbcUrl.normalize(option.getKey());
+            if (!name.startsWith(ours)) {
+                continue;
+            }
+            boolean isPin = name.equals(JdbcUrl.normalize(prefix + PIN));
+            if (!isPin && !name.equals(JdbcUrl.normalize(prefix + ROOT_CERT))) {
+                throw new IllegalArgumentException("there is no option '" + option.getKey()
+                        + "' - whom to trust is " + prefix + ROOT_CERT + " or " + prefix + PIN);
+            }
+            String value = option.getValue();
+            if (value == null || value.isBlank() || (isPin ? pin : root) != null) {
+                throw new IllegalArgumentException(option.getKey() + (value == null
+                        || value.isBlank() ? " is empty" : " is given twice"));
+            }
+            if (isPin) {
+                pin = value.trim();
+            } else {
+                root = value.trim();
+            }
+            each.remove();
+        }
+        if (root == null && pin == null) {
+            return null;
+        }
+        try {
+            return new Choice(root, pin == null ? null : parsePin(pin));
+        } catch (SQLException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+    }
+
     private static String mapOption(java.util.Map<String, String> options, String name) {
         if (options == null) {
             return null;
@@ -156,7 +201,7 @@ public final class TrustChoice {
         for (java.util.Map.Entry<String, String> entry : options.entrySet()) {
             if (entry.getKey().replace("-", "").equalsIgnoreCase(name)) {
                 String value = entry.getValue();
-                return value == null || value.isBlank() ? null : value.trim();
+                return value == null ? null : notEmpty(entry.getKey(), value);
             }
         }
         return null;
@@ -224,7 +269,7 @@ public final class TrustChoice {
     public static void handDown(String url, java.util.Map<String, String> inner) {
         java.util.Map<String, String> settings = new java.util.HashMap<>();
         for (String name : new String[] {ROOT_CERT, SECRET_ROOT_CERT, SECRET_PIN}) {
-            String value = option(url, null, name);
+            String value = read(url, null, name);
             if (value != null) {
                 settings.put(name, value);
             }
@@ -348,16 +393,19 @@ public final class TrustChoice {
         }
     }
 
+    private static final String TAKEN = "stopped at the TLS handshake: only the server's "
+            + "certificate was wanted, nothing else is sent";
+
     /**
-     * After a handshake: under {@link #certificateOnly}, takes the
-     * certificate and ends the connection; otherwise nothing.
+     * After a handshake of the JDK's stack: under {@link #certificateOnly}, takes the
+     * certificate and ends the connection; otherwise nothing. Seclume's own ends as soon as the
+     * certificate is there - see {@link #certificateTrust}.
      */
     static void certificateOnly(TlsLayer layer) throws IOException {
         java.util.concurrent.atomic.AtomicReference<X509Certificate> seen = LOOK_ONLY.get();
         if (seen != null) {
             seen.compareAndSet(null, layer.peerCertificate());
-            throw new CertificateTaken("stopped after the TLS handshake: only the server's "
-                    + "certificate was wanted, nothing else is sent");
+            throw new CertificateTaken(TAKEN);
         }
     }
 
@@ -422,8 +470,32 @@ public final class TrustChoice {
         }
     }
 
-    /** The trust for seclume's own stack: the CA file, or the JVM's store. */
+    /**
+     * Whether seclume's own stack has something to check when the server's certificate arrives:
+     * its chain and name, its key against the pin - or it is only looked at.
+     */
+    static boolean checkedOnArrival(boolean verify) {
+        return verify || pinned() || LOOK_ONLY.get() != null;
+    }
+
+    /** The trust for seclume's own stack: the pinned key, the CA file, or the JVM's store. */
     static CertificateTrust certificateTrust() throws IOException {
+        java.util.concurrent.atomic.AtomicReference<X509Certificate> seen = LOOK_ONLY.get();
+        if (seen != null) {
+            return CertificateTrust.ofKey(leaf -> {
+                seen.compareAndSet(null, leaf);
+                throw new java.security.cert.CertificateException(TAKEN);
+            });
+        }
+        if (pinned()) {
+            return CertificateTrust.ofKey(leaf -> {
+                try {
+                    checkPin(leaf);
+                } catch (IOException another) {
+                    throw new java.security.cert.CertificateException(another.getMessage());
+                }
+            });
+        }
         Choice choice = current();
         try {
             return choice == null || !choice.namesAnchors()
@@ -577,32 +649,39 @@ public final class TrustChoice {
         return store;
     }
 
-    private static String option(String url, Properties properties, String name) {
-        if (properties != null) {
-            String value = properties.getProperty(name);
-            if (value != null && !value.isBlank()) {
-                return value.trim();
-            }
+    /**
+     * One that is there and empty is refused, not taken for one that is not: a placeholder that
+     * came to nothing left a connection without its pin, and nobody was told.
+     */
+    private static String notEmpty(String name, String value) {
+        if (value.isBlank()) {
+            throw new IllegalArgumentException(name + " is empty - whom to trust is a file or a "
+                    + "pin; leave the option out for the JVM's trust store");
         }
-        if (url == null) {
+        return value.trim();
+    }
+
+    private static String option(String url, Properties properties, String name)
+            throws SQLException {
+        try {
+            return read(url, properties, name);
+        } catch (IllegalArgumentException empty) {
+            throw new SQLException(empty.getMessage(), "08001", empty);
+        }
+    }
+
+    private static String read(String url, Properties properties, String name) {
+        String given = JdbcUrl.given(properties, name);
+        if (given != null || url == null) {
+            return given == null ? null : notEmpty(name, given);
+        }
+        int hash = url.indexOf('#', Math.max(0, url.indexOf('?')));
+        String written = JdbcUrl.written(hash < 0 ? url : url.substring(0, hash), name);
+        // A pin is taken as written (see parsePin); a path may be escaped.
+        if (written == null) {
             return null;
         }
-        int query = url.indexOf('?');
-        if (query < 0) {
-            return null;
-        }
-        int hash = url.indexOf('#', query);
-        String options = hash < 0 ? url.substring(query + 1) : url.substring(query + 1, hash);
-        for (String pair : options.split("[&;]")) {
-            int equals = pair.indexOf('=');
-            if (equals > 0 && pair.substring(0, equals).trim().equalsIgnoreCase(name)) {
-                String raw = pair.substring(equals + 1);
-                // A pin is taken as written (see parsePin); a path may be escaped.
-                String value = (name.endsWith(PIN) ? raw : java.net.URLDecoder.decode(raw,
-                        java.nio.charset.StandardCharsets.UTF_8)).trim();
-                return value.isEmpty() ? null : value;
-            }
-        }
-        return null;
+        return notEmpty(name, name.endsWith(PIN) ? written : java.net.URLDecoder.decode(written,
+                java.nio.charset.StandardCharsets.UTF_8));
     }
 }

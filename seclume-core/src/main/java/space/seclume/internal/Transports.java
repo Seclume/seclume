@@ -82,27 +82,7 @@ public final class Transports {
      * @return null when neither names one
      */
     public static String option(String url, Properties properties) {
-        if (properties != null) {
-            String value = properties.getProperty(OPTION);
-            if (value != null && !value.isBlank()) {
-                return value.trim();
-            }
-        }
-        if (url == null) {
-            return null;
-        }
-        int query = url.indexOf('?');
-        if (query < 0) {
-            return null;
-        }
-        for (String pair : url.substring(query + 1).split("[&;]")) {
-            int equals = pair.indexOf('=');
-            if (equals > 0 && pair.substring(0, equals).trim().equalsIgnoreCase(OPTION)) {
-                String value = pair.substring(equals + 1).trim();
-                return value.isEmpty() ? null : value;
-            }
-        }
-        return null;
+        return JdbcUrl.option(url, properties, OPTION);
     }
 
     /**

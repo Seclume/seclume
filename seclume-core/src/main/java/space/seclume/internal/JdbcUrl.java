@@ -265,6 +265,59 @@ public final class JdbcUrl {
         return URLDecoder.decode(text, StandardCharsets.UTF_8);
     }
 
+    /**
+     * What {@code properties} say of an option, however its name is spelt: {@code tls-pin} is
+     * {@code tlsPin}, as in {@link #parse}. For who reads one option before a URL is parsed.
+     *
+     * @return null where it is not there at all, and an empty text where it is there and empty
+     */
+    public static String given(Properties properties, String name) {
+        if (properties == null) {
+            return null;
+        }
+        String wanted = normalize(name);
+        for (String key : properties.stringPropertyNames()) {
+            if (normalize(key.trim()).equals(wanted)) {
+                return properties.getProperty(key).trim();
+            }
+        }
+        return null;
+    }
+
+    /** One option of either, the properties first; null where it is empty as well. */
+    public static String option(String url, Properties properties, String name) {
+        String value = given(properties, name);
+        if (value == null || value.isEmpty()) {
+            value = written(url, name);
+        }
+        return value == null || value.isEmpty() ? null : value;
+    }
+
+    /** The same from the URL's query: the value as it is written, not decoded. */
+    public static String written(String url, String name) {
+        int query = url == null ? -1 : url.indexOf('?');
+        if (query < 0) {
+            return null;
+        }
+        String wanted = normalize(name);
+        for (String pair : url.substring(query + 1).split("[&;]")) {
+            int equals = pair.indexOf('=');
+            if (equals > 0 && normalize(plain(pair.substring(0, equals))).equals(wanted)) {
+                return pair.substring(equals + 1).trim();
+            }
+        }
+        return null;
+    }
+
+    /** A name without its %-escapes; as it stands where they are broken - it is not ours then. */
+    private static String plain(String name) {
+        try {
+            return decode(name).trim();
+        } catch (IllegalArgumentException broken) {
+            return name.trim();
+        }
+    }
+
     /** Lower case without locale surprises - for comparing keys. */
     public static String normalize(String key) {
         return key.replace("-", "").toLowerCase(Locale.ROOT);

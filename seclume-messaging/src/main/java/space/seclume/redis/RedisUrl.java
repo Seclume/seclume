@@ -2,12 +2,10 @@ package space.seclume.redis;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 
 import space.seclume.internal.TrustChoice;
 import space.seclume.secret.SecretProvider;
@@ -145,8 +143,6 @@ record RedisUrl(List<Node> nodes, String user, String sentinelMasterId, String s
         String user = options.remove("user");
         String sentinelUser = removeFirst(options, "sentinelUser", "sentinel-user");
         String sentinelAuth = removeFirst(options, "sentinelAuth", "sentinel-auth");
-        String rootCert = options.remove(TrustChoice.ROOT_CERT);
-        String pin = options.remove(TrustChoice.PIN);
         List<String> discovered = new ArrayList<>();
         for (String key : new String[] {"cluster-hosts", "clusterHosts", "master-hosts",
                 "masterHosts"}) {
@@ -174,21 +170,7 @@ record RedisUrl(List<Node> nodes, String user, String sentinelMasterId, String s
         int timeout = Integer.parseInt(options.getOrDefault("timeout", "2000"));
         options.remove("connectTimeout");
         options.remove("timeout");
-        TrustChoice.Choice trust = null;
-        if (rootCert != null || pin != null) {
-            Properties named = new Properties();
-            if (rootCert != null) {
-                named.setProperty(TrustChoice.ROOT_CERT, rootCert);
-            }
-            if (pin != null) {
-                named.setProperty(TrustChoice.PIN, pin);
-            }
-            try {
-                trust = TrustChoice.of(null, named);
-            } catch (SQLException e) {
-                throw new IllegalArgumentException(e.getMessage(), e);
-            }
-        }
+        TrustChoice.Choice trust = TrustChoice.take(options, "");
         Map<String, String> sentinelOptions = new LinkedHashMap<>();
         var iterator = options.entrySet().iterator();
         while (iterator.hasNext()) {

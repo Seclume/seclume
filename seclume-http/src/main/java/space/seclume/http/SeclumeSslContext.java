@@ -2,7 +2,6 @@ package space.seclume.http;
 
 import java.security.KeyManagementException;
 import java.security.SecureRandom;
-import java.util.Map;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
@@ -47,10 +46,8 @@ public final class SeclumeSslContext extends SSLContext {
 
     /** A context with {@code tlsRootCert} and {@code tlsPin} from {@code options}. */
     public static SSLContext of(String options) {
-        Map<String, String> parsed = SeclumeSslSocketFactory.parse(options);
-        TrustChoice.Choice trust = SeclumeSslSocketFactory.trust(
-                parsed.get(TrustChoice.ROOT_CERT), parsed.get(TrustChoice.PIN));
-        return new SeclumeSslContext(new Spi(trust, SeclumeSslSocketFactory.of(options)));
+        SeclumeSslSocketFactory sockets = SeclumeSslSocketFactory.of(options);
+        return new SeclumeSslContext(new Spi(sockets.trust(), sockets));
     }
 
     private static final class Spi extends SSLContextSpi {

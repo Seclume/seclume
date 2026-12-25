@@ -83,7 +83,8 @@ public final class SeclumeKubernetes {
             if (pair.isEmpty()) {
                 continue;
             }
-            boolean trust = pair.startsWith("tlsRootCert=") || pair.startsWith("tlsPin=")
+            // The factory refuses what is none of its options, a misspelt pin for one.
+            boolean trust = pair.replace("-", "").regionMatches(true, 0, "tls", 0, 3)
                     || pair.startsWith("connectTimeout=");
             StringBuilder target = trust ? tls : secret;
             target.append(target.length() == 0 ? "" : "&").append(pair);

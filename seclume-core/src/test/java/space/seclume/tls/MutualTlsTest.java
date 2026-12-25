@@ -266,6 +266,73 @@ class MutualTlsTest {
         }
     }
 
+    private static space.seclume.internal.TlsLayer pinnedStart(String pin, boolean tds74,
+            Transport socket, int port, ClientIdentity identity) throws Exception {
+        java.util.Properties options = new java.util.Properties();
+        options.setProperty("tlsPin", pin);
+        return space.seclume.internal.TrustChoice.using(
+                space.seclume.internal.TrustChoice.of(null, options),
+                () -> layer(tds74, socket, port, identity));
+    }
+
+    private static space.seclume.internal.TlsLayer layer(boolean tds74, Transport socket, int port,
+            ClientIdentity identity) throws java.sql.SQLException {
+        try {
+            return tds74 ? space.seclume.internal.TlsLayers.startTls12(socket, HOSTNAME, port,
+                    false, identity)
+                    : space.seclume.internal.TlsLayers.start(
+                            space.seclume.internal.jdbc.TlsStack.SECLUME, socket, HOSTNAME, port,
+                            false, identity);
+        } catch (IOException e) {
+            throw new java.sql.SQLException(e.getMessage(), "08001", e);
+        }
+    }
+
+    /**
+     * A server whose key is not the pinned one is turned away as soon as its certificate is
+     * there. Compared when the handshake was over, the pin came too late: whoever answered had
+     * the client's certificate - under TLS 1.2 in the clear - and a signature by its key.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"TLSv1.3,false", "TLSv1.2,false", "TLSv1.2,true"})
+    void anotherServersKeyIsRefusedBeforeOurCertificateGoesOut(String protocol, boolean tds74,
+            @TempDir Path dir) throws Exception {
+        String wrong = "sha256/" + "A".repeat(43) + "=";
+        java.util.function.Consumer<javax.net.ssl.SSLServerSocket> asks = socket -> {
+            socket.setNeedClientAuth(true);
+            socket.setEnabledProtocols(new String[] {protocol});
+        };
+        try (ClientIdentity identity = identity(dir)) {
+            try (EchoServer server = EchoServer.start(serverContext, asks);
+                    Transport socket = connectTo(server)) {
+                java.sql.SQLException refused = assertThrows(java.sql.SQLException.class,
+                        () -> pinnedStart(wrong, tds74, socket, server.port(), identity).close());
+                assertTrue(refused.getMessage().contains("the server's key is not the pinned one"
+                        + " - tlsPin is " + wrong), refused.getMessage());
+                Exception seen = server.failureWhenDone();
+                assertTrue(String.valueOf(seen).contains("certificate_unknown"),
+                        "the server was told, and has nothing of ours: " + seen);
+            }
+            // Only looked at: the same, and the certificate comes back.
+            try (EchoServer server = EchoServer.start(serverContext, asks);
+                    Transport socket = connectTo(server)) {
+                X509Certificate presented = space.seclume.internal.TrustChoice.certificateOnly(
+                        () -> layer(tds74, socket, server.port(), identity));
+                assertNotNull(presented);
+                assertTrue(String.valueOf(server.failureWhenDone()).contains("certificate_unknown"));
+                String pin = space.seclume.internal.TrustChoice.pinOf(presented);
+                try (EchoServer again = EchoServer.start(serverContext, asks);
+                        Transport other = connectTo(again);
+                        space.seclume.internal.TlsLayer tls = pinnedStart(pin, tds74, other,
+                                again.port(), identity)) {
+                    byte[] sent = "select 1".getBytes(StandardCharsets.US_ASCII);
+                    tls.write(ByteBuffer.wrap(sent));
+                    assertArrayEquals(sent, readExactly(tls, sent.length), "the right one");
+                }
+            }
+        }
+    }
+
     /**
      * The negative control for the test above, and a decision in its own
      * right.
