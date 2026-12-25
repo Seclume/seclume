@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.AfterAll;
@@ -80,6 +81,122 @@ class OAuthTokenKeptTest {
             tokens.status = 503;
             past(http, "refreshAt", "endsAt");
             assertThrows(IOException.class, () -> http.send("GET", "/e", Map.of(), null));
+        }
+    }
+
+    /** {@code n} requests at the same time; how long each took, and what the failed ones said. */
+    private static List<String> together(SeclumeHttp http, int n, java.util.Collection<Long> took)
+            throws Exception {
+        List<String> failed = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        List<Thread> all = new java.util.ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            Thread one = Thread.ofVirtual().start(() -> {
+                try {
+                    go.await();
+                    long begun = System.nanoTime();
+                    try {
+                        assertEquals(200, http.send("GET", "/t", Map.of(), null).status());
+                    } catch (IOException e) {
+                        failed.add(String.valueOf(e.getMessage()));
+                    } finally {
+                        took.add((System.nanoTime() - begun) / 1_000_000);
+                    }
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            all.add(one);
+        }
+        go.countDown();
+        for (Thread one : all) {
+            one.join();
+        }
+        return failed;
+    }
+
+    /**
+     * An endpoint that takes connections and says nothing: one request asks it and waits, no
+     * longer than it must, and the others go on with the token in hand. When that has ended
+     * all of them wait once, not one behind the other.
+     */
+    @Test
+    void aSilentEndpointHoldsUpOneRequestAndNotAll() throws Exception {
+        try (FakeTokenServer tokens = new FakeTokenServer(pki.serverContext());
+             FakeHttpsServer api = api(tokens);
+             SeclumeHttp http = SeclumeHttp.of(url(api, tokens, "&timeout=1500"))) {
+            assertEquals(200, http.send("GET", "/a", Map.of(), null).status());
+            tokens.silent = true;
+            past(http, "refreshAt");
+            List<Long> took = new java.util.concurrent.CopyOnWriteArrayList<>();
+            assertEquals(List.of(), together(http, 8, took));
+            assertEquals(1, tokens.unanswered.get());
+            assertEquals(1, took.stream().filter(ms -> ms >= 1400).count(), "waited: " + took);
+            took.clear();
+            assertEquals(List.of(), together(http, 8, took));
+            assertTrue(took.stream().allMatch(ms -> ms < 1400), "asked again at once: " + took);
+
+            past(http, "refreshAt", "endsAt");
+            took.clear();
+            long begun = System.nanoTime();
+            assertEquals(8, together(http, 8, took).size());
+            long all = (System.nanoTime() - begun) / 1_000_000;
+            assertTrue(all < 2 * 1500, "one behind the other: " + all + " ms, " + took);
+            assertEquals(2, tokens.unanswered.get());
+
+            tokens.silent = false;
+            assertEquals(200, http.send("GET", "/b", Map.of(), null).status());
+        }
+    }
+
+    /** With a token still good a request waits five seconds for the next one, whatever is configured. */
+    @Test
+    void aRequestThatHasATokenDoesNotWaitTheWholeTimeout() throws Exception {
+        java.lang.reflect.Method hurried = OAuthToken.class.getDeclaredMethod("hurried",
+                HttpSettings.Endpoint.class, long.class);
+        hurried.setAccessible(true);
+        for (long[] of : new long[][] {{60_000, 60_000, 5_000}, {60_000, 6_000, 3_000},
+            {60_000, 100, 1_000}, {0, 60_000, 5_000}, {700, 60_000, 700}}) {
+            HttpSettings.Endpoint asked = new HttpSettings.Endpoint("h", 443, null, (int) of[0],
+                    (int) of[0]);
+            HttpSettings.Endpoint got = (HttpSettings.Endpoint) hurried.invoke(null, asked, of[1]);
+            assertEquals(of[2], got.timeout());
+            assertEquals(of[2], got.connectTimeout());
+        }
+    }
+
+    /** Closed while it asks, it closes the client secret's provider when it is done, once. */
+    @Test
+    void aClientClosedWhileItAsksEndsQuietly() throws Exception {
+        try (FakeTokenServer tokens = new FakeTokenServer(pki.serverContext());
+             FakeHttpsServer api = api(tokens)) {
+            SeclumeHttp http = SeclumeHttp.of(url(api, tokens, "&timeout=1000"));
+            tokens.silent = true;
+            List<Long> took = new java.util.concurrent.CopyOnWriteArrayList<>();
+            java.util.concurrent.atomic.AtomicReference<List<String>> failed =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            Thread asking = Thread.ofVirtual().start(() -> {
+                try {
+                    failed.set(together(http, 1, took));
+                } catch (Exception e) {
+                    failed.set(List.of(e.toString()));
+                }
+            });
+            while (tokens.unanswered.get() == 0) {
+                Thread.sleep(5);
+            }
+            java.lang.reflect.Field field = SeclumeHttp.class.getDeclaredField("token");
+            field.setAccessible(true);
+            Object token = field.get(http);
+            java.lang.reflect.Field sources = OAuthToken.class.getDeclaredField("sourcesClosed");
+            sources.setAccessible(true);
+            long begun = System.nanoTime();
+            http.close();
+            assertTrue((System.nanoTime() - begun) / 1_000_000 < 900, "the close waited");
+            assertEquals(false, sources.get(token), "it is being read from");
+            asking.join();
+            assertEquals(true, sources.get(token));
+            assertEquals(1, took.size());
         }
     }
 }

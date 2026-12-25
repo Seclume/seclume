@@ -47,6 +47,10 @@ final class FakeTokenServer implements AutoCloseable {
      * is closed under TLS - no close_notify: what came may have been cut off.
      */
     volatile boolean cutWithoutCloseNotify;
+    /** While set, connections are taken and nothing is said on them. */
+    volatile boolean silent;
+    /** How many were. */
+    final AtomicInteger unanswered = new AtomicInteger();
 
     /** For private_key_jwt: the key that checks the client assertion, and the audience. */
     java.security.PublicKey assertionKey;
@@ -64,6 +68,7 @@ final class FakeTokenServer implements AutoCloseable {
     private final java.net.ServerSocket listener;
     private final SSLContext tls;
     private Thread acceptor;
+    private final List<Socket> mute = new CopyOnWriteArrayList<>();
 
     FakeTokenServer(SSLContext tls) throws IOException {
         this.tls = tls;
@@ -83,6 +88,11 @@ final class FakeTokenServer implements AutoCloseable {
         while (!listener.isClosed()) {
             try {
                 Socket plain = listener.accept();
+                if (silent) {
+                    unanswered.incrementAndGet();
+                    mute.add(plain);
+                    continue;
+                }
                 javax.net.ssl.SSLSocket socket = (javax.net.ssl.SSLSocket) tls.getSocketFactory()
                         .createSocket(plain, null, plain.getPort(), true);
                 socket.setUseClientMode(false);
@@ -252,5 +262,8 @@ final class FakeTokenServer implements AutoCloseable {
     @Override
     public void close() throws IOException {
         listener.close();
+        for (Socket one : mute) {
+            one.close();
+        }
     }
 }
