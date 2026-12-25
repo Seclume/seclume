@@ -145,7 +145,7 @@ public final class JdbcUrl {
         // jdbc:sqlserver://host:1433;databaseName=db;password=... is how another driver's URL
         // looks. Taken apart as ours, the password was part of a port or of the database.
         int semicolon = rest.indexOf(';');
-        if (semicolon >= 0 && rest.indexOf('=', semicolon) > 0) {
+        if (semicolon != -1 && rest.indexOf('=', semicolon) != -1) {
             throw new IllegalArgumentException("a seclume URL has its options behind a ?, with & "
                     + "between them, and not behind a ;: " + redact(url));
         }

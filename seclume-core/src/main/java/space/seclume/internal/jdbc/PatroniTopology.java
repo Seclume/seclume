@@ -275,12 +275,12 @@ public final class PatroniTopology implements ClusterTopology {
     /** The cluster as the first answering endpoint describes it; kept for a second. */
     List<Member> members() {
         Known known = KNOWN.get(endpoints);
-        if (known != null && System.nanoTime() - known.at() < KEEP_NANOS) {
+        if (known != null && System.nanoTime() - known.at() < KEEP_NANOS) { // mutation-equivalent: (< to <=) one nanosecond
             return known.members();
         }
         for (URI endpoint : endpoints) {
             Long silent = SILENT.get(endpoint);
-            if (silent != null && System.nanoTime() - silent < SILENT_NANOS) {
+            if (silent != null && System.nanoTime() - silent < SILENT_NANOS) { // mutation-equivalent: (< to <=) one nanosecond
                 continue;                   // or every connection waits for it, one after the other
             }
             try {
@@ -325,7 +325,7 @@ public final class PatroniTopology implements ClusterTopology {
             int read;
             while ((read = in.read(chunk)) > 0) {
                 answer.write(chunk, 0, read);
-                if (System.nanoTime() - end > 0) {
+                if (System.nanoTime() - end > 0) { // mutation-equivalent: (> to >=) one nanosecond
                     throw new IOException("the cluster description took too long");
                 }
                 if (answer.size() > MAX_ANSWER) {

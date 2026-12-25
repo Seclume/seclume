@@ -257,7 +257,8 @@ class LocalMyXaTest {
     /**
      * In a deadlock the server rolls the branch back and refuses {@code XA END}. Sent again
      * with every rollback, that kept {@code XA ROLLBACK} from going out, and the connection
-     * was refused every branch from then on.
+     * was refused every branch from then on. And a manager told that it is rolled back does
+     * not say so to the server any more, which keeps the branch until somebody does.
      */
     @Test
     void aBranchLostInADeadlockCanBeRolledBack() throws Exception {
@@ -268,46 +269,60 @@ class LocalMyXaTest {
             XAResource resource = xa.getXAResource();
             Connection connection = xa.getConnection();
             run(connection, "create table " + table + " (id int primary key, n int)");
-            run(connection, "insert into " + table + " values (1, 0), (2, 0), (3, 0), (4, 0)");
+            run(connection, "insert into " + table + " with recursive t(id) as (select 1 "
+                    + "union all select id + 1 from t where id < 300) select id, 0 from t");
             other.setAutoCommit(false);
-            // More rows here, so that the branch is the one the server gives up.
-            run(other, "update " + table + " set n = 1 where id in (2, 3, 4)");
-            Xid xid = xid("deadlock");
-            resource.start(xid, XAResource.TMNOFLAGS);
-            run(connection, "update " + table + " set n = 1 where id = 1");
-            Thread crossing = Thread.ofVirtual().start(() -> {
-                try {
-                    run(other, "update " + table + " set n = 2 where id = 1");
-                } catch (SQLException refused) {
-                    // the other way round: then the branch was not the victim
+            for (String how : new String[] {"end", "prepare", "one phase", "rollback"}) {
+                Xid xid = xid("deadlock " + how);
+                resource.start(xid, XAResource.TMNOFLAGS);
+                assertEquals(1213, loseInADeadlock(connection, other, table).getErrorCode());
+                switch (how) {
+                    case "end" -> {
+                        assertGivenUp(refusal(() -> resource.end(xid, XAResource.TMFAIL)));
+                        resource.rollback(xid);
+                    }
+                    case "prepare" -> assertGivenUp(refusal(() -> resource.prepare(xid)));
+                    case "one phase" -> assertGivenUp(refusal(() -> resource.commit(xid, true)));
+                    default -> resource.rollback(xid);
                 }
-            });
-            SQLException lost = null;
-            try {
-                Thread.sleep(300);
-                run(connection, "update " + table + " set n = 2 where id = 2");
-            } catch (SQLException deadlock) {
-                lost = deadlock;
+                Xid next = xid("next");
+                resource.start(next, XAResource.TMNOFLAGS);
+                run(connection, "update " + table + " set n = 7 where id = 1");
+                resource.end(next, XAResource.TMSUCCESS);
+                resource.commit(next, true);
             }
-            crossing.join();
-            other.rollback();
-            if (lost != null) {
-                assertEquals(1213, lost.getErrorCode(), lost.toString());
-                assertEquals(javax.transaction.xa.XAException.XA_RBDEADLOCK,
-                        refusal(() -> resource.end(xid, XAResource.TMFAIL)));
-            } else {
-                resource.end(xid, XAResource.TMFAIL);
-            }
-            resource.rollback(xid);
-            Xid next = xid("next");
-            resource.start(next, XAResource.TMNOFLAGS);
-            run(connection, "update " + table + " set n = 7 where id = 1");
-            resource.end(next, XAResource.TMSUCCESS);
-            resource.commit(next, true);
             drop(connection, table);
         } finally {
             plain.close();
             xa.close();
+        }
+    }
+
+    /** MySQL names the deadlock, MariaDB says only that nothing but a rollback is left. */
+    private static void assertGivenUp(int code) {
+        assertTrue(code == javax.transaction.xa.XAException.XA_RBDEADLOCK
+                || code == javax.transaction.xa.XAException.XA_RBROLLBACK, "XA code " + code);
+    }
+
+    /** Both wait for a row of the other's; the server gives up the one that wrote less. */
+    private static SQLException loseInADeadlock(Connection branch, Connection other, String table)
+            throws Exception {
+        run(other, "update " + table + " set n = 1 where id > 1");
+        run(branch, "update " + table + " set n = 1 where id = 1");
+        Thread crossing = Thread.ofVirtual().start(() -> {
+            try {
+                run(other, "update " + table + " set n = 2 where id = 1");
+            } catch (SQLException refused) {
+                // the other way round: the branch is not the victim, and the test says so
+            }
+        });
+        try {
+            Thread.sleep(300);
+            return org.junit.jupiter.api.Assertions.assertThrows(SQLException.class,
+                    () -> run(branch, "update " + table + " set n = 2 where id = 2"));
+        } finally {
+            crossing.join();
+            other.rollback();
         }
     }
 }

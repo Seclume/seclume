@@ -424,7 +424,7 @@ class ScriptedAnswersTest {
         });
         try (Connection connection = server.connect(); PreparedStatement insert =
                 connection.prepareStatement("insert into t values (?)")) {
-            for (String database : new String[] {null, "tenant ]2"}) {
+            for (String database : new String[] {null, null, "tenant ]2"}) {
                 if (database != null) {
                     connection.setCatalog(database);
                     assertTrue(server.requests().getLast().text().contains("use [tenant ]]2]"));
@@ -511,5 +511,23 @@ class ScriptedAnswersTest {
                 }
             }
         }
+    }
+
+    /** From another thread, and with no execution to ask it goes out in any case. */
+    @Test
+    void aCancellationReachesTheServer() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request ->
+                new Answer().done(0x20, 0, 0).bytes());
+        TdsSession session = server.session();
+        session.cancel();
+        assertEquals(1, server.requests().size());
+        assertEquals(6, server.requests().getFirst().type(), "an ATTENTION");
+        var gate = new space.seclume.internal.jdbc.CancelGate();
+        var run = gate.begin();
+        session.cancel(run);
+        assertEquals(2, server.requests().size());
+        run.close();
+        session.cancel(run);
+        assertEquals(2, server.requests().size(), "too late for that one");
     }
 }

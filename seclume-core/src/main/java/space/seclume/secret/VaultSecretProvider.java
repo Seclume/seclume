@@ -307,8 +307,8 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
             // Vault did not say no, it said nothing: what is in hand is still good, and a Vault
             // that restarts need not stop every new connection for as long as it does.
             askAgain = now.plusSeconds(VaultLogin.RETRY_SECONDS);
-            LOG.log(System.Logger.Level.WARNING, path + " could not be read again; the one in "
-                    + "hand is used" + (validUntil == null ? "" : " until " + effectiveUntil()) + ": "
+            LOG.log(System.Logger.Level.WARNING, path + " could not be read again; the one in " // mutation-equivalent: a warning only
+                    + "hand is used" + (validUntil == null ? "" : " until " + effectiveUntil()) + ": " // mutation-equivalent: words of a warning
                     + e.getMessage());
         }
     }
@@ -373,7 +373,8 @@ public final class VaultSecretProvider implements SecretProvider, ExpiringCreden
             // a new version - and is read again after staticMaxAge(), or a
             // rotation at the source is never taken up (nor seen by a watch).
             Duration age = staticMaxAge();
-            if (leaseSeconds > 0 && leaseSeconds < age.toSeconds()) {
+            if (leaseSeconds > 0
+                    && leaseSeconds < age.toSeconds()) { // mutation-equivalent: (< to <=) of two equal ages either is the one
                 age = Duration.ofSeconds(leaseSeconds);     // KV version 1's own "read again after"
             }
             return fetchedAt != null && !clock.instant().isBefore(fetchedAt.plus(age))

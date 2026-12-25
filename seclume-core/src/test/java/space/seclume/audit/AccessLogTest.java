@@ -642,12 +642,60 @@ class AccessLogTest {
             log.close();
             AccessLog.install(log);
             AccessLog.event("one", Map.of());
-            AccessLog.secretRead(provider("another"), null);
             assertEquals(1, said.size(), said.toString());
             assertTrue(said.get(0).contains("closed.log"), said.toString());
+            AccessLog.secretRead(provider("another"), null);
+            assertEquals(1, said.size(), said.toString());
+            AccessLog again = AccessLog.open(directory.resolve("again.log"), null, null);
+            again.close();
+            AccessLog.install(again);
+            AccessLog.secretRead(provider("a third"), null);
+            assertEquals(2, said.size(), "a read says so as well: " + said);
+            try (AccessLog open = AccessLog.open(directory.resolve("open.log"), null, null)) {
+                AccessLog.install(open);
+                for (int i = 3; i < 5; i++) {
+                    AccessLog.event("no fields", null);
+                    AccessLog.event("no fields", null);
+                    assertEquals(i, said.size(), said.toString());
+                    AccessLog.event("an entry", Map.of());
+                }
+            }
         } finally {
             logger.removeHandler(handler);
         }
+    }
+
+    /** A closed log leaves neither its file open nor the thread that signs its checkpoints. */
+    @Test
+    void nothingIsLeftOfAClosedLog() throws Exception {
+        Path file = directory.resolve("left.log");
+        try (PrivateSigningKey key = key()) {
+            AccessLog log = AccessLog.open(file, key, Duration.ofHours(1));
+            assertEquals(1, signers(), "one thread for its checkpoints");
+            log.close();
+            long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (signers() > 0 && System.nanoTime() < end) {
+                Thread.sleep(10);
+            }
+            assertEquals(0, signers());
+        }
+        Path descriptors = Path.of("/proc/self/fd");
+        assumeTrue(Files.isDirectory(descriptors), "only Linux lists what is open");
+        try (var open = Files.list(descriptors)) {
+            assertEquals(List.of(), open.map(descriptor -> {
+                try {
+                    return Files.readSymbolicLink(descriptor).toString();
+                } catch (IOException gone) {
+                    return "";
+                }
+            }).filter(name -> name.startsWith(file.toString())).toList());
+        }
+    }
+
+    private static long signers() {
+        return Thread.getAllStackTraces().keySet().stream()
+                .filter(thread -> thread.getName().equals("seclume-access-log-checkpoint"))
+                .count();
     }
 
     @Test

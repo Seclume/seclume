@@ -30,19 +30,21 @@ public final class Validation {
         int before = transport.networkTimeoutMillis();
         int limit = (int) Math.min(Integer.MAX_VALUE, seconds * 1000L);
         boolean shorter = limit > 0 && (before == 0 || limit < before);
+        boolean answered = false;
         try {
             if (shorter) {
                 transport.networkTimeout(limit);
             }
             question.ask();
-            return true;
+            answered = true;
         } catch (SQLException | IOException e) {
-            return false;
+            // no answer
         } finally {
             if (shorter && transport.isOpen()) {
                 restore(transport, before);
             }
         }
+        return answered;
     }
 
     private static void restore(Transport transport, int before) {

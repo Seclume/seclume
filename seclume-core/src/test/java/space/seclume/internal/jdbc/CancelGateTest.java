@@ -48,6 +48,18 @@ class CancelGateTest {
         }
     }
 
+    /** Whoever cancels late is on another thread, and must not wait there for good. */
+    @Test
+    void anotherThreadIsToldThatItIsOver() throws Exception {
+        CancelGate.Run run = new CancelGate().begin();
+        run.close();
+        var late = new java.util.concurrent.FutureTask<>(() -> run.whileRunning(() -> {
+            throw new SQLException("sent into the next statement");
+        }));
+        Thread.ofVirtual().start(late);
+        assertFalse(late.get(10, TimeUnit.SECONDS));
+    }
+
     /** The next statement must not go out while the cancellation is still on its way. */
     @Test
     void theEndWaitsForOneThatIsOnItsWay() throws Exception {

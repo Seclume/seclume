@@ -40,11 +40,11 @@ public final class CancelGate {
         public boolean whileRunning(Send send) throws SQLException {
             lock.lock();
             try {
-                if (over) {
-                    return false;
+                boolean running = !over;
+                if (running) {
+                    send.now();
                 }
-                send.now();
-                return true;
+                return running;
             } finally {
                 lock.unlock();
             }

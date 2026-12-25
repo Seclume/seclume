@@ -509,6 +509,12 @@ final class FakeMySqlServer implements AutoCloseable {
                     sendOk(out, sequence + 1, 2, 0);
                     return false;
                 }
+                for (Refusal refusal : refusals) {
+                    if (sql.startsWith(refusal.start())) {
+                        sendError(out, 1, refusal.code(), refusal.state(), refusal.message());
+                        return false;
+                    }
+                }
                 if (refuseSetRole && sql.startsWith("SET ROLE")) {
                     sendError(out, 1, 3530, "HY000", "is not granted to");
                     return false;
@@ -585,6 +591,17 @@ final class FakeMySqlServer implements AutoCloseable {
 
     /** What the session of this thread reads from. */
     private final ThreadLocal<InputStream> lines = new ThreadLocal<>();
+
+    private record Refusal(String start, int code, String state, String message) {
+    }
+
+    private final List<Refusal> refusals = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** Every statement that begins with {@code start} is answered with this error. */
+    FakeMySqlServer refusing(String start, int code, String state, String message) {
+        refusals.add(new Refusal(start, code, state, message));
+        return this;
+    }
 
     private volatile boolean takesFiles;
 

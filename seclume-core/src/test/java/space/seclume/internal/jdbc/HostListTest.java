@@ -142,6 +142,8 @@ class HostListTest {
         assertTrue(assertThrows(IllegalArgumentException.class,
                 () -> HostList.parse("db1:5432,db2:0", 5432)).getMessage().contains("db2"));
         assertEquals(65535, HostList.parse("db:65535", 1).first().port());
+        assertEquals(33060, HostList.parse("db:33060", 1).first().port());
+        assertEquals(1, HostList.parse("db:1", 5432).first().port());
         assertThrows(IllegalArgumentException.class, () -> HostList.parse("db:65536", 1));
         assertThrows(IllegalArgumentException.class, () -> HostList.parse("db:", 1));
     }

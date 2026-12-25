@@ -107,8 +107,32 @@ class TransportsTest {
             assertEquals(1_000, Transports.within(now - 1, () -> Transports.silence(30_000)),
                     "none left: a second");
             assertEquals(1_000, Transports.within(now - 1, () -> Transports.silence(0)));
+            int again = Transports.silence(90_000);
+            assertTrue(again > 30_000 && again <= 60_000, "the outer one holds again: " + again);
             return Transports.silence(700);
         }));
         assertEquals(30_000, Transports.silence(30_000), "and no longer than that");
+    }
+
+    /** The login is watched with the same bound as the connect. */
+    @Test
+    void theLoginsSilenceIsBoundToo() throws Exception {
+        try (java.net.ServerSocket server = new java.net.ServerSocket(0, 1,
+                java.net.InetAddress.getLoopbackAddress())) {
+            try (Transport opened = Transports.open("socket", "127.0.0.1", server.getLocalPort(),
+                    7_000)) {
+                assertEquals(7_000, opened.networkTimeoutMillis());
+            }
+            try (Transport opened = Transports.within(System.nanoTime() + 3_000_000_000L, () -> {
+                try {
+                    return Transports.open("socket", "127.0.0.1", server.getLocalPort(), 7_000);
+                } catch (IOException e) {
+                    throw new java.sql.SQLException(e);
+                }
+            })) {
+                assertTrue(opened.networkTimeoutMillis() <= 3_000,
+                        "ms: " + opened.networkTimeoutMillis());
+            }
+        }
     }
 }

@@ -1192,7 +1192,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 throw new SQLException("this pool is closed", "08003");
             }
             entry = new PoolEntry(connection);
-            if (ownNetworkTimeout < 0) {
+            if (ownNetworkTimeout < 0) { // mutation-equivalent: (< to <=) asked again, a connection of the same pool says 0 again
                 ownNetworkTimeout = networkTimeoutOf(connection);
             }
             entry.credential(credentialTimes());

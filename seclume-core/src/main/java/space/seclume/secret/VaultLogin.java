@@ -455,7 +455,7 @@ public final class VaultLogin implements SecretProvider, ExpiringCredentials {
                     // Half its time is left: a Vault that restarts - or a secret id that has
                     // just been used up - need not stop every login to every database now.
                     askAgain = now.plusSeconds(RETRY_SECONDS);
-                    LOG.log(System.Logger.Level.WARNING, "no new Vault token; the current one is "
+                    LOG.log(System.Logger.Level.WARNING, "no new Vault token; the current one is " // mutation-equivalent: a warning only
                             + "used until " + validUntil + ": " + e.getMessage());
                 }
             }

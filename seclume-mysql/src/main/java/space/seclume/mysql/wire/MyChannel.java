@@ -512,7 +512,6 @@ public final class MyChannel implements AutoCloseable {
             java.lang.foreign.MemorySegment.copy(in.segment(), at + HEADER, in.segment(), at,
                     filled - at - HEADER);
             filled -= HEADER;
-            in.limit(filled);
             whole += part;
         }
         return whole;

@@ -397,7 +397,7 @@ public final class SecretFetch {
     }
 
     /** What a request needs at most: with 8 KiB for all of them, a long token overran it. */
-    private static int room(String host, String path, Map<String, String> headers,
+    static int room(String host, String path, Map<String, String> headers,
             List<SecretHeader> secretHeaders, String body) {
         int room = 1024 + host.length() + path.length();
         for (Map.Entry<String, String> header : headers.entrySet()) {

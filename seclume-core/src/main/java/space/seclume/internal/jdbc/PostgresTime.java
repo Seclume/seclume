@@ -36,26 +36,26 @@ public final class PostgresTime {
 
     public static String of(java.sql.Date date) {
         long at = date.getTime();
-        return at == INFINITY || at == MINUS_INFINITY ? infinite(at > 0) : of(date.toLocalDate());
+        return at == INFINITY || at == MINUS_INFINITY ? infinite(at > 0) : of(date.toLocalDate()); // mutation-equivalent: (> to >=) neither infinity is 0
     }
 
     public static String of(LocalDate date) {
         if (date.equals(LocalDate.MAX) || date.equals(LocalDate.MIN)) {
-            return infinite(date.getYear() > 0);
+            return infinite(date.getYear() > 0); // mutation-equivalent: (> to >=) MIN and MAX are far from the year 0
         }
         return day(date) + era(date);
     }
 
     public static String of(LocalDateTime at) {
         if (at.equals(LocalDateTime.MAX) || at.equals(LocalDateTime.MIN)) {
-            return infinite(at.getYear() > 0);
+            return infinite(at.getYear() > 0); // mutation-equivalent: (> to >=) MIN and MAX are far from the year 0
         }
         return day(at.toLocalDate()) + ' ' + of(at.toLocalTime()) + era(at.toLocalDate());
     }
 
     public static String of(OffsetDateTime at) {
         if (at.equals(OffsetDateTime.MAX) || at.equals(OffsetDateTime.MIN)) {
-            return infinite(at.getYear() > 0);
+            return infinite(at.getYear() > 0); // mutation-equivalent: (> to >=) MIN and MAX are far from the year 0
         }
         return zoned(at.toLocalDateTime(), at.getOffset());
     }
@@ -73,7 +73,7 @@ public final class PostgresTime {
     public static String of(Timestamp at) {
         long millis = at.getTime();
         if (millis == INFINITY || millis == MINUS_INFINITY) {
-            return infinite(millis > 0);
+            return infinite(millis > 0); // mutation-equivalent: (> to >=) neither infinity is 0
         }
         // The offset its fields have, and not the one java.time gives the zone at that moment:
         // for the years before a zone kept a standard time the two differ by minutes, and the

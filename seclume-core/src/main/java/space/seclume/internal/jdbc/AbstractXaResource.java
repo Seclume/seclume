@@ -115,7 +115,7 @@ public abstract class AbstractXaResource implements XAResource {
     }
 
     /** {@code XA_RB...}: the server has rolled the branch back and forgotten it. */
-    private static boolean rolledBack(int code) {
+    protected static boolean rolledBack(int code) {
         return code >= XAException.XA_RBBASE && code <= XAException.XA_RBEND;
     }
 

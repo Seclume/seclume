@@ -126,6 +126,17 @@ class SecretFetchRegressionTest {
         assertThrows(IOException.class, () -> fetch("HTTP/1.1 200 OK\r\nContent-Len"));
     }
 
+    /** Every part counts, a body with the three bytes a character can take. */
+    @Test
+    void thereIsRoomForAllOfARequest() {
+        SecretFetch.SecretHeader token = new SecretFetch.SecretHeader("X-Token",
+                MemorySegment.NULL, 5_000);
+        assertEquals(1024 + 4 + 5, SecretFetch.room("host", "/path", Map.of(), java.util.List.of(),
+                null));
+        assertEquals(1024 + 4 + 5 + (1 + 2 + 4) + (7 + 5_000 + 4) + 3 * 3, SecretFetch.room("host",
+                "/path", Map.of("A", "bc"), java.util.List.of(token), "\u20ac12"));
+    }
+
     /**
      * A token with many groups is longer than 8 KiB, which was all there was for a request: the
      * login ended in a BufferOverflowException.

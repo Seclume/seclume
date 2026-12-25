@@ -758,7 +758,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         }
         int infinity = PostgresTime.infinity(text);
         if (infinity != 0) {
-            return new Date(infinity > 0 ? PostgresTime.INFINITY : PostgresTime.MINUS_INFINITY);
+            return new Date(infinity > 0 ? PostgresTime.INFINITY : PostgresTime.MINUS_INFINITY); // mutation-equivalent: (> to >=) 0 is no infinity, and asked before
         }
         return decoded != null ? Date.valueOf(decoded.toLocalDate())
                 : Date.valueOf(text.length() > 10 ? text.substring(0, 10) : text); // mutation-equivalent: (> to >=) the first 10 characters of a text 10 long are the text
@@ -942,7 +942,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         int infinity = PostgresTime.infinity(text);
         if (infinity != 0) {
             // valid until infinity: the value pgjdbc has for it, which goes back as infinity.
-            return new Timestamp(infinity > 0 ? PostgresTime.INFINITY
+            return new Timestamp(infinity > 0 ? PostgresTime.INFINITY // mutation-equivalent: (> to >=) 0 is no infinity, and asked before
                     : PostgresTime.MINUS_INFINITY);
         }
         java.time.OffsetDateTime zoned = withOffset(text);
@@ -1261,7 +1261,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         }
         int infinity = PostgresTime.infinity(text);
         if (infinity != 0) {
-            return infinity > 0 ? java.time.LocalDate.MAX : java.time.LocalDate.MIN;
+            return infinity > 0 ? java.time.LocalDate.MAX : java.time.LocalDate.MIN; // mutation-equivalent: (> to >=) 0 is no infinity, and asked before
         }
         Date date = getDate(columnIndex);
         return date == null ? null : date.toLocalDate();
@@ -1321,7 +1321,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         }
         int infinity = PostgresTime.infinity(text);
         if (infinity != 0) {
-            return infinity > 0 ? java.time.LocalDateTime.MAX : java.time.LocalDateTime.MIN;
+            return infinity > 0 ? java.time.LocalDateTime.MAX : java.time.LocalDateTime.MIN; // mutation-equivalent: (> to >=) 0 is no infinity, and asked before
         }
         java.time.OffsetDateTime zoned = withOffset(text);
         if (zoned != null) {
@@ -1355,7 +1355,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             } else {
                 int infinity = PostgresTime.infinity(text);
                 if (infinity != 0) {
-                    return infinity > 0 ? java.time.OffsetDateTime.MAX
+                    return infinity > 0 ? java.time.OffsetDateTime.MAX // mutation-equivalent: (> to >=) 0 is no infinity, and asked before
                             : java.time.OffsetDateTime.MIN;
                 }
                 java.time.OffsetDateTime zoned = withOffset(text);
