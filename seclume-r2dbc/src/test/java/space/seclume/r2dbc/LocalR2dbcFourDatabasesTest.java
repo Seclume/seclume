@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -308,5 +309,126 @@ class LocalR2dbcFourDatabasesTest {
                 Connection::close).block(WAIT));
         Throwable cause = failure instanceof R2dbcBadGrammarException ? failure : failure.getCause();
         assertInstanceOf(R2dbcBadGrammarException.class, cause, String.valueOf(failure));
+    }
+
+    private static Mono<Object> one(Connection c, String sql) {
+        return Mono.from(c.createStatement(sql).execute())
+                .flatMap(r -> Mono.from(r.map((row, meta) -> (Object) row.get(0, String.class))));
+    }
+
+    /** {@code @Transactional(timeout = 7)} comes as this attribute; it was not looked at. */
+    @ParameterizedTest
+    @MethodSource("databases")
+    void aTransactionsLockWaitLimitHoldsForItAlone(Db db) {
+        io.r2dbc.spi.TransactionDefinition limited = new io.r2dbc.spi.TransactionDefinition() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T> T getAttribute(io.r2dbc.spi.Option<T> option) {
+                return option.equals(LOCK_WAIT_TIMEOUT) ? (T) Duration.ofSeconds(7) : null;
+            }
+        };
+        Connection c = Mono.from(db.factory().create()).block(WAIT);
+        try {
+            if (db.protocol().equals("oracle")) {
+                assertThrows(io.r2dbc.spi.R2dbcException.class,
+                        () -> Mono.from(c.beginTransaction(limited)).block(WAIT));
+                assertTrue(c.isAutoCommit());
+                return;
+            }
+            String ask = switch (db.protocol()) {
+                case "postgresql" -> "show lock_timeout";
+                case "mysql" -> "select @@innodb_lock_wait_timeout";
+                default -> "select @@lock_timeout";
+            };
+            Object before = one(c, ask).block(WAIT);
+            for (boolean commit : new boolean[] {true, false}) {
+                Mono.from(c.beginTransaction(limited)).block(WAIT);
+                assertEquals(switch (db.protocol()) {
+                    case "postgresql" -> "7s";
+                    case "mysql" -> "7";
+                    default -> "7000";
+                }, one(c, ask).block(WAIT));
+                Mono.from(commit ? c.commitTransaction() : c.rollbackTransaction()).block(WAIT);
+                assertEquals(before, one(c, ask).block(WAIT));
+            }
+        } finally {
+            Mono.from(c.close()).block(WAIT);
+        }
+    }
+
+    /** The rows a write hands back do not take its count away. */
+    @ParameterizedTest
+    @MethodSource("databases")
+    void aWriteWithRowsHasACount(Db db) {
+        ConnectionFactory factory = withTable(db);
+        String insert = "insert into " + db.table() + " (name, n) values ('a', 1)";
+        java.util.List<String> all = new java.util.ArrayList<>(List.of(insert));
+        if (db.protocol().equals("postgresql")) {
+            all.add("insert into " + db.table() + " (name, n) values ('b', 1), ('c', 2) returning id");
+            all.add("select 1");
+        }
+        Connection c = Mono.from(factory.create()).block(WAIT);
+        try {
+            List<Long> counts = new java.util.ArrayList<>();
+            for (String sql : all) {
+                io.r2dbc.spi.Statement statement = c.createStatement(sql);
+                if (sql == insert) {
+                    statement.returnGeneratedValues("id");
+                }
+                counts.add(Flux.from(statement.execute()).concatMap(Result::getRowsUpdated)
+                        .defaultIfEmpty(-1L).blockLast(WAIT));
+            }
+            assertEquals(all.size() == 1 ? List.of(1L) : List.of(1L, 2L, -1L), counts);
+        } finally {
+            Mono.from(c.close()).block(WAIT);
+            run(factory, String.format(db.drop(), db.table()));
+        }
+    }
+
+    /** PostgreSQL answers with a rollback, and the application was told it is committed. */
+    @Test
+    void aCommitThatIsARollbackSaysSo() {
+        Db db = databases().getFirst();
+        ConnectionFactory factory = withTable(db);
+        Connection c = Mono.from(factory.create()).block(WAIT);
+        try {
+            for (boolean byAutoCommit : new boolean[] {false, true}) {
+                Mono.from(c.beginTransaction()).block(WAIT);
+                Flux.from(c.createStatement("insert into " + db.table() + " (n) values (1)").execute())
+                        .concatMap(Result::getRowsUpdated).blockLast(WAIT);
+                assertThrows(io.r2dbc.spi.R2dbcException.class,
+                        () -> one(c, "select 1 / 0").block(WAIT));
+                assertThrows(io.r2dbc.spi.R2dbcRollbackException.class, () -> Mono.from(byAutoCommit
+                        ? c.setAutoCommit(true) : c.commitTransaction()).block(WAIT));
+                assertTrue(c.isAutoCommit());
+                assertEquals("0", one(c, "select count(*) from " + db.table()).block(WAIT));
+            }
+            Mono.from(c.beginTransaction()).block(WAIT);
+            assertEquals("1", one(c, "select 1").block(WAIT));
+            Mono.from(c.commitTransaction()).block(WAIT);
+        } finally {
+            Mono.from(c.close()).block(WAIT);
+            run(factory, String.format(db.drop(), db.table()));
+        }
+    }
+
+    /** Cancelled while it runs, its result came to nobody - and its statement stayed open. */
+    @Test
+    void aResultNobodyWaitsForIsClosed() throws Exception {
+        Connection c = Mono.from(databases().getFirst().factory().create()).block(WAIT);
+        try {
+            var opened = ((SeclumeConnection) c).unwrap()
+                    .unwrap(space.seclume.OpenStatements.class);
+            for (int i = 0; i < 3; i++) {
+                assertThrows(RuntimeException.class, () -> Flux.from(c.createStatement(
+                        "select pg_sleep(0.6)").execute()).timeout(Duration.ofMillis(150)).blockLast());
+            }
+            // Behind them on the connection's lane.
+            assertEquals("1", one(c, "select 1").block(WAIT));
+            Thread.sleep(100);
+            assertEquals(List.of(), List.copyOf(opened.openStatements()));
+        } finally {
+            Mono.from(c.close()).block(WAIT);
+        }
     }
 }

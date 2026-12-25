@@ -40,7 +40,14 @@ import java.util.concurrent.Executor;
  * put back but closed. A connection in an unknown state
  * is worse than a missing one.
  */
-final class PooledConnection implements Connection {
+final class PooledConnection implements Connection,
+        space.seclume.internal.jdbc.FailedTransaction {
+
+    @Override
+    public boolean transactionFailed() {
+        return delegate instanceof space.seclume.internal.jdbc.FailedTransaction own
+                && own.transactionFailed();
+    }
 
     private final SeclumePool pool;
     private final PoolEntry entry;

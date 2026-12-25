@@ -44,7 +44,12 @@ public final class PgConnection
         space.seclume.internal.jdbc.BranchGuarded, RoundTrips, Pipelined, Secured, space.seclume.Flight,
         space.seclume.SessionReset, space.seclume.ServerCapacity, space.seclume.ServerIdleLimit,
         space.seclume.internal.jdbc.DeferredSessionContext, space.seclume.Bulk.Loading,
-        space.seclume.OpenStatements {
+        space.seclume.OpenStatements, space.seclume.internal.jdbc.FailedTransaction {
+
+    @Override
+    public boolean transactionFailed() {
+        return session.transactionStatus() == 'E';
+    }
 
     /**
      * The handle in front of this connection, while there is one - see {@link space.seclume.internal.jdbc.Fronted}.

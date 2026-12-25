@@ -188,4 +188,29 @@ class PlaceholdersTest {
         assertEquals(1, parsed.count());
         assertEquals("$1", parsed.nameOf(0));
     }
+
+    /** As the servers read them: comments within comments, doubled brackets, "$" and "#" in names. */
+    @Test
+    void whatIsNoParameterToTheServerIsNone() {
+        for (Dialect nested : new Dialect[] {Dialect.POSTGRESQL, Dialect.SQLSERVER}) {
+            String mark = nested == Dialect.POSTGRESQL ? "$1" : "@p";
+            assertEquals("/* a /* " + mark + " */ " + mark + " */ select ?", Placeholders.parse(
+                    "/* a /* " + mark + " */ " + mark + " */ select " + mark, nested).sql());
+            assertEquals(0, Placeholders.parse("/* open /* " + mark + " */ " + mark, nested).count());
+        }
+        assertEquals(1, Placeholders.parse("/* a /* b */ ? /* c */", Dialect.MYSQL).count());
+        assertEquals("select [a]]@b], [x], ?", Placeholders.parse("select [a]]@b], [x], @c",
+                Dialect.SQLSERVER).sql());
+        assertEquals(0, Placeholders.parse("select [open]]@b", Dialect.SQLSERVER).count());
+        assertEquals(java.util.List.of("p$x", "p#y", "p@z", "p"), java.util.List.copyOf(
+                Placeholders.parse("select @p$x, @p#y, @p@z, @p", Dialect.SQLSERVER).positions()
+                        .keySet()));
+        assertEquals(java.util.List.of("p$1", "p#2"), java.util.List.copyOf(
+                Placeholders.parse("select :p$1, :P#2 from dual", Dialect.ORACLE).positions()
+                        .keySet()));
+        assertEquals("select 5--?, ? -- ?\n, ? --", Placeholders.parse(
+                "select 5--?, ? -- ?\n, ? --", Dialect.MYSQL).sql());
+        assertEquals(3, Placeholders.parse("select 5--?, ? -- ?\n, ? --", Dialect.MYSQL).count());
+        assertEquals(0, Placeholders.parse("select 5--@a", Dialect.SQLSERVER).count());
+    }
 }

@@ -35,11 +35,41 @@ public final class SeclumeConnectionFactory implements ConnectionFactory {
     private final Placeholders.Dialect dialect;
     private final ReactiveSessionContext sessionContext;
 
+    private java.time.Duration lockWait;
+    private java.time.Duration statementTimeout;
+
     private SeclumeConnectionFactory(DataSource source, Placeholders.Dialect dialect,
             ReactiveSessionContext sessionContext) {
         this.source = source;
         this.dialect = dialect;
         this.sessionContext = sessionContext;
+    }
+
+    /** This factory, with every connection waiting no longer than that; null for as it is. */
+    SeclumeConnectionFactory withTimeouts(java.time.Duration lockWait,
+            java.time.Duration statementTimeout) {
+        SeclumeConnectionFactory bounded = new SeclumeConnectionFactory(source, dialect,
+                sessionContext);
+        bounded.lockWait = lockWait;
+        bounded.statementTimeout = statementTimeout;
+        return bounded;
+    }
+
+    private Mono<Connection> bounded(Mono<Connection> made) {
+        if (lockWait == null && statementTimeout == null) {
+            return made;
+        }
+        return made.flatMap(connection -> {
+            Mono<Void> set = Mono.empty();
+            if (statementTimeout != null) {
+                set = set.then(Mono.from(connection.setStatementTimeout(statementTimeout)));
+            }
+            if (lockWait != null) {
+                set = set.then(Mono.from(connection.setLockWaitTimeout(lockWait)));
+            }
+            return set.thenReturn(connection).onErrorResume(failed ->
+                    Mono.from(connection.close()).onErrorComplete().then(Mono.error(failed)));
+        });
     }
 
     private SeclumeConnectionFactory(DataSource source, Placeholders.Dialect dialect) {
@@ -54,7 +84,7 @@ public final class SeclumeConnectionFactory implements ConnectionFactory {
      */
     public SeclumeConnectionFactory withSessionContext(ReactiveSessionContext context) {
         return new SeclumeConnectionFactory(source, dialect,
-                Objects.requireNonNull(context, "context"));
+                Objects.requireNonNull(context, "context")).withTimeouts(lockWait, statementTimeout);
     }
 
     /**
@@ -85,13 +115,13 @@ public final class SeclumeConnectionFactory implements ConnectionFactory {
     @Override
     public Mono<Connection> create() {
         if (sessionContext == null) {
-            return Mono.defer(() -> borrow(null));
+            return bounded(Mono.defer(() -> borrow(null)));
         }
         // Resolved where the subscriber's context is - not on the thread the
         // borrow happens to run on - and handed to the pool by name.
-        return Mono.defer(() -> Mono.from(sessionContext.current()))
+        return bounded(Mono.defer(() -> Mono.from(sessionContext.current()))
                 .defaultIfEmpty(java.util.Map.of())
-                .flatMap(this::borrow);
+                .flatMap(this::borrow));
     }
 
     private static java.sql.Connection named(java.util.Map<String, String> context,

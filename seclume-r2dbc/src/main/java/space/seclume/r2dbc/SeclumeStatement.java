@@ -190,9 +190,51 @@ final class SeclumeStatement implements Statement {
         }
         List<Map<String, Object>> toRun = List.copyOf(sets);
         sets.clear();
-        return Flux.fromIterable(toRun)
-                .concatMap(set -> lane.call(() -> run(set)).flatMapMany(Flux::fromIterable));
+        return Flux.fromIterable(toRun).concatMap(this::results);
     }
+
+    /**
+     * The results of one set of bindings. Whoever cancels while it runs - a timeout, a client
+     * that hung up - gets none of them, and nobody closed them: each left a statement open
+     * until the connection closed. The statement itself runs to its end: stopped at the
+     * server, it would take the transaction with it; {@code setStatementTimeout} is for that.
+     */
+    private Flux<Result> results(Map<String, Object> set) {
+        java.util.concurrent.atomic.AtomicBoolean gone =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        return lane.call(() -> {
+            List<Result> results = run(set);
+            if (gone.get()) {
+                results.forEach(SeclumeStatement::drop);
+                return List.<Result>of();
+            }
+            return results;
+        }).doOnCancel(() -> gone.set(true))
+                .doOnDiscard(List.class, late -> {
+                    for (Object result : late) {
+                        dropLater(result);
+                    }
+                })
+                .flatMapMany(Flux::fromIterable)
+                .doOnDiscard(SeclumeResult.class, SeclumeStatement::dropLater);
+    }
+
+    /** On the lane. */
+    private static void drop(Object result) {
+        if (result instanceof SeclumeResult open) {
+            open.closeQuietly();
+        }
+    }
+
+    private static void dropLater(Object result) {
+        if (result instanceof SeclumeResult open) {
+            open.closeLater();
+        }
+    }
+
+    /** Whether the rows of a statement are those it wrote: a {@code returning} hands them back. */
+    private static final java.util.regex.Pattern WRITES = java.util.regex.Pattern.compile(
+            "\\s*(?:insert|update|delete|merge)\\b", java.util.regex.Pattern.CASE_INSENSITIVE);
 
     /**
      * Several statements in one text, without parameters: each result read
@@ -277,11 +319,14 @@ final class SeclumeStatement implements Statement {
                 }
             }
             if (statement.execute()) {
-                return List.of(SeclumeResult.ofRows(lane, statement, statement.getResultSet()));
+                return List.of(SeclumeResult.ofRows(lane, statement, statement.getResultSet(),
+                        WRITES.matcher(originalSql).lookingAt() ? SeclumeResult.AS_MANY_AS_ROWS
+                                : SeclumeResult.NO_COUNT));
             }
             if (generatedColumns != null) {
+                long written = statement.getLargeUpdateCount();
                 return List.of(SeclumeResult.ofRows(lane, statement,
-                        statement.getGeneratedKeys()));
+                        statement.getGeneratedKeys(), written));
             }
             count = statement.getLargeUpdateCount();
             if (count < 0 && dialect == Placeholders.Dialect.ORACLE) {
