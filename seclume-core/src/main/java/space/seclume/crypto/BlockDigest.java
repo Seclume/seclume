@@ -5,6 +5,8 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
 
+import space.seclume.internal.SecretMemoryArena;
+
 /**
  * The shared scaffolding of the four Merkle-Damgard hashes.
  *
@@ -47,31 +49,20 @@ abstract sealed class BlockDigest implements Digest
     private long byteCount;
     private boolean closed;
 
-    BlockDigest(int blockLength, int lengthFieldBytes, long stateBytes) {
-        this(blockLength, lengthFieldBytes, stateBytes, false);
-    }
-
     /**
-     * @param secret whether what it hashes is key material - an HMAC key's
-     *               padded block, and the chaining value after it. Then its
-     *               buffers are secret pages where the kernel has them: an
-     *               ordinary native buffer is readable by root through
-     *               {@code /proc/<pid>/mem}, and key ^ ipad gives the key back
-     *               (crash job, 21.12.2026).
+     * The buffers are secret pages where the kernel has them, whatever is hashed: an ordinary
+     * native buffer is readable by root through {@code /proc/<pid>/mem}, and what a login hashes
+     * is the password. That used to hold for an HMAC's key only, and the crash job found the
+     * password in the block of a SHA-256 (25.12.2026). One allocation for both, which costs what
+     * two from the ordinary heap did.
      */
-    BlockDigest(int blockLength, int lengthFieldBytes, long stateBytes, boolean secret) {
+    BlockDigest(int blockLength, int lengthFieldBytes, long stateBytes) {
         this.blockLength = blockLength;
         this.lengthFieldBytes = lengthFieldBytes;
-        this.block = allocate(arena, blockLength, secret);
-        this.state = allocate(arena, stateBytes, secret);
+        MemorySegment both = SecretMemoryArena.scratch(arena, blockLength + stateBytes);
+        this.block = both.asSlice(0, blockLength);
+        this.state = both.asSlice(blockLength, stateBytes);
         initState();
-    }
-
-    /** Secret pages for key material where there are any, an ordinary buffer otherwise. */
-    static MemorySegment allocate(Arena arena, long length, boolean secret) {
-        MemorySegment segment = secret
-                ? space.seclume.internal.SecretMemory.allocate(length, arena) : null;
-        return segment != null ? segment : arena.allocate(length);
     }
 
     /** Sets the chaining value to the constants of the algorithm. */

@@ -4,6 +4,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 
 import space.seclume.crypto.ConstantTime;
+import space.seclume.internal.SecretMemoryArena;
 
 /**
  * The TLS 1.3 {@code Finished} message (RFC 8446, section 4.4.4): a plain
@@ -41,7 +42,7 @@ public final class Finished {
         if (actualLength != len) {
             return false;
         }
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment key = arena.allocate(len);
             MemorySegment expected = arena.allocate(len);
             try {
@@ -66,7 +67,7 @@ public final class Finished {
     public static void compute(KeySchedule schedule, MemorySegment handshakeTrafficSecret,
             MemorySegment transcriptHash, MemorySegment out) {
         int len = schedule.length();
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment key = arena.allocate(len);
             try {
                 schedule.finishedKey(handshakeTrafficSecret, key);

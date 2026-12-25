@@ -9,15 +9,6 @@ package space.seclume.crypto;
  */
 final class Sha384Digest extends Sha512Digest {
 
-    Sha384Digest() {
-        this(false);
-    }
-
-    /** With its buffers in secret pages when {@code secret} - see BlockDigest. */
-    Sha384Digest(boolean secret) {
-        super(secret);
-    }
-
     @Override
     public int digestLength() {
         return 48;

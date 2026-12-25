@@ -52,7 +52,7 @@ public final class MongoOidc {
 
     private static void login(TlsLayer tls, SecretProvider token, String host, int port)
             throws IOException {
-        try (Arena arena = Arena.ofConfined();
+        try (Arena arena = space.seclume.internal.SecretMemoryArena.ofScratch();
              SecretScope jwt = SecretScope.fromProvider(token)) {
             if (jwt.length() == 0 || jwt.length() > MAX_TOKEN) {
                 throw new SSLException("the OIDC token is " + jwt.length() + " bytes; between 1 "

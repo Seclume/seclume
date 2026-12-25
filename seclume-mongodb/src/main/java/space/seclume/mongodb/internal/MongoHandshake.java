@@ -65,7 +65,7 @@ public final class MongoHandshake {
         String user = url.user();
         String authSource = url.authSource();
 
-        try (Arena arena = Arena.ofConfined();
+        try (Arena arena = space.seclume.internal.SecretMemoryArena.ofScratch();
              Scram scram = new Scram(HashAlgorithm.SHA_256, 24)) {
 
             // Step 1: saslStart

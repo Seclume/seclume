@@ -87,8 +87,8 @@ public final class Pbkdf2 {
 
         try (Arena arena = Arena.ofConfined();
              Hmac hmac = new Hmac(algorithm, password)) {
-            MemorySegment u = BlockDigest.allocate(arena, hashLength, true);
-            MemorySegment t = BlockDigest.allocate(arena, hashLength, true);
+            MemorySegment u = space.seclume.internal.SecretMemoryArena.scratch(arena, hashLength);
+            MemorySegment t = space.seclume.internal.SecretMemoryArena.scratch(arena, hashLength);
             MemorySegment counter = arena.allocate(4);
             try {
                 for (long block = 1; block <= blocks; block++) {

@@ -18,9 +18,10 @@ import org.junit.jupiter.api.Test;
 
 /**
  * A file system that pins the pages it reads into - 9p under Docker Desktop's
- * bind mounts - cannot pin secret pages: a read straight into one failed with
- * "Bad address". The channel is given a page in between, never the secret's
- * own memory, and that page is wiped afterwards.
+ * bind mounts - cannot pin secret pages: a read straight into one fails with
+ * "Bad address". The channel is then given a page in between, which is wiped
+ * afterwards; every other file system is given the secret's own memory, and the
+ * secret is in no other.
  */
 class OffHeapIoBounceTest {
 
@@ -203,6 +204,7 @@ class OffHeapIoBounceTest {
         final ByteArrayOutputStream taken = new ByteArrayOutputStream();
         private final int step;
         private final MemorySegment forbidden;
+        private long lastGiven;
 
         Sink(int step, MemorySegment forbidden) {
             this.step = step;
@@ -216,6 +218,7 @@ class OffHeapIoBounceTest {
                     && address < forbidden.address() + forbidden.byteSize()) {
                 throw new IOException("Bad address");
             }
+            lastGiven = address;
             int n = Math.min(step, src.remaining());
             byte[] piece = new byte[n];
             src.get(piece);
@@ -257,6 +260,90 @@ class OffHeapIoBounceTest {
             OffHeapIo.writeFully(sink, source, bounce);
             assertArrayEquals(secret, sink.taken.toByteArray());
             assertArrayEquals(new byte[64], bounce.toArray(ValueLayout.JAVA_BYTE));
+        }
+    }
+
+    /** Where nothing refuses it the secret's memory is the only one the channel ever sees. */
+    @Test
+    void anOrdinaryFileSystemIsGivenTheSecretsOwnMemory() throws IOException {
+        byte[] secret = pattern(OffHeapIo.BOUNCE + 300);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment nothing = arena.allocate(1);
+            MemorySegment target = arena.allocate(secret.length + 10);
+            Source source = new Source(secret, 1000, nothing);
+            assertEquals(secret.length, OffHeapIo.readFully(source, target));
+            assertEquals(target.address() + secret.length, source.lastGiven, "the read that ended it");
+            assertArrayEquals(secret, target.asSlice(0, secret.length).toArray(ValueLayout.JAVA_BYTE));
+
+            Sink sink = new Sink(1000, nothing);
+            OffHeapIo.writeFully(sink, target, secret.length);
+            assertArrayEquals(secret, sink.taken.toByteArray());
+            long last = target.address() + secret.length / 1000 * 1000;
+            assertEquals(last, sink.lastGiven);
+        }
+    }
+
+    /** Refused in the middle: what arrived stays, and the rest comes through the page. */
+    @Test
+    void aRefusalInTheMiddleLosesNothing() throws IOException {
+        byte[] secret = pattern(2000);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment target = arena.allocate(secret.length);
+            Source source = new Source(secret, 300, target.asSlice(700, 1300));
+            assertEquals(secret.length, OffHeapIo.readFully(source, target));
+            assertArrayEquals(secret, target.toArray(ValueLayout.JAVA_BYTE));
+            Sink sink = new Sink(300, target.asSlice(700, 1300));
+            OffHeapIo.writeFully(sink, target, secret.length);
+            assertArrayEquals(secret, sink.taken.toByteArray());
+        }
+    }
+
+    /** A channel that is closed is not asked again, and one that fails for good says why. */
+    @Test
+    void whatIsNotAboutTheMemoryIsPassedOn() {
+        int[] calls = new int[1];
+        class Broken implements ReadableByteChannel, WritableByteChannel {
+            final IOException why;
+
+            Broken(IOException why) {
+                this.why = why;
+            }
+
+            @Override
+            public int read(ByteBuffer dst) throws IOException {
+                calls[0]++;
+                throw why;
+            }
+
+            @Override
+            public int write(ByteBuffer src) throws IOException {
+                calls[0]++;
+                throw why;
+            }
+
+            @Override
+            public boolean isOpen() {
+                return true;
+            }
+
+            @Override
+            public void close() {
+            }
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment memory = arena.allocate(8);
+            IOException closed = new java.nio.channels.ClosedByInterruptException();
+            assertTrue(closed == assertThrows(IOException.class,
+                    () -> OffHeapIo.readFully(new Broken(closed), memory)));
+            assertEquals(1, calls[0]);
+            assertTrue(closed == assertThrows(IOException.class,
+                    () -> OffHeapIo.writeFully(new Broken(closed), memory, 8)));
+            assertEquals(2, calls[0]);
+            IOException broken = new IOException("Input/output error");
+            assertTrue(broken == assertThrows(IOException.class,
+                    () -> OffHeapIo.readFully(new Broken(broken), memory)));
+            assertTrue(broken == assertThrows(IOException.class,
+                    () -> OffHeapIo.writeFully(new Broken(broken), memory, 8)));
         }
     }
 

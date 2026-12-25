@@ -85,12 +85,13 @@ public final class GcpSecretManagerSecretProvider implements SecretProvider {
     public int writeSecret(MemorySegment target) {
         try (Arena arena = Arena.ofConfined();
              SecretScope answer = SecretScope.in(arena, SecretFetch.MAX_RESPONSE);
-             SecretScope bearer = SecretScope.fromProvider(token)) {
+             SecretScope bearer = SecretScope.fromProvider(token);
+             SecretScope header = AzureKeyVaultKey.bearer(bearer)) {
 
             SecretFetch.Response response = SecretFetch.send(host, port, verify, timeoutMillis,
                     "GET", "/v1/" + resource + ":access", Map.of(),
                     List.of(new SecretFetch.SecretHeader("Authorization",
-                            prefixed(arena, bearer), 7 + bearer.length())),
+                            header.segment(), header.length())),
                     null, answer.segment());
             if (!response.ok()) {
                 throw new SecretUnavailableException("Google Secret Manager answered "
@@ -122,15 +123,6 @@ public final class GcpSecretManagerSecretProvider implements SecretProvider {
                     "Google Secret Manager answered, but not in a shape this understands: "
                     + e.getMessage(), e);
         }
-    }
-
-    /** {@code Bearer } and the token, joined in native memory. */
-    private static MemorySegment prefixed(Arena arena, SecretScope bearer) {
-        MemorySegment value = arena.allocate(7L + bearer.length());
-        byte[] word = {'B', 'e', 'a', 'r', 'e', 'r', ' '}; // seclume-allow: a constant word, not a secret
-        MemorySegment.copy(word, 0, value, ValueLayout.JAVA_BYTE, 0, 7);
-        MemorySegment.copy(bearer.segment(), 0, value, 7, bearer.length());
-        return value;
     }
 
     @Override

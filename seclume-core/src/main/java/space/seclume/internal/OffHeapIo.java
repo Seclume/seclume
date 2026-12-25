@@ -5,6 +5,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.ReadableByteChannel;
 import java.nio.channels.WritableByteChannel;
 
@@ -19,13 +20,12 @@ import java.nio.channels.WritableByteChannel;
  * shows up in the heap dump. {@code asByteBuffer()} on a native segment yields
  * the direct buffer that prevents this.
  *
- * <p>The system call is not given the secret's own memory either, but a page of
- * ordinary native memory in between, wiped once the call is done: a file system
- * that pins the pages it reads into or writes from - 9p, as Docker Desktop's bind
- * mounts are, FUSE, NFS with direct I/O - cannot pin secret pages
- * ({@code memfd_secret}) and fails with {@code EFAULT}, "Bad address". The bytes
- * pass through that page for the length of one copy; the file system's own
- * cache holds them anyway.
+ * <p>The system call is given the secret's own memory. A file system that pins the pages it
+ * reads into or writes from - 9p, as Docker Desktop's bind mounts are, FUSE, NFS with direct
+ * I/O - cannot pin secret pages ({@code memfd_secret}) and fails with {@code EFAULT}, "Bad
+ * address". Only then the bytes go through a page of ordinary memory in between, for the length
+ * of one copy, wiped once the call is done; it was used for every file, and the crash job's
+ * reads found passwords in it (25.12.2026).
  */
 public final class OffHeapIo {
 
@@ -45,9 +45,27 @@ public final class OffHeapIo {
     public static int readFully(ReadableByteChannel channel, MemorySegment target)
             throws IOException {
         requireNative(target);
-        try (Arena arena = Arena.ofConfined()) {
-            return readFully(channel, target, arena.allocate(BOUNCE));
+        long total = 0;
+        while (total < target.byteSize()) {
+            int read;
+            try {
+                read = channel.read(target.asSlice(total).asByteBuffer());
+            } catch (ClosedChannelException closed) {
+                throw closed;
+            } catch (IOException refused) {
+                // Its words are the system's, in its language: whatever it was, the page in
+                // between is asked, and says it again if that was not the reason.
+                try (Arena arena = Arena.ofConfined()) {
+                    return (int) total + readFully(channel, target.asSlice(total),
+                            arena.allocate(BOUNCE));
+                }
+            }
+            if (read < 0) {
+                break;
+            }
+            total += read;
         }
+        return (int) total;
     }
 
     /** {@link #readFully} through the given page, which it leaves wiped. */
@@ -72,14 +90,23 @@ public final class OffHeapIo {
     }
 
     /**
-     * Writes the first {@code length} bytes of a native segment, all of them,
-     * through a wiped page in between as {@link #readFully} reads.
+     * Writes the first {@code length} bytes of a native segment, all of them.
      */
     public static void writeFully(WritableByteChannel channel, MemorySegment source, int length)
             throws IOException {
         requireNative(source);
-        try (Arena arena = Arena.ofConfined()) {
-            writeFully(channel, source.asSlice(0, length), arena.allocate(BOUNCE));
+        ByteBuffer buffer = source.asSlice(0, length).asByteBuffer();
+        try {
+            while (buffer.hasRemaining()) {
+                channel.write(buffer);
+            }
+        } catch (ClosedChannelException closed) {
+            throw closed;
+        } catch (IOException refused) {                    // as in readFully
+            try (Arena arena = Arena.ofConfined()) {
+                writeFully(channel, source.asSlice(buffer.position(), buffer.remaining()),
+                        arena.allocate(BOUNCE));
+            }
         }
     }
 

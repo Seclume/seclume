@@ -222,7 +222,14 @@ public final class RecordProtection implements AutoCloseable {
         // arena per record: allocating, zeroing and freeing 16 KiB each time
         // cost more than the AES-GCM of a short record (RecordBenchmark).
         nonce();
-        MemorySegment content = content();
+        // Straight from where it is, when the cipher can: a password or a token in the record
+        // is then in no memory but its own.
+        if (plain.isNative() && key.encrypt(nonce, 0, out, outOffset, HEADER,
+                plain, offset, length, contentType, out, outOffset + HEADER)) {
+            sequence++;
+            return HEADER + body;
+        }
+        MemorySegment content = content(inner);
         if (length > 0) {
             MemorySegment.copy(plain, offset, content, 0, length);
         }
@@ -261,7 +268,7 @@ public final class RecordProtection implements AutoCloseable {
         // there too - RecordStream's always does - and through the content
         // buffer otherwise, so that exactly the payload lands in out.
         boolean direct = out.byteSize() - outOffset >= inner;
-        MemorySegment target = direct ? out : content();
+        MemorySegment target = direct ? out : content(inner);
         long base = direct ? outOffset : 0;
         nonce();
         boolean ok = key.decrypt(nonce, 0, record, offset, HEADER,
@@ -419,10 +426,15 @@ public final class RecordProtection implements AutoCloseable {
         }
         nonce12(out, outOffset + HEADER);
         additional12(contentType, length);
-        // Through the native content buffer, as for TLS 1.3: the caller's
-        // plaintext may be an application's heap buffer, and the copy here is
-        // wiped once the record is sealed.
-        MemorySegment content = content();
+        if (plain.isNative()) {
+            key.encrypt(nonce, 0, additional, 0, ADDITIONAL, plain, offset, length,
+                    out, outOffset + HEADER + EXPLICIT);
+            sequence++;
+            return HEADER + body;
+        }
+        // An application's heap buffer goes through the native content buffer, as for
+        // TLS 1.3; the copy is wiped once the record is sealed.
+        MemorySegment content = content(length);
         if (length > 0) {
             MemorySegment.copy(plain, offset, content, 0, length);
         }
@@ -482,7 +494,21 @@ public final class RecordProtection implements AutoCloseable {
         additional.set(ValueLayout.JAVA_BYTE, 12, (byte) length);
     }
 
-    private MemorySegment content() {
+    /**
+     * A record that short is where a login is, and goes through secret memory. A buffer of that
+     * kind for the longest would be 16 KB per connection of what may be locked at all.
+     */
+    private static final int SHORT = 1024;
+
+    private MemorySegment shortContent;
+
+    private MemorySegment content(int size) {
+        if (size <= SHORT) {
+            if (shortContent == null) {
+                shortContent = space.seclume.internal.SecretMemoryArena.scratch(arena, SHORT);
+            }
+            return shortContent;
+        }
         if (content == null) {
             content = arena.allocate(MAX_INNER);
         }
@@ -513,6 +539,9 @@ public final class RecordProtection implements AutoCloseable {
             }
             if (content != null) {
                 content.fill((byte) 0);
+            }
+            if (shortContent != null) {
+                shortContent.fill((byte) 0);
             }
             arena.close();
         }

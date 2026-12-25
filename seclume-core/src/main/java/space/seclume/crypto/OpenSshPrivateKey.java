@@ -5,6 +5,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 import space.seclume.internal.Base64Off;
+import space.seclume.internal.SecretMemoryArena;
 
 /**
  * OpenSSH's own private key format - {@code -----BEGIN OPENSSH PRIVATE
@@ -63,7 +64,7 @@ public final class OpenSshPrivateKey {
             throw new IllegalArgumentException("not an OpenSSH private key file");
         }
         int from = begin + BEGIN.length();
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment blob = arena.allocate(Base64Off.decodedUpperBound(end - from) + 16);
             try {
                 int size = Base64Off.decode(key, from, end - from, blob, 0);
@@ -222,7 +223,7 @@ public final class OpenSshPrivateKey {
             BigWords.setSmall(one, words, 1);
             BigWords.subtract(modulus, one, words);
             BigWords.fromBytes(data, d[0], d[1], x, dWords);
-            BigWords.mod(x, dWords, modulus, words, result, arena);
+            BigWords.mod(x, dWords, modulus, words, result, BigWords.working(words, arena));
             BigWords.toBytes(result, words, bytes, 0, prime[1]);
             return bytes;
         } finally {

@@ -82,7 +82,9 @@ final class RecordStream implements AutoCloseable {
     RecordStream(Transport transport) {
         this.transport = transport;
         this.incoming = arena.allocate(RecordProtection.HEADER + MAX_CIPHERTEXT_12);
-        this.opened = arena.allocate(MAX_CIPHERTEXT);
+        this.opened = transport.carriesSecrets()
+                ? space.seclume.internal.SecretMemoryArena.scratch(arena, MAX_CIPHERTEXT)
+                : arena.allocate(MAX_CIPHERTEXT);
         this.outgoing = arena.allocate(RecordProtection.HEADER + MAX_CIPHERTEXT);
     }
 

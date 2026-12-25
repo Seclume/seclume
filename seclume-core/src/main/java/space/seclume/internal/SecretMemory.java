@@ -277,7 +277,14 @@ public final class SecretMemory {
         long length = size;
         MemorySegment block = MemorySegment.ofAddress(taken).reinterpret(length);
         block.fill((byte) 0);
-        return MemorySegment.ofAddress(taken).reinterpret(capacity, arena, ignored -> giveBack(taken, length));
+        try {
+            return MemorySegment.ofAddress(taken).reinterpret(capacity, arena,
+                    ignored -> giveBack(taken, length));
+        } catch (RuntimeException | Error refused) {
+            // Closed, or another thread's: nobody has the block now, so nobody gave it back.
+            giveBack(taken, length);
+            throw refused;
+        }
     }
 
     /** A chunk could not be mapped now, though the kernel has secret pages - the memlock limit. */

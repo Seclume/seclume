@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -19,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 
 import space.seclume.crypto.HashAlgorithm;
+import space.seclume.internal.SecretMemory;
 
 /**
  * The record protection at the edges of what it accepts - the longest inner
@@ -170,6 +173,81 @@ class RecordProtectionEdgesTest {
             MemorySegment wire = arena.allocate(RecordProtection.HEADER + 8 + 16384 + TAG);
             assertEquals(wire.byteSize(), p.seal((byte) 23, plain, 0, 16384, wire, 0));
         }
+    }
+
+    /**
+     * A record out of native memory is encrypted from where it lies, one out of an array goes
+     * through the protection's own buffer: the same bytes come out, whatever the length - and
+     * after that buffer nothing of the record is left in it.
+     */
+    @Test
+    void theSameRecordComesOutOfNativeMemoryAndOfAnArray() throws Exception {
+        for (boolean tls12 : new boolean[] {false, true}) {
+            try (Arena arena = Arena.ofConfined();
+                    RecordProtection one = tls12 ? tls12(arena) : tls13(arena);
+                    RecordProtection other = tls12 ? tls12(arena) : tls13(arena);
+                    RecordProtection receiver = tls12 ? tls12(arena) : tls13(arena)) {
+                for (int length : new int[] {0, 1, 15, 16, 17, 31, 1022, 1023, 1024, 1025, 4096,
+                    16_384, 7}) {
+                    byte[] text = new byte[length + 3];
+                    new java.util.Random(length).nextBytes(text);
+                    MemorySegment nativePlain = arena.allocate(text.length);
+                    MemorySegment.copy(text, 0, nativePlain, ValueLayout.JAVA_BYTE, 0, text.length);
+                    int overhead = RecordProtection.HEADER + 8 + 1 + TAG;
+                    MemorySegment first = arena.allocate(length + overhead + 5);
+                    MemorySegment second = arena.allocate(length + overhead + 5);
+
+                    int written = one.seal((byte) 23, nativePlain, 3, length, first, 5);
+                    assertEquals(written, other.seal((byte) 23, MemorySegment.ofArray(text), 3,
+                            length, second, 5));
+                    assertEquals(-1, first.mismatch(second), length + " bytes, TLS 1.2: " + tls12);
+
+                    MemorySegment out = arena.allocate(length + 1);
+                    RecordProtection.Opened opened = receiver.open(first, 5, written, out, 0);
+                    assertNotNull(opened);
+                    assertEquals(length, opened.length());
+                    assertEquals(-1, out.asSlice(0, length).mismatch(
+                            MemorySegment.ofArray(text).asSlice(3)));
+                    for (String name : new String[] {"content", "shortContent"}) {
+                        assertNull(own(one, name), "a copy was made: " + name);
+                        MemorySegment content = own(other, name);
+                        if (content != null) {
+                            assertEquals(-1, content.mismatch(arena.allocate(content.byteSize())),
+                                    "left in " + name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** What is that short is where a login is: its copy lies in secret memory, a long one's does not. */
+    @Test
+    void aShortRecordOutOfAnArrayIsCopiedIntoSecretMemory() throws Exception {
+        try (Arena arena = Arena.ofConfined(); RecordProtection p = tls13(arena)) {
+            MemorySegment wire = arena.allocate(RecordProtection.HEADER + 1025 + 1 + TAG);
+            p.seal((byte) 23, MemorySegment.ofArray(new byte[1024]), 0, 1024, wire, 0);
+            assertNull(own(p, "shortContent"), "1024 bytes and the type are not short");
+            p.seal((byte) 23, MemorySegment.ofArray(new byte[1023]), 0, 1023, wire, 0);
+            MemorySegment content = own(p, "shortContent");
+            assertNotNull(content);
+            p.seal((byte) 23, MemorySegment.ofArray(new byte[9]), 0, 9, wire, 0);
+            assertTrue(content == own(p, "shortContent"), "one for the life of the key");
+            if (SecretMemory.inUse()) {
+                try (RandomAccessFile memory = new RandomAccessFile("/proc/self/mem", "r")) {
+                    memory.seek(content.address());
+                    assertThrows(IOException.class, memory::read, "read from outside");
+                    memory.seek(own(p, "content").address());
+                    assertEquals(0, memory.read(), "and an ordinary buffer can be");
+                }
+            }
+        }
+    }
+
+    private static MemorySegment own(RecordProtection protection, String name) throws Exception {
+        java.lang.reflect.Field field = RecordProtection.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return (MemorySegment) field.get(protection);
     }
 
     /**

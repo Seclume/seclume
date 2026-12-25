@@ -106,6 +106,53 @@ class FrozenWhileReadingTest {
         assertTrue(server.isOpen(), "the frozen connection closed the transport it handed on");
     }
 
+    /**
+     * The socket stays open for whoever continues it, so a reader blocked on it is not woken by
+     * the close of the frozen connection - which waited for it, until the peer said something.
+     * The keys are freed by that reader on its way out.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void theCloseOfAFrozenConnectionDoesNotWaitForAReader(boolean discard) throws Exception {
+        ScriptedTlsServer server = new ScriptedTlsServer(ScriptedTlsServer.COMPLETE, leaf, key,
+                false, null, List.of());
+        Gate gate = new Gate(server);
+        long live = space.seclume.internal.LiveTls.count();
+        TlsConnection connection = ClientHandshake.connectWithoutAuthenticating(gate, HOSTNAME);
+        try (SecretScope frozen = SecretScope.allocate(512)) {
+            assertEquals(live + 1, space.seclume.internal.LiveTls.count());
+            ByteBuffer greeting = ByteBuffer.allocate(ScriptedTlsServer.GREETING.length);
+            while (greeting.hasRemaining()) {
+                assertTrue(connection.read(greeting) >= 0, "the greeting did not arrive");
+            }
+            gate.shut();
+            Thread reader = new Thread(() -> {
+                try {
+                    connection.read(ByteBuffer.allocate(64));
+                } catch (IOException | RuntimeException expected) {
+                    // the connection is gone when it comes back
+                }
+            }, "reader");
+            reader.start();
+            assertTrue(gate.waiting.await(10, TimeUnit.SECONDS), "the read never reached the peer");
+            connection.freeze(frozen.segment(), 0);
+
+            Thread closer = new Thread(discard ? connection::discard : connection::close, "closer");
+            closer.start();
+            closer.join(10_000);
+            boolean waited = closer.isAlive();
+            assertEquals(live + 1, space.seclume.internal.LiveTls.count(),
+                    "freed under the reader");
+            gate.release();
+            reader.join(10_000);
+            closer.join(10_000);
+            assertTrue(!waited, "the close waited for the reader");
+            assertTrue(!reader.isAlive(), "the read did not end");
+            assertEquals(live, space.seclume.internal.LiveTls.count(), "freed by the last one out");
+            assertTrue(server.isOpen(), "the socket belongs to whoever goes on");
+        }
+    }
+
     /** The server behind a gate that a read waits at once it is closed. */
     private static final class Gate implements Transport {
         private final Transport inner;

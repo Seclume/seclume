@@ -30,12 +30,7 @@ final class Md5Digest extends BlockDigest {
     private static final long STATE_BYTES = 16;
 
     Md5Digest() {
-        this(false);
-    }
-
-    /** With its buffers in secret pages when {@code secret} - see BlockDigest. */
-    Md5Digest(boolean secret) {
-        super(64, 8, STATE_BYTES, secret);
+        super(64, 8, STATE_BYTES);
     }
 
     @Override

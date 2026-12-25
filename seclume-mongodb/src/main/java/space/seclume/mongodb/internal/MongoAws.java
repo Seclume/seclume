@@ -85,7 +85,7 @@ public final class MongoAws {
 
     private static void login(TlsLayer tls, Credentials credentials, String host, int port,
             Clock clock) throws IOException {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = space.seclume.internal.SecretMemoryArena.ofScratch()) {
             MemorySegment clientNonce = arena.allocate(NONCE);
             Entropy.fill(clientNonce);
 

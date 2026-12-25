@@ -81,6 +81,52 @@ class SecretFetchStrictnessTest {
         }
     }
 
+    /** The buffer begins at 16 KB and grows with the answer, up to what an answer may be. */
+    @Test
+    void anAnswerOfAnyLengthArrivesWhole() throws IOException {
+        for (int whole : new int[] {16 * 1024 - 1, 16 * 1024, 16 * 1024 + 1, 64 * 1024 - 1, 64 * 1024,
+            64 * 1024 + 1, 150_000, SecretFetch.MAX_RESPONSE}) {
+            String head = "HTTP/1.1 200 OK\r\nContent-Length: ";
+            int length = whole - head.length() - 4 - 6;
+            length = whole - head.length() - 4 - Integer.toString(length).length();
+            StringBuilder body = new StringBuilder(length);
+            while (body.length() < length) {
+                body.append((char) ('a' + body.length() % 23));
+            }
+            String response = head + length + "\r\n\r\n" + body;
+            assertEquals(whole, response.length());
+            for (int piece : new int[] {997, 16_384, Integer.MAX_VALUE}) {
+                try (Arena arena = Arena.ofConfined()) {
+                    MemorySegment into = arena.allocate(SecretFetch.MAX_RESPONSE);
+                    SecretFetch.Response answer = SecretFetch.readResponse(
+                            pieces(response.getBytes(StandardCharsets.ISO_8859_1), piece), into);
+                    assertEquals(length, answer.bodyLength(), whole + " in pieces of " + piece);
+                    assertEquals(-1, into.asSlice(0, length).mismatch(MemorySegment.ofArray(
+                            body.toString().getBytes(StandardCharsets.ISO_8859_1))));
+                }
+            }
+        }
+    }
+
+    /** A byte more than an answer may have is not waited for, and the answer is refused. */
+    @Test
+    void aLongerAnswerIsRefusedAndNotReadOn() {
+        String response = "HTTP/1.1 200 OK\r\nContent-Length: " + SecretFetch.MAX_RESPONSE + "\r\n\r\n"
+                + "x".repeat(SecretFetch.MAX_RESPONSE);
+        long[] taken = new long[1];
+        SecretFetch.Source all = pieces(response.getBytes(StandardCharsets.ISO_8859_1), 4096);
+        SecretFetch.Source counted = into -> {
+            int n = all.read(into);
+            taken[0] += Math.max(n, 0);
+            return n;
+        };
+        try (Arena arena = Arena.ofConfined()) {
+            assertThrows(IOException.class, () -> SecretFetch.readResponse(counted,
+                    arena.allocate(2L * SecretFetch.MAX_RESPONSE)));
+        }
+        assertEquals(SecretFetch.MAX_RESPONSE, taken[0]);
+    }
+
     @Test
     void aHeadSentAByteAtATimeIsReadInLinearTime() {
         // A quarter mebibyte of header bytes with no end, one byte per read:

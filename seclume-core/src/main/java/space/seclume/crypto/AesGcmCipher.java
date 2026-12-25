@@ -37,6 +37,20 @@ public interface AesGcmCipher extends AutoCloseable {
                  MemorySegment out, long outOffset);
 
     /**
+     * The same for {@code length} bytes and one more behind them, which is where TLS 1.3 has a
+     * record's type: without a copy of the plaintext to put it there.
+     *
+     * @return false where this cipher takes what it encrypts in one piece only - then nothing
+     *         was written
+     */
+    default boolean encrypt(MemorySegment nonce, long nonceOffset,
+                            MemorySegment aad, long aadOffset, long aadLength,
+                            MemorySegment in, long inOffset, long length, byte last,
+                            MemorySegment out, long outOffset) {
+        return false;
+    }
+
+    /**
      * Decrypts {@code length} bytes of ciphertext, followed in {@code in} by
      * the tag. Returns false when the tag does not match, and then no byte of
      * plaintext is left in {@code out}: the Java version checks the tag first

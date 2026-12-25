@@ -6,6 +6,8 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 
+import space.seclume.internal.SecretMemoryArena;
+
 /**
  * Ed25519 signing (RFC 8032) on native memory - the one curve computed here
  * rather than handed to OpenSSL or CNG.
@@ -165,7 +167,7 @@ public final class Ed25519 {
      */
     private static final class Work implements AutoCloseable {
 
-        private final Arena arena = Arena.ofConfined();
+        private final Arena arena = SecretMemoryArena.ofScratch();
         private final java.util.List<MemorySegment> allocated = new java.util.ArrayList<>();
         /** The 31 words of a product before reduction. */
         private final MemorySegment product = longs(31);

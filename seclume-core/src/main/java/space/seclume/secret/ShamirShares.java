@@ -20,6 +20,7 @@ import space.seclume.crypto.HashAlgorithm;
 import space.seclume.crypto.Shamir;
 import space.seclume.internal.Entropy;
 import space.seclume.internal.OffHeapIo;
+import space.seclume.internal.SecretMemoryArena;
 
 /**
  * Shares of a secret, any {@code k} of {@code n} of which give it back - the
@@ -400,7 +401,7 @@ public final class ShamirShares {
             throw refused("the secret is " + length + " bytes and does not fit into the "
                     + target.byteSize() + " bytes provided");
         }
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment plain = arena.allocate(first.length());
             MemorySegment expected = arena.allocate(CHECK);
             try {

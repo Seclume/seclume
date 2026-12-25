@@ -227,6 +227,19 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
         return written;
     }
 
+    private boolean carriesSecrets;
+
+    /** For a connection to a secret manager, see {@link Transport#carriesSecrets}. */
+    SocketTransport forSecrets() {
+        carriesSecrets = true;
+        return this;
+    }
+
+    @Override
+    public boolean carriesSecrets() {
+        return carriesSecrets;
+    }
+
     /**
      * Watched from now on: a read or write waiting longer than this closes
      * the connection. The blocking calls stay what they were; the waiting is

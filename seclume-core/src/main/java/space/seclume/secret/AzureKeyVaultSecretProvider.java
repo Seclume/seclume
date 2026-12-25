@@ -99,12 +99,13 @@ public final class AzureKeyVaultSecretProvider implements SecretProvider, Expiri
 
         try (Arena arena = Arena.ofConfined();
              SecretScope answer = SecretScope.in(arena, SecretFetch.MAX_RESPONSE);
-             SecretScope bearer = SecretScope.fromProvider(token)) {
+             SecretScope bearer = SecretScope.fromProvider(token);
+             SecretScope header = AzureKeyVaultKey.bearer(bearer)) {
 
             SecretFetch.Response response = SecretFetch.send(host, port, verify, timeoutMillis,
                     "GET", path, Map.of(),
                     List.of(new SecretFetch.SecretHeader("Authorization",
-                            prefixed(arena, bearer), 7 + bearer.length())),
+                            header.segment(), header.length())),
                     null, answer.segment());
             if (!response.ok()) {
                 throw new SecretUnavailableException("Azure Key Vault answered "
@@ -162,21 +163,6 @@ public final class AzureKeyVaultSecretProvider implements SecretProvider, Expiri
     @Override
     public synchronized Instant credentialsValidUntil() {
         return expiresAt;
-    }
-
-    /**
-     * {@code Bearer } and the token, in one segment.
-     *
-     * <p>The word has to sit in front of the token and the token may not
-     * become a {@code String}, so the two are joined in native memory rather
-     * than by concatenation.
-     */
-    private static MemorySegment prefixed(Arena arena, SecretScope bearer) {
-        MemorySegment value = arena.allocate(7L + bearer.length());
-        byte[] word = {'B', 'e', 'a', 'r', 'e', 'r', ' '}; // seclume-allow: a constant word, not a secret
-        MemorySegment.copy(word, 0, value, java.lang.foreign.ValueLayout.JAVA_BYTE, 0, 7);
-        MemorySegment.copy(bearer.segment(), 0, value, 7, bearer.length());
-        return value;
     }
 
     @Override

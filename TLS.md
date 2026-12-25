@@ -309,7 +309,8 @@ directly, when the application builds it itself:
 try (ClientIdentity me = new EcClientIdentity(Path.of("/etc/tls/client.crt"),
                                               SecretProviders.of(Map.of(
                                                   "provider", "file",
-                                                  "path", "/etc/tls/client.key")))) {
+                                                  "path", "/etc/tls/client.key",
+                                                  "max-length", "4096")))) {
     dataSource.setClientIdentity(me);
 }
 ```

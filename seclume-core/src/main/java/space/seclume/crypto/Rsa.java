@@ -5,6 +5,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 import space.seclume.internal.Entropy;
+import space.seclume.internal.SecretMemoryArena;
 
 /**
  * RSA encryption with a public key, off-heap.
@@ -41,7 +42,7 @@ public final class Rsa {
                     "message of " + messageLength + " bytes is too long for a "
                     + (k * 8) + " bit key");
         }
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment block = arena.allocate(k);
             try {
                 int paddingLength = k - messageLength - 3;
@@ -77,7 +78,7 @@ public final class Rsa {
         }
         int dbLength = k - hLen - 1;
 
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment block = arena.allocate(k);
             MemorySegment seed = arena.allocate(hLen);
             MemorySegment mask = arena.allocate(Math.max(dbLength, hLen));
@@ -114,7 +115,7 @@ public final class Rsa {
     static void mgf1(HashAlgorithm hash, MemorySegment seed, long seedOffset, int seedLength,
                      MemorySegment out, int outLength) {
         int hLen = hash.digestLength();
-        try (Arena arena = Arena.ofConfined();
+        try (Arena arena = SecretMemoryArena.ofScratch();
              Digest digest = hash.newDigest()) {
             MemorySegment counter = arena.allocate(4);
             MemorySegment chunk = arena.allocate(hLen);

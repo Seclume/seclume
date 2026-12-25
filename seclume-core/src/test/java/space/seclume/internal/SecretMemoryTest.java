@@ -179,6 +179,34 @@ class SecretMemoryTest {
     }
 
     /** The secret mappings the kernel lists for this process. */
+    /** An arena that takes nothing any more gives nothing back either: the block goes back at once. */
+    @Test
+    void aBlockAnArenaRefusesIsNotLost() throws Exception {
+        Assumptions.assumeTrue(SecretMemory.inUse(), "no secret pages here: "
+                + SecretMemory.unavailableBecause());
+        int lent = SecretMemory.lent();
+        Arena closed = Arena.ofConfined();
+        closed.close();
+        assertThrows(IllegalStateException.class, () -> SecretMemory.allocate(32, closed));
+        assertThrows(IllegalStateException.class,
+                () -> SecretMemory.allocate(SecretMemory.CHUNK + 1, closed));
+        try (Arena mine = Arena.ofConfined()) {
+            java.util.concurrent.atomic.AtomicReference<Throwable> refused =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            Thread other = new Thread(() -> {
+                try {
+                    SecretMemory.allocate(32, mine);
+                } catch (Throwable e) {
+                    refused.set(e);
+                }
+            });
+            other.start();
+            other.join();
+            assertTrue(refused.get() instanceof WrongThreadException, "" + refused.get());
+        }
+        assertEquals(lent, SecretMemory.lent());
+    }
+
     private static long secretMappings() {
         try {
             return java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/self/maps"))

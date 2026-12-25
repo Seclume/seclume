@@ -8,6 +8,7 @@ import space.seclume.crypto.Digest;
 import space.seclume.crypto.HashAlgorithm;
 import space.seclume.crypto.Rsa;
 import space.seclume.crypto.RsaPublicKey;
+import space.seclume.internal.SecretMemoryArena;
 
 /**
  * {@code caching_sha2_password} - the default method since MySQL 8.
@@ -62,7 +63,7 @@ public final class CachingSha2Password {
         if (passwordLength == 0) {
             return 0;
         }
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment stage1 = arena.allocate(RESPONSE_LENGTH);
             MemorySegment stage2 = arena.allocate(RESPONSE_LENGTH);
             try {
@@ -107,7 +108,7 @@ public final class CachingSha2Password {
                                         MemorySegment scramble, long scrambleOffset,
                                         MemorySegment out, long outOffset) {
         int length = passwordLength + 1;   // mit Abschlussnull
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment masked = arena.allocate(length);
             try {
                 MemorySegment.copy(password, passwordOffset, masked, 0, passwordLength);

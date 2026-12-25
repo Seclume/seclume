@@ -755,13 +755,15 @@ public final class TlsConnection implements Transport {
      * already gone, and the new one is waiting for a ClientHello.
      */
     public void discard() {
+        boolean handedOn;
         synchronized (fate) {
             if (closed) {
                 return;
             }
             closed = true;
+            handedOn = frozen;
         }
-        releaseWhenIdle();
+        release(handedOn);
     }
 
     @Override
@@ -793,7 +795,22 @@ public final class TlsConnection implements Transport {
         if (!handedOn) {
             underlying.close();
         }
-        releaseWhenIdle();
+        release(handedOn);
+    }
+
+    /**
+     * Frees the cipher state. A reader may still be waiting on the socket of a frozen
+     * connection, which stays open for whoever continues it: waited for, a close did not
+     * return until the peer sent something. It frees it on its way out, as after
+     * {@link #abort}.
+     */
+    private void release(boolean handedOn) {
+        if (handedOn) {
+            releaseDue = true;
+            releaseIfDue();
+        } else {
+            releaseWhenIdle();
+        }
     }
 
     /** Under the write lock, and with no copy anywhere. */

@@ -36,7 +36,7 @@ public final class PgChannel implements AutoCloseable {
      * have to know.
      */
     private space.seclume.internal.TlsLayer tls;
-    private final WireBuffer out = new WireBuffer(8 * 1024);
+    private WireBuffer out = new WireBuffer(8 * 1024);
     private WireBuffer in = new WireBuffer(DEFAULT_BUFFER);
 
     /** Start of the length field of the message currently being written. */
@@ -292,12 +292,23 @@ public final class PgChannel implements AutoCloseable {
         return flight == null ? null : flight.tail(8);
     }
 
+    /**
+     * The ordinary send buffer while an answer to the server's login is written: that one goes
+     * through a buffer in secret memory, which {@link #flush} wipes and gives back. Under
+     * cleartext authentication and with a bearer token it is the credential itself.
+     */
+    private WireBuffer plainOut;
+
     /** Starts a message with a type tag. */
     public WireBuffer begin(byte tag) {
         if (tag == 'Q' || tag == 'S') {
             unsentReady++;          // each Query and each Sync ends in one ReadyForQuery
         }
         writing = tag;
+        if (tag == space.seclume.postgresql.PgProtocol.PASSWORD && out.position() == 0) {
+            plainOut = out;
+            out = WireBuffer.secret(1024);
+        }
         out.putByte(tag);
         lengthAt = out.position();
         out.putInt(0);              // a placeholder
@@ -414,7 +425,12 @@ public final class PgChannel implements AutoCloseable {
                 channel.write(view);
             }
         }
-        // The send buffer was carrying the password a moment ago.
+        if (plainOut != null) {
+            WireBuffer secret = out;
+            out = plainOut;
+            plainOut = null;
+            secret.close();
+        }
         out.clear();
     }
 
@@ -682,6 +698,9 @@ public final class PgChannel implements AutoCloseable {
             // The transport swallows its own close error - see Transport#close.
             channel.close();
             out.close();
+            if (plainOut != null) {
+                plainOut.close();
+            }
             in.close();
         }
     }
@@ -746,6 +765,9 @@ public final class PgChannel implements AutoCloseable {
             tls.discard();
         }
         out.close();
+        if (plainOut != null) {
+            plainOut.close();
+        }
         in.close();
     }
 }

@@ -4,6 +4,8 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
+import space.seclume.internal.SecretMemoryArena;
+
 /**
  * AES-GCM (NIST SP 800-38D), entirely in native memory.
  *
@@ -37,7 +39,7 @@ public final class AesGcm {
             MemorySegment aad, long aadOffset, long aadLength,
             MemorySegment in, long inOffset, long length,
             MemorySegment out, long outOffset) {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment counter = arena.allocate(16);
             counterBlock(counter, nonce, nonceOffset);
 
@@ -81,7 +83,7 @@ public final class AesGcm {
             MemorySegment aad, long aadOffset, long aadLength,
             MemorySegment in, long inOffset, long length,
             MemorySegment out, long outOffset) {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment counter = arena.allocate(16);
             counterBlock(counter, nonce, nonceOffset);
             MemorySegment keys = hashKeyAndTagMask(key, counter, arena);
@@ -139,7 +141,7 @@ public final class AesGcm {
     /** CTR mode over the data, starting at the block after J0. */
     private static void gctr(AesKey key, MemorySegment counter, MemorySegment in, long inOffset,
             long length, MemorySegment out, long outOffset) {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             // Four counter blocks per pass of the AES: its S-box takes 64 bytes
             // at the cost of 16 (see AesSubBytes).
             MemorySegment blocks = arena.allocate(4 * 16);

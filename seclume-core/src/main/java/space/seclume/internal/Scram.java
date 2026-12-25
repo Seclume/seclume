@@ -318,6 +318,12 @@ public class Scram implements AutoCloseable {
         authMessage.appendByte((byte) ',');
         authMessage.append(data, offset, length);
 
+        if (hasAttribute(data, offset, length, 'm')) {
+            // RFC 5802, 5.1: what it will mean nobody has said yet, and who does not know it
+            // must not log in as if it were not there.
+            throw new IllegalStateException("the server demands an extension of SCRAM (m=), "
+                    + "and this client has none");
+        }
         int nonceLength = attributeLength(data, offset, length, 'r');
         int noncePosition = attributePosition(data, offset, length, 'r');
         if (nonceLength <= clientNonceLength
@@ -366,11 +372,13 @@ public class Scram implements AutoCloseable {
         if (!serverFirstAccepted) {
             throw new IllegalStateException("no accepted server-first message to answer");
         }
-        MemorySegment saltedPassword = arena.allocate(keyLength);
-        MemorySegment clientKey = arena.allocate(keyLength);
-        MemorySegment storedKey = arena.allocate(keyLength);
-        MemorySegment signature = arena.allocate(keyLength);
-        try {
+        // Each of them is as good as the password for this account, and they are here for as
+        // long as the derivation runs.
+        try (Arena keys = SecretMemoryArena.ofConfined()) {
+            MemorySegment saltedPassword = keys.allocate(keyLength);
+            MemorySegment clientKey = keys.allocate(keyLength);
+            MemorySegment storedKey = keys.allocate(keyLength);
+            MemorySegment signature = keys.allocate(keyLength);
             int position = put(target, 0, "c=");
             position += writeBinding(target, position);
             position = put(target, position, ",r=");
@@ -402,22 +410,13 @@ public class Scram implements AutoCloseable {
 
             // The server's answer is checked against this later.
             expectedServerSignature = arena.allocate(keyLength);
-            MemorySegment serverKey = arena.allocate(keyLength);
-            try {
-                mac(saltedPassword, "Server Key", serverKey);
-                try (Hmac hmac = new Hmac(algorithm, serverKey)) {
-                    hmac.update(authMessage.segment(), 0, authMessage.length());
-                    hmac.doFinal(expectedServerSignature, 0);
-                }
-            } finally {
-                serverKey.fill((byte) 0);
+            MemorySegment serverKey = keys.allocate(keyLength);
+            mac(saltedPassword, "Server Key", serverKey);
+            try (Hmac hmac = new Hmac(algorithm, serverKey)) {
+                hmac.update(authMessage.segment(), 0, authMessage.length());
+                hmac.doFinal(expectedServerSignature, 0);
             }
             return position;
-        } finally {
-            saltedPassword.fill((byte) 0);
-            clientKey.fill((byte) 0);
-            storedKey.fill((byte) 0);
-            signature.fill((byte) 0);
         }
     }
 
@@ -531,16 +530,20 @@ public class Scram implements AutoCloseable {
     }
 
     private static boolean hasAttribute(MemorySegment data, int offset, int length, char name) {
-        try {
-            attributePosition(data, offset, length, name);
-            return true;
-        } catch (IllegalStateException absent) {
-            return false;
-        }
+        return find(data, offset, length, name) >= 0;
     }
 
     /** Position of the value of {@code name=} in a comma-separated list. */
     private static int attributePosition(MemorySegment data, int offset, int length, char name) {
+        int position = find(data, offset, length, name);
+        if (position < 0) {
+            throw new IllegalStateException("the server message has no attribute " + name);
+        }
+        return position;
+    }
+
+    /** The same, or -1 where it is not there. */
+    private static int find(MemorySegment data, int offset, int length, char name) {
         int position = offset;
         int end = offset + length;
         while (position < end) {
@@ -553,7 +556,7 @@ public class Scram implements AutoCloseable {
             }
             position++;
         }
-        throw new IllegalStateException("the server message has no attribute " + name);
+        return -1;
     }
 
     private static int attributeLength(MemorySegment data, int offset, int length, char name) {

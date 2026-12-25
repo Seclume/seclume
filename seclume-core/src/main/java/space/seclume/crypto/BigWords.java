@@ -143,6 +143,11 @@ final class BigWords {
         set(a, 0, value);
     }
 
+    /** What {@link #mod} works in. */
+    static MemorySegment working(int words, Arena arena) {
+        return arena.allocate((words + 1) * 8L);
+    }
+
     /**
      * {@code x mod modulus}, result in {@code result} ({@code words} words).
      *
@@ -150,12 +155,16 @@ final class BigWords {
      * correction steps, no special cases - slower than Knuth's algorithm D, but
      * with one handshake per connection that does not matter, and the chance of
      * getting it wrong is markedly smaller.
+     *
+     * @param working {@link #working} of it. One for a whole computation: a reduction that
+     *                took its own from the arena left thousands there until the arena closed,
+     *                half a megabyte of locked memory for one Diffie-Hellman
      */
     static void mod(MemorySegment x, int xWords, MemorySegment modulus, int words,
-                    MemorySegment result, Arena arena) {
+                    MemorySegment result, MemorySegment working) {
         int extended = words + 1;
-        MemorySegment remainder = arena.allocate(extended * 4L);
-        MemorySegment modulusExtended = arena.allocate(extended * 4L);
+        MemorySegment remainder = working.asSlice(0, extended * 4L);
+        MemorySegment modulusExtended = working.asSlice(extended * 4L, extended * 4L);
         try {
             MemorySegment.copy(modulus, 0, modulusExtended, 0, words * 4L);
             set(modulusExtended, words, 0);
@@ -188,8 +197,9 @@ final class BigWords {
         MemorySegment accumulator = arena.allocate(words * 4L);
         MemorySegment product = arena.allocate(words * 8L);
         MemorySegment baseReduced = arena.allocate(words * 4L);
+        MemorySegment working = working(words, arena);
         try {
-            mod(base, words, modulus, words, baseReduced, arena);
+            mod(base, words, modulus, words, baseReduced, working);
             setSmall(accumulator, words, 1);
 
             boolean started = false;
@@ -207,10 +217,10 @@ final class BigWords {
                         continue;
                     }
                     multiply(accumulator, words, accumulator, words, product);
-                    mod(product, 2 * words, modulus, words, accumulator, arena);
+                    mod(product, 2 * words, modulus, words, accumulator, working);
                     if (isSet) {
                         multiply(accumulator, words, baseReduced, words, product);
-                        mod(product, 2 * words, modulus, words, accumulator, arena);
+                        mod(product, 2 * words, modulus, words, accumulator, working);
                     }
                 }
             }
@@ -238,16 +248,17 @@ final class BigWords {
         MemorySegment multiplied = arena.allocate(words * 4L);
         MemorySegment product = arena.allocate(words * 8L);
         MemorySegment baseReduced = arena.allocate(words * 4L);
+        MemorySegment working = working(words, arena);
         try {
-            mod(base, words, modulus, words, baseReduced, arena);
+            mod(base, words, modulus, words, baseReduced, working);
             setSmall(accumulator, words, 1);
             for (int i = 0; i < exponentLength; i++) {
                 int value = exponent.get(ValueLayout.JAVA_BYTE, exponentOffset + i) & 0xff;
                 for (int bit = 7; bit >= 0; bit--) {
                     multiply(accumulator, words, accumulator, words, product);
-                    mod(product, 2 * words, modulus, words, accumulator, arena);
+                    mod(product, 2 * words, modulus, words, accumulator, working);
                     multiply(accumulator, words, baseReduced, words, product);
-                    mod(product, 2 * words, modulus, words, multiplied, arena);
+                    mod(product, 2 * words, modulus, words, multiplied, working);
                     int keep = -((value >>> bit) & 1);   // all ones when the bit is set
                     for (int w = 0; w < words; w++) {
                         set(accumulator, w, (get(multiplied, w) & keep)
