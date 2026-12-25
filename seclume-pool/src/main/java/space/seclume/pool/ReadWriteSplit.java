@@ -236,7 +236,7 @@ public final class ReadWriteSplit implements DataSource {
             }
             target.commit();
             if (toThePrimary && readYourWrites != null) {
-                noteCommitted(target);
+                noteCommitted(target, true);
             }
         }
 
@@ -621,7 +621,7 @@ public final class ReadWriteSplit implements DataSource {
                 // In auto-commit every statement committed itself; a
                 // transaction noted its position at commit.
                 if (toThePrimary && mayHaveWritten) {
-                    noteCommitted(target);
+                    noteCommitted(target, false);
                 } else if (toThePrimary && !readOnly && readYourWrites != null) {
                     boolean autoCommitted;
                     try {
@@ -630,7 +630,7 @@ public final class ReadWriteSplit implements DataSource {
                         autoCommitted = true;            // assume the worst: a write may be unnoted
                     }
                     if (autoCommitted) {
-                        noteCommitted(target);
+                        noteCommitted(target, false);
                     }
                 }
             } finally {
@@ -647,10 +647,12 @@ public final class ReadWriteSplit implements DataSource {
      * Notes how far the primary is after a committed write - and never throws: the
      * transaction is committed, and a failure here reported as a failed commit made a
      * retrying caller write twice. See the class comment for what happens instead.
+     *
+     * @param nothingOpen a commit has just ended what was open
      */
-    private void noteCommitted(Connection primary) {
+    private void noteCommitted(Connection primary, boolean nothingOpen) {
         try {
-            noteWrite(primary);
+            noteWrite(primary, nothingOpen);
         } catch (SQLException | RuntimeException failed) {
             unnoted.incrementAndGet();
             Logger.getLogger(ReadWriteSplit.class.getName()).warning("read-your-writes: the "
@@ -661,13 +663,30 @@ public final class ReadWriteSplit implements DataSource {
         }
     }
 
+    /**
+     * PostgreSQL's position, asked outside of a transaction: in one, it began the next, and
+     * left it open - the isolation level and read-only, set between two transactions, were
+     * refused from then on.
+     */
+    private static String position(Connection primary, boolean nothingOpen) throws SQLException {
+        if (!nothingOpen || primary.getAutoCommit()) {
+            return one(primary, "select pg_current_wal_lsn()");
+        }
+        primary.setAutoCommit(true);
+        try {
+            return one(primary, "select pg_current_wal_lsn()");
+        } finally {
+            primary.setAutoCommit(false);
+        }
+    }
+
     /** Notes how far the primary is, after a write. */
-    private void noteWrite(Connection primary) throws SQLException {
+    private void noteWrite(Connection primary, boolean nothingOpen) throws SQLException {
         // Read first: a position read after this covers every write counted unnoted before.
         long unnotedBefore = unnoted.get();
         switch (dialect(primary)) {
             case POSTGRESQL -> written.accumulateAndGet(
-                    parseLsn(one(primary, "select pg_current_wal_lsn()")), Math::max);
+                    parseLsn(position(primary, nothingOpen)), Math::max);
             case MYSQL -> {
                 String executed = one(primary, "select @@global.gtid_executed");
                 if (executed != null && !executed.isBlank()) {

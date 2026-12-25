@@ -56,6 +56,46 @@ class AdoptRefusalTest {
         }
     }
 
+    /**
+     * A pool that has opened none has the level it hands out from the driver, not from what the
+     * borrower before the move had chosen: every later one ran SERIALIZABLE because that one had.
+     */
+    @Test
+    void theLevelABorrowerChoseBeforeTheMoveIsNotThePoolsDefault() throws Exception {
+        int[] level = {Connection.TRANSACTION_SERIALIZABLE};
+        java.sql.DatabaseMetaData says = (java.sql.DatabaseMetaData) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[] {java.sql.DatabaseMetaData.class},
+                (proxy, method, args) -> method.getName().equals("getDefaultTransactionIsolation")
+                        ? (Object) Connection.TRANSACTION_REPEATABLE_READ : null);
+        Connection plain = connection(false);
+        Connection moved = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "getMetaData":
+                            return says;
+                        case "getTransactionIsolation":
+                            return level[0];
+                        case "setTransactionIsolation":
+                            level[0] = (Integer) args[0];
+                            return null;
+                        case "equals":
+                            return proxy == args[0];
+                        default:
+                            return method.invoke(plain, args);
+                    }
+                });
+        try (SeclumePool pool = new SeclumePool(noDatabase(), settings(1))) {
+            Connection handle = pool.adopt(moved);
+            assertEquals(Connection.TRANSACTION_SERIALIZABLE, handle.getTransactionIsolation(),
+                    "whoever moved goes on as it was");
+            handle.close();
+            assertEquals(Connection.TRANSACTION_REPEATABLE_READ, level[0]);
+            try (Connection next = pool.getConnection()) {
+                assertEquals(Connection.TRANSACTION_REPEATABLE_READ, next.getTransactionIsolation());
+            }
+        }
+    }
+
     private static PoolSettings settings(int max) {
         PoolSettings settings = new PoolSettings();
         settings.setName("adopt-refusal-test");

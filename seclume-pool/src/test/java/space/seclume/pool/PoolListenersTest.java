@@ -79,4 +79,63 @@ class PoolListenersTest {
             assertTrue(metrics.events.size() > before, "the other one still does");
         }
     }
+
+    /** What a listener throws, an Error as well, costs neither a connection nor its permit. */
+    @Test
+    void aListenerThatFailsCostsThePoolNothing() throws SQLException {
+        class Broken implements PoolListener {
+            int told;
+
+            private void fail() {
+                told++;
+                if (told % 2 == 0) {
+                    throw new NoClassDefFoundError("metrics/Missing");
+                }
+                throw new IllegalStateException("the registry is closed");
+            }
+
+            @Override
+            public void acquired(long waitedNanos) {
+                fail();
+            }
+
+            @Override
+            public void released(long heldNanos) {
+                fail();
+            }
+
+            @Override
+            public void opened(long tookNanos) {
+                fail();
+            }
+
+            @Override
+            public void resetRefused() {
+                fail();
+            }
+        }
+        for (boolean several : new boolean[] {false, true}) {
+            StubDataSource source = new StubDataSource();
+            try (SeclumePool pool = new SeclumePool(source, settings())) {
+                Broken broken = new Broken();
+                Heard heard = new Heard();
+                pool.listen(broken);
+                if (several) {
+                    pool.listen(heard);
+                }
+                for (int i = 0; i < 6; i++) {
+                    pool.getConnection().close();
+                }
+                assertEquals(1, pool.totalCount());
+                assertEquals(0, pool.activeCount());
+                assertTrue(broken.told >= 12, "told " + broken.told + " times");
+                if (several) {
+                    assertEquals(broken.told, heard.events.size(), "the one behind it hears all");
+                    PoolListener both = Listeners.of(List.of(broken, heard));
+                    both.resetRefused();
+                    assertEquals(broken.told - 1, heard.events.size());
+                }
+            }
+        }
+    }
 }

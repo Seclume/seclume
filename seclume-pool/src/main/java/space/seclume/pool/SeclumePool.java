@@ -859,8 +859,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
         try {
             event.accept(told);
-        } catch (RuntimeException ignored) {
-            // The pool's work is done either way; a lost data point is all it costs.
+        } catch (Throwable ignored) {
+            // The pool's work is done either way; a lost data point is all it costs. An Error
+            // as well: a class missing in a metrics library took a connection each time.
         }
     }
 
@@ -1486,6 +1487,19 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     /** The network timeout of the connections this pool opens, once it has opened one. */
     private volatile int ownNetworkTimeout = -1;
 
+    /**
+     * The isolation level a connection's sessions begin with. Not the one it has: that is what
+     * the borrower chose before it was handed over, and every later one here had it for the
+     * default. From a driver that does not say, there is no other.
+     */
+    private static int defaultIsolationOf(Connection connection) throws SQLException {
+        try {
+            return connection.getMetaData().getDefaultTransactionIsolation();
+        } catch (SQLException | RuntimeException saysNothing) {
+            return connection.getTransactionIsolation();
+        }
+    }
+
     /** What a connection taken in goes back to at its return. */
     int ownNetworkTimeout() {
         return Math.max(0, ownNetworkTimeout);
@@ -1580,7 +1594,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             java.util.Iterator<PoolEntry> standing = entries.iterator();
             PoolEntry template = standing.hasNext() ? standing.next() : null;
             PoolEntry made = template == null
-                    ? new PoolEntry(connection, true, false, connection.getTransactionIsolation())
+                    ? new PoolEntry(connection, true, false, defaultIsolationOf(connection))
                     : new PoolEntry(connection, template.initialAutoCommit(),
                             template.initialReadOnly(), template.initialIsolation());
             made.credential(credentialTimes());

@@ -372,6 +372,34 @@ class ReadWriteSplitRoutingTest {
         }
     }
 
+    /**
+     * PostgreSQL's position is asked between two transactions. Asked in the next one, it left
+     * that open, and what may be set only between them was refused from then on.
+     */
+    @Test
+    void thePositionBehindACommitOpensNoTransaction() throws Exception {
+        split.readYourWrites(Duration.ofMillis(40));
+        try (Connection connection = split.getConnection()) {
+            connection.setAutoCommit(false);
+            connection.createStatement();
+            primary.calls.clear();
+            connection.commit();
+            assertEquals(List.of("commit[]", "setAutoCommit[true]", "createStatement[]",
+                    "setAutoCommit[false]"), primary.calls);
+            assertFalse(connection.getAutoCommit());
+            primary.calls.clear();
+        }
+        // An open one is not committed for it: what was not committed goes back.
+        split.readYourWrites(Duration.ofMillis(40));
+        try (Connection connection = split.getConnection()) {
+            connection.createStatement();
+            connection.setAutoCommit(false);
+            connection.createStatement();
+            primary.calls.clear();
+        }
+        assertEquals(List.of("createStatement[]"), primary.calls);
+    }
+
     @Test
     void aReadWaitsForTheReplicaAndGoesToThePrimaryWhenItStaysBehind() throws Exception {
         replica.inRecovery = true;
