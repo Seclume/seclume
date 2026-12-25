@@ -61,7 +61,7 @@ final class LocalStamps {
 
     Timestamp of(LocalDateTime fields) {
         long seconds = fields.toEpochSecond(ZoneOffset.UTC);
-        if (seconds < 0 || seconds >= END) {
+        if (seconds < 0 || seconds >= END) { // mutation-equivalent: (boundaries) both ways give the same
             return Timestamp.valueOf(fields);
         }
         int stretch = (int) (seconds >> STRETCH);
@@ -78,13 +78,16 @@ final class LocalStamps {
         return at;
     }
 
-    /** The one offset of the stretch from {@code start} on and a day to each side of it. */
+    /**
+     * The one offset of the stretch from {@code start} on. Looked at from a day before it to a
+     * day behind it, as if its local seconds were UTC: no zone is a day away from that.
+     */
     private int offsetIn(long start) {
         long from = start - DAY;
         long to = start + (1L << STRETCH) + DAY;
         int offset = rules.getOffset(Instant.ofEpochSecond(from)).getTotalSeconds();
-        ZoneOffsetTransition next = rules.nextTransition(Instant.ofEpochSecond(from - offset));
-        boolean changes = next != null && next.toEpochSecond() <= to - offset;
+        ZoneOffsetTransition next = rules.nextTransition(Instant.ofEpochSecond(from));
+        boolean changes = next != null && next.toEpochSecond() <= to; // mutation-equivalent: (<= to <) a second of the day too much
         return changes || !agrees(from, offset) || !agrees(to, offset) ? CHANGES : offset;
     }
 

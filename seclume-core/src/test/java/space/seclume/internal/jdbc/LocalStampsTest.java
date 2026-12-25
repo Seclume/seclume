@@ -41,7 +41,12 @@ class LocalStampsTest {
             TimeZone.getTimeZone("Europe/Vienna"), TimeZone.getTimeZone("America/New_York"),
             TimeZone.getTimeZone("Australia/Lord_Howe"), TimeZone.getTimeZone("Pacific/Apia"),
             TimeZone.getTimeZone("Africa/Casablanca"), TimeZone.getTimeZone("Asia/Kathmandu"),
-            TimeZone.getTimeZone("America/Caracas"), TimeZone.getTimeZone("GMT-03:30")}) {
+            TimeZone.getTimeZone("America/Caracas"), TimeZone.getTimeZone("GMT-03:30"),
+            // Two changes within a fortnight, the second taking the first back.
+            TimeZone.getTimeZone("America/Recife"), TimeZone.getTimeZone("Asia/Gaza"),
+            TimeZone.getTimeZone("America/Argentina/Tucuman"),
+            // By hand, with a name java.time knows another zone by.
+            new SimpleTimeZone(3_600_000, "Europe/Vienna", 3, 1, 0, 7_200_000, 8, 1, 0, 7_200_000)}) {
             in(zone, () -> {
                 LocalStamps stamps = LocalStamps.here();
                 LocalDateTime at = LocalDateTime.of(1969, 12, 30, 0, 0);
