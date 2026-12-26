@@ -18,7 +18,7 @@
     this is the proof, not the work.</description>
 
   <properties>
-    <spring.boot.version>4.2.0</spring.boot.version>
+    <spring.boot.version>4.2.1</spring.boot.version>
     <!-- The Hibernate that Spring Boot ${spring.boot.version} brings; its
          annotation processor writes the Jakarta Data repositories of the
          tests and has to be the same release. -->
@@ -141,7 +141,7 @@
     <dependency>
       <groupId>org.springframework.data</groupId>
       <artifactId>spring-data-jdbc</artifactId>
-      <version>4.2.0</version>
+      <version>4.2.1</version>
       <scope>test</scope>
     </dependency>
     <dependency>
