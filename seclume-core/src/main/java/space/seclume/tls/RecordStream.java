@@ -383,7 +383,7 @@ final class RecordStream implements AutoCloseable {
 
     /** Reads until {@code count} bytes are here behind the first {@code from} of the record. */
     private void readUpTo(int from, int count) throws IOException {
-        if (arrived >= from + count) {
+        if (arrived >= from + count) { // mutation-equivalent: (> for >=) with exactly all of it here the loop has nothing to read
             return;
         }
         ByteBuffer buffer = incoming.asByteBuffer().position(arrived).limit(from + count);
