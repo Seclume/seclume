@@ -4,7 +4,7 @@ What this pull request changes, why, and what shows that it works. It is kept up
 pull request is open, and it is rewritten for the next one. The user-facing account is
 `changelog/unreleased.md`, the findings are Round 24 in `REVIEWS.md`.
 
-It stands behind #435 and has a commit for each area, to be read one by one. The drivers share
+It has a commit for each area, to be read one by one from behind #435. The drivers share
 `ConnectionFacts`, `Given`, `Validation`, `AbstractXaResource` and the time limits in
 `seclume-core`, so their commits cannot be merged apart.
 
