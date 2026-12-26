@@ -2637,6 +2637,8 @@ c0f58b12039f152641e3e53a07acc12887012ef149fac83065a9785aac51de0e  org/apache/mav
 7458c23a0ceeb99210b2db695ff285cd08ebc2934bbc69e9fc1547149044783b  org/apache/maven/plugins/maven-shade-plugin/3.6.2/maven-shade-plugin-3.6.2.pom
 4a55cff79ca6326639181041b2ab1a6d9237661205c1f7f62db7bf85ccd7815f  org/apache/maven/plugins/maven-source-plugin/3.4.0/maven-source-plugin-3.4.0.jar
 4d6c4c0da7ce65b1af92964a111502e46d211df15026fb4f3c86dcc3bff62b5b  org/apache/maven/plugins/maven-source-plugin/3.4.0/maven-source-plugin-3.4.0.pom
+6f9735863acfe0bbfc07904746771471dfa8c53bcd3b27fc4a28713f4d65b39d  org/apache/maven/plugins/maven-source-plugin/3.5.0/maven-source-plugin-3.5.0.jar
+bf4c984030cd3d9f8f92e7d307a8ac5d518a53c53140005983c33ff5d4763b55  org/apache/maven/plugins/maven-source-plugin/3.5.0/maven-source-plugin-3.5.0.pom
 a67d0fee7dd2db3cf5678a6fa8bdcd8faa4c4454c2ce4a69c327e92b5a653015  org/apache/maven/plugins/maven-surefire-plugin/3.6.1/maven-surefire-plugin-3.6.1.jar
 80da92a71046396952147a158bbf824beaed602363a53f63aac2f53a9148f562  org/apache/maven/plugins/maven-surefire-plugin/3.6.1/maven-surefire-plugin-3.6.1.pom
 b8831c21b03fe27c161d316ad5abe009c3c9ae31be1c4eace5d58d68bad07549  org/apache/maven/plugins/maven-surefire-plugin/3.7.0/maven-surefire-plugin-3.7.0.jar
@@ -3633,6 +3635,8 @@ d3e2fcc8db5fd52c0c4ac2fe0d937e64da3df39b657093a1581b5fd463f9be64  org/pitest/pit
 122245f55d934cfd0df28be82c27d6fa231a17a70d02434af576579d41b63846  org/pitest/pitest-junit5-plugin/1.2.3/pitest-junit5-plugin-1.2.3.pom
 c565f4b907ce4b245f428837d0d982d2f13f7410fd87fc91c0c786298d73513f  org/pitest/pitest-maven/1.31.0/pitest-maven-1.31.0.jar
 d28db4634fe2fe57a569aaf553ed97ed3c1386edba5373b087e81f87117b3f82  org/pitest/pitest-maven/1.31.0/pitest-maven-1.31.0.pom
+fb643b27a9e1915171cc889cb7c3fe1fa805c3fb36d7d8af4a498a8c266457c2  org/pitest/pitest-maven/1.31.1/pitest-maven-1.31.1.jar
+92413b05c4a39f8160d28691efac2021cb8574ba02f5dc9f1c98ab89eb68dbf7  org/pitest/pitest-maven/1.31.1/pitest-maven-1.31.1.pom
 4f1e084bfc0da182474405fc4b8ae05445de5f036d35a1d7d4ce3b3259ee66ef  org/pitest/pitest-parent/1.31.0/pitest-parent-1.31.0.pom
 7b320958c19b31896f618d4b6f59ef27b5820ef9146a1f5d1ccedd7ce4b078de  org/pitest/pitest/1.31.0/pitest-1.31.0.jar
 4d32084cc2a48c12e2c853ebc1e7be0f4d2c36dcad65fadad17110ff87840d7a  org/pitest/pitest/1.31.0/pitest-1.31.0.pom
