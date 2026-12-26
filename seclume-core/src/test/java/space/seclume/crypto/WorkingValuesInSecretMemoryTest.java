@@ -8,7 +8,6 @@ import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,6 +22,7 @@ import org.junit.jupiter.api.parallel.Isolated;
 
 import space.seclume.internal.Entropy;
 import space.seclume.internal.OffHeapIo;
+import space.seclume.internal.OwnMemory;
 import space.seclume.internal.SecretMemory;
 import space.seclume.secret.SecretScope;
 
@@ -89,9 +89,7 @@ class WorkingValuesInSecretMemoryTest {
         long first = looked.get(ValueLayout.JAVA_LONG_UNALIGNED, 0);
         int length = (int) looked.byteSize();
         // The copy read is in secret memory as well, or the search would find itself.
-        try (SecretScope copy = SecretScope.allocateConfined(64 * 1024);
-             FileChannel memory = FileChannel.open(Path.of("/proc/self/mem"),
-                     StandardOpenOption.READ)) {
+        try (SecretScope copy = SecretScope.allocateConfined(64 * 1024)) {
             MemorySegment piece = copy.segment();
             for (String line : Files.readAllLines(Path.of("/proc/self/maps"))) {
                 String[] parts = line.split("\\s+");
@@ -103,16 +101,10 @@ class WorkingValuesInSecretMemoryTest {
                     continue;                       // no data of ours, a file's, or the heap
                 }
                 while (at < end) {
-                    ByteBuffer into = piece.asByteBuffer();
-                    int read;
-                    try {
-                        read = memory.read(into.limit((int) Math.min(into.capacity(), end - at)),
-                                at);
-                    } catch (IOException guarded) {
+                    long room = Math.min(piece.byteSize(), end - at);
+                    int read = (int) OwnMemory.read(at, piece.asSlice(0, room));
+                    if (read == 0) {
                         break;                      // secret pages, a guard page, gone by now
-                    }
-                    if (read <= 0) {
-                        break;
                     }
                     for (int i = 0; i <= read - length; i++) {
                         if (piece.get(ValueLayout.JAVA_LONG_UNALIGNED, i) == first
@@ -121,7 +113,7 @@ class WorkingValuesInSecretMemoryTest {
                             return true;
                         }
                     }
-                    at += read < into.capacity() || read < length ? read : read - length;
+                    at += read < piece.byteSize() || read < length ? read : read - length;
                 }
             }
         }

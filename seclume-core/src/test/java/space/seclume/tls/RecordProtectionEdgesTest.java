@@ -7,8 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.IOException;
-import java.io.RandomAccessFile;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -21,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 
 import space.seclume.crypto.HashAlgorithm;
+import space.seclume.internal.OwnMemory;
 import space.seclume.internal.SecretMemory;
 
 /**
@@ -209,11 +208,16 @@ class RecordProtectionEdgesTest {
                     assertEquals(-1, out.asSlice(0, length).mismatch(
                             MemorySegment.ofArray(text).asSlice(3)));
                     for (String name : new String[] {"content", "shortContent"}) {
-                        assertNull(own(one, name), "a copy was made: " + name);
-                        MemorySegment content = own(other, name);
-                        if (content != null) {
-                            assertEquals(-1, content.mismatch(arena.allocate(content.byteSize())),
-                                    "left in " + name);
+                        if (tls12 || takesPieces(one)) {
+                            assertNull(own(one, name), "a copy was made: " + name);
+                        }
+                        for (RecordProtection each : new RecordProtection[] {one, other}) {
+                            MemorySegment content = own(each, name);
+                            if (content != null) {
+                                assertEquals(-1,
+                                        content.mismatch(arena.allocate(content.byteSize())),
+                                        "left in " + name);
+                            }
                         }
                     }
                 }
@@ -234,14 +238,22 @@ class RecordProtectionEdgesTest {
             p.seal((byte) 23, MemorySegment.ofArray(new byte[9]), 0, 9, wire, 0);
             assertTrue(content == own(p, "shortContent"), "one for the life of the key");
             if (SecretMemory.inUse()) {
-                try (RandomAccessFile memory = new RandomAccessFile("/proc/self/mem", "r")) {
-                    memory.seek(content.address());
-                    assertThrows(IOException.class, memory::read, "read from outside");
-                    memory.seek(own(p, "content").address());
-                    assertEquals(0, memory.read(), "and an ordinary buffer can be");
-                }
+                MemorySegment one = arena.allocate(1);
+                assertEquals(0, OwnMemory.read(content.address(), one), "read from outside");
+                assertEquals(1, OwnMemory.read(own(p, "content").address(), one),
+                        "and an ordinary buffer can be");
             }
         }
+    }
+
+    /**
+     * Whether the cipher takes what it encrypts in pieces: TLS 1.3 has a byte behind the
+     * content. OpenSSL does; to Windows' own it goes in one, and so in a copy.
+     */
+    private static boolean takesPieces(RecordProtection protection) throws Exception {
+        java.lang.reflect.Field field = RecordProtection.class.getDeclaredField("key");
+        field.setAccessible(true);
+        return field.get(protection).getClass().getSimpleName().equals("OpenSslAesGcm");
     }
 
     private static MemorySegment own(RecordProtection protection, String name) throws Exception {
