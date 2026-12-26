@@ -34,12 +34,11 @@ final class RespReplyHandler extends ChannelInboundHandlerAdapter {
             // One buffer of what was kept and what came, and one that can be written to.
             in = ctx.alloc().buffer((held == null ? 0 : held.readableBytes()) + read.readableBytes());
             if (held != null) {
-                in.writeBytes(held);
-                held.release();
-                held = null;
+                in.writeBytes(held.duplicate());
+                drop();
             }
-            in.writeBytes(read);
-            read.release();
+            in.writeBytes(read.duplicate());
+            letGo(read);
         }
         ByteBuf buffer = in;
         int start = buffer.readerIndex();
@@ -63,7 +62,7 @@ final class RespReplyHandler extends ChannelInboundHandlerAdapter {
                 }
             });
         } catch (RuntimeException | Error failure) {
-            buffer.release();
+            letGo(buffer);
             throw failure;
         }
         if (passed == length) {
@@ -89,8 +88,20 @@ final class RespReplyHandler extends ChannelInboundHandlerAdapter {
 
     private void drop() {
         if (held != null) {
-            held.release();
+            letGo(held);
             held = null;
         }
+    }
+
+    /**
+     * Gives back a buffer that nothing has gone through the guard of yet. What is in it can be
+     * an error with the password in clear, and Netty puts a buffer into its pool as it is: the
+     * answer passed on was masked, and the copy it was made of stayed in native memory.
+     */
+    private static void letGo(ByteBuf buffer) {
+        if (!buffer.isReadOnly()) {
+            buffer.setZero(buffer.readerIndex(), buffer.readableBytes());
+        }
+        buffer.release();
     }
 }

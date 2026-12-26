@@ -124,8 +124,11 @@ public final class SeclumeNats {
     private static Options.Builder apply(Options.Builder builder, NatsSettings settings) {
         builder.server(settings.serverUri())
                 .dataPortType(SeclumeNatsDataPort.class.getName())
-                .connectionTimeout(Duration.ofMillis(Math.max(settings.connectTimeout, 1)))
-                .socketReadTimeoutMillis(settings.timeout);
+                .connectionTimeout(Duration.ofMillis(Math.max(settings.connectTimeout, 1)));
+        if (settings.timeout > 0) {
+            builder.socketReadTimeoutMillis(settings.timeout)
+                    .pingInterval(Duration.ofMillis(Math.max(settings.timeout / 3, 1)));
+        }
         if (settings.tls) {
             try {
                 builder.secure();

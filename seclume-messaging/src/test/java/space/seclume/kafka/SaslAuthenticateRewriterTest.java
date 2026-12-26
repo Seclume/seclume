@@ -224,6 +224,29 @@ class SaslAuthenticateRewriterTest {
         client.dispose();
     }
 
+    /**
+     * A client id, a user or a SCRAM name that begins as a placeholder does is none: every
+     * login of such a client failed, those too that carry no placeholder at all.
+     */
+    @Test
+    void aNameThatBeginsAsAPlaceholderDoesIsANameLikeAnyOther() throws Exception {
+        String user = "seclume-kafka-orders";
+        SaslClient client = new PlainClient(user, file("pw-name"));
+        byte[] message = client.evaluateChallenge(new byte[0]);
+        byte[] sent = rewrite(frame(message, (short) 2, user));
+        assertArrayEquals(("\0" + user + "\0pw-name").getBytes(StandardCharsets.UTF_8),
+                authBytes(sent, (short) 2));
+        client.dispose();
+        byte[] scram = ("n,,n=" + user + ",r=abcdef").getBytes(StandardCharsets.UTF_8);
+        for (short version : new short[] {0, 1, 2}) {
+            ByteBuffer request = frame(scram, version, user);
+            int size = request.remaining();
+            SeclumeSslEngine.Outgoing.Step step = new SaslAuthenticateRewriter().next(request);
+            assertEquals(null, step.replacement());
+            assertEquals(size, step.unchanged());
+        }
+    }
+
     @Test
     void aDisposedLoginLeavesNothingToSend() throws Exception {
         SaslClient client = new PlainClient("orders", file("pw"));

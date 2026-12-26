@@ -6,6 +6,7 @@ import java.io.OutputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.net.SocketException;
@@ -15,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.Arrays;
 
+import space.seclume.internal.GuardedReplies;
+import space.seclume.internal.KnownHosts;
 import space.seclume.internal.SocketTransport;
 import space.seclume.internal.TlsLayer;
 import space.seclume.internal.TlsLayers;
@@ -51,6 +54,8 @@ final class AmqpSocket extends Socket {
     private volatile TlsLayer tls;
     private volatile boolean closed;
     private int timeout;
+    private String host;
+    private int port;
 
     // the handshake, before Start-Ok has gone
     private boolean rewritten;
@@ -59,32 +64,39 @@ final class AmqpSocket extends Socket {
     private int frameLength = -1;                      // header, payload and end; -1 until known
 
     AmqpSocket(RabbitSettings settings) {
-        this.settings = settings;
+        this(settings, null);
     }
 
     /** One already connected over {@code connected}, for the tests of the handshake. */
     AmqpSocket(RabbitSettings settings, TlsLayer connected) {
         this.settings = settings;
         this.tls = connected;
+        this.host = settings.host;
+        this.port = settings.port;
     }
 
     @Override
-    public void connect(SocketAddress ignored, int connectTimeout) throws IOException {
+    public void connect(SocketAddress asked, int connectTimeout) throws IOException {
         if (transport != null) {
             throw new SocketException("already connected");
         }
-        SocketTransport opened = SocketTransport.connect(settings.host, settings.port,
+        choose(asked);
+        SocketTransport opened = SocketTransport.connect(host, port,
                 connectTimeout > 0 ? connectTimeout : settings.connectTimeout);
         try {
-            opened.networkTimeout(timeout > 0 ? timeout : settings.timeout);
+            opened.networkTimeout(settings.timeout);
             tls = TrustChoice.using(settings.trust, () -> {
                 try {
-                    return TlsLayers.start(TlsStack.SECLUME, opened, settings.host,
-                            settings.port, true);
+                    return TlsLayers.start(TlsStack.SECLUME, opened, host, port, true);
                 } catch (IOException e) {
                     throw new SQLException(e.getMessage(), "08001", e);
                 }
             });
+            // From here on as a java.net.Socket has it, whose timeout is the client's way of
+            // looking at its heartbeats every quarter of their interval: nothing came, and the
+            // connection goes on. A writer the broker holds back waits as long as it does.
+            opened.networkTimeout(0);
+            opened.readPatience(timeout);
             transport = opened;
         } catch (SQLException e) {
             opened.close();
@@ -96,8 +108,34 @@ final class AmqpSocket extends Socket {
     }
 
     @Override
-    public void connect(SocketAddress ignored) throws IOException {
-        connect(ignored, 0);
+    public void connect(SocketAddress asked) throws IOException {
+        connect(asked, 0);
+    }
+
+    /**
+     * The broker the client asks for: the URL's, or another that {@code cluster-hosts} lists and
+     * that is checked by a name of its own. Asked for one that is neither, this went to the
+     * URL's broker all the same - a list of addresses to fail over to was none, and nobody was
+     * told. An address by its digits is one a resolver made of the URL's host.
+     */
+    private void choose(SocketAddress asked) throws IOException {
+        if (!(asked instanceof InetSocketAddress wanted) || wanted.getHostString() == null) {
+            return;
+        }
+        String name = wanted.getHostString();
+        int at = wanted.getPort() > 0 ? wanted.getPort() : settings.port;
+        if (KnownHosts.same(name, settings.host) && at == settings.port) {
+            return;
+        }
+        if (KnownHosts.allowed(settings.clusterHosts, name)) {
+            host = name;
+            port = at;
+        } else if (!KnownHosts.isAddress(name)) {
+            throw new IOException("the RabbitMQ client was given the address " + name + ":" + at
+                    + ", which is not the seclume URL's broker " + settings.host + ":"
+                    + settings.port + " - the password goes there and to those that "
+                    + "cluster-hosts= lists");
+        }
     }
 
     private final InputStream in = new InputStream() {
@@ -114,7 +152,15 @@ final class AmqpSocket extends Socket {
             if (length == 0) {
                 return 0;
             }
-            return open().read(ByteBuffer.wrap(target, offset, length));
+            GuardedReplies login = answers;
+            if (login == null) {
+                return open().read(ByteBuffer.wrap(target, offset, length));
+            }
+            int read = login.read(target, offset, length, into -> open().read(into));
+            if (login.over()) {
+                answers = null;
+            }
+            return read;
         }
 
         @Override
@@ -122,6 +168,41 @@ final class AmqpSocket extends Socket {
             AmqpSocket.this.close();
         }
     };
+
+    /** The broker's answers until the login is over; null from then on. */
+    private volatile GuardedReplies answers = new GuardedReplies(new Frames());
+
+    /** An AMQP frame is type, channel and size, the payload, and an octet that ends it. */
+    private static final class Frames implements GuardedReplies.Units {
+
+        @Override
+        public int first(MemorySegment data, int length) throws IOException {
+            if (data.get(ValueLayout.JAVA_BYTE, 0) == 'A') {
+                return length;                       // "AMQP": another version, and the end
+            }
+            if (length < 7) {
+                return -1;
+            }
+            long size = 0;
+            for (int i = 3; i < 7; i++) {
+                size = size << 8 | (data.get(ValueLayout.JAVA_BYTE, i) & 0xff);
+            }
+            if (size > MAX_HANDSHAKE_FRAME) {
+                throw new IOException("a handshake frame of " + size + " bytes from the broker");
+            }
+            return length < 7 + size + 1 ? -1 : 7 + (int) size + 1;
+        }
+
+        /** Connection.Tune: the broker has taken the login. */
+        @Override
+        public boolean last(MemorySegment answer, int length) {
+            return length > 10 && answer.get(ValueLayout.JAVA_BYTE, 0) == FRAME_METHOD
+                    && answer.get(ValueLayout.JAVA_BYTE, 7) == 0
+                    && answer.get(ValueLayout.JAVA_BYTE, 8) == 10
+                    && answer.get(ValueLayout.JAVA_BYTE, 9) == 0
+                    && answer.get(ValueLayout.JAVA_BYTE, 10) == 30;
+        }
+    }
 
     private final OutputStream out = new OutputStream() {
         @Override
@@ -235,7 +316,7 @@ final class AmqpSocket extends Socket {
         int restFrom = at + 4 + responseLength;
         int restLength = payloadEnd - restFrom;
         byte[] user = settings.user.getBytes(StandardCharsets.UTF_8); // seclume-allow: the user name, which is public
-        space.seclume.jfr.Observed.secretUse("rabbitmq", settings.host + ":" + settings.port,
+        space.seclume.jfr.Observed.secretUse("rabbitmq", host + ":" + port,
                 "plain");
         try (SecretScope password = SecretScope.fromProvider(settings.secret)) {
             MemorySegment secret = password.segment();
@@ -266,6 +347,10 @@ final class AmqpSocket extends Socket {
                 MemorySegment.copy(bytes, restFrom, w, ValueLayout.JAVA_BYTE, p, restLength);
                 p += restLength;
                 w.set(ValueLayout.JAVA_BYTE, p++, FRAME_END);
+                GuardedReplies login = answers;
+                if (login != null) {
+                    login.sending(secret, password.length());
+                }
                 open().write(w.asSlice(0, p).asByteBuffer());
             }
         }
@@ -332,11 +417,7 @@ final class AmqpSocket extends Socket {
         timeout = millis;
         SocketTransport current = transport;
         if (current != null) {
-            try {
-                current.networkTimeout(millis);
-            } catch (IOException e) {
-                throw new SocketException(e.getMessage());
-            }
+            current.readPatience(millis);
         }
     }
 
@@ -372,13 +453,13 @@ final class AmqpSocket extends Socket {
 
     @Override
     public int getPort() {
-        return settings.port;
+        return port;
     }
 
     @Override
     public InetAddress getInetAddress() {
         try {
-            return InetAddress.getByName(settings.host);
+            return InetAddress.getByName(host);
         } catch (UnknownHostException e) {
             return null;
         }
@@ -397,6 +478,10 @@ final class AmqpSocket extends Socket {
     @Override
     public void close() {
         closed = true;
+        GuardedReplies login = answers;
+        if (login != null) {
+            login.close();
+        }
         TlsLayer current = tls;
         if (current != null) {
             try {

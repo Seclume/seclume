@@ -2,10 +2,11 @@ package space.seclume.rabbitmq;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
+import space.seclume.internal.KnownHosts;
 import space.seclume.internal.TrustChoice;
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 
@@ -26,7 +27,10 @@ import space.seclume.secret.SecretProviders;
  *       password - or a token, for RabbitMQ's OAuth 2 plugin, which takes it
  *       in the same place;
  *   <li>{@code tlsRootCert} or {@code tlsPin} for a CA the JVM does not know,
- *       {@code connectTimeout} and {@code timeout} in milliseconds.
+ *       {@code connectTimeout} and {@code timeout} in milliseconds, the second for the TLS
+ *       handshake - after it a silent broker is found by the client's heartbeats;
+ *   <li>{@code cluster-hosts} for the other brokers of a cluster: hosts or {@code .suffixes},
+ *       separated by commas.
  * </ul>
  */
 final class RabbitSettings {
@@ -39,10 +43,12 @@ final class RabbitSettings {
     final int connectTimeout;
     final int timeout;
     final SecretProvider secret;
+    /** Brokers beside the URL's that the client may be sent to. */
+    final java.util.List<String> clusterHosts;
 
     private RabbitSettings(String host, int port, String virtualHost, String user,
                            TrustChoice.Choice trust, int connectTimeout, int timeout,
-                           SecretProvider secret) {
+                           SecretProvider secret, java.util.List<String> clusterHosts) {
         this.host = host;
         this.port = port;
         this.virtualHost = virtualHost;
@@ -51,6 +57,7 @@ final class RabbitSettings {
         this.connectTimeout = connectTimeout;
         this.timeout = timeout;
         this.secret = secret;
+        this.clusterHosts = clusterHosts;
     }
 
     static RabbitSettings of(String url) {
@@ -67,16 +74,7 @@ final class RabbitSettings {
         if (uri.getHost() == null) {
             throw new IllegalArgumentException("no host in the RabbitMQ URL");
         }
-        Map<String, String> options = new LinkedHashMap<>();
-        if (uri.getRawQuery() != null) {
-            for (String pair : uri.getRawQuery().split("&")) {
-                int equals = pair.indexOf('=');
-                if (equals > 0) {
-                    options.put(decode(pair.substring(0, equals)),
-                            decode(pair.substring(equals + 1)));
-                }
-            }
-        }
+        Map<String, String> options = UrlOptions.keepingPlus(uri.getRawQuery());
         String user = options.remove("user");
         if (user == null || user.isEmpty()) {
             throw new IllegalArgumentException("a RabbitMQ URL needs user=");
@@ -86,6 +84,7 @@ final class RabbitSettings {
         }
         int connectTimeout = number(options.remove("connectTimeout"), 10_000, "connectTimeout");
         int timeout = number(options.remove("timeout"), 60_000, "timeout");
+        java.util.List<String> clusterHosts = KnownHosts.list(options.remove("cluster-hosts"));
         TrustChoice.Choice trust = TrustChoice.take(options, "");
         if (!options.containsKey("provider")) {
             throw new IllegalArgumentException("no secret named: add provider= and its options "
@@ -95,7 +94,8 @@ final class RabbitSettings {
         String virtualHost = path == null || path.length() <= 1 ? "/"
                 : decode(path.substring(1));
         return new RabbitSettings(uri.getHost(), uri.getPort() >= 0 ? uri.getPort() : 5671,
-                virtualHost, user, trust, connectTimeout, timeout, SecretProviders.of(options));
+                virtualHost, user, trust, connectTimeout, timeout, SecretProviders.of(options),
+                clusterHosts);
     }
 
     private static int number(String text, int otherwise, String name) {

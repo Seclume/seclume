@@ -54,9 +54,21 @@ class AmqpStartOkTest {
             bytes.writeBytes(copy);
         }
 
+        /** What the broker says, one array a read. */
+        final java.util.ArrayDeque<byte[]> says = new java.util.ArrayDeque<>();
+
         @Override
         public int read(ByteBuffer target) {
-            return -1;
+            byte[] next = says.poll();
+            if (next == null) {
+                return -1;
+            }
+            int n = Math.min(target.remaining(), next.length);
+            target.put(next, 0, n);
+            if (n < next.length) {
+                says.push(Arrays.copyOfRange(next, n, next.length));
+            }
+            return n;
         }
 
         @Override
@@ -163,6 +175,100 @@ class AmqpStartOkTest {
 
     private static byte[] expected(byte[]... after) {
         return concat(concat(HEADER, startOk("app", PASSWORD)), concat(after));
+    }
+
+    // ---- what the broker answers ---------------------------------------------------
+
+    /** Connection.Close with a text, as a refused login is answered; and Connection.Tune. */
+    private static byte[] close(String text) {
+        return frame(1, 0, concat(new byte[] {0, 10, 0, 50, 1, (byte) 0x93}, shortString(text),
+                new byte[4]));
+    }
+
+    private static final byte[] TUNE = frame(1, 0, new byte[] {0, 10, 0, 30, 0, 0, 0, 2, 0, 0, 0, 60});
+
+    /**
+     * A broker, or whatever stands in front of it, that repeats the password in its refusal:
+     * the client makes a String of that, an exception and a line in the log.
+     */
+    @Test
+    void aPasswordTheBrokerRepeatsIsTakenOut() throws Exception {
+        for (int piece : new int[] {1, 5, 4096}) {
+            OutputStream out = connected();
+            out.write(HEADER);
+            out.write(startOk());
+            byte[] said = close("ACCESS_REFUSED for " + PASSWORD + " there");
+            for (int at = 0; at < said.length; at += piece) {
+                wire.says.add(Arrays.copyOfRange(said, at, Math.min(said.length, at + piece)));
+            }
+            String heard = new String(socket.getInputStream().readAllBytes(),
+                    StandardCharsets.ISO_8859_1);
+            assertEquals(new String(said, StandardCharsets.ISO_8859_1).replace(PASSWORD,
+                    "*".repeat(PASSWORD.length())), heard);
+            socket.close();
+        }
+    }
+
+    /** From Tune on the login is over, and a message may say what it likes. */
+    @Test
+    void behindTheLoginEverythingPassesAsItIs() throws Exception {
+        OutputStream out = connected();
+        out.write(HEADER);
+        out.write(startOk());
+        byte[] message = frame(3, 1, PASSWORD.getBytes(StandardCharsets.US_ASCII));
+        wire.says.add(concat(TUNE, message));
+        wire.says.add(message);
+        assertArrayEquals(concat(TUNE, message, message),
+                socket.getInputStream().readAllBytes());
+    }
+
+    @Test
+    void anAnswerThatIsNoFrameOfTheLoginEndsIt() throws Exception {
+        connected();
+        wire.says.add("AMQP\u0000\u0000\u0009\u0001".getBytes(StandardCharsets.ISO_8859_1));
+        assertEquals(8, socket.getInputStream().readAllBytes().length, "another version's header");
+        connected();
+        wire.says.add(new byte[] {1, 0, 0, 0x7f, 0, 0, 0, 1});
+        assertThrows(IOException.class, () -> socket.getInputStream().read());
+    }
+
+    // ---- which broker ---------------------------------------------------------------
+
+    private static String chosen(String more, java.net.SocketAddress asked) throws Exception {
+        AmqpSocket socket = new AmqpSocket(RabbitSettings.of("amqps://mq.example.com?user=app"
+                + "&provider=file&path=/run/secrets/rabbit" + more));
+        java.lang.reflect.Method choose = AmqpSocket.class.getDeclaredMethod("choose",
+                java.net.SocketAddress.class);
+        choose.setAccessible(true);
+        try {
+            choose.invoke(socket, asked);
+        } catch (java.lang.reflect.InvocationTargetException refused) {
+            return refused.getCause().getMessage();
+        }
+        java.lang.reflect.Field host = AmqpSocket.class.getDeclaredField("host");
+        host.setAccessible(true);
+        return host.get(socket) + ":" + socket.getPort();
+    }
+
+    private static java.net.InetSocketAddress at(String host, int port) {
+        return java.net.InetSocketAddress.createUnresolved(host, port);
+    }
+
+    /** Asked for another broker the socket went to the URL's, without a word: no failover. */
+    @Test
+    void aBrokerIsTheOneAskedForOrNone() throws Exception {
+        assertEquals("mq.example.com:5671", chosen("", null));
+        assertEquals("mq.example.com:5671", chosen("", at("MQ.example.com", 5671)));
+        assertEquals("mq.example.com:5671", chosen("", at("mq.example.com", 0)));
+        assertEquals("mq.example.com:5671", chosen("", at("10.0.0.4", 5671)),
+                "what a resolver made of the name");
+        assertTrue(chosen("", at("mq2.example.com", 5671)).contains("cluster-hosts="));
+        assertTrue(chosen("", at("mq.example.com", 5672)).contains("mq.example.com:5672"));
+        String cluster = "&cluster-hosts=mq2.example.com,.rabbit.internal,mq.example.com";
+        assertEquals("mq2.example.com:5671", chosen(cluster, at("mq2.example.com", 0)));
+        assertEquals("a.rabbit.internal:7777", chosen(cluster, at("a.rabbit.internal", 7777)));
+        assertEquals("mq.example.com:5672", chosen(cluster, at("mq.example.com", 5672)));
+        assertTrue(chosen(cluster, at("mq3.example.com", 5671)).contains("is not the seclume URL's"));
     }
 
     // ---- what goes through --------------------------------------------------------

@@ -2,10 +2,11 @@ package space.seclume.nats;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
+import space.seclume.internal.KnownHosts;
 import space.seclume.internal.TrustChoice;
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 
@@ -30,8 +31,15 @@ import space.seclume.secret.SecretProviders;
  *       native memory; {@code user=} (or {@code auth=password}) writes the
  *       password into {@code CONNECT} from native memory; {@code auth=token}
  *       writes the token into {@code CONNECT} from native memory;
- *   <li>{@code tlsRootCert} or {@code tlsPin} for a CA the JVM does not know,
- *       {@code connectTimeout} and {@code timeout} in milliseconds.
+ *   <li>{@code tlsRootCert} or {@code tlsPin} for a CA the JVM does not know;
+ *   <li>{@code cluster-hosts=} for the other servers of a cluster, where each has a certificate
+ *       of its own: a host, a {@code .suffix} or {@code *}, separated by commas. They are
+ *       checked by their own name and may be given the credential. Without it every server
+ *       has to have a certificate for the URL's host;
+ *   <li>{@code connectTimeout} in milliseconds, which the TLS handshake has as well, and
+ *       {@code timeout} for a read, none by default. jnats finds a dead server by its pings;
+ *       with {@code timeout} it sends them three times as often as that, so that a quiet
+ *       connection is not taken for a dead one.
  * </ul>
  */
 final class NatsSettings {
@@ -50,12 +58,15 @@ final class NatsSettings {
     final String user;
     final TrustChoice.Choice trust;
     final int connectTimeout;
+    /** For a read; 0, unless the URL has one, for as long as it takes. */
     final int timeout;
     final SecretProvider secret;
+    /** Servers beside the URL's that are checked by a name of their own. */
+    final java.util.List<String> clusterHosts;
 
     private NatsSettings(String host, int port, boolean tls, AuthMode mode, String user,
                          TrustChoice.Choice trust, int connectTimeout, int timeout,
-                         SecretProvider secret) {
+                         SecretProvider secret, java.util.List<String> clusterHosts) {
         this.host = host;
         this.port = port;
         this.tls = tls;
@@ -65,6 +76,7 @@ final class NatsSettings {
         this.connectTimeout = connectTimeout;
         this.timeout = timeout;
         this.secret = secret;
+        this.clusterHosts = clusterHosts;
     }
 
     static NatsSettings of(String spec) {
@@ -96,7 +108,8 @@ final class NatsSettings {
                     + "(not nats://): the secret is sent inside CONNECT and is never sent in the "
                     + "clear");
         }
-        if (!tls && !Boolean.parseBoolean(options.remove("allowPlaintext"))) {
+        String plaintext = options.remove("allowPlaintext");
+        if (!tls && !Boolean.parseBoolean(plaintext)) {
             throw new IllegalArgumentException("NATS challenge logins require tls:// to prevent relay "
                     + "of the challenge and signature. Only on a trusted network, set allowPlaintext=true");
         }
@@ -108,8 +121,13 @@ final class NatsSettings {
                     + auth);
         }
         int connectTimeout = number(options.remove("connectTimeout"), 10_000, "connectTimeout");
-        int timeout = number(options.remove("timeout"), 60_000, "timeout");
+        int timeout = number(options.remove("timeout"), 0, "timeout");
+        java.util.List<String> clusterHosts = KnownHosts.list(options.remove("cluster-hosts"));
         TrustChoice.Choice trust = TrustChoice.take(options, "");
+        if (!tls && trust != null) {
+            throw new IllegalArgumentException("tlsPin and tlsRootCert say whom to trust, and "
+                    + "nats:// has no TLS to check anybody with - write tls://");
+        }
         if (!options.containsKey("provider")) {
             throw new IllegalArgumentException("no secret named: add provider= and its options "
                     + "(provider=file&path=/run/secrets/nats, provider=vault&...)");
@@ -119,7 +137,7 @@ final class NatsSettings {
         }
         int port = uri.getPort() >= 0 ? uri.getPort() : 4222;
         return new NatsSettings(uri.getHost(), port, tls, mode, user, trust, connectTimeout,
-                timeout, SecretProviders.of(options));
+                timeout, SecretProviders.of(options), clusterHosts);
     }
 
     static SecretProvider providerOf(String spec) {
@@ -147,17 +165,7 @@ final class NatsSettings {
     }
 
     static Map<String, String> parseQuery(String query) {
-        Map<String, String> options = new LinkedHashMap<>();
-        if (query != null) {
-            for (String pair : query.split("&")) {
-                int equals = pair.indexOf('=');
-                if (equals > 0) {
-                    options.put(decode(pair.substring(0, equals)),
-                            decode(pair.substring(equals + 1)));
-                }
-            }
-        }
-        return options;
+        return UrlOptions.keepingPlus(query);
     }
 
     private static AuthMode resolveMode(String auth, String user) {

@@ -74,6 +74,13 @@ public final class SeclumeOAuthBearerLoginModule implements LoginModule {
         LoginOptions.Parsed parsed = LoginOptions.parse("SeclumeOAuthBearerLoginModule", rest,
                 false);
         Map<String, String> settings = parsed.settings();
+        for (String grant : new String[] {"client-id", "client-auth", "scope"}) {
+            if (!settings.containsKey("token-url") && settings.containsKey(grant)) {
+                throw new IllegalArgumentException(grant + " is for the token endpoint, and "
+                        + "there is no token-url: the secret would be taken for the token itself "
+                        + "and go to the broker");
+            }
+        }
         if (!settings.containsKey("token-url") && !settings.containsKey("max-length")
                 && !settings.containsKey("maxLength")) {
             settings.put("max-length", "16384");        // a JWT, not a password

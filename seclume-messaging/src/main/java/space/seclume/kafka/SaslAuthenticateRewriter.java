@@ -214,17 +214,6 @@ final class SaslAuthenticateRewriter implements SeclumeSslEngine.Outgoing,
     /** The request rebuilt with the secret, or null when it carries no placeholder. */
     Step replace(ByteBuffer plain, int at, int total) throws IOException {
         int end = at + total;
-        int placeholder = indexOf(plain, at, end, SaslPlaceholders.PREFIX);
-        if (placeholder < 0) {
-            return null;
-        }
-        int placeholderEnd = placeholder + SaslPlaceholders.PREFIX.length;
-        while (placeholderEnd < end && SaslPlaceholders.placeholderChar(plain.get(placeholderEnd))) {
-            placeholderEnd++;
-        }
-        byte[] name = new byte[placeholderEnd - placeholder];
-        plain.get(placeholder, name);
-
         short version = plain.getShort(at + 6);
         boolean flexible = version >= 2;
         int p = at + 12;                                     // after size, key, version, id
@@ -245,11 +234,24 @@ final class SaslAuthenticateRewriter implements SeclumeSslEngine.Outgoing,
             authStart = p + 4;
         }
         long authEnd = authStart + authLength;
-        if (authLength < 0 || authEnd > end || placeholder < authStart
-                || placeholderEnd > authEnd) {
+        if (authLength < 0 || authEnd > end) {
+            throw new IOException("a SaslAuthenticate request whose auth bytes are longer than "
+                    + "itself - not sent");
+        }
+        if (SaslPlaceholders.find(plain, at, authStart) >= 0
+                || SaslPlaceholders.find(plain, (int) authEnd, end) >= 0) {
             throw new IOException("a placeholder outside the auth bytes of a SaslAuthenticate "
                     + "request - not sent");
         }
+        // A whole placeholder: a client id, or a user, may begin as one does, and every login
+        // of that client failed.
+        int placeholder = SaslPlaceholders.find(plain, authStart, (int) authEnd);
+        if (placeholder < 0) {
+            return null;
+        }
+        int placeholderEnd = placeholder + SaslPlaceholders.LENGTH;
+        byte[] name = new byte[SaslPlaceholders.LENGTH];
+        plain.get(placeholder, name);
         if (refusal != null) {
             throw new IOException(refusal);
         }
@@ -332,18 +334,5 @@ final class SaslAuthenticateRewriter implements SeclumeSslEngine.Outgoing,
         }
         out[n++] = (byte) value;
         return java.util.Arrays.copyOf(out, n);
-    }
-
-    private static int indexOf(ByteBuffer in, int from, int to, byte[] what) {
-        outer:
-        for (int i = from; i <= to - what.length; i++) {
-            for (int j = 0; j < what.length; j++) {
-                if (in.get(i + j) != what[j]) {
-                    continue outer;
-                }
-            }
-            return i;
-        }
-        return -1;
     }
 }

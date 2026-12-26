@@ -30,7 +30,10 @@ import com.rabbitmq.client.DefaultSaslConfig;
  * {@link AmqpSocket}); after that they are a pipe, and channels, publishing,
  * consumers, confirms and automatic recovery are the client's as always.
  *
- * <p>Host, port, virtual host and user are set from the URL. Everything else -
+ * <p>Host, port, virtual host and user are set from the URL. The other brokers of a cluster,
+ * for {@code newConnection(List<Address>)}, are named with {@code cluster-hosts=}: the password
+ * goes to them and to the URL's host, each checked by its own name, and to nobody else.
+ * Everything else -
  * heartbeats, recovery, executors - the application may set on the factory as
  * it would; the password, the user, the SASL mechanism and the socket factory
  * are this class's, and a password set on the factory is refused at connect.
@@ -63,7 +66,7 @@ public final class SeclumeRabbit {
             @Override
             public Socket createSocket(String host, int port) throws IOException {
                 Socket socket = createSocket();
-                socket.connect(null);
+                socket.connect(java.net.InetSocketAddress.createUnresolved(host, port));
                 return socket;
             }
 

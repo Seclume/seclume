@@ -3,11 +3,12 @@ package space.seclume.redis;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import space.seclume.internal.KnownHosts;
 import space.seclume.internal.TrustChoice;
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 
@@ -29,7 +30,7 @@ record RedisUrl(List<Node> nodes, String user, String sentinelMasterId, String s
     /** Whether {@code host:port} is one of the URL's own nodes - the Sentinels, with a master id. */
     boolean isListedNode(String host, int port) {
         for (Node node : nodes) {
-            if (node.host().equalsIgnoreCase(host) && node.port() == port) {
+            if (node.port() == port && KnownHosts.same(node.host(), host)) {
                 return true;
             }
         }
@@ -45,19 +46,12 @@ record RedisUrl(List<Node> nodes, String user, String sentinelMasterId, String s
      * send the password where it pointed.
      */
     boolean mayReceive(String host) {
-        String name = host.toLowerCase(java.util.Locale.ROOT);
         for (Node node : nodes) {
-            if (node.host().equalsIgnoreCase(name)) {
+            if (KnownHosts.same(node.host(), host)) {
                 return true;
             }
         }
-        for (String allowed : discovered) {
-            if (allowed.equals("*") || allowed.equals(name)
-                    || (allowed.startsWith(".") && name.endsWith(allowed))) {
-                return true;
-            }
-        }
-        return false;
+        return KnownHosts.allowed(discovered, host);
     }
 
     record Node(String host, int port) {
@@ -119,15 +113,7 @@ record RedisUrl(List<Node> nodes, String user, String sentinelMasterId, String s
         if (authority.isEmpty() || authority.contains("/")) {
             throw new IllegalArgumentException("a Redis URL names a host: redis://host:port?...");
         }
-        Map<String, String> options = new LinkedHashMap<>();
-        if (query != null) {
-            for (String pair : query.split("&")) {
-                int equals = pair.indexOf('=');
-                if (equals > 0) {
-                    options.put(decode(pair.substring(0, equals)), decode(pair.substring(equals + 1)));
-                }
-            }
-        }
+        Map<String, String> options = UrlOptions.of(query);
         String sentinelMasterId = removeFirst(options, "sentinelMasterId", "sentinel-master-id",
                 "sentinelMaster");
         if (sentinelMasterId != null && sentinelMasterId.isBlank()) {
@@ -146,14 +132,7 @@ record RedisUrl(List<Node> nodes, String user, String sentinelMasterId, String s
         List<String> discovered = new ArrayList<>();
         for (String key : new String[] {"cluster-hosts", "clusterHosts", "master-hosts",
                 "masterHosts"}) {
-            String value = options.remove(key);
-            if (value != null) {
-                for (String one : value.split(",")) {
-                    if (!one.isBlank()) {
-                        discovered.add(one.trim().toLowerCase(java.util.Locale.ROOT));
-                    }
-                }
-            }
+            discovered.addAll(KnownHosts.list(options.remove(key)));
         }
         // A cluster asked over plain redis:// names its nodes in answers anybody
         // on the way can write: the data would go where they say. Allowed only
@@ -166,23 +145,24 @@ record RedisUrl(List<Node> nodes, String user, String sentinelMasterId, String s
                     + plainDiscovery + "'");
         }
         boolean allowPlainDiscovery = "true".equals(plainDiscovery);
-        int connectTimeout = Integer.parseInt(options.getOrDefault("connectTimeout", "5000"));
-        int timeout = Integer.parseInt(options.getOrDefault("timeout", "2000"));
-        options.remove("connectTimeout");
-        options.remove("timeout");
+        if (sentinelMasterId == null && (sentinelUser != null || sentinelAuth != null)) {
+            throw new IllegalArgumentException("sentinelUser and sentinelAuth are for a Sentinel, "
+                    + "and this URL names none: add sentinelMasterId=<name>");
+        }
+        int connectTimeout = millis(options.remove("connectTimeout"), 5000, 1, "connectTimeout");
+        int timeout = millis(options.remove("timeout"), 2000, 0, "timeout");
         TrustChoice.Choice trust = TrustChoice.take(options, "");
-        Map<String, String> sentinelOptions = new LinkedHashMap<>();
-        var iterator = options.entrySet().iterator();
-        while (iterator.hasNext()) {
-            Map.Entry<String, String> entry = iterator.next();
-            if (entry.getKey().startsWith("sentinel-")) {
-                sentinelOptions.put(entry.getKey().substring("sentinel-".length()),
-                        entry.getValue());
-                iterator.remove();
-            } else if (entry.getKey().equals("sentinelPassword")) {
-                sentinelOptions.put("password", entry.getValue());
-                iterator.remove();
-            }
+        if (!tls && trust != null) {
+            // One letter short of "only this server": the password went out in the clear.
+            throw new IllegalArgumentException("tlsPin and tlsRootCert say whom to trust, and "
+                    + scheme + ":// has no TLS to check anybody with - write "
+                    + scheme.replace("redis", "rediss") + "://");
+        }
+        Map<String, String> sentinelOptions = UrlOptions.nested(options, "sentinel-");
+        options.keySet().removeIf(name -> name.startsWith("sentinel-"));
+        String inline = options.remove("sentinelPassword");
+        if (inline != null) {
+            sentinelOptions.put("password", inline);         // and refused, as one is anywhere
         }
         SecretProvider secret = SecretProviders.of(options);
         SecretProvider sentinelSecret = null;
@@ -194,6 +174,23 @@ record RedisUrl(List<Node> nodes, String user, String sentinelMasterId, String s
         return new RedisUrl(List.copyOf(nodes), user, sentinelMasterId, sentinelUser,
                 sentinelSecret, tls, trust, connectTimeout, timeout, secret,
                 List.copyOf(discovered), allowPlainDiscovery);
+    }
+
+    private static int millis(String text, int otherwise, int least, String name) {
+        if (text == null) {
+            return otherwise;
+        }
+        int value;
+        try {
+            value = Integer.parseInt(text.trim());
+        } catch (NumberFormatException e) {
+            value = -1;
+        }
+        if (value < least) {
+            throw new IllegalArgumentException(name + " is a number of milliseconds, " + least
+                    + " or more");
+        }
+        return value;
     }
 
     private static List<Node> parseNodes(String authority, int defaultPort) {

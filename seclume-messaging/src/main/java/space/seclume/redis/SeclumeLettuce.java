@@ -96,12 +96,14 @@ public final class SeclumeLettuce {
         String sentinelPlaceholder = parsed.sentinelSecret() != null
                 ? RespPasswordRewriter.newPlaceholder() : null;
         ClientResources resources = DefaultClientResources.builder()
+                .addressResolverGroup(new AskedNames(
+                        DefaultClientResources.DEFAULT_ADDRESS_RESOLVER_GROUP))
                 .nettyCustomizer(customizer(parsed, placeholder, sentinelPlaceholder)).build();
         OwningClient client = new OwningClient(resources,
                 uri(parsed, placeholder, sentinelPlaceholder));
         client.setOptions(ClientOptions.builder()
                 .socketOptions(SocketOptions.builder()
-                        .connectTimeout(Duration.ofMillis(Math.max(parsed.connectTimeout(), 1)))
+                        .connectTimeout(Duration.ofMillis(parsed.connectTimeout()))
                         .build())
                 .build());
         return client;
@@ -134,6 +136,8 @@ public final class SeclumeLettuce {
         String sentinelPlaceholder = parsed.sentinelSecret() != null
                 ? RespPasswordRewriter.newPlaceholder() : null;
         ClientResources resources = DefaultClientResources.builder()
+                .addressResolverGroup(new AskedNames(
+                        DefaultClientResources.DEFAULT_ADDRESS_RESOLVER_GROUP))
                 .nettyCustomizer(customizer(parsed, placeholder, sentinelPlaceholder)).build();
         return new Prepared(uri(parsed, placeholder, sentinelPlaceholder), resources);
     }
@@ -164,6 +168,8 @@ public final class SeclumeLettuce {
         }
         String placeholder = RespPasswordRewriter.newPlaceholder();
         ClientResources resources = DefaultClientResources.builder()
+                .addressResolverGroup(new AskedNames(
+                        DefaultClientResources.DEFAULT_ADDRESS_RESOLVER_GROUP))
                 .nettyCustomizer(customizer(parsed, placeholder, null)).build();
         List<RedisURI> uris = new ArrayList<>(parsed.nodes().size());
         for (RedisUrl.Node node : parsed.nodes()) {
@@ -172,14 +178,14 @@ public final class SeclumeLettuce {
         OwningClusterClient cluster = new OwningClusterClient(resources, uris);
         cluster.setOptions(ClusterClientOptions.builder()
                 .socketOptions(SocketOptions.builder()
-                        .connectTimeout(Duration.ofMillis(Math.max(parsed.connectTimeout(), 1)))
+                        .connectTimeout(Duration.ofMillis(parsed.connectTimeout()))
                         .build())
                 .build());
         return cluster;
     }
 
     private static RedisURI uri(RedisUrl url, String placeholder, String sentinelPlaceholder) {
-        Duration timeout = Duration.ofMillis(Math.max(url.timeout(), 1));
+        Duration timeout = Duration.ofMillis(url.timeout());
         if (url.sentinelMasterId() != null) {
             RedisUrl.Node first = url.nodes().get(0);
             RedisURI.Builder builder = RedisURI.Builder
@@ -212,7 +218,7 @@ public final class SeclumeLettuce {
     private static RedisURI nodeUri(RedisUrl.Node node, RedisUrl url, String placeholder) {
         RedisURI.Builder uri = RedisURI.Builder.redis(node.host(), node.port())
                 .withSsl(false)                     // seclume's TLS, below Lettuce
-                .withTimeout(Duration.ofMillis(Math.max(url.timeout(), 1)));
+                .withTimeout(Duration.ofMillis(url.timeout()));
         return (url.user() == null ? uri.withPassword(placeholder.toCharArray())
                 : uri.withAuthentication(url.user(), placeholder.toCharArray())).build();
     }
@@ -265,7 +271,7 @@ public final class SeclumeLettuce {
                         if (url.tls()) {
                             SslHandler tls = new SslHandler(new SeclumeSslEngine(
                                     host, port, url.trust(), rewriter));
-                            tls.setHandshakeTimeoutMillis(Math.max(url.connectTimeout(), 1));
+                            tls.setHandshakeTimeoutMillis(url.connectTimeout());
                             ctx.pipeline().addBefore(ctx.name(), "seclume-tls", tls);
                         } else {
                             ctx.pipeline().addBefore(ctx.name(), "seclume-password",

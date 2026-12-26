@@ -1,7 +1,7 @@
 package space.seclume.redis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.foreign.MemorySegment;
@@ -63,7 +63,13 @@ class RespPasswordRewriterTest {
         String theirs = RespPasswordRewriter.newPlaceholder();
         String command = "*2\r\n$4\r\nAUTH\r\n$" + theirs.length() + "\r\n" + theirs + "\r\n";
         RespPasswordRewriter rewriter = new RespPasswordRewriter(ours, file("pw"));
-        assertFalse(rewriter.contains(ByteBuffer.wrap(command.getBytes(StandardCharsets.US_ASCII))));
+        ByteBuffer plain = ByteBuffer.wrap(command.getBytes(StandardCharsets.US_ASCII));
+        plain.position(rewriter.through(plain));
+        while (plain.hasRemaining()) {
+            var step = rewriter.next(plain);
+            assertNull(step.replacement());
+            plain.position(plain.position() + step.unchanged());
+        }
         assertEquals(command, rewrite(ours, "pw", command));
     }
 

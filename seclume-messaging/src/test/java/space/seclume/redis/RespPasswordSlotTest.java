@@ -103,7 +103,7 @@ class RespPasswordSlotTest {
         // The handler hands writes without the placeholder to observe(), the
         // engine hands everything to next(); both have to keep the place.
         String before = command("SET", "k", "v") + command("GET", "AUTH") + command("PING");
-        rewriter.observe(ByteBuffer.wrap(before.getBytes(StandardCharsets.US_ASCII)));
+        rewriter.through(ByteBuffer.wrap(before.getBytes(StandardCharsets.US_ASCII)));
         assertEquals(command("AUTH", "orders", PASSWORD),
                 sent(command("AUTH", "orders", placeholder)));
     }
@@ -335,7 +335,7 @@ class RespPasswordSlotTest {
             at = 0;
             while (at < before.length()) {
                 int end = Math.min(before.length(), at + 1 + random.nextInt(30_000));
-                rewriter.observe(ByteBuffer.wrap(stream.substring(at, end)
+                rewriter.through(ByteBuffer.wrap(stream.substring(at, end)
                         .getBytes(StandardCharsets.US_ASCII)));
                 at = end;
             }
