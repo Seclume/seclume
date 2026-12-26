@@ -411,7 +411,8 @@ not its name - and a recording needs no secret named:
   `..._URL`, `..._NAME`, ...) is not one, nor are `PWD` and `OLDPWD`, nor is
   a value `true`, `false`, `none` or masked already. A value shorter than 4 characters, or a number
   shorter than 6 digits, would be found all over the file: it is not looked for, and is named as
-  `NOT LOOKED FOR` - it stays in a redacted copy too.
+  `NOT LOOKED FOR`, in the reports as well and for each file of `--redact-dir` - it stays in a redacted
+  copy too. The exit code does not change for it.
 - **Everything else as in a dump.** Named secrets and `--discover` find what an event recorded
   - a token in an exception's message, a password in a JDBC URL - anywhere in the file.
 - **In place.** Each occurrence becomes `*` of the same length, so every chunk keeps its size

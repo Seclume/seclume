@@ -27,6 +27,9 @@ others need none.
 | **Points in time** by arithmetic (`LocalStamps`), the JDK's way near a change of the offset. | `StampsByArithmeticTest`: every eleven hours from 1969 to 2101 in 14 zones. |
 | **Hand-over**: transaction status, limits, options, roles, database, a transaction that has not begun, the server's auto-commit. | `DetachSeamTest`, `LocalSessionStateTest`, `AdoptRefusalTest`; random work on two connections, one of them handed over again and again, by hand. |
 | **MariaDB** says when the database of a session changes (`CLIENT_SESSION_TRACK`); the answers of a batch are read together. | `ChangesDatabaseTest`, `MySqlAnswersTest`, `ChannelMechanicsTest`, `TransportsTest`. |
+| **Any transport**: `isValid` asks without a limit where a transport has none. | `ValidationTest`, `LeastTransportTest` (pool), PostgreSQL and MySQL over a transport that does the least it must. |
+| **MariaDB** behind a failed statement and within a call's results; **MySQL**'s default isolation level is asked for. | `LocalSessionStateTest`, `ChangesDatabaseTest`, `SessionResetTest`. |
+| **PostgreSQL** behind a transaction pooler keeps its `BEGIN` over a hand-over; `COPY` in a batch of several rows is refused ahead. | `DetachSeamTest`, `LocalKeysAndCallsTest`. |
 | **PostgreSQL**: a prepared text is rewritten once, keys behind a session context, savepoints that are gone, notifications. | `PlanLookupsTest`, `LocalKeysAndCallsTest`, `LocalNotificationTest`. |
 
 ## Security and what surrounds the drivers
@@ -44,10 +47,10 @@ others need none.
 | Mail, metrics, PEM files, DPAPI. | `SmtpConnectionTest`, `PemKeysTest`, `DpapiEntropyTest`, `SeclumeMetricsTest` and `QueryMetricsTest` (CI). |
 | Secret memory for what hashes, HMACs, login packets and records work in; blocks that are given back. | `WorkingValuesInSecretMemoryTest` reads the process while each algorithm runs; `KeyMaterialInSecretMemoryTest`, `SecretMemoryTest`, `SecretMemoryArenaTest`, the crash job. |
 | Trust: pins at the server's certificate, empty ones refused, limits for a server's RSA key, SCRAM's `m=`. | `MutualTlsTest`, `TrustChoicePinTest`, `ServerKeyLimitsTest`, `ScramNonceTest`. |
-| Options of client URLs that nobody knows are refused (`UrlOptions`, `KnownHosts`, `DriverOptions`). | `UrlOptionsTest`, `KnownHostsTest`, `RedisUrlTest`, `KafkaOptionsTest`, `HttpSettingsTest`, `MailSettingsTest`. |
+| Options of client URLs, of SPIFFE, Vault's PKI and key services that nobody knows are refused (`UrlOptions`, `KnownHosts`, `DriverOptions`). | `UrlOptionsTest`, `SpiffeTest`, `VaultPkiTest`, `KmsKeyTest`, `SearchClientsTest` and `SessionCredentialsTest` (CI), `KnownHostsTest`, `RedisUrlTest`, `KafkaOptionsTest`, `HttpSettingsTest`, `MailSettingsTest`. |
 | Messaging: idle connections, blocked writes, addresses, echoed passwords. | `NatsPortTest`, `AmqpStartOkTest`, `GuardedRepliesTest`, `RespReplyHandlerTest`, `RespPasswordSlotTest`. |
 | TLS engine and HTTP sockets: contract, versions, upgrades, one record for what was written at once. | `SeclumeSslEngineTest`, `CredentialSocketTest`, `HttpCredentialRewriterTest`, `SessionTokenFramingTest`. |
-| Masker and recordings: fingerprints in native memory, digits, second values. | `SecretMaskerTest`, `RecordingRedactionTest`, `DiscoveryTest`. |
+| Masker and recordings: fingerprints in native memory, digits, second values; what was not looked for stands in the reports; discovery looks at each place once. | `SecretMaskerTest`, `RecordingRedactionTest`, `DiscoveryTest`, `DiscoveryReportTest`. |
 | JWT, keys, SSH with Bouncy Castle, Kubernetes. | `StrictTokenTest`, `ServerKeyTest`, `OneProviderTest`, `KubernetesClientTest` (CI). |
 | MongoDB. | `LostAnswerTest` (CI); the sharded and the removed server were run against a scripted topology by hand. |
 | Tools and switches: exit codes and refusals. | `AuditVerifyTest`, `PolicyTest`, `StrictLogRedactionTest`, `ConnectionDetailsTest`, `ClientAuthTrustTest` (CI). |

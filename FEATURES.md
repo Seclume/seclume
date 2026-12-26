@@ -1598,7 +1598,8 @@ sent. `amqps://` only. The token of RabbitMQ's OAuth 2 plugin goes in the same p
 Brokers of a cluster that are given to `newConnection(List<Address>)` or to Spring's
 `addresses` are named in the URL, `cluster-hosts=mq-2.example.com,mq-3.example.com` (a host, a
 `.suffix` or `*`): each is checked by its own name. An address that is not named there is
-refused, and gets no password.
+refused, and gets no password; an IP address with the URL's port is what a resolver made of the
+URL's host, and is checked by that name. Without a port, 5671 is meant.
 `RabbitBrokerTest` runs against a real broker in CI: publish and receive, Spring AMQP, a wrong
 password, recovery after the broker drops the connection, and the heap proof with its control.
 
@@ -1839,7 +1840,7 @@ try (Connection nc = SeclumeNats.connect(
   secret is written into the `CONNECT` line from native memory on its way into seclume's TLS 1.3.
 - **A cluster:** the client learns its servers from the first one. Each needs a certificate for the
   URL's host, or is named in `cluster-hosts=` (a host, a `.suffix` or `*`) and is then checked by
-  its own name.
+  its own name. The URL's host is checked by its name, also where the client resolved it first.
 - **Time limits:** `connectTimeout`, and `timeout` for a read, none by default: the client's pings
   find a dead server.
 - The official client keeps the seed as `byte[]`/`char[]` and the password in its `Options` for

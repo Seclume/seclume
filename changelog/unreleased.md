@@ -35,14 +35,17 @@ Everything merged since the last release, in full - each pull request adds its e
   before the padding. Make as many `?` as it returns.
 - **Options seclume does not know are refused** where they were dropped: in the URLs of Redis, NATS, RabbitMQ, mail and
   LDAP, in the settings of the HTTP, gRPC, search, JGit, Kubernetes and cloud clients, in Kafka's JAAS options and in the
-  key rings of Helidon, Micronaut and Quarkus. So are options without a value and options given twice. The error names
+  key rings of Helidon, Micronaut and Quarkus, and for SPIFFE, Vault's PKI and keys in a key service, where a misspelt
+  `peer-ids` let the whole trust domain in. So are options without a value and options given twice. The error names
   the place, not what was written there. A JDBC URL's unknown options are still only warned of.
-- **An empty `tlsPin`, `tlsRootCert` or `secret-tlsPin` is refused**, and so is a pin or a CA with `tls=none` or a scheme
+- **An empty `tlsPin`, `tlsRootCert` or `secret-tlsPin` is refused**, also without its `=`, and so is a pin or a CA with `tls=none` or a scheme
   without TLS. They counted as not given.
 - **NATS: a read has no limit by default**; the client's pings find a dead server. With `timeout=` they go out three times
   as often. **Redis: `timeout=0` means none with Lettuce as well**, and `connectTimeout=0` is refused.
 - **NATS and RabbitMQ connect to the hosts of the URL.** Name others the application passes, or the cluster tells of, in
-  `cluster-hosts=`.
+  `cluster-hosts=`. An IP address with the URL's port is the URL's host, with another port it is another broker.
+- **PostgreSQL: a `COPY FROM STDIN` in a prepared batch of several rows is refused** (`0A000`) before anything is sent. It
+  cost the connection.
 - **Mail: a connect to another host, port or user than the URL's is refused**, and so is `sasl.authorizationid`. The
   URL's went ahead without a word.
 - **`ssl.enabled.protocols` and `ssl.cipher.suites` of Kafka, and the protocols set on seclume's sockets, are kept to.**
@@ -50,7 +53,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **A client certificate goes only to a server that names its authority**, or none.
 - **JWT: a token whose JSON has a name twice, escapes in a name, text behind it or a date that is no number is refused.**
 - **`--audit-verify` of an empty log ends with 3 without a key as well.**
-- **heapcheck names settings that were called secret and are too short to look for** (`NOT LOOKED FOR`).
+- **heapcheck names settings that were called secret and are too short to look for** (`NOT LOOKED FOR`), on the terminal, in
+  each report (`notLookedFor` in JSON) and for each file of `--redact-dir`. The exit code stays what it is.
 - **Starter: switches take their own words only.** `seclume.logging.redact` is `true` or `false`,
   `seclume.secret-guard` is `warn`, `fail` or `off`; anything else stops the start, and so do
   `seclume.logging.redact.strict=true` without `redact=true` and half a `seclume.read-write-split`. The same for
@@ -182,7 +186,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Security: what a login works in is secret memory.** The blocks of a hash, the pads of an HMAC key, the packet with the
   password and a TLS record before its encryption lay in ordinary native memory for a moment, where root could read them.
 - **Security: tenants.** On PostgreSQL a batch with generated keys behind a session context read the wrong column and lost
-  the connection. On MariaDB a change of database by dynamic SQL stayed for the pool's next borrower. Notifications a
+  the connection. On MariaDB a change of database by dynamic SQL stayed for the pool's next borrower, also where the statement
+  failed afterwards. Notifications a
   borrower had listened for are gone when he is.
 - **Security: trust.** A pin is compared before the client's certificate goes out, and found however it is spelt. SCRAM
   refuses a mandatory extension it does not know. A server's RSA key has 1024 to 16384 bits.
@@ -190,7 +195,7 @@ Everything merged since the last release, in full - each pull request adds its e
   longer stays in a buffer that Netty uses again. `seclume-verify` hides one behind `;` or with a `/` in it.
 - **Security: log masking and recordings.** What the masker compares with is in native memory, all of it. A redacted
   flight recording kept secrets made of digits only, the second value of an argument and `--name value`.
-- **Security: a secret with a line break is not put into the head of a request.**
+- **Security: a secret with a line break is not put into the head of a request**, and the connection is ended with it.
 - **Security: a URL refused for another vendor's form is not quoted.** `;password=...` stood in the exception, and in
   `seclume-verify`'s report.
 - **Security: the access log no longer ends in silence.** Closing it interrupted its checkpoint, and a thread with its
@@ -199,7 +204,9 @@ Everything merged since the last release, in full - each pull request adds its e
   and every later request got the one before. A `POST` no longer fails on a connection the server has closed. After a
   time-out a request is not sent again: it was, on a kept connection, a `DELETE` too.
 - **HTTP: an OAuth token is used until the next one is there.** It was given up first, and a token endpoint that was busy for
-  a moment failed every request.
+  a moment failed every request. Past its end it is not sent any more, however recently the endpoint was asked.
+- **`--discover` is much faster on text with addresses in it**: 0.3 instead of 28 seconds for 4 MB of JSON, and no text can hold it up
+  for minutes. Long tokens are found whole in two-byte strings too.
 - **R2DBC: the result of a statement whose caller has given up is closed**, writes that return rows have a count, and
   comments within comments, `]]` and `$` or `#` in names are read as the servers read them.
 - **Mail: a message the server refuses at `DATA` no longer spoils the ones after it** on that connection, and an IMAP `IDLE`
@@ -259,7 +266,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **TLS engine: an engine that was dropped gives its keys and memory back**, the alert for a refused certificate is sent, an
   answer that is no TLS fails at once, and all buffers are filled.
 - **Hand-over: a server with `autocommit=0`, a pool that adopts before it has a connection, a PostgreSQL session between two
-  transactions, and its catalog.** `commit()` with `readYourWrites` leaves no transaction open.
+  transactions, and its catalog.** Behind a transaction pooler it keeps its isolation level and read-only. On MySQL the
+  pool goes back to the server's isolation level and not to the driver's guess. `commit()` with `readYourWrites` leaves no transaction open.
 - **PostgreSQL: after a rollback to a savepoint that is gone the work stays in its transaction.** A `COPY` in a prepared batch
   is refused, and the reason of a failure is not hidden behind `25P02`.
 - **MariaDB Enterprise is known as MariaDB.**

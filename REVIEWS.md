@@ -1316,6 +1316,10 @@ against other implementations, messaging with mail and SSH, the TLS engine with 
 tools, and the drivers with the hand-over. What they found is numbered 70 to 101. 74 came in with
 this round and was never released.
 
+The fixes and all other changes were then read a last time by two more, and tried with a transport
+that does no more than `Transport` asks for. What that found is numbered 102 to 118. 102, 104, 105,
+110 and 117 came in with this round, 112, 113 and the times of 114 in part, and none of it was released.
+
 All are fixed in [#436](https://github.com/Seclume/seclume/pull/436), each with a test; 68 and 69 are a
 workflow and a text.
 
@@ -1422,6 +1426,23 @@ workflow and a text.
 | 99 | Kubernetes, Kafka | The path of the API server's address was dropped, and a password in it kept. A `client.id` beginning with `seclume-kafka-` failed every login. | low |
 | 100 | Heap dumps, logs | The search for unknown secrets cut long tokens and passed over letters outside ASCII. Log4j's `%wEx` was judged as unmasked. A very long line was withheld where secret memory was short. | low |
 | 101 | Frameworks, tools | A misspelt setting of a key ring was dropped in Helidon, Micronaut and Quarkus. `--audit-verify` said of an empty log that it holds. The Kerberos client left memory behind after a failure. | low |
+| 102 | PostgreSQL, MySQL | `isValid(timeout)` closed a connection whose transport has no network timeout, as one that a program brings of its own may not: it was taken for a server that did not answer. | high |
+| 103 | MariaDB | A procedure that changed the database and then failed was not noticed, as an error does not say where the session is: the pool's next borrower was in the other database. | high |
+| 104 | MariaDB | The rows of a call into another database counted as a change of it. All plans were prepared again, and a login without a database was closed at each return. | medium |
+| 105 | MySQL | A pool that adopted a connection before it had one of its own put it on `REPEATABLE READ` for good, whatever the server's level is. | medium |
+| 106 | PostgreSQL | Handed over behind a transaction pooler, a connection lost its isolation level and read-only and went on saying that it has them. | medium |
+| 107 | Trust | `&tlsPin` without a `=` was no pin and nobody was told, in JDBC URLs and in those of the search clients, where of an option given twice the last one counted. A `Properties` value that is no `String` was passed over. | medium |
+| 108 | PostgreSQL | A `COPY FROM STDIN` in a prepared batch of two rows or more still cost the connection. After a hand-over, `isValid` ended the time in which a transaction's level can be set. | low |
+| 109 | Messages | A password with a `?` and a later `=` in it was shown up to there in the message for a refused URL. | low |
+| 110 | Options | `provider=vault-transit` was refused in every client URL, and `tlsRootCert` beside `secret-tlsRootCert`. | medium |
+| 111 | Options | Dropped without a word where no secret provider follows: a misspelt `peer-ids` for SPIFFE let the whole trust domain in, with the general warning only. The same for Vault's PKI, keys in a key service and the AWS clients with a role. | low |
+| 112 | NATS | `cluster-hosts=*` locked the client out of the URL's own server, which was checked by its address. A password with `PONG` in it could not log in. | medium |
+| 113 | RabbitMQ | An address without a port was refused, as the client took the port without TLS for it. Another broker named by its IP address was replaced by the URL's. | medium |
+| 114 | Heap dumps | The search for unknown secrets took a scan of up to 60 000 characters for each `://` and each `bearer`; 16 KB made for it kept it busy for a minute. Long tokens in two-byte strings were cut or missed at a window's edge. | medium |
+| 115 | Recordings | A setting called secret but too short to look for was named on the terminal only: a report said `NOT_FOUND`, and a folder's redaction said nothing. A JVM option with a path in it was taken for a secret. | medium |
+| 116 | HTTP | A connection stayed open after a secret with a line break was refused, half a request ahead of the next. An OAuth token went out for up to five seconds past its end. | low |
+| 117 | TLS engine | While a login's answers are masked, each record closed a shared arena, with 300 idle threads 120 µs instead of one. | low |
+| 118 | Log masking | The masker said that it knows every secret a moment before the new list was in use. | low |
 
 Three causes stand out. In the drivers, something that depends on more than the statement's text - the
 types bound, the database, the schema, the role - was kept under the text alone. In the tools,
@@ -1446,6 +1467,7 @@ One run each on a machine with two cores:
 | PostgreSQL, the same, allocated | 979 KB | 890 KB |
 | HTTP, a chunked body of two pieces written at once | 46 ms | 0.6 ms |
 | Memory held by 200 TLS engines that were dropped | 10 MB | none |
+| `--discover` in 4 MB of JSON with URLs | 28.4 s | 0.3 s |
 
 Everything else was measured against the state before the round, seven runs in turns: login, a
 prepared statement with and without its preparation, a plain statement, 5000 rows by typed getters
@@ -1482,6 +1504,8 @@ stop for a moment. The batch of 1000 rows took 58 ms before this round: the fix 
   as documented.
 - Field encryption uses Java's AES also where OpenSSL's is loaded. A trial was three to five times as
   fast.
+- A recording or a dump with a setting that was not looked for still ends with 0: it is named in every
+  report, and is no finding.
 - `--discover` has no detector for `password=` in a text, nor for `IDENTIFIED BY`.
 
 ### Reviewed, nothing found
@@ -1510,6 +1534,11 @@ only read:
   passwords in the heap dump or in the 311 MB of the process that can be read, but for Lettuce's (82).
 - 15 000 SSH signatures and 5400 tokens checked by the JDK; 24 certificate rotations under load.
 - 6000 random values through the field encryption, altered and moved to other columns and contexts.
+
+- The last reading: 5000 random request sequences through the HTTP socket and 1500 through HTTP/2 beside a
+  model, 800 connections of the TLS engine against the JDK's with one to five buffers, 792 000 blocks
+  of secret memory with two limits, 44 provider texts as [PROVIDERS.md](PROVIDERS.md) has them, and every spelling
+  of a wrong pin.
 
 By reading: confined scopes and their 37 callers, the access log, PKCS#11, the MongoDB changes, field
 encryption in documents and JPA, LDAP and the mail logins, the Kafka, Redis, NATS and RabbitMQ parts,
