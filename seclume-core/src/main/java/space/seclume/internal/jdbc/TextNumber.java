@@ -41,8 +41,11 @@ public final class TextNumber {
     static long whole(BigDecimal value) {
         // Avoid expanding a large exponent just to discard the fraction or reject it.
         long digits = (long) value.precision() - value.scale();
-        if (value.signum() == 0 || digits <= 0) {
+        if (value.signum() == 0) {
             return 0;
+        }
+        if (digits <= 0) { // mutation-equivalent: at 0 digits, setScale below gives 0 as well
+            return 0;                             // below one in size: no whole part
         }
         if (digits <= 19) {
             try {

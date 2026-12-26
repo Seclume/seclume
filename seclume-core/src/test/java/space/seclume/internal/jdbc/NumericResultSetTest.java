@@ -40,6 +40,42 @@ class NumericResultSetTest {
         }
     }
 
+    /** 2^63 is the first double past the range, and -2^63 the last one in it. */
+    @Test
+    void aRealIsReadAsALongOnlyWhereItFits() throws SQLException {
+        List<Object[]> values = List.of(new Object[] {-0x1p63}, new Object[] {-0x1p63f},
+                new Object[] {Math.nextDown(0x1p63)}, new Object[] {-1.9}, new Object[] {1.9f},
+                new Object[] {0x1p63}, new Object[] {0x1p63f}, new Object[] {Math.nextDown(-0x1p63)},
+                new Object[] {Double.NaN}, new Object[] {Float.NEGATIVE_INFINITY});
+        try (var rows = new ListResultSet(new String[] {"n"}, new int[] {Types.DOUBLE},
+                new String[] {"double"}, values)) {
+            for (long expected : new long[] {Long.MIN_VALUE, Long.MIN_VALUE,
+                    9223372036854774784L, -1, 1}) {
+                assertTrue(rows.next());
+                assertEquals(expected, rows.getLong(1));
+            }
+            while (rows.next()) {
+                assertEquals("22003", assertThrows(SQLDataException.class,
+                        () -> rows.getLong(1)).getSQLState());
+            }
+        }
+    }
+
+    @Test
+    void truthAndNumbersConvertBothWays() throws SQLException {
+        List<Object[]> values = List.of(new Object[] {true}, new Object[] {new BigDecimal("0.1")},
+                new Object[] {0.5}, new Object[] {false}, new Object[] {new BigDecimal("0.0")},
+                new Object[] {0.0});
+        try (var rows = new ListResultSet(new String[] {"n"}, new int[] {Types.NUMERIC},
+                new String[] {"numeric"}, values)) {
+            for (int i = 0; i < 6; i++) {
+                assertTrue(rows.next());
+                assertEquals(i < 3, rows.getBoolean(1));
+                assertEquals(i == 0 ? 1 : 0, rows.getLong(1));
+            }
+        }
+    }
+
     @Test
     void failedStringAndObjectConversionsLeaveTheCursorUsable() throws Exception {
         try (NumericRows rows = new NumericRows()) {
