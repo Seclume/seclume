@@ -55,9 +55,41 @@ final class HttpFraming {
     private int headTail;
     private long remaining;
 
+    /** What the server answers that goes on in the protocol it was asked for. */
+    private static final String SWITCHED = "HTTP/1.1 101";
+    /**
+     * The request written last asks for another protocol on this connection - {@code Upgrade:
+     * websocket} - and the server has not answered. Read by the thread that reads the answer.
+     */
+    private volatile boolean asking;
+    private int answered;
+    /** It is no HTTP any more: everything goes through as it is. */
+    private volatile boolean switched;
+
     /** Whether the next byte belongs to a request head. */
     boolean inHead() {
-        return state == State.HEAD;
+        return state == State.HEAD && !switched;
+    }
+
+    /** Whether what the server says next has to be shown to {@link #answer}. */
+    boolean asking() {
+        return asking;
+    }
+
+    /**
+     * What came from the server while {@link #asking}: with a 101 the connection is another
+     * protocol's. Its frames were taken for the beginning of the next request's head, and held
+     * for a blank line that never came - Kubernetes' exec and attach hung.
+     */
+    void answer(java.nio.ByteBuffer from, int at, int length) {
+        for (int i = 0; i < length && asking; i++) {
+            if (from.get(at + i) != SWITCHED.charAt(answered)) {
+                asking = false;                     // any other answer: HTTP as before
+            } else if (++answered == SWITCHED.length()) {
+                switched = true;
+                asking = false;
+            }
+        }
     }
 
     /** How many bytes of the head are held so far. */
@@ -108,6 +140,7 @@ final class HttpFraming {
         String[] lines = text.split("\r\n", -1);
         StringBuilder codings = new StringBuilder();
         String length = null;
+        boolean upgrade = false;
         for (int i = 1; i < lines.length && !lines[i].isEmpty(); i++) {
             String line = lines[i];
             if (line.charAt(0) == ' ' || line.charAt(0) == '\t') {
@@ -125,6 +158,8 @@ final class HttpFraming {
             String value = line.substring(colon + 1).strip();
             if (name.equals("transfer-encoding")) {
                 codings.append(codings.isEmpty() ? "" : ",").append(value);
+            } else if (name.equals("upgrade")) {
+                upgrade = true;
             } else if (name.equals("content-length")) {
                 if (!value.matches("[0-9]{1,18}")) {
                     throw new IOException("the HTTP client wrote a length that is not a number: '"
@@ -154,6 +189,8 @@ final class HttpFraming {
             return;
         }
         long bytes = length == null ? 0 : number(length, 10);
+        answered = 0;
+        asking = upgrade;
         if (bytes > 0) {
             state = State.BODY;
             remaining = bytes;
@@ -168,6 +205,9 @@ final class HttpFraming {
      * moved past them. At least one.
      */
     int passThrough(java.nio.ByteBuffer source, int most) throws IOException {
+        if (switched) {
+            return Math.min(most, source.remaining());
+        }
         return switch (state) {
             case BODY, CHUNK_DATA -> {
                 int n = (int) Math.min(remaining, Math.min(most, source.remaining()));
@@ -233,16 +273,10 @@ final class HttpFraming {
 
     /**
      * The head with the secrets written where their placeholders are, in
-     * native memory; its length is the scope's.
+     * native memory of the calling thread's own; its length is the scope's.
      */
     static SecretScope rewrite(byte[] bytes, String server) throws IOException {
-        return rewrite(bytes, server, false);
-    }
-
-    /** As {@link #rewrite(byte[], String)}; {@code confined} for the calling thread alone. */
-    static SecretScope rewrite(byte[] bytes, String server, boolean confined)
-            throws IOException {
-        Room out = new Room(bytes.length + 1024, confined);
+        Room out = new Room(bytes.length + 1024);
         try {
             // The request line as it is: its target is where an application
             // puts what its users typed - a search, a path - and the
@@ -278,18 +312,11 @@ final class HttpFraming {
      * assertion. Grown into a new scope, the old one closed and so wiped.
      */
     private static final class Room implements AutoCloseable {
-        private final boolean confined;
         private SecretScope scope;
         private int at;
 
-        Room(int size, boolean confined) {
-            this.confined = confined;
-            this.scope = scope(size);
-        }
-
-        private SecretScope scope(int size) {
-            return confined ? SecretScope.allocateConfined(size)
-                    : SecretScope.allocateShared(size);
+        Room(int size) {
+            this.scope = SecretScope.allocateConfined(size);
         }
 
         private MemorySegment room(int more) {
@@ -298,7 +325,7 @@ final class HttpFraming {
                 if (needed > Integer.MAX_VALUE / 2) {
                     throw new IllegalStateException("a request head of " + needed + " bytes");
                 }
-                SecretScope bigger = scope((int) Math.max(needed,
+                SecretScope bigger = SecretScope.allocateConfined((int) Math.max(needed,
                         2 * scope.segment().byteSize()));
                 MemorySegment.copy(scope.segment(), 0, bigger.segment(), 0, at);
                 scope.close();
@@ -434,6 +461,7 @@ final class HttpFraming {
                 out.put(bytes, found, placeholderEnd - found);
             } else {
                 try (SecretScope secret = SecretScope.fromProviderConfined(provider)) {
+                    Credential.requireOneLine(secret);
                     out.put(secret.segment(), secret.length());
                 }
             }

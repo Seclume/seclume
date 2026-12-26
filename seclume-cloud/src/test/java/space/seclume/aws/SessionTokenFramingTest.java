@@ -184,8 +184,8 @@ class SessionTokenFramingTest {
     @Test
     void aChunksFramingIsNotARecordForEachByte() throws IOException {
         write(chunked());
-        // head; size, data, CRLF; size, data, CRLF; last chunk; trailer; blank line
-        assertEquals(10, tls.writes);
+        // The head with its token, and all the chunks behind it: they were nine records.
+        assertEquals(2, tls.writes);
     }
 
     @Test

@@ -22,6 +22,7 @@ import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSessionContext;
 import javax.net.ssl.SSLSocket;
 
+import space.seclume.internal.SeclumeSslEngine;
 import space.seclume.internal.TlsLayer;
 import space.seclume.internal.TlsLayers;
 import space.seclume.internal.Transport;
@@ -117,15 +118,17 @@ final class SessionTokenSocket extends SSLSocket {
     /**
      * Follows what the client writes, a run of bytes at a time: a head is
      * kept until its blank line, everything else goes on to TLS as far as it
-     * reaches in this write - a chunk's size line is one record, not one for
-     * each of its bytes.
+     * reaches in this write - the chunks written at once in one piece, and not
+     * a record and a system call for each one's size, data and line end.
      */
     private void consume(byte[] source, int offset, int length) throws IOException {
         int at = offset;
         int end = offset + length;
+        int run = offset;                       // written on as it is from here, at the next head
         while (at < end) {
             switch (state) {
                 case HEAD -> {
+                    pass(source, run, at);
                     int from = at;
                     boolean ended = false;
                     while (at < end && !ended) {
@@ -143,10 +146,10 @@ final class SessionTokenSocket extends SSLSocket {
                         headTail = 0;
                         sendHead();
                     }
+                    run = at;
                 }
                 case BODY, CHUNK_DATA, CHUNK_END -> {
                     int n = (int) Math.min(remaining, end - at);
-                    tls.write(ByteBuffer.wrap(source, at, n));
                     at += n;
                     remaining -= n;
                     if (remaining == 0) {
@@ -161,14 +164,12 @@ final class SessionTokenSocket extends SSLSocket {
                     }
                 }
                 case CHUNK_SIZE, TRAILER -> {
-                    int from = at;
                     boolean ended = false;
                     while (at < end && !ended) {
                         byte b = source[at++];
                         line.write(b);
                         ended = b == '\n';
                     }
-                    tls.write(ByteBuffer.wrap(source, from, at - from));
                     if (ended) {
                         String text = line.toString(StandardCharsets.US_ASCII).trim();
                         line.reset();
@@ -191,6 +192,15 @@ final class SessionTokenSocket extends SSLSocket {
                 }
                 default -> throw new IllegalStateException(state.name());
             }
+        }
+        pass(source, run, end);
+    }
+
+    /** Writes from {@code from} to {@code to}, where that is anything at all. */
+    private void pass(byte[] source, int from, int to) throws IOException {
+        ByteBuffer bytes = ByteBuffer.wrap(source, from, to - from);
+        while (bytes.hasRemaining()) {
+            tls.write(bytes);
         }
     }
 
@@ -533,12 +543,12 @@ final class SessionTokenSocket extends SSLSocket {
 
     @Override
     public String[] getSupportedCipherSuites() {
-        return new String[] {"TLS_AES_128_GCM_SHA256"};
+        return SeclumeSslEngine.suites(true);
     }
 
     @Override
     public String[] getEnabledCipherSuites() {
-        return getSupportedCipherSuites();
+        return SeclumeSslEngine.suites(!only13);
     }
 
     @Override
@@ -548,18 +558,35 @@ final class SessionTokenSocket extends SSLSocket {
 
     @Override
     public String[] getSupportedProtocols() {
-        return new String[] {"TLSv1.3"};
+        return new String[] {TLS_13, TLS_12};
     }
 
     @Override
     public String[] getEnabledProtocols() {
-        return getSupportedProtocols();
+        return only13 ? new String[] {TLS_13} : getSupportedProtocols();
     }
 
+    /**
+     * TLS 1.3 is always offered. The handshake is over by now: with TLS 1.2 left out, a
+     * connection that is one is closed, and {@link #startHandshake} says so.
+     */
     @Override
     public void setEnabledProtocols(String[] protocols) {
-        // seclume's TLS is 1.3
+        only13 = !java.util.List.of(protocols).contains(TLS_12);
+        if (only13 && TLS_12.equals(session.getProtocol())) {
+            refused = true;
+            try {
+                close();
+            } catch (IOException closing) {
+                // it is of no more use either way
+            }
+        }
     }
+
+    private static final String TLS_13 = "TLSv1.3";
+    private static final String TLS_12 = "TLSv1.2";
+    private volatile boolean only13;
+    private volatile boolean refused;
 
     @Override
     public SSLSession getSession() {
@@ -577,8 +604,12 @@ final class SessionTokenSocket extends SSLSocket {
     }
 
     @Override
-    public void startHandshake() {
-        // done in over()
+    public void startHandshake() throws IOException {
+        // Done in over().
+        if (refused) {
+            throw new javax.net.ssl.SSLHandshakeException(host + ":" + port + " speaks TLS 1.2 "
+                    + "at most, and only TLS 1.3 is enabled");
+        }
     }
 
     @Override
@@ -697,12 +728,12 @@ final class SessionTokenSocket extends SSLSocket {
 
         @Override
         public String getCipherSuite() {
-            return "TLS_AES_128_GCM_SHA256";
+            return SeclumeSslEngine.suiteOf(tls);
         }
 
         @Override
         public String getProtocol() {
-            return "TLSv1.3";
+            return SeclumeSslEngine.versionOf(tls);
         }
 
         @Override

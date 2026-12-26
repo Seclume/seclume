@@ -19,6 +19,7 @@ import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSessionContext;
 import javax.net.ssl.SSLSocket;
 
+import space.seclume.internal.SeclumeSslEngine;
 import space.seclume.internal.TlsLayer;
 import space.seclume.internal.TlsLayers;
 import space.seclume.internal.Transport;
@@ -27,7 +28,7 @@ import space.seclume.internal.jdbc.TlsStack;
 import space.seclume.secret.SecretScope;
 
 /**
- * A TLS socket - seclume's TLS 1.3 - for any HTTP/1.1 client, which writes
+ * A TLS socket - seclume's own TLS - for any HTTP/1.1 client, which writes
  * secrets where the client wrote their placeholders.
  *
  * <p>The client is given placeholders ({@link SeclumeSslSocketFactory#placeholder})
@@ -129,32 +130,52 @@ final class CredentialSocket extends SSLSocket {
         }
         int at = offset;
         int end = offset + length;
+        // What goes through as it is goes in one piece. Each chunk's size, data and line end
+        // was a record and a system call of its own, however much the client wrote at once.
+        int run = offset;
+        int headFrom = -1;                      // where the head began; -1: in an earlier write
         while (at < end) {
-            if (framing.inHead()) {
-                byte[] complete = framing.headByte(source[at++]);
-                if (complete != null) {
-                    sendHead(complete);
-                }
-            } else {
-                int n = framing.passThrough(ByteBuffer.wrap(source, at, end - at),
+            if (!framing.inHead()) {
+                at += framing.passThrough(ByteBuffer.wrap(source, at, end - at),
                         Integer.MAX_VALUE);
-                tls.write(ByteBuffer.wrap(source, at, n));
-                at += n;
+                continue;
             }
+            if (framing.held() == 0) {
+                headFrom = at;
+            }
+            byte[] complete = framing.headByte(source[at++]);
+            if (complete == null) {
+                continue;
+            }
+            boolean placeholder = HttpFraming.carriesPlaceholder(complete);
+            if (placeholder || headFrom < 0) {
+                pass(source, run, headFrom);
+                run = at;
+                if (placeholder) {
+                    sendRewritten(complete);
+                } else {
+                    write(ByteBuffer.wrap(complete));
+                }
+            }
+            headFrom = -1;
+        }
+        pass(source, run, framing.held() > 0 ? headFrom : end);
+    }
+
+    /** Writes from {@code from} to {@code to}, where that is anything at all. */
+    private void pass(byte[] source, int from, int to) throws IOException {
+        if (to > from) {
+            write(ByteBuffer.wrap(source, from, to - from));
         }
     }
 
     /** The request head, with the secrets written where their placeholders are. */
-    private void sendHead(byte[] bytes) throws IOException {
-        if (!HttpFraming.carriesPlaceholder(bytes)) {
-            write(ByteBuffer.wrap(bytes));
-            return;
-        }
+    private void sendRewritten(byte[] bytes) throws IOException {
         String text = new String(bytes, StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT); // seclume-allow: a request head with placeholders - no secret
         space.seclume.jfr.Observed.secretUse("http", host + ":" + port,
                 text.contains(": basic ") ? "basic" : "header");
         try (SecretScope out = HttpFraming.rewrite(bytes,
-                CredentialPlaceholders.server(host, port), true)) {
+                CredentialPlaceholders.server(host, port))) {
             write(out.segment().asSlice(0, out.length()).asByteBuffer());
         }
     }
@@ -181,7 +202,11 @@ final class CredentialSocket extends SSLSocket {
             if (length == 0) {
                 return 0;
             }
-            return tls.read(ByteBuffer.wrap(target, offset, length));
+            int read = tls.read(ByteBuffer.wrap(target, offset, length));
+            if (framing.asking() && read > 0) {
+                framing.answer(ByteBuffer.wrap(target), offset, read);
+            }
+            return read;
         }
 
         @Override
@@ -309,12 +334,12 @@ final class CredentialSocket extends SSLSocket {
 
     @Override
     public String[] getSupportedCipherSuites() {
-        return new String[] {"TLS_AES_128_GCM_SHA256"};
+        return SeclumeSslEngine.suites(true);
     }
 
     @Override
     public String[] getEnabledCipherSuites() {
-        return getSupportedCipherSuites();
+        return SeclumeSslEngine.suites(!only13);
     }
 
     @Override
@@ -324,18 +349,36 @@ final class CredentialSocket extends SSLSocket {
 
     @Override
     public String[] getSupportedProtocols() {
-        return new String[] {"TLSv1.3"};
+        return new String[] {TLS_13, TLS_12};
     }
 
     @Override
     public String[] getEnabledProtocols() {
-        return getSupportedProtocols();
+        return only13 ? new String[] {TLS_13} : getSupportedProtocols();
     }
 
+    /**
+     * TLS 1.3 is always offered. The handshake is over by now: with TLS 1.2 left out, a
+     * connection that is one is closed, and {@link #startHandshake} says so - it went on, and
+     * called itself TLS 1.3.
+     */
     @Override
     public void setEnabledProtocols(String[] protocols) {
-        // seclume's TLS is 1.3
+        only13 = !java.util.List.of(protocols).contains(TLS_12);
+        if (only13 && TLS_12.equals(session.getProtocol())) {
+            refused = true;
+            try {
+                close();
+            } catch (IOException closing) {
+                // it is of no more use either way
+            }
+        }
     }
+
+    private static final String TLS_13 = "TLSv1.3";
+    private static final String TLS_12 = "TLSv1.2";
+    private volatile boolean only13;
+    private volatile boolean refused;
 
     @Override
     public SSLSession getSession() {
@@ -369,8 +412,12 @@ final class CredentialSocket extends SSLSocket {
     }
 
     @Override
-    public void startHandshake() {
-        // done in over()
+    public void startHandshake() throws IOException {
+        // Done in over().
+        if (refused) {
+            throw new javax.net.ssl.SSLHandshakeException(host + ":" + port + " speaks TLS 1.2 "
+                    + "at most, and only TLS 1.3 is enabled");
+        }
     }
 
     @Override
@@ -489,12 +536,12 @@ final class CredentialSocket extends SSLSocket {
 
         @Override
         public String getCipherSuite() {
-            return "TLS_AES_128_GCM_SHA256";
+            return SeclumeSslEngine.suiteOf(tls);
         }
 
         @Override
         public String getProtocol() {
-            return "TLSv1.3";
+            return SeclumeSslEngine.versionOf(tls);
         }
 
         @Override

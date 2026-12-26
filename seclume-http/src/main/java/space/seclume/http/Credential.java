@@ -82,7 +82,7 @@ final class Credential {
      * Refused rather than sent; a trailing newline from {@code echo > file} is
      * the usual cause, and the file provider already drops that one.
      */
-    private static void requireOneLine(SecretScope secret) throws IOException {
+    static void requireOneLine(SecretScope secret) throws IOException {
         MemorySegment at = secret.segment();
         for (int i = 0; i < secret.length(); i++) {
             byte b = at.get(ValueLayout.JAVA_BYTE, i);
