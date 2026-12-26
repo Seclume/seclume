@@ -210,6 +210,12 @@ public final class SecretProviders {
         space.seclume.internal.TrustChoice.Choice trust =
                 space.seclume.internal.TrustChoice.ofSecrets(settings);
         SecretProvider provider = named(settings);
+        try {
+            space.seclume.internal.UrlOptions.refuseUnknown(settings);
+        } catch (IllegalArgumentException unknown) {
+            provider.close();
+            throw unknown;
+        }
         return trust == null || provider == NoSecretProvider.INSTANCE ? provider
                 : new TrustingSecretProvider(provider, trust);
     }
@@ -519,7 +525,7 @@ public final class SecretProviders {
 
     /** A token's source: far longer than a password, which the default bound would refuse. */
     private static Map<String, String> sized(Map<String, String> settings) {
-        Map<String, String> sized = new java.util.LinkedHashMap<>(settings);
+        Map<String, String> sized = space.seclume.internal.UrlOptions.copy(settings);
         if (value(sized, "max-length") == null) {
             sized.put("max-length", "16384");
         }
@@ -558,13 +564,7 @@ public final class SecretProviders {
      * without the two sets of settings getting in each other's way.
      */
     static Map<String, String> nested(Map<String, String> settings, String prefix) {
-        Map<String, String> inner = new java.util.LinkedHashMap<>();
-        for (Map.Entry<String, String> entry : settings.entrySet()) {
-            if (entry.getKey().startsWith(prefix)) {
-                inner.put(entry.getKey().substring(prefix.length()), entry.getValue());
-            }
-        }
-        return inner;
+        return space.seclume.internal.UrlOptions.nested(settings, prefix);
     }
 
     /**
@@ -694,6 +694,7 @@ public final class SecretProviders {
         // camelCase the one in a JDBC URL.
         for (Map.Entry<String, String> entry : settings.entrySet()) {
             if (entry.getKey().replace("-", "").equalsIgnoreCase(key.replace("-", ""))) {
+                space.seclume.internal.UrlOptions.asked(settings, entry.getKey());
                 return entry.getValue();
             }
         }

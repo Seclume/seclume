@@ -260,6 +260,7 @@ public final class AwsInstanceRole {
         }
         for (Map.Entry<String, String> entry : settings.entrySet()) {
             if (entry.getKey().replace("-", "").equalsIgnoreCase(key.replace("-", ""))) {
+                space.seclume.internal.UrlOptions.asked(settings, entry.getKey());
                 String value = entry.getValue();
                 return value == null || value.isBlank() ? null : value;
             }

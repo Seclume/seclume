@@ -4,19 +4,18 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.X509TrustManager;
 
+import space.seclume.internal.SeclumeSslEngine;
 import space.seclume.internal.TrustChoice;
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProviders;
 
 /**
@@ -74,16 +73,14 @@ public final class SeclumeSslSocketFactory extends SSLSocketFactory {
         try {
             connectTimeout = timeout == null ? 10_000 : Integer.parseInt(timeout);
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("connectTimeout is not a number of milliseconds: '"
-                    + timeout + "'", e);
+            throw new IllegalArgumentException("connectTimeout is not a number of milliseconds");
         }
         if (connectTimeout < 0) {
             throw new IllegalArgumentException("connectTimeout is 0 or more, not " + timeout);
         }
         if (!parsed.isEmpty()) {
-            throw new IllegalArgumentException("there is no option '"
-                    + parsed.keySet().iterator().next() + "' here - tlsRootCert, tlsPin and "
-                    + "connectTimeout are; a secret is named where its placeholder is made");
+            throw new IllegalArgumentException("one option is none here - tlsRootCert, tlsPin "
+                    + "and connectTimeout are; a secret is named where its placeholder is made");
         }
         return new SeclumeSslSocketFactory(trust, connectTimeout, false);
     }
@@ -197,6 +194,9 @@ public final class SeclumeSslSocketFactory extends SSLSocketFactory {
         // out as a new one is, without a read timeout, for the caller to set.
         try {
             plain.setSoTimeout(Math.max(0, connectTimeout));
+            // A head with its secret in it is a record of its own, ahead of the body: with
+            // Nagle's algorithm the body waited for the server's delayed ACK, 40 ms a request.
+            plain.setTcpNoDelay(true);
         } catch (IOException | RuntimeException e) {
             plain.close();
             throw e;
@@ -225,7 +225,7 @@ public final class SeclumeSslSocketFactory extends SSLSocketFactory {
 
     @Override
     public String[] getDefaultCipherSuites() {
-        return new String[] {"TLS_AES_128_GCM_SHA256"};
+        return SeclumeSslEngine.suites(true);
     }
 
     @Override
@@ -234,18 +234,6 @@ public final class SeclumeSslSocketFactory extends SSLSocketFactory {
     }
 
     static Map<String, String> parse(String options) {
-        Map<String, String> parsed = new LinkedHashMap<>();
-        if (options == null || options.isBlank()) {
-            return parsed;
-        }
-        for (String pair : (options.startsWith("?") ? options.substring(1) : options)
-                .split("&")) {
-            int equals = pair.indexOf('=');
-            if (equals > 0) {
-                parsed.put(URLDecoder.decode(pair.substring(0, equals), StandardCharsets.UTF_8),
-                        URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8));
-            }
-        }
-        return parsed;
+        return UrlOptions.of(options);
     }
 }

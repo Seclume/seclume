@@ -200,6 +200,7 @@ public final class TrustChoice {
         }
         for (java.util.Map.Entry<String, String> entry : options.entrySet()) {
             if (entry.getKey().replace("-", "").equalsIgnoreCase(name)) {
+                UrlOptions.asked(options, entry.getKey());
                 String value = entry.getValue();
                 return value == null ? null : notEmpty(entry.getKey(), value);
             }

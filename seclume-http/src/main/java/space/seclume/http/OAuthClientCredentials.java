@@ -2,9 +2,9 @@ package space.seclume.http;
 
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 import space.seclume.secret.SecretUnavailableException;
@@ -37,7 +37,7 @@ public final class OAuthClientCredentials implements SecretProvider {
      * token request.
      */
     public static OAuthClientCredentials of(Map<String, String> options) {
-        Map<String, String> rest = new LinkedHashMap<>(options);
+        Map<String, String> rest = UrlOptions.copy(options);
         int connectTimeout = Integer.parseInt(remove(rest, "connectTimeout", "10000"));
         int timeout = Integer.parseInt(remove(rest, "timeout", "30000"));
         OAuthSettings settings = OAuthSettings.take(rest, connectTimeout, timeout);

@@ -12,6 +12,7 @@ import space.seclume.crypto.HashAlgorithm;
 import space.seclume.crypto.Hmac;
 import space.seclume.crypto.OpenSslSigningKey;
 import space.seclume.crypto.PrivateSigningKey;
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 import space.seclume.secret.SecretScope;
@@ -67,16 +68,7 @@ final class SigningKey implements AutoCloseable {
         int question = spec.indexOf('?');
         String algorithm = (question < 0 ? spec : spec.substring(0, question)).trim()
                 .toUpperCase(Locale.ROOT);
-        Map<String, String> options = new LinkedHashMap<>();
-        if (question >= 0) {
-            for (String pair : spec.substring(question + 1).split("&")) {
-                int equals = pair.indexOf('=');
-                if (equals > 0) {
-                    options.put(decode(pair.substring(0, equals)),
-                            decode(pair.substring(equals + 1)));
-                }
-            }
-        }
+        Map<String, String> options = UrlOptions.of(question < 0 ? "" : spec.substring(question + 1));
         String kid = options.remove("kid");
         Map<String, String> mine = new LinkedHashMap<>();
         for (String name : own) {

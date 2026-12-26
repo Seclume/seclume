@@ -275,7 +275,10 @@ public final class KmsSigningKey implements PrivateSigningKey {
             endpoint = endpoint.substring(0, endpoint.length() - 1);
         }
         int colon = endpoint.lastIndexOf(':');
-        return colon > 0 ? new String[] {endpoint.substring(0, colon),
+        // The colons of an IPv6 address are none of a port's: [::1], and 2001:db8::1 as it is.
+        boolean port = colon > endpoint.lastIndexOf(']')
+                && (endpoint.startsWith("[") || endpoint.indexOf(':') == colon);
+        return colon > 0 && port ? new String[] {endpoint.substring(0, colon),
             endpoint.substring(colon + 1)} : new String[] {endpoint, "443"};
     }
 

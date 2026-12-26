@@ -1,12 +1,10 @@
 package space.seclume.azure;
 
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 import com.azure.core.http.policy.HttpPipelinePolicy;
 
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProviders;
 
 /**
@@ -36,14 +34,7 @@ public final class SeclumeAzure {
 
     /** A pipeline policy that signs each request with the account's Shared Key. */
     public static HttpPipelinePolicy sharedKey(String spec) {
-        Map<String, String> options = new LinkedHashMap<>();
-        for (String pair : (spec.startsWith("?") ? spec.substring(1) : spec).split("&")) {
-            int equals = pair.indexOf('=');
-            if (equals > 0) {
-                options.put(URLDecoder.decode(pair.substring(0, equals), StandardCharsets.UTF_8),
-                        URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8));
-            }
-        }
+        Map<String, String> options = UrlOptions.of(spec);
         String account = options.remove("account");
         if (account == null || account.isBlank()) {
             throw new IllegalArgumentException("account= is missing - the storage account's "

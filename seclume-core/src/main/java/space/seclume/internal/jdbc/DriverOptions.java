@@ -182,6 +182,11 @@ public final class DriverOptions {
         }
     }
 
+    /** Whether {@code key} is an option of one of the drivers, in either spelling. */
+    public static boolean known(String key) {
+        return BY_NORMALIZED.containsKey(normalize(key));
+    }
+
     /** Whether this key is known not to be misspelt, and is not looked at again - for the tests. */
     static boolean remembered(String key) {
         return FINE.contains(key);
@@ -201,13 +206,28 @@ public final class DriverOptions {
      */
     static String meant(String key) {
         String normalized = normalize(key);
-        if (normalized.length() < 5 || normalized.length() > 64
-                || BY_NORMALIZED.containsKey(normalized)) {
+        return normalized.length() < 5 || BY_NORMALIZED.containsKey(normalized) ? null
+                : nearest(normalized, BY_NORMALIZED);
+    }
+
+    /** The name that {@code written} is, or nearly is: one of the drivers' options or another. */
+    public static String nearest(String written, Iterable<String> others) {
+        Map<String, String> names = new java.util.LinkedHashMap<>(BY_NORMALIZED);
+        for (String other : others) {
+            names.putIfAbsent(normalize(other), other);
+        }
+        String normalized = normalize(written);
+        String itself = names.get(normalized);
+        return itself != null ? itself : nearest(normalized, names);
+    }
+
+    private static String nearest(String normalized, Map<String, String> names) {
+        if (normalized.length() > 64) {
             return null;
         }
         String found = null;
         int best = Integer.MAX_VALUE;
-        for (Map.Entry<String, String> option : BY_NORMALIZED.entrySet()) {
+        for (Map.Entry<String, String> option : names.entrySet()) {
             if (option.getKey().length() < 5) {
                 continue;
             }

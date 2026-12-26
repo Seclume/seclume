@@ -2,11 +2,11 @@ package space.seclume.http;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 
 import space.seclume.internal.TrustChoice;
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 
@@ -105,17 +105,7 @@ final class HttpSettings {
         if (uri.getHost() == null) {
             throw new IllegalArgumentException("no host in the API URL");
         }
-        Map<String, String> options = new LinkedHashMap<>();
-        String query = uri.getRawQuery();
-        if (query != null) {
-            for (String pair : query.split("&")) {
-                int equals = pair.indexOf('=');
-                if (equals > 0) {
-                    options.put(decode(pair.substring(0, equals)),
-                            decode(pair.substring(equals + 1)));
-                }
-            }
-        }
+        Map<String, String> options = UrlOptions.of(uri.getRawQuery());
         String authName = remove(options, "auth", "bearer");
         String user = options.remove("user");
         String headerName = options.remove("header");

@@ -3,7 +3,6 @@ package space.seclume.ldap;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -11,6 +10,7 @@ import java.util.function.Supplier;
 
 import space.seclume.internal.Gssapi;
 import space.seclume.internal.TrustChoice;
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 
@@ -85,16 +85,7 @@ final class LdapSettings {
         if (uri.getHost() == null) {
             throw new IllegalArgumentException("no host in the LDAP URL");
         }
-        Map<String, String> options = new LinkedHashMap<>();
-        if (uri.getRawQuery() != null) {
-            for (String pair : uri.getRawQuery().split("&")) {
-                int equals = pair.indexOf('=');
-                if (equals > 0) {
-                    options.put(decode(pair.substring(0, equals)),
-                            decode(pair.substring(equals + 1)));
-                }
-            }
-        }
+        Map<String, String> options = UrlOptions.keepingPlus(uri.getRawQuery());
         String auth = options.remove("authentication");
         if (auth == null) {
             auth = options.remove("auth");
