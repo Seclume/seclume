@@ -116,7 +116,8 @@ final class AmqpSocket extends Socket {
      * The broker the client asks for: the URL's, or another that {@code cluster-hosts} lists and
      * that is checked by a name of its own. Asked for one that is neither, this went to the
      * URL's broker all the same - a list of addresses to fail over to was none, and nobody was
-     * told. An address by its digits is one a resolver made of the URL's host.
+     * told. An address by its digits, with the URL's port, is one a resolver made of the
+     * URL's host.
      */
     private void choose(SocketAddress asked) throws IOException {
         if (!(asked instanceof InetSocketAddress wanted) || wanted.getHostString() == null) {
@@ -130,7 +131,7 @@ final class AmqpSocket extends Socket {
         if (KnownHosts.allowed(settings.clusterHosts, name)) {
             host = name;
             port = at;
-        } else if (!KnownHosts.isAddress(name)) {
+        } else if (!KnownHosts.isAddress(name) || at != settings.port) {
             throw new IOException("the RabbitMQ client was given the address " + name + ":" + at
                     + ", which is not the seclume URL's broker " + settings.host + ":"
                     + settings.port + " - the password goes there and to those that "

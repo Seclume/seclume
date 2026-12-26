@@ -183,6 +183,33 @@ class GuardedRepliesTest {
         }
     }
 
+    /** A password of four letters is a word that an answer without it may have of its own. */
+    @Test
+    void anAnswerThatRepeatsNothingIsLeftAsItIs() throws Exception {
+        GuardedReplies replies = new GuardedReplies(new GuardedReplies.Units() {
+            private final Lines lines = new Lines();
+
+            @Override
+            public int first(MemorySegment data, int length) throws IOException {
+                return lines.first(data, length);
+            }
+
+            @Override
+            public boolean last(MemorySegment answer, int length) {
+                return lines.last(answer, length);
+            }
+
+            @Override
+            public boolean mayRepeat(MemorySegment answer, int length) {
+                return answer.get(ValueLayout.JAVA_BYTE, 0) == '-';
+            }
+        });
+        sending(replies, "PONG");
+        assertEquals("INFO PONG\n-ERR ****\nPONG\n",
+                readAll(replies, pieces("INFO PONG\n-ERR PONG\nPONG\n", 3), 64));
+        assertTrue(replies.over(), "known as the last, whatever the password is");
+    }
+
     @Test
     void nothingIsKeptOfASecretSaidToAClosedOne() throws Exception {
         GuardedReplies replies = new GuardedReplies(new Lines());

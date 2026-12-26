@@ -264,11 +264,22 @@ class AmqpStartOkTest {
                 "what a resolver made of the name");
         assertTrue(chosen("", at("mq2.example.com", 5671)).contains("cluster-hosts="));
         assertTrue(chosen("", at("mq.example.com", 5672)).contains("mq.example.com:5672"));
+        assertTrue(chosen("", at("10.0.0.4", 5672)).contains("is not the seclume URL's"),
+                "no resolver makes another port of it");
         String cluster = "&cluster-hosts=mq2.example.com,.rabbit.internal,mq.example.com";
         assertEquals("mq2.example.com:5671", chosen(cluster, at("mq2.example.com", 0)));
         assertEquals("a.rabbit.internal:7777", chosen(cluster, at("a.rabbit.internal", 7777)));
         assertEquals("mq.example.com:5672", chosen(cluster, at("mq.example.com", 5672)));
         assertTrue(chosen(cluster, at("mq3.example.com", 5671)).contains("is not the seclume URL's"));
+    }
+
+    /** An address without a port was taken for 5672, the one without TLS. */
+    @Test
+    void theClientKnowsThatTheConnectionIsEncrypted() {
+        com.rabbitmq.client.ConnectionFactory factory = space.seclume.rabbitmq.SeclumeRabbit
+                .connectionFactory("amqps://mq.example.com?user=app&provider=file&path=/x");
+        assertTrue(factory.isSSL());
+        assertEquals(5671, com.rabbitmq.client.ConnectionFactory.portOrDefault(-1, factory.isSSL()));
     }
 
     // ---- what goes through --------------------------------------------------------

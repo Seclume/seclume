@@ -133,6 +133,24 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
                     && letter(line, 2) == 'N' && letter(line, 3) == 'G';
         }
 
+        /** Not in PONG alone, PING, +OK and INFO, which is JSON the client reads. */
+        @Override
+        public boolean mayRepeat(MemorySegment line, int length) {
+            return !(last(line, length) && length <= 6
+                    || length <= 6 && (is(line, length, "PING") || is(line, length, "+OK"))
+                    || is(line, length, "INFO"));
+        }
+
+        private static boolean is(MemorySegment line, int length, String word) {
+            for (int i = 0; i < word.length(); i++) {
+                if (i >= length || Character.toUpperCase(line.get(JAVA_BYTE, i))
+                        != word.charAt(i)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private static int letter(MemorySegment line, int at) {
             return line.get(JAVA_BYTE, at) & 0xdf;
         }
@@ -143,6 +161,11 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
      * is checked by its own name, as jnats does it, and may have the credential; every other
      * one by the URL's, which it has where the nodes share a certificate, and is refused
      * where it has not. {@code tlsServerName} of the application's own options goes first.
+     *
+     * <p>jnats looks names up itself, and {@code host} is an address by then; {@code tlsHost}
+     * is the name it was, or that of the server that told of an address. Only where there is
+     * no name it is the address that counts: with {@code cluster-hosts=*} the URL's own
+     * server was to have a certificate for its address.
      */
     private String nameToCheck() {
         if (settings == null) {
@@ -151,13 +174,9 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
         if (options != null && options.getTlsServerName() != null) {
             return tlsHost;
         }
-        for (String name : new String[] {tlsHost, host}) {
-            if (name != null && !KnownHosts.same(name, settings.host)
-                    && KnownHosts.allowed(settings.clusterHosts, name)) {
-                return name;
-            }
-        }
-        return settings.host;
+        String server = tlsHost != null ? tlsHost : host;
+        return server == null || KnownHosts.same(server, settings.host)
+                || !KnownHosts.allowed(settings.clusterHosts, server) ? settings.host : server;
     }
 
     @Override

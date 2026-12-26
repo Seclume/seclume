@@ -200,6 +200,15 @@ class NatsPortTest {
             set(port, "tlsHost", of[1]);
             assertEquals(of[2], name(port), of[0] + " " + of[1]);
         }
+        // An address is not taken for the name: resolved first, which jnats does by itself, the
+        // URL's own server would be checked by its digits, which no certificate has.
+        for (String cluster : new String[] {"", "&cluster-hosts=*", "&cluster-hosts=10.0.0.99"}) {
+            SeclumeNatsDataPort resolved = new SeclumeNatsDataPort();
+            resolved.afterConstruct(SeclumeNats.build(new Options.Builder(), url + cluster));
+            set(resolved, "host", "10.0.0.99");
+            set(resolved, "tlsHost", "bus.example.com");
+            assertEquals("bus.example.com", name(resolved), cluster);
+        }
         Options named = SeclumeNats.build(new Options.Builder().tlsServerName("nats.internal"), url);
         SeclumeNatsDataPort port = new SeclumeNatsDataPort();
         port.afterConstruct(named);

@@ -46,10 +46,23 @@ public final class SeclumeRabbit {
     private SeclumeRabbit() {
     }
 
+    /**
+     * Its sockets encrypt, though their factory is none of {@code javax.net.ssl}: an address
+     * without a port is one at 5671. Taken for a clear one the client asked for 5672, and that
+     * is not the URL's broker.
+     */
+    private static final class Encrypting extends ConnectionFactory {
+
+        @Override
+        public boolean isSSL() {
+            return true;
+        }
+    }
+
     /** A client ConnectionFactory for one broker - see the class comment. */
     public static ConnectionFactory connectionFactory(String url) {
         RabbitSettings settings = RabbitSettings.of(url);
-        ConnectionFactory factory = new ConnectionFactory();
+        ConnectionFactory factory = new Encrypting();
         factory.setHost(settings.host);
         factory.setPort(settings.port);
         factory.setVirtualHost(settings.virtualHost);

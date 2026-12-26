@@ -38,6 +38,15 @@ public final class GuardedReplies implements AutoCloseable {
 
         /** Whether the login is over with this answer. */
         boolean last(MemorySegment answer, int length);
+
+        /**
+         * Whether the server may repeat in it what it was sent. One that says something else is
+         * left as it is: four letters of a password - {@code PONG}, {@code port} - may stand
+         * in any answer, and masked the client could not read it.
+         */
+        default boolean mayRepeat(MemorySegment answer, int length) {
+            return true;
+        }
     }
 
     private static final int FIRST = 4 * 1024;
@@ -101,7 +110,8 @@ public final class GuardedReplies implements AutoCloseable {
                     if (filled == 0) {
                         return -1;
                     }
-                    ready = mask(filled);            // half an answer, and there is no more
+                    maskAnswer(filled);              // half of one, and there is no more
+                    ready = filled;
                 } else {
                     filled += read;
                 }
@@ -119,8 +129,9 @@ public final class GuardedReplies implements AutoCloseable {
         if (end < 0) {
             return false;
         }
-        mask(end);
-        if (units.last(data.asSlice(0, end), end)) {
+        boolean over = units.last(data.asSlice(0, end), end);
+        maskAnswer(end);
+        if (over) {
             last = true;
             close();
             end = filled;                            // what came with it is none of the login's
@@ -129,11 +140,12 @@ public final class GuardedReplies implements AutoCloseable {
         return true;
     }
 
-    private synchronized int mask(int length) {
-        for (SecretScope secret : secrets) {
-            EchoMask.mask(data, length, secret.segment(), secret.length());
+    private synchronized void maskAnswer(int length) {
+        if (units.mayRepeat(data.asSlice(0, length), length)) {
+            for (SecretScope secret : secrets) {
+                EchoMask.mask(data, length, secret.segment(), secret.length());
+            }
         }
-        return length;
     }
 
     private void forgetTaken() {
