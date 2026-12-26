@@ -110,8 +110,10 @@ public final class SeclumeSslContext extends SSLContext {
         }
 
         private static SSLParameters parameters() {
-            return new SSLParameters(new String[] {"TLS_AES_256_GCM_SHA384",
-                "TLS_AES_128_GCM_SHA256"}, new String[] {"TLSv1.3"});
+            // Both: a client sets on its engine what it finds here, and TLS 1.3 alone refuses a
+            // server that has nothing newer than TLS 1.2 - which is the client's to decide.
+            return new SSLParameters(SeclumeSslEngine.suites(true),
+                    new String[] {"TLSv1.3", "TLSv1.2"});
         }
     }
 }

@@ -2,6 +2,7 @@ package space.seclume.tls;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -119,8 +120,9 @@ class SeclumeSslEngineTest {
         refused.server.setEnabledProtocols(new String[] {"TLSv1.2"});
         assertThrows(javax.net.ssl.SSLException.class, refused::handshake);
         // The connection there was is closed, which the server hears.
-        assertThrows(javax.net.ssl.SSLException.class,
-                () -> strict.wrap(ByteBuffer.allocate(0), refused.toServer));
+        assertEquals(SSLEngineResult.Status.CLOSED,
+                strict.wrap(ByteBuffer.allocate(0), refused.toServer).getStatus());
+        assertTrue(strict.isOutboundDone());
         refused.toServer.flip();
         SSLEngineResult.Status heard = SSLEngineResult.Status.OK;
         while (refused.toServer.hasRemaining() && heard != SSLEngineResult.Status.CLOSED) {
@@ -223,6 +225,180 @@ class SeclumeSslEngineTest {
     void anAuthorityTheJvmDoesNotKnowIsRefused() throws Exception {
         Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, null, null));
         assertThrows(SSLException.class, pair::handshake);
+    }
+
+    /**
+     * The alert that says why was put into the caller's buffer, and an exception thrown before
+     * he heard of it: the server saw a connection that ended without a word.
+     */
+    @Test
+    void theServerIsToldWhyItsCertificateIsRefused() throws Exception {
+        Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, null, null));
+        assertThrows(SSLException.class, pair::handshake);
+        pair.toServer.clear();
+        assertEquals(SSLEngineResult.Status.BUFFER_OVERFLOW,
+                pair.client.wrap(ByteBuffer.allocate(0), ByteBuffer.allocate(0)).getStatus());
+        assertFalse(pair.client.isOutboundDone());
+        SSLEngineResult alert = pair.client.wrap(ByteBuffer.allocate(0), pair.toServer);
+        assertEquals(SSLEngineResult.Status.CLOSED, alert.getStatus());
+        assertEquals(pair.toServer.position(), alert.bytesProduced());
+        assertTrue(alert.bytesProduced() > 0);
+        assertTrue(pair.client.isOutboundDone());
+        assertThrows(SSLException.class,
+                () -> pair.client.wrap(ByteBuffer.allocate(0), pair.toServer), "and no more");
+        pair.toServer.flip();
+        SSLException heard = assertThrows(SSLException.class, () -> {
+            while (pair.toServer.hasRemaining()) {
+                pair.server.unwrap(pair.toServer, pair.serverApp);
+                for (Runnable task; (task = pair.server.getDelegatedTask()) != null; ) {
+                    task.run();
+                }
+            }
+        });
+        assertTrue(heard.getMessage().contains("certificate_unknown")
+                || heard.getMessage().contains("unknown_ca"), heard.getMessage());
+    }
+
+    /**
+     * An HTTP server's answer reads as the header of a record of 20 KB, whose rest never comes:
+     * the client waited for its time-out.
+     */
+    @Test
+    void whatIsNoTlsIsRefusedAtOnce() throws Exception {
+        byte[] http = "HTTP/1.1 400 Bad Request".getBytes(StandardCharsets.US_ASCII);
+        byte[] endless = {23, 3, 3, 0x41, 1, 0};
+        byte[] longest = {23, 3, 3, 0x41, 0, 0};
+        for (boolean open : new boolean[] {false, true}) {
+            for (byte[] wrong : new byte[][] {http, {'H'}, {24, 3}, {19}, endless}) {
+                Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, trust, null));
+                if (open) {
+                    pair.handshake();
+                } else {
+                    pair.client.beginHandshake();
+                    pair.client.wrap(ByteBuffer.allocate(0), pair.toServer);
+                }
+                for (byte[] few : new byte[][] {{}, {22}, longest}) {
+                    assertEquals(SSLEngineResult.Status.BUFFER_UNDERFLOW, pair.client.unwrap(
+                            ByteBuffer.wrap(few), pair.clientApp).getStatus());
+                }
+                SSLException refused = assertThrows(SSLException.class,
+                        () -> pair.client.unwrap(ByteBuffer.wrap(wrong), pair.clientApp));
+                assertTrue(refused.getMessage().contains("no TLS record"), refused.getMessage());
+            }
+        }
+    }
+
+    /** What a TLS 1.2 server says at once arrives with its last handshake record. */
+    @Test
+    void dataBehindTheHandshakeStaysInTheCallersBuffer() throws Exception {
+        Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, trust, null));
+        pair.server.setEnabledProtocols(new String[] {"TLSv1.2"});
+        pair.client.beginHandshake();
+        pair.server.beginHandshake();
+        // The client gets nothing of the server's last flight before the server is done.
+        for (int i = 0; !Pair.step(pair.server, pair.toClient, pair.toServer, pair.serverApp); i++) {
+            assertTrue(i < 200, "the handshake did not finish");
+            if (pair.client.getHandshakeStatus() == HandshakeStatus.NEED_WRAP
+                    || pair.server.getHandshakeStatus() == HandshakeStatus.NEED_UNWRAP
+                    && pair.toClient.position() > 0) {
+                Pair.step(pair.client, pair.toServer, pair.toClient, pair.clientApp);
+            }
+        }
+        pair.server.wrap(ByteBuffer.wrap("* OK ready".getBytes(StandardCharsets.US_ASCII)),
+                pair.toClient);
+        pair.toClient.flip();
+        while (pair.client.getHandshakeStatus() == HandshakeStatus.NEED_UNWRAP) {
+            pair.client.unwrap(pair.toClient, pair.clientApp);
+        }
+        pair.client.wrap(ByteBuffer.allocate(0), pair.toServer);
+        assertEquals(0, pair.clientApp.position());
+        assertTrue(pair.toClient.hasRemaining(), "taken in, and nobody told that it is there");
+        SSLEngineResult data = pair.client.unwrap(pair.toClient, pair.clientApp);
+        assertEquals("* OK ready", new String(pair.clientApp.array(), 0, data.bytesProduced(),
+                StandardCharsets.US_ASCII));
+    }
+
+    /** All of the caller's buffers are room, and not the first one alone. */
+    @Test
+    void aRecordIsSpreadOverTheBuffersThereAre() throws Exception {
+        for (boolean guarded : new boolean[] {false, true}) {
+            Echo echo = new Echo();
+            Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, trust, echo));
+            pair.handshake();
+            echo.guarding = guarded;
+            pair.serverToClient("tickets first".getBytes(StandardCharsets.US_ASCII));
+            echo.passed.clear();
+            byte[] data = new byte[8000];
+            java.util.Arrays.fill(data, (byte) 'd');
+            pair.toClient.clear();
+            pair.server.wrap(ByteBuffer.wrap(data), pair.toClient);
+            pair.toClient.flip();
+            ByteBuffer[] several = {ByteBuffer.allocate(0), ByteBuffer.allocate(4096),
+                ByteBuffer.allocateDirect(10), ByteBuffer.allocate(4096), ByteBuffer.allocate(9)};
+            assertEquals(SSLEngineResult.Status.BUFFER_OVERFLOW,
+                    pair.client.unwrap(pair.toClient, several, 0, 3).getStatus());
+            assertEquals(8000, pair.client.unwrap(pair.toClient, several, 1, 4).bytesProduced());
+            StringBuilder seen = new StringBuilder();
+            for (ByteBuffer one : several) {
+                seen.append(StandardCharsets.US_ASCII.decode(one.flip()));
+            }
+            assertEquals((guarded ? "*" : "d").repeat(8000), seen.toString());
+            assertEquals(guarded ? "" : seen.toString(), String.join("", echo.passed));
+        }
+    }
+
+    /** The connection of an engine, and whether its keys are freed. */
+    private static Object connectionOf(SSLEngine engine) throws Exception {
+        Object held = field(engine, "held");
+        return field(field(held, "layer"), "connection");
+    }
+
+    private static Object field(Object of, String name) throws Exception {
+        java.lang.reflect.Field field = of.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(of);
+    }
+
+    /**
+     * Clients rely on the garbage collector for an engine - the JDK's HTTP client does after
+     * {@code Connection: close}. Here each one dropped kept its keys until the process ended.
+     */
+    @Test
+    void anEngineNobodyClosesFreesItsKeys() throws Exception {
+        java.util.List<Object> connections = new java.util.ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, trust, null));
+            pair.handshake();
+            connections.add(connectionOf(pair.client));
+        }
+        Pair kept = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, trust, null));
+        kept.handshake();
+        long until = System.nanoTime() + 60_000_000_000L;
+        for (Object connection : connections) {
+            while (!(boolean) field(connection, "released")) {
+                assertTrue(System.nanoTime() < until, "the keys of a dropped engine are kept");
+                System.gc();
+                Thread.sleep(20);
+            }
+        }
+        assertFalse((boolean) field(connectionOf(kept.client), "released"));
+        assertEquals("still there", new String(kept.serverToClient(
+                "still there".getBytes(StandardCharsets.US_ASCII)), StandardCharsets.US_ASCII));
+        kept.client.closeOutbound();
+        assertTrue((boolean) field(connectionOf(kept.client), "released"));
+    }
+
+    @Test
+    void theSuitesAreThoseThatAreOffered() {
+        SeclumeSslEngine engine = new SeclumeSslEngine(HOSTNAME, 9093, trust, null);
+        assertEquals(6, engine.getSupportedCipherSuites().length);
+        assertArrayEquals(engine.getSupportedCipherSuites(), engine.getEnabledCipherSuites());
+        engine.setEnabledProtocols(new String[] {"TLSv1.3"});
+        assertArrayEquals(new String[] {"TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256"},
+                engine.getEnabledCipherSuites());
+        assertEquals(6, engine.getSupportedCipherSuites().length);
+        assertThrows(IllegalArgumentException.class,
+                () -> engine.setEnabledProtocols(new String[] {"TLSv1.2"}));
     }
 
     @Test

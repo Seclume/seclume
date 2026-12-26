@@ -42,9 +42,11 @@ import space.seclume.secret.SecretScope;
  * After the handshake the connection is driven from {@code wrap} and
  * {@code unwrap} themselves, one whole record at a time.
  *
- * <p>Client mode only, TLS 1.3 only, and the server's certificate and host
- * name are always checked - against the JVM's trust store, or the
- * {@code tlsRootCert} / {@code tlsPin} the {@link TrustChoice.Choice} names.
+ * <p>Client mode only, and the server's certificate and host name are always
+ * checked - against the JVM's trust store, or the {@code tlsRootCert} /
+ * {@code tlsPin} the {@link TrustChoice.Choice} names. TLS 1.3, and for a server
+ * that has nothing newer the small TLS 1.2 profile of TLS.md, unless
+ * {@link #setEnabledProtocols} leaves it out.
  */
 public final class SeclumeSslEngine extends SSLEngine {
 
@@ -55,6 +57,9 @@ public final class SeclumeSslEngine extends SSLEngine {
     private static final int PACKET_BUFFER = 5 + MAX_PLAINTEXT + 256;
     private static final long HANDSHAKE_STEP_MILLIS = 30_000;
     private static final String[] SUITES = {"TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256"};
+    private static final String[] SUITES_12 = {"TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+        "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"};
     private static final String[] PROTOCOLS = {"TLSv1.3", "TLSv1.2"};
 
     /**
@@ -118,12 +123,46 @@ public final class SeclumeSslEngine extends SSLEngine {
     private final Outgoing outgoing;
     private final EnginePipe pipe = new EnginePipe();
     private final Session session = new Session();
-    private volatile TlsLayer layer;
+    /** The connection there is, and its way out if nobody closes this engine. */
+    private final Held held = new Held(pipe);
+    private final java.lang.ref.Cleaner.Cleanable dropped = Forgotten.CLEANER.register(this, held);
     private volatile Exception failure;
+    /** Whether the caller has been thrown that: what is left to send is the alert, and the end. */
+    private boolean failureTold;
     private boolean started;
     private boolean handshakeOver;
     private boolean outboundClosed;
     private boolean inboundDone;
+
+    /**
+     * What has to be let go of when the engine is: its keys and buffers are in native memory. The
+     * JDK's engine goes with the garbage collector and clients rely on it - its own HTTP client
+     * drops one without a close after {@code Connection: close} - and every connection dropped
+     * like that kept its keys until the process ended. This must not refer to the engine.
+     */
+    private static final class Held implements Runnable {
+
+        private final EnginePipe pipe;
+        private volatile TlsLayer layer;
+
+        Held(EnginePipe pipe) {
+            this.pipe = pipe;
+        }
+
+        @Override
+        public void run() {
+            TlsLayer open = layer;
+            if (open != null) {
+                open.close();
+            }
+            pipe.close();
+        }
+    }
+
+    /** Its thread is started with the first engine. */
+    private static final class Forgotten {
+        static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+    }
 
     /**
      * @param host     the server's name, for SNI and the certificate check
@@ -173,7 +212,7 @@ public final class SeclumeSslEngine extends SSLEngine {
         int port = getPeerPort();
         Thread.ofVirtual().name("seclume-tls-handshake " + host).start(() -> {
             try {
-                layer = TrustChoice.using(trust, () -> {
+                held.layer = TrustChoice.using(trust, () -> {
                     try {
                         TlsLayer open = TlsLayers.start(TlsStack.SECLUME, pipe, host, port,
                                 true);
@@ -208,6 +247,7 @@ public final class SeclumeSslEngine extends SSLEngine {
     private void checkFailure() throws SSLException {
         Exception failed = failure;
         if (failed != null) {
+            failureTold = true;
             SSLHandshakeException refused = new SSLHandshakeException("TLS handshake with "
                     + getPeerHost() + ":" + getPeerPort() + " failed: " + failed.getMessage());
             refused.initCause(failed);
@@ -217,7 +257,7 @@ public final class SeclumeSslEngine extends SSLEngine {
 
     /** The handshake thread finished well and everything it wrote has been taken. */
     private boolean handshakeCompleted() {
-        return layer != null && pipe.pendingOut() == 0;
+        return held.layer != null && pipe.pendingOut() == 0;
     }
 
     @Override
@@ -225,7 +265,7 @@ public final class SeclumeSslEngine extends SSLEngine {
         if (!started || handshakeOver) {
             return HandshakeStatus.NOT_HANDSHAKING;
         }
-        if (pipe.pendingOut() > 0 || layer != null) {
+        if (pipe.pendingOut() > 0 || held.layer != null) {
             // Also when it finished with nothing left to send: the next wrap
             // reports FINISHED, which is what callers wait for.
             return HandshakeStatus.NEED_WRAP;
@@ -251,6 +291,14 @@ public final class SeclumeSslEngine extends SSLEngine {
             int produced = pipe.drain(dst);
             if (produced == 0 && pipe.pendingOut() > 0) {
                 return new SSLEngineResult(Status.BUFFER_OVERFLOW, getHandshakeStatus(), 0, 0);
+            }
+            if (produced > 0 && failure != null) {
+                // The alert that says why. Thrown at once, it stayed in the caller's buffer,
+                // and the server saw a connection that ended for no reason.
+                return failureTold && pipe.pendingOut() == 0
+                        ? new SSLEngineResult(Status.CLOSED, HandshakeStatus.NOT_HANDSHAKING, 0,
+                                produced)
+                        : new SSLEngineResult(Status.OK, HandshakeStatus.NEED_WRAP, 0, produced);
             }
             checkFailure();
             if (handshakeCompleted()) {
@@ -294,7 +342,7 @@ public final class SeclumeSslEngine extends SSLEngine {
                                 + " bytes by " + bytes.length() + " does not fit one record");
                     }
                     if (bytes.length() > 0) {
-                        layer.write(bytes.segment().asSlice(0, bytes.length()).asByteBuffer());
+                        held.layer.write(bytes.segment().asSlice(0, bytes.length()).asByteBuffer());
                     }
                 }
                 consumed = step.replaced();
@@ -304,7 +352,7 @@ public final class SeclumeSslEngine extends SSLEngine {
                     throw new IllegalStateException("cannot send " + consumed + " of "
                             + src.remaining() + " bytes in one record");
                 }
-                layer.write(src.slice(src.position(), consumed));
+                held.layer.write(src.slice(src.position(), consumed));
             }
         } catch (IOException e) {
             throw new SSLException("could not encrypt for " + getPeerHost() + ": "
@@ -327,14 +375,13 @@ public final class SeclumeSslEngine extends SSLEngine {
         start();
         if (!handshakeOver) {
             checkFailure();
-            int consumed = 0;
-            for (int n; (n = EnginePipe.recordLength(src)) > 0; ) {
-                pipe.feed(src, n);
-                consumed += n;
-            }
+            // One record a call: what is behind the handshake's last one is data, and stays in
+            // the caller's buffer, where he sees that there is more.
+            int consumed = wholeRecord(src);
             if (consumed == 0) {
                 return new SSLEngineResult(Status.BUFFER_UNDERFLOW, getHandshakeStatus(), 0, 0);
             }
+            pipe.feed(src, consumed);
             quiet();
             checkFailure();
             if (handshakeCompleted()) {
@@ -342,40 +389,43 @@ public final class SeclumeSslEngine extends SSLEngine {
             }
             return new SSLEngineResult(Status.OK, getHandshakeStatus(), consumed, 0);
         }
-        ByteBuffer dst = firstWithRemaining(dsts, offset, length);
-        if (dst == null) {
-            dst = dsts[offset];
-        }
         int consumed = 0;
         int record = pipe.nextRecordLength();
-        if (record == 0) {
-            record = EnginePipe.recordLength(src);
+        boolean fromCaller = record == 0;
+        if (fromCaller) {
+            record = wholeRecord(src);
             if (record == 0) {
                 return new SSLEngineResult(Status.BUFFER_UNDERFLOW,
                         HandshakeStatus.NOT_HANDSHAKING, 0, 0);
             }
-            // Room for all the record can hold, checked before it is taken.
-            if (dst.remaining() < Math.min(MAX_PLAINTEXT, record - 5 - 16)) {
-                return new SSLEngineResult(Status.BUFFER_OVERFLOW,
-                        HandshakeStatus.NOT_HANDSHAKING, 0, 0);
-            }
-            pipe.feed(src, record);
-            consumed = record;
-        } else if (dst.remaining() < Math.min(MAX_PLAINTEXT, record - 5 - 16)) {
+        }
+        // Room for all the record can hold, checked before it is taken.
+        int holds = Math.min(MAX_PLAINTEXT, record - 5 - 16);
+        ByteBuffer dst = firstWithRemaining(dsts, offset, length);
+        if (dst == null) {
+            dst = dsts[offset];
+        }
+        boolean several = dst.remaining() < holds;
+        if (several && room(dsts, offset, length) < holds) {
             return new SSLEngineResult(Status.BUFFER_OVERFLOW, HandshakeStatus.NOT_HANDSHAKING,
                     0, 0);
+        }
+        if (fromCaller) {
+            pipe.feed(src, record);
+            consumed = record;
         }
         int produced = 0;
         try {
             int from = dst.position();
             boolean guarded = outgoing instanceof Incoming guard && guard.guarding();
-            int read = guarded ? readGuarded(dst, (Incoming) outgoing) : layer.read(dst);
+            int read = guarded || several
+                    ? readAside(dsts, offset, length, holds, guarded) : held.layer.read(dst);
             if (read < 0) {
                 inboundDone = true;
                 return new SSLEngineResult(Status.CLOSED, HandshakeStatus.NOT_HANDSHAKING,
                         consumed, 0);
             }
-            if (!guarded && outgoing instanceof Incoming follower) {
+            if (!guarded && !several && outgoing instanceof Incoming follower) {
                 follower.passed(dst, from, read);
             }
             produced = read;
@@ -390,21 +440,62 @@ public final class SeclumeSslEngine extends SSLEngine {
     }
 
     /**
-     * A record decrypted into native memory, masked by {@code guard}, and only
-     * then put into the caller's buffer - which may be an array on the heap.
+     * A record decrypted into native memory and only then put into the caller's buffers: one
+     * that has to be masked first, as they may be arrays on the heap, or one that does not fit
+     * into the first of them.
      */
-    private int readGuarded(ByteBuffer dst, Incoming guard) throws IOException {
-        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
-            java.lang.foreign.MemorySegment landing = arena.allocate(Math.max(1, dst.remaining()));
-            ByteBuffer into = landing.asByteBuffer();
-            int read = layer.read(into);
-            if (read > 0) {
-                guard.mask(landing, read);
-                dst.put(landing.asSlice(0, read).asByteBuffer());
+    private int readAside(ByteBuffer[] dsts, int offset, int length, int holds, boolean guarded)
+            throws IOException {
+        try (SecretScope landing = SecretScope.allocate(Math.max(1, holds))) {
+            ByteBuffer into = landing.segment().asSlice(0, Math.max(1, holds)).asByteBuffer();
+            int read = held.layer.read(into);
+            if (read <= 0) {
+                return read;
             }
-            landing.fill((byte) 0);
+            if (guarded) {
+                ((Incoming) outgoing).mask(landing.segment(), read);
+            } else if (outgoing instanceof Incoming follower) {
+                follower.passed(into, 0, read);
+            }
+            ByteBuffer from = into.duplicate().position(0).limit(read);
+            for (int i = offset; from.hasRemaining(); i++) {
+                int part = Math.min(from.remaining(), dsts[i].remaining());
+                dsts[i].put(from.slice(from.position(), part));
+                from.position(from.position() + part);
+            }
             return read;
         }
+    }
+
+    private static long room(ByteBuffer[] buffers, int offset, int length) {
+        long room = 0;
+        for (int i = offset; i < offset + length; i++) {
+            room += buffers[i].remaining();
+        }
+        return room;
+    }
+
+    /**
+     * The length of the whole record at the front of {@code src}, or 0 while it has not all
+     * arrived. Bytes that are no TLS record are refused as soon as that shows: a plain-text
+     * answer - "HTTP" - announced a record of 20 KB, and the client waited for the rest of it.
+     */
+    private int wholeRecord(ByteBuffer src) throws SSLException {
+        int at = src.position();
+        int available = src.remaining();
+        boolean strange = available > 0 && (src.get(at) < 20 || src.get(at) > 23);
+        if (!strange && available >= 5) {
+            int length = (src.get(at + 3) & 0xff) << 8 | src.get(at + 4) & 0xff;
+            strange = length > MAX_PLAINTEXT + 256;
+        }
+        if (strange) {
+            if (!handshakeOver) {
+                pipe.close();                   // the handshake does not wait for the rest either
+            }
+            throw new SSLException("what " + getPeerHost() + ":" + getPeerPort()
+                    + " sent is no TLS record - does it speak TLS there?");
+        }
+        return EnginePipe.recordLength(src);
     }
 
     private static ByteBuffer firstWithRemaining(ByteBuffer[] buffers, int offset, int length) {
@@ -429,7 +520,7 @@ public final class SeclumeSslEngine extends SSLEngine {
 
     @Override
     public synchronized boolean isOutboundDone() {
-        return outboundClosed && pipe.pendingOut() == 0;
+        return (outboundClosed || failureTold) && pipe.pendingOut() == 0;
     }
 
     /**
@@ -462,15 +553,16 @@ public final class SeclumeSslEngine extends SSLEngine {
 
     /** The connection's keys freed - a close_notify, if one could be written, stays to be sent. */
     private void release() {
-        TlsLayer open = layer;
+        TlsLayer open = held.layer;
         if (open != null) {
             open.close();                       // writes close_notify, then closes the pipe
+            dropped.clean();                    // no more to be watched
             return;
         }
         pipe.close();                           // ends a handshake still waiting for the peer
         if (started) {
             pipe.awaitQuiet(HANDSHAKE_STEP_MILLIS);
-            open = layer;                       // finished in the meantime
+            open = held.layer;                  // finished in the meantime
             if (open != null) {
                 open.close();
             }
@@ -496,15 +588,27 @@ public final class SeclumeSslEngine extends SSLEngine {
 
     @Override
     public String[] getSupportedCipherSuites() {
-        return SUITES.clone();
+        return suites(true);
     }
 
     @Override
     public String[] getEnabledCipherSuites() {
-        return SUITES.clone();
+        return suites(!only13);
     }
 
-    /** Ignored: the suites are TLS 1.3's AES-GCM pair, always. */
+    /** What this stack offers: TLS 1.3's suites, and with {@code tls12} those of its profile. */
+    public static String[] suites(boolean tls12) {
+        String[] all = java.util.Arrays.copyOf(SUITES, tls12 ? SUITES.length + SUITES_12.length
+                : SUITES.length);
+        System.arraycopy(SUITES_12, 0, all, SUITES.length, all.length - SUITES.length);
+        return all;
+    }
+
+    /**
+     * Not heard: all of {@link #getEnabledCipherSuites} are AES-GCM with an ephemeral key, and
+     * clients set lists of their own here as a matter of course. Who has to keep to a list
+     * compares it with that one.
+     */
     @Override
     public void setEnabledCipherSuites(String[] suites) {
     }
@@ -525,19 +629,45 @@ public final class SeclumeSslEngine extends SSLEngine {
      */
     @Override
     public void setEnabledProtocols(String[] protocols) {
+        only13 = !withTls12(protocols);
+    }
+
+    /**
+     * Whether TLS 1.2 is among {@code protocols}, as TLS 1.3 has to be.
+     *
+     * @throws IllegalArgumentException when TLS 1.3 is not
+     */
+    public static boolean withTls12(String... protocols) {
         java.util.List<String> wanted = java.util.List.of(protocols);
         if (!wanted.contains(PROTOCOLS[0])) {
-            throw new IllegalArgumentException("seclume's TLS engine always offers TLS 1.3, and "
+            throw new IllegalArgumentException("seclume's TLS always offers TLS 1.3, and "
                     + String.join(", ", protocols) + " leaves it out");
         }
-        only13 = !wanted.contains(PROTOCOLS[1]);
+        return wanted.contains(PROTOCOLS[1]);
     }
 
     private volatile boolean only13;
 
     /** The version of the connection there is. */
-    private static String versionOf(TlsLayer open) {
+    public static String versionOf(TlsLayer open) {
         return open.description().startsWith(PROTOCOLS[1]) ? PROTOCOLS[1] : PROTOCOLS[0];
+    }
+
+    /** The suite of the connection there is. */
+    public static String suiteOf(TlsLayer open) {
+        // "TLSv1.3 / TLS_AES_256_GCM_SHA384 (seclume)"
+        String description = open.description();
+        int slash = description.indexOf(" / ");
+        if (slash < 0) {
+            return SUITES[0];
+        }
+        String suite = description.substring(slash + 3);
+        int space = suite.indexOf(' ');
+        suite = space < 0 ? suite : suite.substring(0, space);
+        // A thawed TLS 1.2 connection knows its suite except for the
+        // server's signature algorithm and shows that part as "*" - fine
+        // for a person, no name a suite allow-list or lookup knows.
+        return suite.indexOf('*') >= 0 ? SUITES[0] : suite;
     }
 
     @Override
@@ -610,7 +740,7 @@ public final class SeclumeSslEngine extends SSLEngine {
 
         @Override
         public boolean isValid() {
-            return layer != null;
+            return held.layer != null;
         }
 
         @Override
@@ -660,7 +790,7 @@ public final class SeclumeSslEngine extends SSLEngine {
         }
 
         private X509Certificate leaf() {
-            TlsLayer open = layer;
+            TlsLayer open = held.layer;
             try {
                 return open == null ? null : open.peerCertificate();
             } catch (IOException e) {
@@ -670,28 +800,13 @@ public final class SeclumeSslEngine extends SSLEngine {
 
         @Override
         public String getCipherSuite() {
-            TlsLayer open = layer;
-            if (open == null) {
-                return "SSL_NULL_WITH_NULL_NULL";
-            }
-            // "TLSv1.3 / TLS_AES_256_GCM_SHA384 (seclume)"
-            String description = open.description();
-            int slash = description.indexOf(" / ");
-            if (slash < 0) {
-                return SUITES[0];
-            }
-            String suite = description.substring(slash + 3);
-            int space = suite.indexOf(' ');
-            suite = space < 0 ? suite : suite.substring(0, space);
-            // A thawed TLS 1.2 connection knows its suite except for the
-            // server's signature algorithm and shows that part as "*" - fine
-            // for a person, no name a suite allow-list or lookup knows.
-            return suite.indexOf('*') >= 0 ? SUITES[0] : suite;
+            TlsLayer open = held.layer;
+            return open == null ? "SSL_NULL_WITH_NULL_NULL" : suiteOf(open);
         }
 
         @Override
         public String getProtocol() {
-            TlsLayer open = layer;
+            TlsLayer open = held.layer;
             return open == null ? PROTOCOLS[0] : versionOf(open);
         }
 

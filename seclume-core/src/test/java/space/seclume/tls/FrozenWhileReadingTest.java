@@ -117,10 +117,10 @@ class FrozenWhileReadingTest {
         ScriptedTlsServer server = new ScriptedTlsServer(ScriptedTlsServer.COMPLETE, leaf, key,
                 false, null, List.of());
         Gate gate = new Gate(server);
-        long live = space.seclume.internal.LiveTls.count();
         TlsConnection connection = ClientHandshake.connectWithoutAuthenticating(gate, HOSTNAME);
         try (SecretScope frozen = SecretScope.allocate(512)) {
-            assertEquals(live + 1, space.seclume.internal.LiveTls.count());
+            java.lang.reflect.Field released = TlsConnection.class.getDeclaredField("released");
+            released.setAccessible(true);
             ByteBuffer greeting = ByteBuffer.allocate(ScriptedTlsServer.GREETING.length);
             while (greeting.hasRemaining()) {
                 assertTrue(connection.read(greeting) >= 0, "the greeting did not arrive");
@@ -141,15 +141,84 @@ class FrozenWhileReadingTest {
             closer.start();
             closer.join(10_000);
             boolean waited = closer.isAlive();
-            assertEquals(live + 1, space.seclume.internal.LiveTls.count(),
-                    "freed under the reader");
+            assertEquals(false, released.get(connection), "freed under the reader");
             gate.release();
             reader.join(10_000);
             closer.join(10_000);
             assertTrue(!waited, "the close waited for the reader");
             assertTrue(!reader.isAlive(), "the read did not end");
-            assertEquals(live, space.seclume.internal.LiveTls.count(), "freed by the last one out");
+            assertEquals(true, released.get(connection), "freed by the last one out");
             assertTrue(server.isOpen(), "the socket belongs to whoever goes on");
+        }
+    }
+
+    /**
+     * A transport that gives up waiting, as a client's SO_TIMEOUT has it, does so in the middle
+     * of a record as well: the next read goes on there. A freeze would lose that half.
+     */
+    @Test
+    void aReadThatGaveUpInTheMiddleOfARecordGoesOnThere() throws Exception {
+        ScriptedTlsServer server = new ScriptedTlsServer(ScriptedTlsServer.COMPLETE, leaf, key,
+                false, null, List.of());
+        boolean[] slowly = new boolean[1];
+        int[] calls = new int[1];
+        Transport nagging = new Transport() {
+            @Override
+            public int read(ByteBuffer into) throws IOException {
+                if (!slowly[0]) {
+                    return server.read(into);
+                }
+                if (calls[0]++ % 2 == 0) {
+                    throw new java.net.SocketTimeoutException("nothing yet");
+                }
+                int limit = into.limit();
+                into.limit(into.position() + 1);
+                try {
+                    return server.read(into);
+                } finally {
+                    into.limit(limit);
+                }
+            }
+
+            @Override
+            public int write(ByteBuffer from) throws IOException {
+                return server.write(from);
+            }
+
+            @Override
+            public boolean isOpen() {
+                return server.isOpen();
+            }
+
+            @Override
+            public void close() {
+                server.close();
+            }
+        };
+        try (TlsConnection connection = ClientHandshake.connectWithoutAuthenticating(nagging,
+                HOSTNAME); SecretScope frozen = SecretScope.allocate(512)) {
+            slowly[0] = true;
+            ByteBuffer greeting = ByteBuffer.allocate(ScriptedTlsServer.GREETING.length);
+            int gaveUp = 0;
+            while (greeting.hasRemaining()) {
+                try {
+                    connection.read(greeting);
+                } catch (java.net.SocketTimeoutException again) {
+                    gaveUp++;
+                    if (gaveUp > 1) {
+                        for (org.junit.jupiter.api.function.Executable copy : List.<org.junit.jupiter
+                                .api.function.Executable>of(() -> connection.freeze(frozen.segment(), 0),
+                                () -> connection.snapshot(frozen.segment(), 0))) {
+                            assertTrue(org.junit.jupiter.api.Assertions.assertThrows(
+                                    IllegalStateException.class, copy).getMessage()
+                                    .contains("half of a record"));
+                        }
+                    }
+                }
+            }
+            assertArrayEquals(ScriptedTlsServer.GREETING, greeting.array());
+            assertTrue(gaveUp > ScriptedTlsServer.GREETING.length, "gave up " + gaveUp + " times");
+            assertTrue(connection.freeze(frozen.segment(), 0) > 0, "between two records it can");
         }
     }
 

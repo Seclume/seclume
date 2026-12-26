@@ -216,6 +216,11 @@ public final class TlsConnection implements Transport {
         return opened > 0 ? opened : records.transport().bytesWaiting();
     }
 
+    /** Plaintext opened and not yet taken. */
+    public int decrypted() {
+        return pendingLength;
+    }
+
     private int readLocked(ByteBuffer into) throws IOException {
         checkUsable();
         if (!into.hasRemaining()) {
@@ -318,6 +323,8 @@ public final class TlsConnection implements Transport {
                 return;
             }
             throw alert;
+        } catch (java.net.SocketTimeoutException waited) {
+            throw waited;                     // says nothing of the server's, and may be no end
         } catch (IOException gone) {
             // The server checks a TLS 1.3 client certificate after our
             // Finished, and its alert is usually lost to the reset that
@@ -571,6 +578,10 @@ public final class TlsConnection implements Transport {
                     + "from the peer that nobody has taken - freezing now would lose them; "
                     + "read to a quiet point first");
         }
+        if (!records.betweenRecords()) {
+            throw new IllegalStateException("half of a record has been read - freezing now would "
+                    + "lose it");
+        }
         if (postHandshake.buffered() > 0) {
             throw new IllegalStateException("half of a post-handshake message is buffered - "
                     + "freezing now would lose it");
@@ -632,6 +643,10 @@ public final class TlsConnection implements Transport {
         if (pendingLength > 0) {
             throw new IllegalStateException("there are still " + pendingLength + " bytes read "
                     + "from the peer that nobody has taken - a copy now would be wrong");
+        }
+        if (!records.betweenRecords()) {
+            throw new IllegalStateException("half of a record has been read - a copy made now "
+                    + "would lose it");
         }
         if (postHandshake.buffered() > 0) {
             throw new IllegalStateException("half of a post-handshake message is buffered");

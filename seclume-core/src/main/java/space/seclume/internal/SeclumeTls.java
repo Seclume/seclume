@@ -125,6 +125,11 @@ public final class SeclumeTls implements TlsLayer {
     }
 
     @Override
+    public int decrypted() {
+        return connection.decrypted();
+    }
+
+    @Override
     public X509Certificate peerCertificate() {
         return connection.peerCertificate();
     }

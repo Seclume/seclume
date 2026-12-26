@@ -162,6 +162,14 @@ public interface TlsLayer extends AutoCloseable {
     }
 
     /**
+     * Plaintext that is here already, for an {@link java.io.InputStream#available}: bytes on
+     * the transport are none yet, and may be a session ticket that nobody reads.
+     */
+    default int decrypted() {
+        return 0;
+    }
+
+    /**
      * Releases this layer without closing the transport underneath.
      *
      * <p>Separate from {@link #close()} because the two implementations

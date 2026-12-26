@@ -156,7 +156,40 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
         }
     }
 
+    /** See {@link #readPatience}; 0 for none. */
+    private volatile int patienceMillis;
+
+    /**
+     * How long a read waits for a first byte before it gives up <b>without ending the
+     * connection</b>, as {@link java.net.Socket#setSoTimeout} has it: for a client library that
+     * takes such a timeout for "nothing yet" and asks again, where {@link #networkTimeout} is
+     * the end. A write waits as long as it takes. 0 is for ever.
+     */
+    public void readPatience(int millis) {
+        patienceMillis = Math.max(0, millis);
+    }
+
+    /**
+     * Through the socket adaptor, which alone has a read that gives up: it goes by way of an
+     * array, so only while nothing is there.
+     */
+    private int patiently(ByteBuffer into, int millis) throws IOException {
+        java.net.Socket socket = channel.socket();
+        socket.setSoTimeout(millis);
+        byte[] some = new byte[Math.min(into.remaining(), 4096)]; // seclume-allow: what the peer sent, ciphertext under TLS
+        int read = socket.getInputStream().read(some, 0, some.length);
+        if (read > 0) {
+            into.put(some, 0, read);
+            lastTraffic = System.nanoTime();
+        }
+        return read;
+    }
+
     private int reading(ByteBuffer into) throws IOException {
+        int patience = patienceMillis;
+        if (patience > 0 && into.hasRemaining() && bytesWaiting() == 0) {
+            return patiently(into, patience);
+        }
         long quiet = System.nanoTime() - lastTraffic;
         int read;
         if (timeoutMillis == 0) {
