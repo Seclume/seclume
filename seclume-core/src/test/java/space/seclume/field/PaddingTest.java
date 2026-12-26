@@ -109,6 +109,39 @@ class PaddingTest {
         }
     }
 
+    /**
+     * A new primary key took the padding off in a column that no longer names it: after the
+     * rotation the length showed that the padding was there to hide.
+     */
+    @Test
+    void aRotationLeavesThePaddingOn() {
+        var one = key();
+        var two = key();
+        for (Mode mode : Mode.values()) {
+            for (Padding before : new Padding[] {Padding.toMultipleOf(64), Padding.toPowerOfTwo(24)}) {
+                try (FieldKeys old = FieldKeys.builder().key(1, one).build();
+                     FieldKeys keys = FieldKeys.builder().key(1, one).key(2, two).primary(2).build()) {
+                    byte[] was = old.column("t.c", mode, Context.OPTIONAL, before).encrypt(text("ab"));
+                    EncryptedColumn now = keys.column("t.c", mode, Context.OPTIONAL,
+                            Padding.NONE.formerly(before));
+                    byte[] rotated = now.reencrypt(was);
+                    assertEquals(2, now.keyId(rotated));
+                    assertEquals(was.length, rotated.length);
+                    assertEquals("ab", read(now, rotated));
+                    assertFalse(now.needsReencryption(rotated));
+                    if (mode == Mode.DETERMINISTIC) {
+                        assertTrue(finds(now, "ab", rotated));
+                    }
+                    byte[] plain = old.column("t.c", mode).encrypt(text("ab"));
+                    assertEquals(plain.length, now.reencrypt(plain).length, "none is put on either");
+                    EncryptedColumn pads = keys.column("t.c", mode, Context.OPTIONAL,
+                            Padding.toMultipleOf(128));
+                    assertEquals(EncryptedColumn.OVERHEAD + 128, pads.reencrypt(was).length);
+                }
+            }
+        }
+    }
+
     /** The flag is authenticated: a value whose padding bit is flipped does not open. */
     @Test
     void thePaddingFlagCannotBeFlipped() {

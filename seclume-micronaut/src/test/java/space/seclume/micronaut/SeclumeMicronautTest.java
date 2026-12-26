@@ -339,6 +339,23 @@ class SeclumeMicronautTest {
         assertThrows(IllegalArgumentException.class, () -> SeclumeFieldEncryption.keys(Map.of("provider", "file")));
     }
 
+    /** {@code primry: 1} left the newest key the primary one, and nobody was told. */
+    @Test
+    void aKeySettingNobodyReadsStopsTheStart() throws Exception {
+        SeclumeFieldEncryption.onlyKnown(Map.of("keys", Map.of(), "primary", 1));
+        SeclumeFieldEncryption.onlyKnown(Map.of("keys.1.provider", "file", "keys[1].path", "/a"));
+        for (String wrong : List.of("primry", "key.1.uri", "key")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> SeclumeFieldEncryption.onlyKnown(Map.of(wrong, "1")), wrong);
+        }
+        Map<String, Object> properties = Map.of(
+                "seclume.field-encryption.keys.1.uri", "file:/run/secrets/k1",
+                "seclume.field-encryption.keys.1.path", "/run/secrets/another");
+        RuntimeException e = assertThrows(RuntimeException.class,
+                () -> ApplicationContext.run(properties).close());
+        assertTrue(chain(e).contains("beside it"), chain(e));
+    }
+
     private static String chain(Throwable e) {
         StringBuilder all = new StringBuilder();
         for (Throwable t = e; t != null; t = t.getCause()) {

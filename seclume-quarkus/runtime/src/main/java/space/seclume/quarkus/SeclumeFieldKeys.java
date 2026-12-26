@@ -72,13 +72,13 @@ public class SeclumeFieldKeys {
                 builder.key(id, provider);
             });
             config.getOptionalValue(PREFIX + "primary", Integer.class).ifPresent(builder::primary);
+            FieldKeys keys = builder.build();
+            FieldKeys.install(keys);
+            return keys;
         } catch (RuntimeException e) {
             made.values().forEach(SecretProvider::close);
             throw e;
         }
-        FieldKeys keys = builder.build();
-        FieldKeys.install(keys);
-        return keys;
     }
 
     void close(@Disposes FieldKeys keys) {
@@ -90,6 +90,11 @@ public class SeclumeFieldKeys {
         Map<Integer, Map<String, String>> byId = new TreeMap<>();
         for (String name : config.getPropertyNames()) {
             if (!name.startsWith(PREFIX + "keys.")) {
+                if (name.startsWith(PREFIX) && !name.equals(PREFIX + "primary")) {
+                    // primry=1 left the newest key the primary one, key.1.uri= no ring at all.
+                    throw new IllegalArgumentException(name + " is not a setting - " + PREFIX
+                            + "keys.<number>.<provider setting> and " + PREFIX + "primary are");
+                }
                 continue;
             }
             String rest = name.substring((PREFIX + "keys.").length());

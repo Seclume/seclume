@@ -330,9 +330,15 @@ public final class EncryptedColumn {
         if (length > Integer.MAX_VALUE - OVERHEAD - 8) {
             throw new IllegalArgumentException("a field value is at most about 2 GB");
         }
+        return encrypt(keyId, plaintext, context,
+                padding.pads() ? padding.paddedLength(LENGTH_PREFIX + length) : 0);
+    }
+
+    /** With zeros up to {@code padded} bytes, or without padding for 0. */
+    private byte[] encrypt(int keyId, MemorySegment plaintext, byte[] context, long padded) {
+        long length = plaintext.byteSize();
         byte[] context0 = bound(context);
-        if (padding.pads()) {
-            long padded = padding.paddedLength(LENGTH_PREFIX + length);
+        if (padded > 0) {
             if (padded > Integer.MAX_VALUE - OVERHEAD - 8) { // mutation-equivalent: the boundary is a value of 2 GiB, which no test can allocate
                 throw new IllegalArgumentException("a field value is at most about 2 GB, padded");
             }
@@ -524,7 +530,8 @@ public final class EncryptedColumn {
     /**
      * The value under the primary key; the plaintext is in locked native
      * memory in between, and wiped. A value already under the primary key
-     * comes back as it is.
+     * comes back as it is; a padded one keeps its padded length in a column
+     * that does not pad, where a rotation took it off and the length showed.
      */
     public byte[] reencrypt(byte[] ciphertext, byte[] context) {
         bound(context);
@@ -534,6 +541,10 @@ public final class EncryptedColumn {
         try (SecretScope plain = SecretScope.allocateConfined(
                 Math.max(1, plaintextLength(ciphertext)))) {
             plain.length(decrypt(ciphertext, context, plain.segment()));
+            if (padded(ciphertext) && !padding.pads()) {
+                return encrypt(ring.primary(), plain.secret(), context,
+                        ciphertext.length - OVERHEAD);
+            }
             return encrypt(ring.primary(), plain.secret(), context);
         }
     }

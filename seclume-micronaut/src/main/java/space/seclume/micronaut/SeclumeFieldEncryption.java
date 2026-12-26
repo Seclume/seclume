@@ -1,5 +1,7 @@
 package space.seclume.micronaut;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -8,6 +10,7 @@ import io.micronaut.context.env.Environment;
 import jakarta.annotation.PreDestroy;
 
 import space.seclume.field.FieldKeys;
+import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 
 /**
@@ -38,20 +41,46 @@ public class SeclumeFieldEncryption {
     private final FieldKeys keys;
 
     public SeclumeFieldEncryption(Environment environment) {
+        onlyKnown(environment.getProperties(PREFIX));
         Map<Integer, Map<String, String>> byId = keys(environment.getProperties(PREFIX + ".keys"));
         if (byId.isEmpty()) {
             this.keys = null;
             return;
         }
         FieldKeys.Builder builder = FieldKeys.builder();
-        for (Map.Entry<Integer, Map<String, String>> key : byId.entrySet()) {
-            Map<String, String> settings = key.getValue();
-            String uri = settings.get("uri");
-            builder.key(key.getKey(), uri != null ? SecretProviders.fromUri(uri) : SecretProviders.of(settings));
+        List<SecretProvider> made = new ArrayList<>();
+        try {
+            for (Map.Entry<Integer, Map<String, String>> key : byId.entrySet()) {
+                Map<String, String> settings = key.getValue();
+                String uri = settings.get("uri");
+                if (uri != null && settings.size() > 1) {
+                    throw new IllegalArgumentException(PREFIX + ".keys." + key.getKey() + ".uri names "
+                            + "the whole key, and there are other settings beside it that nobody "
+                            + "would read");
+                }
+                SecretProvider provider = uri != null ? SecretProviders.fromUri(uri)
+                        : SecretProviders.of(settings);
+                made.add(provider);
+                builder.key(key.getKey(), provider);
+            }
+            environment.getProperty(PREFIX + ".primary", Integer.class).ifPresent(builder::primary);
+            this.keys = builder.build();
+        } catch (RuntimeException e) {
+            made.forEach(SecretProvider::close);
+            throw e;
         }
-        environment.getProperty(PREFIX + ".primary", Integer.class).ifPresent(builder::primary);
-        this.keys = builder.build();
         FieldKeys.install(keys);
+    }
+
+    /** Refuses {@code primry: 1}, which left the newest key the primary one without a word. */
+    static void onlyKnown(Map<String, Object> properties) {
+        for (String name : properties.keySet()) {
+            String first = name.split("[.\\[]", 2)[0];
+            if (!first.equals("keys") && !first.equals("primary")) {
+                throw new IllegalArgumentException(PREFIX + "." + name + " is not a setting - "
+                        + "keys.<number>.<provider setting> and primary are");
+            }
+        }
     }
 
     /** The configured keys, by number: {@code 1.provider -> file} becomes {@code 1 -> {provider=file}}. */
