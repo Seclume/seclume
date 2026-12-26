@@ -180,6 +180,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- A failed AWS role refresh can reuse cached credentials only until they expire, even
+  during the retry delay. A source returning no credentials reports `SecretUnavailableException`.
+- A malformed result limit stops a connection handover without quoting its value. MySQL
+  reports an unreadable generated-key increment as a `SQLException` with state `22018`.
 - **Sensitive parameters with a shared prefix are masked together.** A server error quoting one
   value could retain its suffix when a different value matched the beginning. All matches are
   now recorded before the receive buffer is masked. `SensitiveEchoTest`.

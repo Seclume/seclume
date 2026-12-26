@@ -278,7 +278,7 @@ class OffHeapIoBounceTest {
             Sink sink = new Sink(1000, nothing);
             OffHeapIo.writeFully(sink, target, secret.length);
             assertArrayEquals(secret, sink.taken.toByteArray());
-            long last = target.address() + secret.length / 1000 * 1000;
+            long last = target.address() + secret.length / 1000 * 1000L;
             assertEquals(last, sink.lastGiven);
         }
     }

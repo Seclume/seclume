@@ -332,15 +332,11 @@ public final class AwsInstanceRole {
         Instant now = clock.instant();
         int before;
         synchronized (this) {
-            if (secretKey == null) {
-                refresh(source.fetch(), now);       // none to go on with: everybody waits
+            if (secretKey == null || !now.isBefore(expires)) {
+                refresh(fetch(), now);              // no valid credentials, even during backoff
                 return held();
             }
             if (!now.isAfter(expires.minusSeconds(MARGIN_SECONDS)) || now.isBefore(askAgain)) {
-                return held();
-            }
-            if (!now.isBefore(expires)) {
-                refresh(source.fetch(), now);
                 return held();
             }
             if (fetching) {
@@ -350,37 +346,45 @@ public final class AwsInstanceRole {
             before = wipes;
         }
         // One asks for the next set, outside the lock; the others go on with the one at hand.
-        Fetched fetched = null;
-        RuntimeException failure = null;
+        Fetched fetched;
         try {
-            fetched = source.fetch();
-        } catch (RuntimeException e) {
-            failure = e;
+            fetched = fetch();
+        } catch (RuntimeException failure) {
+            synchronized (this) {
+                if (secretKey == null || !clock.instant().isBefore(expires)) {
+                    throw failure;
+                }
+                askAgain = now.plusSeconds(RETRY_SECONDS);
+                LOG.log(System.Logger.Level.WARNING, "the next AWS credentials could not be "
+                        + "fetched; the current ones are used until " + expires + ": "
+                        + failure.getClass().getSimpleName());
+                return held();
+            }
         } finally {
             synchronized (this) {
                 fetching = false;               // whatever came, an Error too
             }
         }
         synchronized (this) {
-            if (fetched != null && wipes != before) {
+            if (wipes != before) {
                 // Asked for before a checkpoint, and not to be in its image.
                 fetched.wipe();
                 if (secretKey == null) {
-                    refresh(source.fetch(), now);
+                    refresh(fetch(), now);
                 }
-            } else if (fetched != null) {
-                refresh(fetched, now);
-            } else if (secretKey == null || !clock.instant().isBefore(expires)) {
-                throw failure;
             } else {
-                // What is at hand is good for a while yet.
-                askAgain = now.plusSeconds(RETRY_SECONDS);
-                LOG.log(System.Logger.Level.WARNING, "the next AWS credentials could not be "
-                        + "fetched; the current ones are used until " + expires + ": "
-                        + failure.getMessage());
+                refresh(fetched, now);
             }
             return held();
         }
+    }
+
+    private Fetched fetch() {
+        Fetched fetched = source.fetch();
+        if (fetched == null) {
+            throw new SecretUnavailableException("the AWS credential source returned no credentials");
+        }
+        return fetched;
     }
 
     /** A copy of what is current; under the lock. */

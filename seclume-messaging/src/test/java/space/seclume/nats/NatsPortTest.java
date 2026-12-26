@@ -68,13 +68,12 @@ class NatsPortTest {
         }
 
         private void serve(Socket socket) {
-            try {
+            try (BufferedReader in = new BufferedReader(new InputStreamReader(
+                    socket.getInputStream(), StandardCharsets.ISO_8859_1), 512)) {
                 socket.setReceiveBufferSize(4096);
                 socket.getOutputStream().write(("INFO {\"server_id\":\"S1\",\"version\":\"2.10.24\","
                         + "\"proto\":1,\"nonce\":\"abcdefghijklmnop\",\"headers\":true,"
                         + "\"max_payload\":1048576}\r\n").getBytes(StandardCharsets.US_ASCII));
-                BufferedReader in = new BufferedReader(new InputStreamReader(
-                        socket.getInputStream(), StandardCharsets.ISO_8859_1), 512);
                 for (String line; (line = in.readLine()) != null; ) {
                     if (line.startsWith("CONNECT")) {
                         logins.incrementAndGet();

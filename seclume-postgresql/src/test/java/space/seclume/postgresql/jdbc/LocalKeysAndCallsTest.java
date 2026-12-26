@@ -46,12 +46,23 @@ class LocalKeysAndCallsTest {
         return connection;
     }
 
+    private static List<String> texts(Connection connection, String sql) throws SQLException {
+        try (Statement query = connection.createStatement();
+             ResultSet rows = query.executeQuery(sql)) {
+            return readTexts(rows);
+        }
+    }
+
     private static List<String> texts(ResultSet rows) throws SQLException {
-        List<String> all = new ArrayList<>();
         try (rows) {
-            while (rows.next()) {
-                all.add(rows.getString(1));
-            }
+            return readTexts(rows);
+        }
+    }
+
+    private static List<String> readTexts(ResultSet rows) throws SQLException {
+        List<String> all = new ArrayList<>();
+        while (rows.next()) {
+            all.add(rows.getString(1));
         }
         return all;
     }
@@ -84,7 +95,7 @@ class LocalKeysAndCallsTest {
                 assertEquals(1, insert.executeUpdate());
             }
             assertEquals(List.of("a", "null", "c", "the statement's own"),
-                    texts(c.createStatement().executeQuery("select coalesce(v, 'null') from filled")));
+                    texts(c, "select coalesce(v, 'null') from filled"));
             // Said twice, and each time every statement at the server is gone.
             try (PreparedStatement kept = c.prepareStatement("select ?::int");
                  PreparedStatement drop = c.prepareStatement("deallocate all")) {
@@ -141,9 +152,9 @@ class LocalKeysAndCallsTest {
                     if (round == 3) {
                         // A rollback takes the context back, and it is owed again.
                         c.setAutoCommit(false);
-                        texts(c.createStatement().executeQuery("select 1"));
+                        texts(c, "select 1");
                         ((space.seclume.SessionContext) c).setSessionContext("app.tenant", "x");
-                        texts(c.createStatement().executeQuery("select 1"));
+                        texts(c, "select 1");
                         c.rollback();
                     } else {
                         ((space.seclume.SessionContext) c).setSessionContext("app.tenant", "t" + round);
@@ -181,8 +192,8 @@ class LocalKeysAndCallsTest {
                         assertTrue(refused.getMessage().contains("copyIn or copyOut"));
                         assertArrayEquals(new int[0], s.executeBatch(), "nothing of it is left");
                     }
-                    assertEquals(List.of("2"), texts(c.createStatement().executeQuery(
-                            "select count(*) from copied")), "and the connection goes on");
+                    assertEquals(List.of("2"), texts(c, "select count(*) from copied"),
+                            "and the connection goes on");
                 }
             }
             try (PreparedStatement s = c.prepareStatement("copy copied to stdout")) {
@@ -195,8 +206,7 @@ class LocalKeysAndCallsTest {
                         refused.getMessage());
                 c.rollback();
             }
-            assertEquals(List.of("2"), texts(c.createStatement().executeQuery(
-                    "select count(*) from copied")));
+            assertEquals(List.of("2"), texts(c, "select count(*) from copied"));
         }
     }
 

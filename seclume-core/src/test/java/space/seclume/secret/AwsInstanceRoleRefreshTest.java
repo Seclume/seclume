@@ -49,10 +49,14 @@ class AwsInstanceRoleRefreshTest {
     private final Moving clock = new Moving();
     private long validFor = 3600;
     private boolean unreachable;
+    private boolean empty;
     private int asked;
     private AwsInstanceRole.Fetched answered;
     private final AwsInstanceRole role = new AwsInstanceRole(() -> {
         asked++;
+        if (empty) {
+            return null;
+        }
         if (unreachable) {
             throw new SecretUnavailableException("the metadata service could not be reached");
         }
@@ -140,6 +144,20 @@ class AwsInstanceRoleRefreshTest {
         assertEquals(3, asked);
         unreachable = false;
         clock.later(AwsInstanceRole.RETRY_SECONDS);
+        assertEquals("ASIA4/key-4", current());
+    }
+
+    @Test
+    void anEmptyAnswerCannotExtendCredentialsPastTheirExpiry() {
+        assertEquals("ASIA1/key-1", current());
+        clock.later(3599);
+        empty = true;
+        assertEquals("ASIA1/key-1", current());
+        assertEquals(2, asked);
+        clock.later(1);
+        assertThrows(SecretUnavailableException.class, this::current);
+        assertEquals(3, asked);
+        empty = false;
         assertEquals("ASIA4/key-4", current());
     }
 

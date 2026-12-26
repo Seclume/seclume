@@ -107,7 +107,7 @@ class LocalParameterKindsTest {
         try (ResultSet status = statement.executeQuery(
                 "show session status like 'Com_stmt_prepare'")) {
             assertTrue(status.next());
-            return Long.parseLong(status.getString(2));
+            return status.getLong(2);
         }
     }
 

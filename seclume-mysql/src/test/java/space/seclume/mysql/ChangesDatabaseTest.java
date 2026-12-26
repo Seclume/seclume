@@ -2,12 +2,27 @@ package space.seclume.mysql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.sql.SQLException;
 
 import org.junit.jupiter.api.Test;
 
 /** Which texts put a session into another database, and how many rows an insert wrote. */
 class ChangesDatabaseTest {
+
+    @Test
+    void onlyGeneratedKeysNeedAValidIncrement() throws SQLException {
+        assertEquals(2, MySession.keyStep(-1, "18446744073709551615", "2"));
+        assertEquals(0, MySession.keyStep(5, "6", null));
+        for (String invalid : new String[] {null, "unknown", "9223372036854775808"}) {
+            SQLException failure = assertThrows(SQLException.class,
+                    () -> MySession.keyStep(5, "5", invalid));
+            assertEquals("22018", failure.getSQLState());
+            assertEquals("invalid auto_increment_increment from the server", failure.getMessage());
+        }
+    }
 
     @Test
     void useAndDropDatabaseDo() {

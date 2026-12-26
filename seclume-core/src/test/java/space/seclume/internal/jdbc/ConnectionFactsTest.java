@@ -13,6 +13,18 @@ import org.junit.jupiter.api.Test;
 class ConnectionFactsTest {
 
     @Test
+    void malformedLimitsRejectTheHandoverWithoutQuotingTheValue() {
+        for (String name : new String[] {"maxResultBytes", "maxResultRows"}) {
+            for (String invalid : new String[] {"unknown", "9223372036854775808"}) {
+                var facts = new ConnectionFacts(true, false, 2, 0, 0, Map.of(name, invalid));
+                var failure = assertThrows(IllegalArgumentException.class, facts::limit);
+                assertEquals("invalid result limit for " + name, failure.getMessage());
+                assertNull(failure.getCause());
+            }
+        }
+    }
+
+    @Test
     void factsWithoutOptionsHaveNone() {
         ConnectionFacts facts = new ConnectionFacts(true, false, 2, 0, 0);
         assertEquals(Map.of(), facts.options());
