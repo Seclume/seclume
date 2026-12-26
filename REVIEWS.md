@@ -1241,6 +1241,7 @@ Each finding was shown on the code as it was and has a test that fails there. Al
 | 29 | Drivers | A write beside a waiting read, as a cancellation is, took the read's network timeout away. Every metadata call left a statement open until the connection closed. | medium |
 | 30 | Secret manager | `tlsRootCert` held for reading a password during a login only. The pool's watch for a rotated password reads on its own thread, checked a Vault with a private CA against the JVM's trust store, and never read anything: a rotation went unnoticed. Closing a provider did the same, so the token of a login and a leased user were not revoked. | medium |
 | 31 | Secret manager | The database's CA was the only one for the secret manager too. A database with a private CA could not take its password from a cloud's secret manager, and to trust both, one had to vouch for the other. One CA for both is still the default; `secret-tlsRootCert` and `secret-tlsPin` name another. | low |
+| 32 | Secrets | A password file was read through a page of ordinary memory, wiped after the copy. For that moment root could read the password in `/proc/<pid>/mem`, secret pages or not; the crash job found it in 1 of 40 reads during SQL Server logins. The file is now read straight into secret memory, and the page is used only where the file system cannot do that (9p, FUSE, NFS with direct I/O). | low |
 
 Most of the driver findings share one cause. Something that belongs to a result was kept by the
 session: the cursor, its columns, whether rows are left, the error at its end, the count of

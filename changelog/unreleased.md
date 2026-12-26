@@ -132,6 +132,9 @@ Everything merged since the last release, in full - each pull request adds its e
 - **R2DBC: `Result.flatMap` hands each mapping its own row**, also when it answers later.
 - **The echo masks for LDAP and Kafka cover the answer to the login alone** and leave data that follows as it is.
 - **Access log: checkpoints signed by a key service verify**, and signing no longer blocks threads that read secrets.
+- **A password file is read straight into secret memory.** It passed through a page of ordinary memory, wiped after
+  the copy, where root could catch it. That page is now used only on file systems that cannot read into secret pages
+  (9p, FUSE, NFS with direct I/O).
 - **A write beside a waiting read no longer ends the read's network timeout.**
 - **Metadata calls close their statements** with the result.
 - **`SubjectKeys` keeps a ring open while its key is unchanged**; it was closed under its users once a minute.
