@@ -225,6 +225,11 @@ class CredentialSocketTest {
                 "GET / HTTP/1.1\r\nX-Api-Key: " + placeholder + "\r\n\r\n")));
         assertTrue(refused.getMessage().contains("line break"), refused.getMessage());
         assertFalse(refused.getMessage().contains("first-line"), refused.getMessage());
+        // What was asked for next would go out without the head that is missing in front of it.
+        assertThrows(IOException.class, () -> out.write(ascii("DELETE / HTTP/1.1\r\n\r\n")));
+        String came = new String(server.getInputStream().readNBytes(400),
+                StandardCharsets.ISO_8859_1);                 // to its end, and no timeout
+        assertFalse(came.contains("DELETE") || came.contains("second"), came);
     }
 
     @Test

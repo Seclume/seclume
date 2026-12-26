@@ -84,6 +84,35 @@ class OAuthTokenKeptTest {
         }
     }
 
+    /**
+     * The endpoint is left alone for some seconds after it did not answer - but not for longer
+     * than the token is good: past its end it was sent for the rest of them, a 401 each.
+     */
+    @Test
+    void aTokenIsNotUsedPastItsEndBecauseTheEndpointWasAskedJustNow() throws Exception {
+        try (FakeTokenServer tokens = new FakeTokenServer(pki.serverContext());
+             FakeHttpsServer api = api(tokens);
+             SeclumeHttp http = SeclumeHttp.of(url(api, tokens, ""))) {
+            assertEquals(200, http.send("GET", "/a", Map.of(), null).status());
+            tokens.status = 503;
+            past(http, "refreshAt");
+            end(http, 1_000_000_000L);
+            assertEquals(200, http.send("GET", "/b", Map.of(), null).status());
+            tokens.status = 200;
+            Thread.sleep(1_100);
+            assertEquals(200, http.send("GET", "/c", Map.of(), null).status());
+            assertEquals(2, tokens.issued.get(), "the one that ended was sent once more");
+        }
+    }
+
+    private static void end(SeclumeHttp http, long nanosFromNow) throws Exception {
+        java.lang.reflect.Field token = SeclumeHttp.class.getDeclaredField("token");
+        token.setAccessible(true);
+        java.lang.reflect.Field at = OAuthToken.class.getDeclaredField("endsAt");
+        at.setAccessible(true);
+        at.setLong(token.get(http), System.nanoTime() + nanosFromNow);
+    }
+
     /** {@code n} requests at the same time; how long each took, and what the failed ones said. */
     private static List<String> together(SeclumeHttp http, int n, java.util.Collection<Long> took)
             throws Exception {

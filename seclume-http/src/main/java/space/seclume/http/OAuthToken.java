@@ -198,7 +198,8 @@ final class OAuthToken implements BearerSource {
             long now = System.nanoTime();
             synchronized (this) {
                 if (token != null && now - endsAt < 0 && !(e instanceof Refused)) {
-                    refreshAt = now + RETRY_NANOS;
+                    // At its end at the latest: past it the token is not handed out any more.
+                    refreshAt = now + Math.min(RETRY_NANOS, endsAt - now);
                     return;
                 }
                 failure = e;

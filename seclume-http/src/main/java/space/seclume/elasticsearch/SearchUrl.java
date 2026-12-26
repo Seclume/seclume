@@ -11,6 +11,7 @@ import java.util.Map;
 
 import space.seclume.http.SeclumeSslSocketFactory;
 import space.seclume.internal.JdbcUrl;
+import space.seclume.internal.UrlOptions;
 
 /**
  * seclume's URL for an Elasticsearch or OpenSearch cluster:
@@ -71,13 +72,16 @@ record SearchUrl(List<Host> hosts, String pathPrefix, String authorization, Stri
             hosts.add(new Host(name, port));
         }
 
+        // An option without a value and one given twice are refused here: a "&tlsPin" was no
+        // pin, and of two providers the last one was asked.
+        UrlOptions.of(options);
         Map<String, String> secret = new LinkedHashMap<>();
         StringBuilder tls = new StringBuilder();
         String auth = null;
         for (String pair : options.split("&")) {
             int equals = pair.indexOf('=');
             if (equals <= 0) {
-                continue;
+                continue;                        // nothing at all, between two of them
             }
             String key = URLDecoder.decode(pair.substring(0, equals), StandardCharsets.UTF_8);
             if (key.equals("auth")) {

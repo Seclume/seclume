@@ -105,12 +105,13 @@ final class CredentialSocket extends SSLSocket {
             synchronized (writing) {
                 try {
                     consume(source, offset, length);
-                } catch (CredentialPlaceholders.PlaceholderRefused refused) {
-                    // Half a request is on the wire. Left open, a client that
-                    // reads for an early answer - OkHttp does - waited out its
-                    // read timeout for one the server never sends, and the
-                    // refusal arrived ten seconds late. Over HTTP/2 the header
-                    // compression of both sides no longer agrees either.
+                } catch (IOException | RuntimeException refused) {
+                    // Whatever it was - an unknown placeholder, a secret with a line break or
+                    // one that cannot be read - half a request is on the wire, or the head is
+                    // missing in front of what comes next. Left open, a client that reads for
+                    // an early answer - OkHttp does - waited out its read timeout for one the
+                    // server never sends, and the refusal arrived ten seconds late. Over
+                    // HTTP/2 the header compression of both sides no longer agrees either.
                     CredentialSocket.this.close();
                     throw refused;
                 }

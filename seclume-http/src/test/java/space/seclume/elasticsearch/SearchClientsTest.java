@@ -139,5 +139,14 @@ class SearchClientsTest {
             "https://es:99999/?auth=apikey&" + secret}) {
             assertThrows(IllegalArgumentException.class, () -> SearchUrl.parse(url), url);
         }
+        // A pin that is none, and a second provider that takes the first one's place.
+        String good = "https://es:9200/?auth=apikey&" + secret;
+        SearchUrl.parse(good + "&&tlsPin=sha256/47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=&");
+        for (String more : new String[] {"&tlsPin", "&tlsRootCert", "&path=/run/secrets/other",
+            "&auth=bearer", "&tlsPin=sha256/a&tlsPin=sha256/b"}) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> SearchUrl.parse(good + more), more);
+            assertFalse(refused.getMessage().contains("/run/secrets"), refused.getMessage());
+        }
     }
 }
