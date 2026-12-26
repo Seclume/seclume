@@ -14,7 +14,7 @@ import org.junit.jupiter.api.parallel.Isolated;
 
 /** The arithmetic is {@code Timestamp.valueOf}, whatever the zone and the time of year. */
 @Isolated("sets the JVM's default time zone")
-class LocalStampsTest {
+class StampsByArithmeticTest {
 
     private static void in(TimeZone zone, Runnable test) {
         TimeZone before = TimeZone.getDefault();

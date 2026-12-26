@@ -54,6 +54,24 @@ class AnnouncedLengthTest {
         }
     }
 
+    /** Two packets that arrived together: who reads the first one ends where it ends. */
+    @Test
+    void aReaderDoesNotRunIntoTheNextPacket() throws Exception {
+        try (ServerSocketChannel listener = ServerSocketChannel.open()
+                .bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                SocketChannel client = SocketChannel.open(listener.getLocalAddress());
+                SocketChannel server = listener.accept();
+                MyChannel channel = MyChannel.wrap(client)) {
+            send(server, new byte[] {2, 0, 0, 1, 7, 8, 1, 0, 0, 2, 9});
+            assertEquals(7, channel.nextPacket());
+            assertEquals(2, channel.packet().remaining());
+            channel.packet().skip(2);
+            assertThrows(RuntimeException.class, () -> channel.packet().getByte());
+            channel.endPacket();
+            assertEquals(9, channel.nextPacket());
+        }
+    }
+
     private static void send(SocketChannel server, byte[] bytes) throws IOException {
         ByteBuffer out = ByteBuffer.wrap(bytes);
         while (out.hasRemaining()) {

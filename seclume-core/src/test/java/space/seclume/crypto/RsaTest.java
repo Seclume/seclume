@@ -192,11 +192,9 @@ class RsaTest {
                     key.exponentBytes().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
             assertEquals("RsaPublicKey[bits=2048]", key.toString());
         }
-        try (Arena arena = Arena.ofConfined();
-             RsaPublicKey zeros = RsaPublicKey.of(Segments.bytes(arena, new byte[] {0, 0}),
-                     Segments.bytes(arena, new byte[] {0, 0}))) {
-            assertEquals(1, zeros.modulusBytes());
-            assertEquals(1, zeros.exponentLength());
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment zeros = Segments.bytes(arena, new byte[] {0, 0});
+            assertThrows(IllegalArgumentException.class, () -> RsaPublicKey.of(zeros, zeros));
         }
     }
 

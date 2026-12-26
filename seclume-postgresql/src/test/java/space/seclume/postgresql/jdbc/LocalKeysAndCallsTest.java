@@ -137,8 +137,7 @@ class LocalKeysAndCallsTest {
                 assertEquals(List.of("2"), texts(c.createStatement().executeQuery(
                         "select count(*) from copied")), "and the connection goes on");
             }
-            try (PreparedStatement s = c.prepareStatement("copy copied to stdout");
-                 PreparedStatement insert = c.prepareStatement("insert into copied values (?)")) {
+            try (PreparedStatement s = c.prepareStatement("copy copied to stdout")) {
                 c.setAutoCommit(false);
                 space.seclume.Pipeline unit = space.seclume.Pipeline.open(c);
                 s.executeUpdate();

@@ -30,9 +30,9 @@ class NativeEncryptionMemoryTest {
             long open = SecretScope.open();
             NativeEncryption layer = new NativeEncryption(NativeEncryption.AES256,
                     NativeEncryption.SHA256, shared, arena.allocate(16));
-            // The AES key, three chains (key and chaining value each), the
-            // seed and the two keystream blocks.
-            assertTrue(SecretScope.open() - open >= 1 + 3 * 2 + 3,
+            // The AES key, three chains (key and chaining value each), and the
+            // seed with the two keystream blocks, which share a piece.
+            assertTrue(SecretScope.open() - open >= 1 + 3 * 2 + 1,
                     "only " + (SecretScope.open() - open) + " secret segments held");
             layer.close();
             assertEquals(open, SecretScope.open(), "closed, and secret memory kept");

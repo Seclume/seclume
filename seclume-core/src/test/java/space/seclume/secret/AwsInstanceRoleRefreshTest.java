@@ -50,13 +50,16 @@ class AwsInstanceRoleRefreshTest {
     private long validFor = 3600;
     private boolean unreachable;
     private int asked;
+    private AwsInstanceRole.Fetched answered;
     private final AwsInstanceRole role = new AwsInstanceRole(() -> {
         asked++;
         if (unreachable) {
             throw new SecretUnavailableException("the metadata service could not be reached");
         }
-        return new AwsInstanceRole.Fetched("ASIA" + asked, clock.instant().plusSeconds(validFor),
-                secret("key-" + asked), secret("token-" + asked));
+        answered = new AwsInstanceRole.Fetched("ASIA" + asked,
+                clock.instant().plusSeconds(validFor), secret("key-" + asked),
+                secret("token-" + asked));
+        return answered;
     }, clock);
 
     @AfterEach
@@ -100,9 +103,12 @@ class AwsInstanceRoleRefreshTest {
     @Test
     void fiveMinutesBeforeTheirEndTheNextAreFetched() {
         assertEquals("ASIA1/key-1", current());
+        AwsInstanceRole.Fetched first = answered;
         clock.later(3600 - 299);
         assertEquals("ASIA2/key-2", current());
         assertEquals(2, asked);
+        assertThrows(IllegalStateException.class, first.secretKey()::secret, "the old key is kept");
+        assertThrows(IllegalStateException.class, first.sessionToken()::secret);
         assertEquals(clock.instant().plusSeconds(3600), role.validUntil());
     }
 
