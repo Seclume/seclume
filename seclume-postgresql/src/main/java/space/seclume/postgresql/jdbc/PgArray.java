@@ -175,14 +175,20 @@ final class PgArray implements java.sql.Array {
 
     private ResultSet resultSet(List<Object> level, int from, int to) throws SQLException {
         List<Object[]> rows = new ArrayList<>(to - from);
+        Class<?> valueClass = componentType();
         for (int i = from; i < to; i++) {
             Object value;
             if (level.get(i) instanceof List<?> inner) {
                 @SuppressWarnings("unchecked")
                 List<Object> nested = (List<Object>) inner;
                 value = build(nested, 0, nested.size());
+                valueClass = value.getClass();
             } else {
-                value = convert((String) level.get(i));
+                String text = (String) level.get(i);
+                value = convert(text);
+                if (value instanceof java.util.Date decoded) {
+                    value = new ListResultSet.TemporalValue(decoded, text);
+                }
             }
             rows.add(new Object[] {(long) (i + 1), value});
         }
@@ -190,7 +196,7 @@ final class PgArray implements java.sql.Array {
                 new String[] {"INDEX", "VALUE"},
                 new int[] {Types.BIGINT, getBaseType()},
                 new String[] {"int8", getBaseTypeName()},
-                rows);
+                rows, new Class<?>[] {Long.class, valueClass});
     }
 
     private Class<?> componentType() {
