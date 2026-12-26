@@ -3804,12 +3804,19 @@ public final class MySession implements AutoCloseable {
                 | SERVER_STATUS_IN_TRANS;
     }
 
+    /**
+     * The status bits that say how the session stands: in a transaction, a read-only one, with
+     * auto-commit, without backslash escapes. The others are about the answer they came with.
+     */
+    private static final int STANDING = SERVER_STATUS_IN_TRANS | SERVER_STATUS_AUTOCOMMIT
+            | 0x0200 | 0x2000;
+
     /** With the status bits as they are once what waits has gone out. */
     public Known known() {
         String autoCommit = pending.get("autocommit");
         int flags = autoCommit == null ? statusFlags : autoCommit.equals("1")
                 ? statusFlags | SERVER_STATUS_AUTOCOMMIT : statusFlags & ~SERVER_STATUS_AUTOCOMMIT;
-        return new Known(flags, serverVersion, loginRole, loginRoleKnown, tinyInt1isBit,
+        return new Known(flags & STANDING, serverVersion, loginRole, loginRoleKnown, tinyInt1isBit,
                 loginDatabase, elsewhere);
     }
 
