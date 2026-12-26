@@ -100,6 +100,8 @@ class HostListTest {
                 }));
         assertTrue(thrown.getMessage().contains("one:1"), thrown.getMessage());
         assertTrue(thrown.getMessage().contains("three:3"), thrown.getMessage());
+        assertTrue(thrown.getMessage().endsWith("): " + thrown.getCause().getMessage()),
+                thrown.getMessage());
         assertEquals(2, countSuppressed(thrown.getCause()),
                 "the other servers' answers have to be attached, not swallowed");
     }

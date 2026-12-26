@@ -217,6 +217,86 @@ class AwsInstanceRoleRefreshTest {
         }
     }
 
+    /** Wiped and fetched anew meanwhile: two changes, and they must not cancel each other out. */
+    @Test
+    void aSlowRefreshCannotReplaceTheSetFetchedAfterACheckpoint() throws Exception {
+        var asking = new java.util.concurrent.CountDownLatch(1);
+        var answer = new java.util.concurrent.CountDownLatch(1);
+        var times = new java.util.concurrent.atomic.AtomicInteger();
+        var slow = new AwsInstanceRole(() -> {
+            int time = times.incrementAndGet();
+            if (time == 2) {
+                asking.countDown();
+                try {
+                    if (!answer.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                        throw new AssertionError("no response");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
+            return new AwsInstanceRole.Fetched("ASIA" + time, clock.instant().plusSeconds(3600),
+                    secret("key-" + time), secret("token-" + time));
+        }, clock);
+        try {
+            assertEquals("ASIA1", slow.use((id, key, token) -> id));
+            clock.later(3599);
+            var pending = new java.util.concurrent.FutureTask<>(
+                    () -> slow.use((id, key, token) -> id));
+            Thread.ofPlatform().start(pending);
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    asking.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            slow.close();                           // a checkpoint
+            assertEquals("ASIA3", slow.use((id, key, token) -> id));
+            answer.countDown();
+            assertEquals("ASIA3", pending.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals("ASIA3", slow.use((id, key, token) -> id));
+            assertEquals(3, times.get());
+        } finally {
+            answer.countDown();
+            slow.close();
+        }
+    }
+
+    /** Said once per attempt, by the failure's kind: its message may quote what the source sent. */
+    @Test
+    void aFailedRefreshIsSaidWithoutTheSourcesWords() {
+        var records = new java.util.concurrent.CopyOnWriteArrayList<java.util.logging.LogRecord>();
+        var thread = Thread.currentThread().threadId();
+        var handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                if (record.getLongThreadID() == thread) {
+                    records.add(record);
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        var logger = java.util.logging.Logger.getLogger(AwsInstanceRole.class.getName());
+        logger.addHandler(handler);
+        try {
+            current();
+            clock.later(3600 - 200);
+            unreachable = true;
+            current();
+        } finally {
+            logger.removeHandler(handler);
+        }
+        assertEquals(1, records.size());
+        assertEquals(java.util.logging.Level.WARNING, records.getFirst().getLevel());
+        String said = records.getFirst().getMessage();
+        org.junit.jupiter.api.Assertions.assertTrue(
+                said.endsWith(": SecretUnavailableException"), said);
+    }
+
     @Test
     void expiredCredentialsAreNotUsedWhenTheSourceCannotBeReached() {
         assertEquals("ASIA1/key-1", current());
