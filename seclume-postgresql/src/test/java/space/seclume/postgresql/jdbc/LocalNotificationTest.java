@@ -101,6 +101,32 @@ class LocalNotificationTest {
         }
     }
 
+    /** The next borrower of a pool gets neither the channel nor what has arrived on it. */
+    @Test
+    void nothingOfThemOutlivesTheReset() throws Exception {
+        try (Connection listener = DriverManager.getConnection(url);
+             Connection sender = DriverManager.getConnection(url)) {
+            PgConnection pg = listener.unwrap(PgConnection.class);
+            execute(listener, "listen seclume_tenant");
+            execute(sender, "notify seclume_tenant, 'of tenant A'");
+            ask(listener, "select 1");                      // brings it, and nobody takes it
+            assertTrue(pg.resetSessionState());
+            assertTrue(pg.unwrap(space.seclume.postgresql.PgSession.class)
+                    .takeNotifications(false).isEmpty(), "ahead of the reset's answer");
+            // One that is on its way when the reset is sent comes with its answer.
+            execute(listener, "listen seclume_tenant");
+            execute(sender, "notify seclume_tenant, 'late'");
+            Thread.sleep(100);
+            assertTrue(pg.resetSessionState());
+            ask(listener, "select 1");
+            assertTrue(pg.notifications().isEmpty(), "with it");
+            // And whoever listens then gets its own.
+            execute(listener, "listen seclume_tenant");
+            execute(sender, "notify seclume_tenant, 'of B'");
+            assertEquals("of B", pg.notifications().get(0).payload());
+        }
+    }
+
     @Test
     void askingStartsNoTransactionAndNothingWaitsForNothing() throws Exception {
         try (Connection listener = DriverManager.getConnection(url);

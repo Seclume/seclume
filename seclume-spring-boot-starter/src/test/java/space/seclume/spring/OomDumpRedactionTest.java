@@ -207,4 +207,17 @@ class OomDumpRedactionTest {
             }
         }
     }
+
+    /** A JVM that packs its dumps has them redacted by nobody, and is told so at the start. */
+    @Test
+    void aJvmThatPacksItsDumpsIsWarnedAbout(@TempDir Path directory) {
+        assertTrue(OomDumpRedaction.unredactable(new OomDumpRedaction.VmOptions(true, "", true))
+                .contains("HeapDumpGzipLevel"));
+        assertEquals(null, OomDumpRedaction.unredactable(new OomDumpRedaction.VmOptions(true, "")));
+        assertEquals(null, OomDumpRedaction.unredactable(
+                new OomDumpRedaction.VmOptions(false, "", true)));
+        assertEquals(false, OomDumpRedaction.VmOptions.current().packed());
+        assertTrue(new OomDumpRedaction.Place(directory, "oom-%p.bin").names()
+                .test("oom-12.bin.1.gz"));
+    }
 }

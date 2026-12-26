@@ -44,7 +44,12 @@ public final class PgConnection
         space.seclume.internal.jdbc.BranchGuarded, RoundTrips, Pipelined, Secured, space.seclume.Flight,
         space.seclume.SessionReset, space.seclume.ServerCapacity, space.seclume.ServerIdleLimit,
         space.seclume.internal.jdbc.DeferredSessionContext, space.seclume.Bulk.Loading,
-        space.seclume.OpenStatements {
+        space.seclume.OpenStatements, space.seclume.internal.jdbc.FailedTransaction {
+
+    @Override
+    public boolean transactionFailed() {
+        return session.transactionStatus() == 'E';
+    }
 
     /**
      * The handle in front of this connection, while there is one - see {@link space.seclume.internal.jdbc.Fronted}.
@@ -109,7 +114,10 @@ public final class PgConnection
     @Override
     public void confirmSessionContext() throws SQLException {
         checkOpen();
-        session.flushPending();
+        session.aheadOfTransaction(() -> {
+            session.flushPending();
+            return null;
+        });
     }
 
     /**
@@ -126,14 +134,22 @@ public final class PgConnection
                     + "of the same server connection - set it inside the transaction with "
                     + "set_config(name, value, true) instead");
         }
-        String sql = "select set_config('" + name + "', "
-                + space.seclume.internal.jdbc.ContextValues.dollarQuoted(value) + ", false)";
+        String sql = PgSession.contextSql(name, value);
         sessionState.note(sql);
+        // Ahead of a transaction that has not begun: a rollback leaves it alone there.
+        boolean within = session.transactionStatus() != 'I';
         if (name.indexOf('.') < 0) {
-            session.execute(sql);
-        } else {
+            session.aheadOfTransaction(() -> {
+                session.execute(sql);
+                return null;
+            });
+        } else if (session.transactionStatus() != 'E') {
             session.runLater(sql);
         }
+        // In a transaction that failed the server takes nothing any more: what is noted is
+        // set by the rollback that has to come. Queued, it failed whatever went out next -
+        // that rollback itself, written as a statement, or a hand-over.
+        session.noteContext(name, value, within);
     }
 
     /**
@@ -216,6 +232,7 @@ public final class PgConnection
         // where nobody needs it.
         session.discardAllLater();
         idlePlans.clear();
+        idleCount = 0;
         sessionState.clear();
         if (isolation != TRANSACTION_READ_COMMITTED) {
             int wanted = isolation;
@@ -316,11 +333,41 @@ public final class PgConnection
         // keep. proxyMode above all: without it a connection behind a
         // transaction pooler would set session state the next client sees.
         connection.transactionPooler("transaction".equals(facts.option("proxyMode")));
+        if (connection.transactionPooler) {
+            // There the level and read-only are in each BEGIN and nowhere else: from the second
+            // transaction on they were gone, and the connection went on naming them.
+            session.setBeginStatement(connection.beginStatement());
+        }
         connection.rewriteBatchedInserts(Boolean.parseBoolean(
                 facts.option("rewriteBatchedInserts")));
+        connection.typedParameters(!"unspecified".equals(facts.option("parameterTypes")));
         String autosave = facts.option("autosave");
         if (autosave != null) {
             session.autosave(PgSession.Autosave.valueOf(autosave));
+        }
+        if (facts.limit().isSet()) {
+            session.setResultLimit(facts.limit());
+        }
+        // Without auto-commit a transaction is open: what waited to begin one went out before.
+        String status = facts.option(TRANSACTION);
+        session.takenOverIn(status == null || status.length() != 1
+                ? facts.autoCommit() ? 'I' : 'T' : status.charAt(0),
+                Boolean.parseBoolean(facts.option(NOTHING_RUN)));
+        String database = facts.option(DATABASE);
+        if (database != null) {
+            session.database(database);
+        }
+        for (java.util.Map.Entry<String, String> each : facts.options().entrySet()) {
+            if (each.getKey().startsWith(WITHIN)) {
+                String name = each.getKey().substring(WITHIN.length());
+                try {
+                    // Checked again: it comes from another process, and goes into a statement.
+                    space.seclume.internal.jdbc.ContextValues.check(name, each.getValue());
+                } catch (SQLException refused) {
+                    throw new IllegalArgumentException(refused.getMessage(), refused);
+                }
+                session.noteContext(name, each.getValue(), true);
+            }
         }
         // The giver's idle plans are on this backend still; its cache did not
         // come along, so they are closed with the first statement.
@@ -330,6 +377,15 @@ public final class PgConnection
         }
         return connection;
     }
+
+    /** Among the facts, ahead of a name: the session context a rollback would take back. */
+    private static final String WITHIN = "context.";
+    /** Among them as well: what the session says of its transaction, I, T or E. */
+    private static final String TRANSACTION = "transactionStatus";
+    /** Whether nothing has run in that transaction, which the hand-over alone began. */
+    private static final String NOTHING_RUN = "transactionUntouched";
+    /** The database the giver logged in to: what getCatalog() answers and setCatalog() takes. */
+    private static final String DATABASE = "databaseName";
 
     /**
      * What this connection knows about itself, for whoever takes its session
@@ -341,18 +397,27 @@ public final class PgConnection
         // The idle plans by name, for the taker to close: still valid only if
         // no DISCARD ALL or DEALLOCATE ALL came after them.
         StringBuilder idle = new StringBuilder();
-        for (Idle plan : idlePlans.values()) {
-            if (plan.parsedIn() == session.deallocations()) {
-                idle.append(idle.length() == 0 ? "" : ",").append(plan.name());
+        for (List<Idle> plans : idlePlans.values()) {
+            for (Idle plan : plans) {
+                if (plan.parsedIn() == session.deallocations()) {
+                    idle.append(idle.length() == 0 ? "" : ",").append(plan.name());
+                }
             }
         }
+        java.util.Map<String, String> options = new java.util.HashMap<>(java.util.Map.of(
+                "proxyMode", transactionPooler ? "transaction" : "none",
+                "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts),
+                "statementCacheSize", Integer.toString(statementCacheSize),
+                "autosave", session.autosave().name(),
+                "parameterTypes", typedParameters ? "java" : "unspecified",
+                "idlePlans", idle.toString(),
+                TRANSACTION, String.valueOf(session.statusHandedOver()),
+                NOTHING_RUN, Boolean.toString(session.transactionUntouched()),
+                DATABASE, session.database()));
+        session.contextWithin().forEach((name, value) -> options.put(WITHIN + name, value));
+        space.seclume.internal.jdbc.ConnectionFacts.limit(options, session.resultLimit());
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
-                statementCounter.get(), savepointCounter, java.util.Map.of(
-                        "proxyMode", transactionPooler ? "transaction" : "none",
-                        "rewriteBatchedInserts", Boolean.toString(rewriteBatchedInserts),
-                        "statementCacheSize", Integer.toString(statementCacheSize),
-                        "autosave", session.autosave().name(),
-                        "idlePlans", idle.toString()));
+                statementCounter.get(), savepointCounter, options);
     }
 
     /**
@@ -382,6 +447,31 @@ public final class PgConnection
     // ---- the plan cache --------------------------------------------------
 
     /**
+     * The texts prepared last, with their placeholders already written the server's way: who
+     * prepares the same statement again and again had it read through each time, with its plan
+     * in the cache. As many as plans are kept, and none that is a file in itself.
+     */
+    private final java.util.LinkedHashMap<String, PgSqlRewriter.Rewritten> rewritten =
+            new java.util.LinkedHashMap<>(16, 0.75f, true);
+
+    static final int LONGEST_KEPT = 16 * 1024;
+
+    PgSqlRewriter.Rewritten rewritten(String sql) throws SQLException {
+        if (sql.length() > LONGEST_KEPT) {
+            return PgSqlRewriter.rewrite(sql);
+        }
+        PgSqlRewriter.Rewritten known = rewritten.get(sql);
+        if (known == null) {
+            known = PgSqlRewriter.rewrite(sql);
+            rewritten.put(sql, known);
+            if (rewritten.size() > statementCacheSize) {
+                rewritten.pollFirstEntry();
+            }
+        }
+        return known;
+    }
+
+    /**
      * Plans this connection has parsed and nobody is using at the moment.
      *
      * <p>Without it every {@code prepareStatement} is a fresh plan on the
@@ -398,8 +488,9 @@ public final class PgConnection
      * is kept - a statement whose Parse failed has no plan on the server, and
      * caching that name would hand the next caller a Bind against nothing.
      */
-    private final java.util.LinkedHashMap<String, Idle> idlePlans =
+    private final java.util.LinkedHashMap<String, List<Idle>> idlePlans =
             new java.util.LinkedHashMap<>(16, 0.75f, true);
+    private int idleCount;
     private final int statementCacheSize;
     /** The deallocation count the idle plans were last checked against. */
     private long plansCheckedIn;
@@ -408,11 +499,29 @@ public final class PgConnection
      * A parsed plan, with what the server said its columns are, and the
      * session's {@link PgSession#deallocations()} when it was parsed.
      */
-    private record Idle(String name, List<PgSession.Field> described, long parsedIn) {
+    record Idle(String name, List<PgSession.Field> described, long parsedIn, int[] types) {
+
+        /** Whether the plan's parameters are of these types; NULL is of any. */
+        static boolean fits(int[] types, int[] wanted) {
+            for (int i = 0; i < wanted.length; i++) {
+                if (wanted[i] != space.seclume.postgresql.PgParameters.ANY
+                        && wanted[i] != types[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
-    /** Takes an idle plan for this SQL, or null when there is none. */
-    private Idle takePlan(String sql) {
+    private final space.seclume.internal.jdbc.PlanLookups lookups =
+            new space.seclume.internal.jdbc.PlanLookups(
+                    space.seclume.QueryFingerprint.Dialect.POSTGRESQL);
+
+    /** At most this many plans of one text, for parameters of different types. */
+    private static final int PLANS_OF_ONE_TEXT = 4;
+
+    /** Takes an idle plan for this SQL and parameters of these types, or null for none. */
+    Idle takePlan(String sql, int[] wanted) {
         if (statementCacheSize == 0) {
             return null;
         }
@@ -420,14 +529,26 @@ public final class PgConnection
             // A DISCARD ALL or DEALLOCATE ALL since: the server holds none of
             // the plans parsed before it any more.
             plansCheckedIn = session.deallocations();
-            idlePlans.values().removeIf(idle -> idle.parsedIn() != plansCheckedIn);
+            idlePlans.values().removeIf(plans -> {
+                plans.removeIf(idle -> idle.parsedIn() != plansCheckedIn);
+                return plans.isEmpty();
+            });
+            idleCount = idlePlans.values().stream().mapToInt(List::size).sum();
         }
-        Idle plan = idlePlans.remove(sql);
-        // Recorded by fingerprint, like everything else: a cache report that
-        // listed the statements by their text would carry every value in
-        // them, which is precisely the report nobody could then share.
-        space.seclume.jfr.Observed.statementCache(sql,
-                space.seclume.QueryFingerprint.Dialect.POSTGRESQL, plan != null);
+        Idle plan = null;
+        List<Idle> plans = idlePlans.get(sql);
+        if (plans != null) {
+            for (int i = plans.size() - 1; i >= 0 && plan == null; i--) {
+                if (Idle.fits(plans.get(i).types(), wanted)) {
+                    plan = plans.remove(i);
+                    idleCount--;
+                }
+            }
+            if (plans.isEmpty()) {
+                idlePlans.remove(sql);
+            }
+        }
+        lookups.looked(sql, plan != null);
         return plan;
     }
 
@@ -437,8 +558,8 @@ public final class PgConnection
      * @param described what the statement returns, or null when it never ran -
      *                  in that case the plan is released rather than kept
      */
-    void releasePlan(String sql, String name, List<PgSession.Field> described, long parsedIn)
-            throws SQLException {
+    void releasePlan(String sql, String name, List<PgSession.Field> described, long parsedIn,
+            int[] types) throws SQLException {
         if (parsedIn != session.deallocations()) {
             session.closeStatementLater(name);   // most likely dropped already; no harm
             return;
@@ -447,18 +568,75 @@ public final class PgConnection
             session.closeStatementLater(name);
             return;
         }
-        Idle previous = idlePlans.put(sql, new Idle(name, described, parsedIn));
-        if (previous != null) {
-            // Two statements on the same SQL were open at once; only one plan
-            // is worth keeping.
-            session.closeStatementLater(previous.name());
+        List<Idle> plans = idlePlans.computeIfAbsent(sql, text -> new ArrayList<>(1));
+        for (Idle other : plans) {
+            if (java.util.Arrays.equals(other.types(), types)) {
+                // Two statements on the same SQL were open at once; only one plan
+                // is worth keeping.
+                session.closeStatementLater(name);
+                return;
+            }
         }
-        while (idlePlans.size() > statementCacheSize) {
-            var oldest = idlePlans.entrySet().iterator();
-            Idle evicted = oldest.next().getValue();
+        plans.add(new Idle(name, described, parsedIn, types));
+        idleCount++;
+        if (plans.size() > PLANS_OF_ONE_TEXT) {
+            session.closeStatementLater(plans.remove(0).name());
+            idleCount--;
+        }
+        while (idleCount > statementCacheSize) {
+            var oldest = idlePlans.values().iterator();
+            for (Idle evicted : oldest.next()) {
+                session.closeStatementLater(evicted.name());
+                idleCount--;
+            }
             oldest.remove();
-            session.closeStatementLater(evicted.name());
         }
+    }
+
+    /** What the types of this text's latest plan were, for the parameters that are NULL now. */
+    int[] latestTypes(String sql) {
+        List<Idle> plans = idlePlans.get(sql);
+        return plans == null ? null : plans.get(plans.size() - 1).types();
+    }
+
+    /** The table under this text's plans has changed: none of them can run any more. */
+    void dropPlans(String sql) throws SQLException {
+        List<Idle> plans = idlePlans.remove(sql);
+        if (plans != null) {
+            idleCount -= plans.size();
+            for (Idle plan : plans) {
+                session.closeStatementLater(plan.name());
+            }
+        }
+    }
+
+    /**
+     * Texts with a parameter the server could not tell the type of. They are told that a text
+     * is one from the start: found out again each time, it failed each time.
+     */
+    private final java.util.Set<String> textsToSay = new java.util.LinkedHashSet<>();
+
+    void sayTexts(String sql) {
+        if (textsToSay.size() >= 256) {
+            textsToSay.remove(textsToSay.iterator().next());
+        }
+        textsToSay.add(sql);
+    }
+
+    boolean saysTexts(String sql) {
+        return textsToSay.contains(sql);
+    }
+
+    private boolean typedParameters = true;
+
+    /** {@code parameterTypes=unspecified}: every parameter is the server's to type. */
+    PgConnection typedParameters(boolean typed) {
+        this.typedParameters = typed;
+        return this;
+    }
+
+    boolean typedParameters() {
+        return typedParameters;
     }
 
     /** A result block a closed statement left behind - see takeSpareBlock. */
@@ -524,12 +702,7 @@ public final class PgConnection
         sql = space.seclume.internal.jdbc.JdbcEscapes.translate(sql,
                 space.seclume.internal.jdbc.JdbcEscapes.Dialect.POSTGRESQL);
         checkOpen();
-        Idle idle = takePlan(sql);
-        PgPreparedStatement statement = idle == null
-                ? new PgPreparedStatement(this, sql,
-                        newStatementName(), null)
-                : new PgPreparedStatement(this, sql, idle.name(), idle.described(),
-                        idle.parsedIn());
+        PgPreparedStatement statement = new PgPreparedStatement(this, sql);
         open.add(statement);
         return statement;
     }
@@ -589,8 +762,11 @@ public final class PgConnection
         sql = space.seclume.internal.jdbc.JdbcEscapes.translate(sql,
                 space.seclume.internal.jdbc.JdbcEscapes.Dialect.POSTGRESQL);
         checkOpen();
-        PgPreparedStatement statement = (PgPreparedStatement) prepareStatement(
-                PgStatement.withReturning(sql, columnNames));
+        String returning = PgKeys.returning(sql, columnNames);
+        if (returning == null) {
+            return prepareStatement(sql);       // writes no rows, so it has no keys
+        }
+        PgPreparedStatement statement = (PgPreparedStatement) prepareStatement(returning);
         statement.expectGeneratedKeys();
         return statement;
     }
@@ -627,13 +803,7 @@ public final class PgConnection
         // The plan cache is keyed by the statement that goes to the server,
         // not by what the caller wrote - two callers writing the same call
         // with and without braces share one plan, which is right.
-        String statement = PgCallableStatement.statementFor(call);
-        Idle idle = takePlan(statement);
-        PgCallableStatement prepared = idle == null
-                ? new PgCallableStatement(this, call,
-                        newStatementName(), null)
-                : new PgCallableStatement(this, call, idle.name(), idle.described(),
-                        idle.parsedIn());
+        PgCallableStatement prepared = new PgCallableStatement(this, call);
         open.add(prepared);
         return prepared;
     }
@@ -798,6 +968,7 @@ public final class PgConnection
             case TRANSACTION_READ_UNCOMMITTED -> "read uncommitted";
             default -> throw new SQLException("unknown transaction isolation level: " + level);
         };
+        refuseWithin("the isolation level");
         isolation = level;
         if (transactionPooler) {
             session.setBeginStatement(beginStatement());
@@ -866,6 +1037,7 @@ public final class PgConnection
     public void setReadOnly(boolean value) throws SQLException {
         checkOpen();
         if (value != readOnly) {
+            refuseWithin("read-only");
             readOnly = value;
             if (transactionPooler) {
                 session.setBeginStatement(beginStatement());
@@ -873,6 +1045,18 @@ public final class PgConnection
             }
             session.runLater("set session characteristics as transaction "
                     + (value ? "read only" : "read write"));
+        }
+    }
+
+    /**
+     * What the session is set to holds from the next transaction on, and a rollback of this
+     * one takes it back - while the connection went on saying that it was set. Refused, as
+     * pgjdbc does.
+     */
+    private void refuseWithin(String what) throws SQLException {
+        if (session.transactionStatus() != 'I' && !session.announceAgain()) {
+            throw new SQLException(what + " cannot be changed while a transaction is open - "
+                    + "commit or roll back first", "25001");
         }
     }
 
@@ -904,6 +1088,13 @@ public final class PgConnection
     public void rollback(Savepoint savepoint) throws SQLException {
         checkOpen();
         requireManualCommit("roll back to a savepoint");
+        if (session.transactionUntouched()) {
+            // Nothing has run in this transaction, so no savepoint is of it. The BEGIN that
+            // waits stays: dropped with the rest of what was queued, the work after this
+            // committed by itself while auto-commit was off.
+            throw new SQLException("savepoint \"" + savepoint.getSavepointName() + "\" is not one "
+                    + "of this transaction, which nothing has run in yet", "25P01");
+        }
         // What is queued was sent after the savepoint; it is being undone,
         // and after a failed statement the server would refuse it anyway.
         session.discardPending();
@@ -1013,12 +1204,10 @@ public final class PgConnection
         if (closed || !session.isOpen()) {
             return false;
         }
-        try {
-            session.execute("select 1");
-            return true;
-        } catch (SQLException e) {
-            return false;
-        }
+        // An empty statement: the server answers it in a failed transaction as well, where
+        // "select 1" is refused and the connection was called invalid.
+        return space.seclume.internal.jdbc.Validation.answers(session.transport(), timeout,
+                session::askNothing);
     }
 
     /**
@@ -1172,16 +1361,12 @@ public final class PgConnection
         } catch (java.io.IOException unsupported) {
             throw new SQLFeatureNotSupportedException(unsupported.getMessage());
         }
-        networkTimeout = milliseconds;
     }
-
-    /** What {@link #setNetworkTimeout} set; 0 waits for ever. */
-    private int networkTimeout;
 
     @Override
     public int getNetworkTimeout() throws SQLException {
         checkNotClosed();
-        return networkTimeout;
+        return session.transport().networkTimeoutMillis();   // it goes along when handed over
     }
 
     @Override
@@ -1322,7 +1507,7 @@ public final class PgConnection
             } catch (Exception other) {
                 throw new SQLException(other.getMessage(), other);
             }
-            deadline.check();
+            // Without an error it was done, late or not - see PgStatement.underDeadline.
         }
     }
 

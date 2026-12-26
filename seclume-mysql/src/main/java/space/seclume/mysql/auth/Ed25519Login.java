@@ -8,6 +8,7 @@ import space.seclume.crypto.Ed25519;
 import space.seclume.crypto.HashAlgorithm;
 import space.seclume.crypto.Pbkdf2;
 import space.seclume.internal.Entropy;
+import space.seclume.internal.SecretMemoryArena;
 
 /**
  * MariaDB's two logins by signature, where the server stores only a public
@@ -99,7 +100,7 @@ public final class Ed25519Login {
         }
         int iterations = 1024 << factor;
         int saltLength = extSaltLength - 2;
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment seed = arena.allocate(SEED_LENGTH);
             MemorySegment scrambles = arena.allocate(2 * SCRAMBLE_LENGTH);
             try {

@@ -6,6 +6,7 @@ import java.lang.foreign.MemorySegment;
 import java.sql.SQLException;
 
 import space.seclume.internal.Entropy;
+import space.seclume.internal.SecretMemoryArena;
 import space.seclume.internal.WireBuffer;
 import space.seclume.oracle.auth.O5Login;
 import space.seclume.oracle.auth.O5Login12c;
@@ -165,7 +166,7 @@ public final class TtcLogin {
                                         TtcAuth.Challenge challenge, String connectString,
                                         int keyLength, MemorySegment proofKey)
             throws IOException {
-        try (Arena arena = Arena.ofConfined();
+        try (Arena arena = SecretMemoryArena.ofConfined();
              SecretScope password = SecretScope.fromProvider(secret)) {
             MemorySegment verifier = hexToBytes(arena, challenge.salt());
             MemorySegment cskSalt = hexToBytes(arena, challenge.saltForComboKey());
@@ -261,7 +262,7 @@ public final class TtcLogin {
                                         TtcAuth.Challenge challenge, String connectString,
                                         int keyLength, MemorySegment proofKey)
             throws IOException {
-        try (Arena arena = Arena.ofConfined();
+        try (Arena arena = SecretMemoryArena.ofConfined();
              SecretScope password = SecretScope.fromProvider(secret)) {
             MemorySegment verifier = hexToBytes(arena, challenge.salt());
             MemorySegment serverEncrypted = hexToBytes(arena, challenge.sessionKey());

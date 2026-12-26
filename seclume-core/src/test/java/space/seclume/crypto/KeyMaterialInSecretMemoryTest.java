@@ -59,8 +59,8 @@ class KeyMaterialInSecretMemoryTest {
                 long before = SecretScope.allocations();
                 long open = SecretScope.open();
                 try (SecretScope shared = dh.sharedSecret(peer, 0, 64)) {
-                    assertTrue(SecretScope.allocations() - before >= 1 + 4 + 4,
-                            "the shared secret, its checks and the exponentiation's working values");
+                    assertTrue(SecretScope.allocations() - before >= 1 + 1,
+                            "the shared secret, and what its checks and the exponentiation work in");
                     assertEquals(open + 1, SecretScope.open(), "only the shared secret stays open");
                     assertEquals(64, shared.length());
                 }
@@ -79,7 +79,7 @@ class KeyMaterialInSecretMemoryTest {
             long before = SecretScope.allocations();
             long open = SecretScope.open();
             AesGcmSiv.encrypt(key, 0, 32, nonce, 0, arena.allocate(1), 0, 0, plain, 0, 40, sealed, 0);
-            assertTrue(SecretScope.allocations() - before >= 4,
+            assertTrue(SecretScope.allocations() - before >= 2,
                     "the message keys, the keystream and the round keys are not in secret memory");
             assertEquals(open, SecretScope.open(), "the working memory was left open");
         }

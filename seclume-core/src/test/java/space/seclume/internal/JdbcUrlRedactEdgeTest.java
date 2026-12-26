@@ -49,12 +49,54 @@ class JdbcUrlRedactEdgeTest {
         redacts("jdbc:oracle:thin:scott/zlEz4@//db:1521/svc", "jdbc:oracle:thin:scott/?@//db:1521/svc");
     }
 
-    /** RFC 3986: the authority ends at the first / ? or # - an @ after it is not a login's. */
+    /** An @ behind an option's = is that option's. */
     @Test
-    void anAtSignAfterTheAuthorityEndsNoLogin() {
-        redacts("jdbc:x://db/path:a@b", "jdbc:x://db/path:a@b");
-        redacts("jdbc:x://u:5432/@x", "jdbc:x://u:5432/@x");
-        redacts("jdbc:mysql://u:p@db#frag:z@w", "jdbc:mysql://u:?@db#frag:z@w");
+    void anAtSignAmongTheOptionsEndsNoLogin() {
+        redacts("jdbc:x://db:5432/x?a=b@c", "jdbc:x://db:5432/x?a=?");
+        redacts("jdbc:x://db:5432/x", "jdbc:x://db:5432/x");
+    }
+
+    /** What stands ahead of the {@code //} is no part of the login. */
+    @Test
+    void theLoginBeginsBehindTheSlashes() {
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[] {8, 10},
+                JdbcUrl.loginPassword("x?//app:zl@h", 2));
+        org.junit.jupiter.api.Assertions.assertNull(JdbcUrl.loginPassword("//app:zl", 0));
+        assertEquals("1", JdbcUrl.written("?a=1&b", "a"));
+        assertEquals("", JdbcUrl.written("?a=1&b", "b"));
+    }
+
+    /**
+     * A password with a / ? or # that nobody %-encoded: by RFC 3986 the authority ends in the
+     * middle of it, and {@code //app:zl/Slash@db} was shown whole.
+     */
+    @Test
+    void aPasswordThatEndsTheAuthorityIsHiddenWhole() {
+        redacts("jdbc:x://app:zl/Slash@db/x", "jdbc:x://app:?@db/x");
+        redacts("jdbc:x://app:zl/Sl@sh/2@db/x?user=y", "jdbc:x://app:?@db/x?user=?");
+        redacts("jdbc:x://app:zl#Hash@db/x", "jdbc:x://app:?@db/x");
+        redacts("jdbc:x://app:zl?Question@db/x?user=y", "jdbc:x://app:?@db/x?user=?");
+        // Where the password ends is a guess then: at the last @ there is.
+        redacts("jdbc:x://app:zl?a?b/c@db?user=y@z", "jdbc:x://app:?");
+        redacts("jdbc:x://app:zl?hun=2@db:5432/x?user=a", "jdbc:x://app:?");
+        redacts("jdbc:x://app:zl?a=b?c=d@db/x", "jdbc:x://app:?");
+        redacts("jdbc:x://u:5432/@x", "jdbc:x://u:?@x");
+        // A server with its port is none, and neither is an address.
+        redacts("jdbc:x://db:5432/x?user=a@b", "jdbc:x://db:5432/x?user=?");
+        redacts("jdbc:x://db:5432?user=a@b", "jdbc:x://db:5432?user=?");
+        redacts("jdbc:x://a:1,b:2/x?user=a@b", "jdbc:x://a:1,b:2/x?user=?");
+        redacts("jdbc:x://db:1433;x=y?user=a@b", "jdbc:x://db:1433;x=?");
+        redacts("jdbc:x://[::1]?user=a@b", "jdbc:x://[::1]?user=?");
+        redacts("jdbc:x://db?user=a@b", "jdbc:x://db?user=?");
+        redacts("jdbc:x://db?a=b:c@d", "jdbc:x://db?a=?");
+        redacts("jdbc:x://app:zl@db?user=a@b", "jdbc:x://app:?@db?user=?");
+        redacts("jdbc:x://app:zl@9?zl@db/x", "jdbc:x://app:?@db/x");
+        redacts("jdbc:x://app:zl9?h=1@db", "jdbc:x://app:?");
+        redacts("jdbc:x://app:9zl?h=1@db", "jdbc:x://app:?");
+        redacts("jdbc:x://app:?zlh=1@db", "jdbc:x://app:?");
+        redacts("jdbc:x://db:9090?user=a@b", "jdbc:x://db:9090?user=?");
+        redacts("jdbc:x://db/path:a@b", "jdbc:x://db/path:?@b");
+        redacts("jdbc:mysql://u:p@db#frag:z@w", "jdbc:mysql://u:?@w");
     }
 
     @Test

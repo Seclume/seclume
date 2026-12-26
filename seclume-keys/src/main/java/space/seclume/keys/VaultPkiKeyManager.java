@@ -51,6 +51,12 @@ final class VaultPkiKeyManager extends RotatingKeyManager {
         this.clock = clock;
         this.issuer = new VaultPkiIssuer(settings);
         try {
+            space.seclume.internal.UrlOptions.refuseUnknown(settings);
+        } catch (IllegalArgumentException unknown) {
+            issuer.close();
+            throw unknown;
+        }
+        try {
             install(issue());
         } catch (IOException | RuntimeException e) {
             issuer.close();

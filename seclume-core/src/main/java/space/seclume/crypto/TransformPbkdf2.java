@@ -146,7 +146,7 @@ final class TransformPbkdf2 {
         long size = align(sum + hash);
         try (Arena arena = Arena.ofConfined()) {
             // Sixteen bytes more than needed, so that a slice at the next multiple of 16 fits.
-            MemorySegment raw = BlockDigest.allocate(arena, size + 16, true);
+            MemorySegment raw = space.seclume.internal.SecretMemoryArena.scratch(arena, size + 16);
             MemorySegment all = SegmentAllocator.slicingAllocator(raw).allocate(size, 16);
             try {
                 MemorySegment ctx = all.asSlice(context, shape.contextBytes());
@@ -157,7 +157,7 @@ final class TransformPbkdf2 {
 
                 // K0: a key longer than a block is hashed first, in the secret digest.
                 if (password.byteSize() > block) {
-                    try (Digest digest = algorithm.newKeyedDigest()) {
+                    try (Digest digest = algorithm.newDigest()) {
                         digest.update(password);
                         digest.digest(k0, 0);
                     }

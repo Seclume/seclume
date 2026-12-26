@@ -30,6 +30,11 @@ public final class MyCapabilities {
     public static final int PLUGIN_AUTH_LENENC_CLIENT_DATA = 0x0020_0000;
     /** OK packets arrive instead of EOF packets; saves one packet per result. */
     public static final int DEPRECATE_EOF = 0x0100_0000;
+    /**
+     * An OK says as well what the statement changed of the session. Asked for from MariaDB,
+     * where dynamic SQL chooses another database and no text says so - see MySession.nowIn.
+     */
+    public static final int SESSION_TRACK = 0x0080_0000;
     /** Transaction status in the OK packet. */
     public static final int TRANSACTIONS = 0x0000_2000;
     /** Connection attributes such as the program name. */

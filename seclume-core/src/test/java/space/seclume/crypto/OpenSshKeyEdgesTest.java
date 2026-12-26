@@ -153,6 +153,48 @@ class OpenSshKeyEdgesTest {
         }
     }
 
+    /** d mod (p-1) and d mod (q-1), which the file does not have, are what they are to be. */
+    @Test
+    void anRsaKeysExponentsAreReduced() throws IOException {
+        java.util.Random random = new java.util.Random(26);
+        for (int bits : new int[] {64, 200, 512}) {
+            java.math.BigInteger p = java.math.BigInteger.probablePrime(bits, random);
+            java.math.BigInteger q = java.math.BigInteger.probablePrime(bits, random);
+            java.math.BigInteger d = new java.math.BigInteger(2 * bits - 1, random);
+            byte[] der = der(file(rsaSection(p.multiply(q).toByteArray(), d.toByteArray(),
+                    p.toByteArray(), q.toByteArray())));
+            java.util.List<java.math.BigInteger> numbers = integers(der);
+            assertEquals(java.util.List.of(p, q, d.mod(p.subtract(java.math.BigInteger.ONE)),
+                    d.mod(q.subtract(java.math.BigInteger.ONE))),
+                    numbers.subList(numbers.size() - 5, numbers.size() - 1));
+        }
+    }
+
+    /** The INTEGERs of a DER, in their order, whatever they are in. */
+    private static java.util.List<java.math.BigInteger> integers(byte[] der) {
+        java.util.List<java.math.BigInteger> found = new java.util.ArrayList<>();
+        java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(der);
+        while (in.hasRemaining()) {
+            int tag = in.get();
+            int length = in.get() & 0xff;
+            if (length > 0x80) {
+                int bytes = length & 0x7f;
+                length = 0;
+                for (int i = 0; i < bytes; i++) {
+                    length = length << 8 | in.get() & 0xff;
+                }
+            }
+            if (tag == 0x02) {
+                byte[] value = new byte[length];
+                in.get(value);
+                found.add(new java.math.BigInteger(value));
+            } else if (tag != 0x30 && tag != 0x04) {
+                in.position(in.position() + length);
+            }
+        }
+        return found;
+    }
+
     /** The DER goes into exactly its own size; one byte less is refused before a byte is written. */
     @Test
     void anRsaKeysDerFitsExactlyAndNotOneByteLess() throws IOException {

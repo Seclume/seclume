@@ -106,6 +106,35 @@ class KubernetesClientTest {
         assertEquals(401, refused.getCode());
     }
 
+    /** Behind a gateway the path says which cluster; dropped, the token went to the gateway's own. */
+    @Test
+    void theUrlCountsWithItsPathAndItsConnectTimeout() {
+        String query = url.substring(url.indexOf('?'));
+        for (String[] of : new String[][] {
+            {"https://rancher.example.com/k8s/clusters/c-1", "https://rancher.example.com/k8s/clusters/c-1"},
+            {"https://api.example.com:6443/", "https://api.example.com:6443"},
+            {"https://api.example.com:6443", "https://api.example.com:6443"}}) {
+            assertEquals(of[1], SeclumeKubernetes.client(of[0] + query).getBasePath());
+        }
+        assertEquals(1234, SeclumeKubernetes.client("https://a.example.com" + query
+                + "&connectTimeout=1234").getHttpClient().connectTimeoutMillis());
+        assertEquals(10_000, SeclumeKubernetes.client("https://a.example.com" + query)
+                .getHttpClient().connectTimeoutMillis());
+    }
+
+    @Test
+    void whatWouldBeIgnoredIsRefused() {
+        String query = url.substring(url.indexOf('?'));
+        for (String wrong : new String[] {"https://admin:pw@a.example.com" + query,
+            "https://a.example.com" + query + "&insecure-skip-tls-verify=true",
+            "https://a.example.com" + query + "&connectTimeout=soon",
+            "https://a.example.com" + query + "&tls-verify=false"}) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> SeclumeKubernetes.client(wrong));
+            assertTrue(!refused.getMessage().contains("admin"), refused.getMessage());
+        }
+    }
+
     @Test
     void theTokenIsNotOnTheHeap() throws Exception {
         ApiClient client = SeclumeKubernetes.client(url);

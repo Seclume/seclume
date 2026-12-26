@@ -166,7 +166,8 @@ public final class ClientIdentities {
                     : space.seclume.secret.SpiffeWorkloadApi.socketOf(where);
             int timeout = space.seclume.secret.SpiffeWorkloadApi.timeoutMillis(
                     SPIFFE + "-timeout-millis", settings.get(SPIFFE + "-timeout-millis"), 10_000);
-            return IDENTITIES.computeIfAbsent("spiffe " + where.toLowerCase(java.util.Locale.ROOT),
+            // The path as it is: two agents' sockets may differ in case alone.
+            return IDENTITIES.computeIfAbsent("spiffe " + (socket == null ? "true" : where),
                     ignored -> new SpiffeClientIdentity(new space.seclume.secret.SpiffeWorkloadApi(
                             socket, timeout), java.time.Clock.systemUTC()));
         }

@@ -88,17 +88,19 @@ public final class SeclumeRedisSocketFactory implements JedisSocketFactory {
         space.seclume.jfr.SeclumeEvents.ConnectionOpen connecting =
                 space.seclume.jfr.Observed.beginConnect();
         boolean connected = false;
+        String encryption = null;
         try {
-            Socket socket = connect();
+            TransportSocket socket = connect();
             connected = true;
+            encryption = socket.encryption();
             return socket;
         } finally {
             space.seclume.jfr.Observed.endConnect(connecting, "redis", host + ":" + port, "",
-                    connected && tls ? "TLSv1.3" : null, connected);
+                    encryption, connected);
         }
     }
 
-    private Socket connect() throws JedisConnectionException {
+    private TransportSocket connect() throws JedisConnectionException {
         SocketTransport transport = null;
         TlsLayer layer = null;
         try {

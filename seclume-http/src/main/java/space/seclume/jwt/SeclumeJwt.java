@@ -1,6 +1,5 @@
 package space.seclume.jwt;
 
-import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest; // seclume-allow: constant-time comparison of a public signature
 import java.time.Clock;
@@ -10,7 +9,6 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import space.seclume.internal.JsonOff;
 
 /**
  * JWTs signed - and, for HMAC keys, checked - with a key that stays off the
@@ -141,8 +139,8 @@ public final class SeclumeJwt implements AutoCloseable {
 
     /**
      * The same with header parameters of the caller's - {@code x5t}, say.
-     * {@code alg} and {@code kid} are this key's; {@code typ} is {@code JWT}
-     * unless given.
+     * {@code alg} and {@code kid} are this key's - another {@code kid} is
+     * refused; {@code typ} is {@code JWT} unless given.
      */
     public String sign(Map<String, ?> header, Map<String, ?> claims) {
         Map<String, Object> full = new LinkedHashMap<>();
@@ -152,6 +150,11 @@ public final class SeclumeJwt implements AutoCloseable {
             full.put("kid", key.kid);
         }
         header.forEach((name, value) -> {
+            if (name.equals("kid") && key.kid != null && !key.kid.equals(value)) {
+                // Whoever checks the token would look for another key than the one it is of.
+                throw new IllegalArgumentException("kid is this key's, " + key.kid
+                        + ", and not the caller's to replace");
+            }
             if (!name.equals("alg")) {
                 full.put(name, value);
             }
@@ -191,17 +194,17 @@ public final class SeclumeJwt implements AutoCloseable {
         if (first < 0 || second < 0 || token.indexOf('.', second + 1) >= 0) {
             throw new InvalidTokenException("not a compact JWS: three parts separated by dots");
         }
-        byte[] header = canonical(token.substring(0, first));
+        TokenJson header = TokenJson.read(canonical(token.substring(0, first)));
         byte[] payload = canonical(token.substring(first + 1, second));
         byte[] signature = canonical(token.substring(second + 1));
-        String alg = field(header, "alg");
+        String alg = header.text("alg");
         if (!key.algorithm.equals(alg)) {
             throw new InvalidTokenException("the token says alg " + alg + ", this key is "
                     + key.algorithm);
         }
         // RFC 7515 4.1.11: an extension the recipient does not understand makes
         // the token invalid - and none is understood here.
-        if (present(header, "crit")) {
+        if (header.has("crit")) {
             throw new InvalidTokenException("the token names critical header parameters "
                     + "(crit), and this verifier understands none");
         }
@@ -213,8 +216,9 @@ public final class SeclumeJwt implements AutoCloseable {
         if (!matches) {
             throw new InvalidTokenException("the signature does not match");
         }
+        TokenJson claims = TokenJson.read(payload);
         long now = clock.instant().getEpochSecond();
-        Long exp = number(payload, "exp");
+        Long exp = claims.number("exp");
         if (exp == null && requireExp) {
             // Without exp a token is valid for ever: one that leaks once is a
             // key for good. Accepted only where require-exp=false says so.
@@ -225,7 +229,7 @@ public final class SeclumeJwt implements AutoCloseable {
             throw new InvalidTokenException("the token expired at " + exp);
         }
         if (maxLifetime != null) {
-            Long iat = number(payload, "iat");
+            Long iat = claims.number("iat");
             if (iat == null || exp == null) {
                 throw new InvalidTokenException("max-lifetime needs both iat and exp in the "
                         + "token");
@@ -239,7 +243,7 @@ public final class SeclumeJwt implements AutoCloseable {
                         + "than max-lifetime " + maxLifetime + " s");
             }
         }
-        Long nbf = number(payload, "nbf");
+        Long nbf = claims.number("nbf");
         if (nbf != null && now + leeway.toSeconds() < nbf) {
             throw new InvalidTokenException("the token is not valid before " + nbf);
         }
@@ -270,42 +274,6 @@ public final class SeclumeJwt implements AutoCloseable {
         return decoded;
     }
 
-    /** Whether the token has {@code name} - and a token whose JSON cannot be read is refused. */
-    private static boolean present(byte[] json, String name) {
-        try {
-            return JsonOff.present(MemorySegment.ofArray(json), json.length, name);
-        } catch (JsonOff.NotFound e) {
-            throw new InvalidTokenException("a part of the token is not a JSON object that "
-                    + "can be read through: " + e.getMessage(), e);
-        }
-    }
-
-    private static String field(byte[] json, String name) {
-        MemorySegment segment = MemorySegment.ofArray(json);
-        if (!present(json, name)) {
-            return null;
-        }
-        byte[] out = new byte[json.length];
-        try {
-            int n = JsonOff.string(segment, json.length, MemorySegment.ofArray(out), name);
-            return new String(out, 0, n, StandardCharsets.UTF_8); // seclume-allow: a JWT header field - public
-        } catch (JsonOff.NotFound e) {
-            throw new InvalidTokenException(name + " is not a string", e);
-        }
-    }
-
-    private static Long number(byte[] json, String name) {
-        MemorySegment segment = MemorySegment.ofArray(json);
-        if (!present(json, name)) {
-            return null;
-        }
-        try {
-            return JsonOff.number(segment, json.length, name);
-        } catch (JsonOff.NotFound e) {
-            throw new InvalidTokenException(name + " is not a whole number", e);
-        }
-    }
-
     // ---- JSON for claims and headers - public data -----------------------------
 
     static String json(Object value) {
@@ -319,6 +287,10 @@ public final class SeclumeJwt implements AutoCloseable {
             out.append("null");
         } else if (value instanceof String text) {
             quote(out, text);
+        } else if (value instanceof Double d && !Double.isFinite(d)
+                || value instanceof Float f && !Float.isFinite(f)) {
+            throw new IllegalArgumentException("a claim is " + value + ", which JSON has no "
+                    + "number for");
         } else if (value instanceof Number || value instanceof Boolean) {
             out.append(value);
         } else if (value instanceof Map<?, ?> map) {

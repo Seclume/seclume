@@ -4,6 +4,8 @@ import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
 import java.lang.foreign.ValueLayout;
 
+import space.seclume.internal.SecretMemoryArena;
+
 /**
  * HKDF (RFC 5869), off-heap, on top of the {@link Hmac} already here.
  *
@@ -45,41 +47,29 @@ public final class Hkdf {
      */
     public static void expand(HashAlgorithm algorithm, MemorySegment prk, MemorySegment info,
             MemorySegment out, long outOffset, int length) {
-        int macLength;
-        try (Hmac probe = new Hmac(algorithm, prk)) {
-            macLength = probe.macLength();
-        }
+        int macLength = algorithm.digestLength();
         int blocks = (length + macLength - 1) / macLength;
         if (blocks > 255) {
             throw new IllegalArgumentException("HKDF-Expand can produce at most 255 blocks, "
                     + length + " bytes would need " + blocks);
         }
-        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
-            MemorySegment previous = arena.allocate(macLength);
+        // Closing wipes: the last block held key material that nobody asked for.
+        try (java.lang.foreign.Arena arena = SecretMemoryArena.ofScratch();
+             Hmac hmac = new Hmac(algorithm, prk)) {
             MemorySegment block = arena.allocate(macLength);
-            try {
-                int written = 0;
-                for (int counter = 1; counter <= blocks; counter++) {
-                    try (Hmac hmac = new Hmac(algorithm, prk)) {
-                        if (counter > 1) {
-                            hmac.update(previous);
-                        }
-                        if (info != null && info.byteSize() > 0) {
-                            hmac.update(info);
-                        }
-                        hmac.update((byte) counter);
-                        hmac.doFinal(block, 0);
-                    }
-                    int take = Math.min(macLength, length - written);
-                    MemorySegment.copy(block, 0, out, outOffset + written, take);
-                    MemorySegment.copy(block, 0, previous, 0, macLength);
-                    written += take;
+            int written = 0;
+            for (int counter = 1; counter <= blocks; counter++) {
+                if (counter > 1) {
+                    hmac.update(block);
                 }
-            } finally {
-                // The last block held key material that nobody asked for - and
-                // on the way out of an exception, freeing is not wiping.
-                previous.fill((byte) 0);
-                block.fill((byte) 0);
+                if (info != null && info.byteSize() > 0) { // mutation-equivalent: (>= for >) hashing nothing changes nothing
+                    hmac.update(info);
+                }
+                hmac.update((byte) counter);
+                hmac.doFinal(block, 0);
+                int take = Math.min(macLength, length - written);
+                MemorySegment.copy(block, 0, out, outOffset + written, take);
+                written += take;
             }
         }
     }

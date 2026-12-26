@@ -170,4 +170,72 @@ class PatroniTopologyTest {
         });
         return server;
     }
+
+    /**
+     * Every connection waited for every endpoint that said nothing, one after the other: a
+     * second and a half each, on a cluster whose Patroni hangs and whose servers do not. The
+     * URL is read for each connection, so what is known must not be the object's.
+     */
+    @Test
+    void anEndpointThatSaysNothingIsLeftAloneForAWhile() throws IOException {
+        try (ServerSocket dumb = new ServerSocket(0, 5, InetAddress.getLoopbackAddress());
+             ServerSocket patroni = serve(CLUSTER, new AtomicInteger())) {
+            String hung = "http://127.0.0.1:" + dumb.getLocalPort();
+            assertEquals(List.of(), PatroniTopology.anyMember(hung).members());
+            long start = System.nanoTime();
+            assertEquals(List.of(), PatroniTopology.anyMember(hung).members());
+            assertEquals(4, PatroniTopology.anyMember(hung + ",http://127.0.0.1:"
+                    + patroni.getLocalPort()).members().size());
+            assertTrue(System.nanoTime() - start < 1_200_000_000L, "waited for it again");
+        }
+    }
+
+    /** The answer is kept across connections, each of which reads the URL anew. */
+    @Test
+    void theAnswerIsKeptForTheNextConnection() throws IOException {
+        AtomicInteger asked = new AtomicInteger();
+        try (ServerSocket patroni = serve(CLUSTER, asked)) {
+            String option = "http://127.0.0.1:" + patroni.getLocalPort();
+            assertEquals(4, PatroniTopology.anyMember(option).members().size());
+            assertEquals(4, PatroniTopology.anyMember(option).members().size());
+            assertEquals(1, asked.get());
+        }
+    }
+
+    /** One byte at a time each came within the socket's limit, and the answer had no end. */
+    @Test
+    void anAnswerThatDripsIsGivenUp() throws Exception {
+        try (ServerSocket slow = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                try (Socket asked = slow.accept(); OutputStream out = asked.getOutputStream()) {
+                    out.write("HTTP/1.1 200 OK\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    while (true) {
+                        out.write(' ');
+                        Thread.sleep(200);
+                    }
+                } catch (IOException | InterruptedException done) {
+                    // given up on
+                }
+            });
+            assertEquals(List.of(), org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                    java.time.Duration.ofSeconds(20), () -> PatroniTopology.anyMember(
+                            "http://127.0.0.1:" + slow.getLocalPort()).members()));
+        }
+    }
+
+    /** A member without a port to connect to is none; it failed the whole connection. */
+    @Test
+    void aMemberWithoutAPortIsLeftOut() {
+        assertEquals("[Member[host=a, port=1, role=leader, state=running], "
+                + "Member[host=b, port=65535, role=leader, state=running], "
+                + "Member[host=c, port=5432, role=leader, state=running]]",
+                PatroniTopology.parse("{\"members\":["
+                + member("x", "\"port\":0,") + "," + member("a", "\"port\":1,") + ","
+                + member("b", "\"port\":65535,") + "," + member("y", "\"port\":65536,") + ","
+                + member("c", "") + "]}").toString());
+    }
+
+    private static String member(String host, String port) {
+        return "{\"host\":\"" + host + "\"," + port + "\"role\":\"leader\",\"state\":\"running\"}";
+    }
 }

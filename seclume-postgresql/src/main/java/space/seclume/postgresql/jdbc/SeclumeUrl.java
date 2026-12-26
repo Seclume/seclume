@@ -169,6 +169,34 @@ final class SeclumeUrl {
     }
 
     /**
+     * {@code parameterTypes}: {@code java} (the default) tells the server the types of
+     * numbers, booleans, bytes and UUIDs, as pgjdbc does; {@code unspecified} leaves every
+     * parameter to it, as before 0.19.
+     *
+     * @throws SQLException ({@code 08001}) for anything else
+     */
+    static boolean typedParameters(String value) throws SQLException {
+        if (value == null || value.isBlank() || value.strip().equalsIgnoreCase("java")) {
+            return true;
+        }
+        if (value.strip().equalsIgnoreCase("unspecified")) {
+            return false;
+        }
+        throw new SQLException("parameterTypes is java or unspecified, not "
+                + space.seclume.internal.ServerText.printable(value), "08001");
+    }
+
+    /** {@code parameterTypes}, as given; null when it is not. */
+    static String parameterTypes(String url, java.util.Properties properties) {
+        try {
+            return JdbcUrl.parse(url, properties, PREFIX, DEFAULT_PORT)
+                    .option("parameterTypes", null);
+        } catch (RuntimeException e) {
+            return null;                      // reported by settings() already
+        }
+    }
+
+    /**
      * {@code rewriteBatchedInserts=true}: a batch of {@code INSERT ... VALUES
      * (?, ...)} goes out as multi-row inserts - pgjdbc's
      * {@code reWriteBatchedInserts}. Off by default: a block succeeds or fails

@@ -35,7 +35,10 @@
 # The dependencies follow on every second attempt - the second and the fourth -
 # through a mirror of "central" in the global settings: Central's 429 is a
 # limit on the runner's address, and the mirror does not share it. The
-# trusted checksums in .mvn/checksums hold either way. The third attempt asks
+# trusted checksums in .mvn/checksums are kept under the repository they were
+# recorded from, and the mirror is another one: nothing it sent was checked.
+# For its attempts they are given under no repository's name, and hold for
+# whatever is asked. The third attempt asks
 # Central again, for a release so new that the mirror has not copied it yet;
 # on a mirror attempt an artifact "not found" is therefore retried as well,
 # and only Central's "not found" is final.
@@ -69,7 +72,9 @@ not_found() {
 # The global settings that send "central" to the mirror, for the attempts
 # that use it.
 settings=$(mktemp)
-trap 'rm -f "$settings"' EXIT
+checksums=$(mktemp -d)
+trap 'rm -f "$settings" "$checksums/checksums.sha256"; rmdir "$checksums"' EXIT
+cat .mvn/checksums/checksums-central*.sha256 > "$checksums/checksums.sha256" 2> /dev/null || true
 cat > "$settings" <<XML
 <settings>
   <mirrors>
@@ -84,8 +89,10 @@ cat > "$settings" <<XML
 XML
 # Java on Windows reads C:/..., not the /tmp/... of Git Bash.
 settings_path=$settings
+checksums_path=$checksums
 if command -v cygpath > /dev/null 2>&1; then
   settings_path=$(cygpath -m "$settings")
+  checksums_path=$(cygpath -m "$checksums")
 fi
 
 pause=${MVNW_RETRY_PAUSE:-20}
@@ -99,6 +106,8 @@ for attempt in $(seq 1 "$attempts"); do
   if [ $(( attempt % 2 )) = 0 ]; then
     mirrored=1
     maven_args="${maven_args:+$maven_args }-gs $settings_path"
+    maven_args="$maven_args -Daether.trustedChecksumsSource.summaryFile.originAware=false"
+    maven_args="$maven_args -Daether.trustedChecksumsSource.summaryFile.basedir=$checksums_path"
   fi
   if [ "$attempt" -gt 1 ] && [ -z "${MVNW_REPOURL:-}" ]; then
     MAVEN_ARGS=$maven_args MVNW_REPOURL=$MIRROR ./mvnw "$@" 2>&1 | tee "$log"

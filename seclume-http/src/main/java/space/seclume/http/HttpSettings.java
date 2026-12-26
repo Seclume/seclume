@@ -2,13 +2,11 @@ package space.seclume.http;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.sql.SQLException;
-import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Properties;
 
 import space.seclume.internal.TrustChoice;
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 
@@ -107,23 +105,11 @@ final class HttpSettings {
         if (uri.getHost() == null) {
             throw new IllegalArgumentException("no host in the API URL");
         }
-        Map<String, String> options = new LinkedHashMap<>();
-        String query = uri.getRawQuery();
-        if (query != null) {
-            for (String pair : query.split("&")) {
-                int equals = pair.indexOf('=');
-                if (equals > 0) {
-                    options.put(decode(pair.substring(0, equals)),
-                            decode(pair.substring(equals + 1)));
-                }
-            }
-        }
+        Map<String, String> options = UrlOptions.of(uri.getRawQuery());
         String authName = remove(options, "auth", "bearer");
         String user = options.remove("user");
         String headerName = options.remove("header");
         String prefix = remove(options, "prefix", "");
-        String rootCert = options.remove(TrustChoice.ROOT_CERT);
-        String pin = options.remove(TrustChoice.PIN);
         int connectTimeout = number(remove(options, "connectTimeout", "10000"), "connectTimeout");
         int timeout = number(remove(options, "timeout", "60000"), "timeout");
         int maxIdle = number(remove(options, "maxIdle", "8"), "maxIdle");
@@ -174,21 +160,7 @@ final class HttpSettings {
             throw new IllegalArgumentException("user= belongs to auth=basic");
         }
 
-        TrustChoice.Choice trust = null;
-        if (rootCert != null || pin != null) {
-            Properties named = new Properties();
-            if (rootCert != null) {
-                named.setProperty(TrustChoice.ROOT_CERT, rootCert);
-            }
-            if (pin != null) {
-                named.setProperty(TrustChoice.PIN, pin);
-            }
-            try {
-                trust = TrustChoice.of(null, named);
-            } catch (SQLException e) {
-                throw new IllegalArgumentException(e.getMessage(), e);
-            }
-        }
+        TrustChoice.Choice trust = TrustChoice.take(options, "");
         if (!options.containsKey("provider")) {
             throw new IllegalArgumentException("no secret named: add provider= and its "
                     + "options (provider=file&path=/run/secrets/api-token, provider=vault&..."

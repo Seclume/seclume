@@ -41,7 +41,11 @@ public final class OomDumpRedaction implements AutoCloseable {
     private static final System.Logger LOG = System.getLogger(OomDumpRedaction.class.getName());
 
     /** What the JVM was told about dumps. */
-    record VmOptions(boolean dumpOnOutOfMemory, String heapDumpPath) {
+    record VmOptions(boolean dumpOnOutOfMemory, String heapDumpPath, boolean packed) {
+
+        VmOptions(boolean dumpOnOutOfMemory, String heapDumpPath) {
+            this(dumpOnOutOfMemory, heapDumpPath, false);
+        }
 
         /** This JVM's, or none if it does not say (not HotSpot). */
         static VmOptions current() {
@@ -51,7 +55,8 @@ public final class OomDumpRedaction implements AutoCloseable {
                 return new VmOptions(
                         Boolean.parseBoolean(hotSpot.getVMOption("HeapDumpOnOutOfMemoryError")
                                 .getValue()),
-                        hotSpot.getVMOption("HeapDumpPath").getValue());
+                        hotSpot.getVMOption("HeapDumpPath").getValue(),
+                        !"0".equals(hotSpot.getVMOption("HeapDumpGzipLevel").getValue()));
             } catch (RuntimeException | LinkageError notHotSpot) {
                 return new VmOptions(false, "");
             }
@@ -83,7 +88,7 @@ public final class OomDumpRedaction implements AutoCloseable {
                     regex.append(Pattern.quote(String.valueOf(c)));
                 }
             }
-            Pattern pattern = Pattern.compile(regex + "(\\.[0-9]+)?");
+            Pattern pattern = Pattern.compile(regex + "(\\.[0-9]+)?(\\.gz)?");
             return candidate -> pattern.matcher(candidate).matches();
         }
 
@@ -131,6 +136,16 @@ public final class OomDumpRedaction implements AutoCloseable {
             places.add(new Place(named, null));   // a directory made before the error
         }
         return places;
+    }
+
+    /**
+     * What keeps the dumps of a JVM like {@code vm} from being redacted, or {@code null}. Said
+     * at the start: after an OutOfMemoryError it is too late to change it.
+     */
+    static String unredactable(VmOptions vm) {
+        return vm.dumpOnOutOfMemory() && vm.packed()
+                ? "-XX:HeapDumpGzipLevel packs the dumps of this JVM, and a packed one is not "
+                        + "redacted: its secrets stay in it. Set it to 0" : null;
     }
 
     /** Starts watching {@code folder} - or nothing, if it is {@code null}. */

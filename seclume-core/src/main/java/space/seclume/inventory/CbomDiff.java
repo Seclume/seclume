@@ -51,9 +51,11 @@ public final class CbomDiff {
             Asset is = entry.getValue();
             if (was == null) {
                 String broken = QuantumReadiness.vulnerable(is);
+                String why = unauthenticated(is) ? "the server is no longer checked: encrypted to "
+                        + "whoever answers" : broken == null ? null
+                                : "new, and relies on " + broken + ", which a quantum computer breaks";
                 differences.add(new Difference(Change.ADDED, entry.getKey(), null, describe(is),
-                        broken != null, broken == null ? null
-                                : "new, and relies on " + broken + ", which a quantum computer breaks"));
+                        why != null, why));
             } else if (!describe(was).equals(describe(is))) {
                 String why = weaker(was, is);
                 differences.add(new Difference(Change.CHANGED, entry.getKey(), describe(was),
@@ -75,6 +77,10 @@ public final class CbomDiff {
         return differences.stream().anyMatch(Difference::regression);
     }
 
+    private static boolean unauthenticated(Asset asset) {
+        return "false".equals(asset.facts().get("authenticated"));
+    }
+
     static String identity(Asset asset) {
         Map<String, String> f = asset.facts();
         return switch (asset.kind()) {
@@ -84,7 +90,7 @@ public final class CbomDiff {
             case PRIVATE_KEY -> "private key in " + nonNull(asset.source()) + " " + nonNull(asset.algorithm());
             case CERTIFICATE -> "certificate " + f.getOrDefault("subject", nonNull(asset.name()))
                     + " at " + f.getOrDefault("peer", "");
-            case PROTOCOL -> "TLS to " + f.getOrDefault("peer", "") + " on " + f.getOrDefault("stack", "");
+            case PROTOCOL -> (unauthenticated(asset) ? "unauthenticated TLS to " : "TLS to ") + f.getOrDefault("peer", "") + " on " + f.getOrDefault("stack", "");
         };
     }
 
@@ -97,7 +103,8 @@ public final class CbomDiff {
             case PRIVATE_KEY -> nonNull(asset.algorithm()) + (asset.bits() > 0 ? "-" + asset.bits() : "");
             case CERTIFICATE -> nonNull(asset.algorithm()) + (asset.bits() > 0 ? "-" + asset.bits() : "")
                     + " signed " + f.getOrDefault("signatureAlgorithm", "");
-            case PROTOCOL -> "TLS " + f.getOrDefault("version", "") + " " + f.getOrDefault("cipherSuite", "")
+            case PROTOCOL -> unauthenticated(asset) ? "server not checked"
+                    : "TLS " + f.getOrDefault("version", "") + " " + f.getOrDefault("cipherSuite", "")
                     + (f.get("keyExchange") == null ? "" : " with " + f.get("keyExchange"));
         };
     }

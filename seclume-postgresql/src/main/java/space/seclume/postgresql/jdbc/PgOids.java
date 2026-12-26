@@ -116,25 +116,59 @@ public final class PgOids {
             case JSON_ARRAY -> JSON;
             case JSONB_ARRAY -> JSONB;
             case XML_ARRAY -> XML;
-            default -> 0;
+            case INTERVAL_ARRAY -> INTERVAL;
+            case TIMETZ_ARRAY -> TIMETZ;
+            case MONEY_ARRAY -> MONEY;
+            case BIT_ARRAY -> BIT;
+            case OIDVECTOR -> OID;
+            case INT2VECTOR -> INT2;
+            default -> OTHER_ELEMENTS.getOrDefault(arrayOid, 0);
         };
     }
 
     /** Whether this oid names an array type. */
     public static boolean isArray(int oid) {
-        return elementOf(oid) != 0;
+        // The two vectors are types of their own, with their own names and no braces: getArray
+        // reads them, and what the metadata says of them is not that they are arrays.
+        return elementOf(oid) != 0 && oid != OIDVECTOR && oid != INT2VECTOR;
     }
 
-    /**
-     * The character that separates the elements of an array of this type.
-     *
-     * <p>Almost always a comma. {@code box} is the exception in the built-in
-     * types, and it is not one this driver decodes - but the parser takes the
-     * delimiter as a parameter rather than assuming, so the day a type with a
-     * different one arrives, only this method is wrong.
-     */
+    public static final int INTERVAL_ARRAY = 1187;
+    public static final int TIMETZ_ARRAY = 1270;
+    public static final int MONEY_ARRAY = 791;
+    public static final int BIT_ARRAY = 1561;
+    /** Written without braces: {@code 1 2 3}. */
+    public static final int OIDVECTOR = 30;
+    public static final int INT2VECTOR = 22;
+    private static final int BOX = 603;
+
+    /** The other built-in arrays, whose elements are handed out as the server's text. */
+    private static final java.util.Map<Integer, Integer> OTHER_ELEMENTS = java.util.Map.ofEntries(
+            java.util.Map.entry(651, 650),              // cidr
+            java.util.Map.entry(1041, 869),             // inet
+            java.util.Map.entry(1040, 829),             // macaddr
+            java.util.Map.entry(775, 774),              // macaddr8
+            java.util.Map.entry(1563, 1562),            // varbit
+            java.util.Map.entry(1017, 600),             // point
+            java.util.Map.entry(1018, 601),             // lseg
+            java.util.Map.entry(1019, 602),             // path
+            java.util.Map.entry(1020, BOX),
+            java.util.Map.entry(1027, 604),             // polygon
+            java.util.Map.entry(629, 628),              // line
+            java.util.Map.entry(719, 718),              // circle
+            java.util.Map.entry(2287, 2249),            // record
+            java.util.Map.entry(3643, 3614),            // tsvector
+            java.util.Map.entry(3645, 3615),            // tsquery
+            java.util.Map.entry(3905, 3904),            // int4range
+            java.util.Map.entry(3907, 3906),            // numrange
+            java.util.Map.entry(3909, 3908),            // tsrange
+            java.util.Map.entry(3911, 3910),            // tstzrange
+            java.util.Map.entry(3913, 3912),            // daterange
+            java.util.Map.entry(3927, 3926));           // int8range
+
+    /** The character that separates the elements of an array: a semicolon for {@code box}. */
     public static char arrayDelimiter(int elementOid) {
-        return ',';
+        return elementOid == BOX ? ';' : ',';
     }
 
     /** The matching {@link Types} value JDBC callers expect. */

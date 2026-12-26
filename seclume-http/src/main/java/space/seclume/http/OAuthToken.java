@@ -58,6 +58,7 @@ final class OAuthToken implements BearerSource {
     private long renewedFor401 = Long.MIN_VALUE; // System.nanoTime(), guarded by this
     private long refreshAt;                // System.nanoTime() after which it is renewed
     private boolean closed;
+    private boolean sourcesClosed;
 
     OAuthToken(OAuthSettings oauth, SecretProvider clientSecret) {
         this.oauth = oauth;
@@ -79,22 +80,31 @@ final class OAuthToken implements BearerSource {
         }
     }
 
-    private synchronized SecretScope headerLine() throws IOException {
+    private SecretScope headerLine() throws IOException {
+        while (true) {
+            renewIfDue();
+            synchronized (this) {
+                refuseIfClosed();
+                if (token == null) {
+                    continue;                    // refused by the API meanwhile, for another
+                }
+                int length = HEAD.length + token.length() + 2;
+                SecretScope line = SecretScope.allocate(length);
+                MemorySegment out = line.segment();
+                MemorySegment.copy(HEAD, 0, out, ValueLayout.JAVA_BYTE, 0, HEAD.length);
+                MemorySegment.copy(token.segment(), 0, out, HEAD.length, token.length());
+                out.set(ValueLayout.JAVA_BYTE, length - 2, (byte) '\r');
+                out.set(ValueLayout.JAVA_BYTE, length - 1, (byte) '\n');
+                line.length(length);
+                return line;
+            }
+        }
+    }
+
+    private void refuseIfClosed() {
         if (closed) {
             throw new IllegalStateException("this client is closed");
         }
-        if (token == null || System.nanoTime() - refreshAt > 0) {
-            refresh();
-        }
-        int length = HEAD.length + token.length() + 2;
-        SecretScope line = SecretScope.allocate(length);
-        MemorySegment out = line.segment();
-        MemorySegment.copy(HEAD, 0, out, ValueLayout.JAVA_BYTE, 0, HEAD.length);
-        MemorySegment.copy(token.segment(), 0, out, HEAD.length, token.length());
-        out.set(ValueLayout.JAVA_BYTE, length - 2, (byte) '\r');
-        out.set(ValueLayout.JAVA_BYTE, length - 1, (byte) '\n');
-        line.length(length);
-        return line;
     }
 
     /**
@@ -102,20 +112,139 @@ final class OAuthToken implements BearerSource {
      * due. For {@link OAuthClientCredentials}, where another protocol than
      * HTTP carries it.
      */
-    synchronized int writeToken(MemorySegment target) throws IOException {
-        if (closed) {
-            throw new IllegalStateException("this token source is closed");
+    int writeToken(MemorySegment target) throws IOException {
+        while (true) {
+            renewIfDue();
+            synchronized (this) {
+                refuseIfClosed();
+                if (token == null) {
+                    continue;
+                }
+                long room = target.byteSize();
+                if (token.length() > room) {
+                    throw new IOException("the access token is longer than the " + room
+                            + " bytes made room for");
+                }
+                MemorySegment.copy(token.segment(), 0, target, 0, token.length());
+                return token.length();
+            }
         }
-        if (token == null || System.nanoTime() - refreshAt > 0) {
-            refresh();
+    }
+
+    /**
+     * Held by the one that asks the token endpoint, and never together with this object's
+     * monitor: an endpoint that takes connections and says nothing had every request wait for
+     * the whole timeout, although the token in hand was good.
+     */
+    private final java.util.concurrent.locks.ReentrantLock asking =
+            new java.util.concurrent.locks.ReentrantLock();
+
+    /** How the last attempt failed and when it ended; null after one that did not. */
+    private Exception failure;
+    private long failedAt;
+
+    /**
+     * Due before its end, and good until then: while the token endpoint does not answer the one
+     * in hand is used. Given up before the next was there, every request failed for as long.
+     * A refusal is an answer - the client may be no longer allowed what it was.
+     *
+     * <p>One asks, and the others go on with the token in hand. Without one they wait, and have
+     * the outcome of whoever asked: asking one behind the other, the last of eight waited for
+     * eight timeouts.
+     */
+    private void renewIfDue() throws IOException {
+        long came = System.nanoTime();
+        boolean inHand;
+        synchronized (this) {
+            refuseIfClosed();
+            if (token != null && came - refreshAt <= 0) {
+                return;
+            }
+            inHand = token != null && came - endsAt < 0;
         }
-        long room = target.byteSize();
-        if (token.length() > room) {
-            throw new IOException("the access token is longer than the " + room
-                    + " bytes made room for");
+        if (!inHand) {
+            asking.lock();
+        } else if (!asking.tryLock()) {
+            return;
         }
-        MemorySegment.copy(token.segment(), 0, target, 0, token.length());
-        return token.length();
+        try {
+            long now = System.nanoTime();
+            long left;
+            synchronized (this) {
+                refuseIfClosed();
+                if (token != null && now - refreshAt <= 0) {
+                    return;                      // whoever asked ahead of this one has it
+                }
+                left = token == null ? 0 : endsAt - now;
+                if (left <= 0 && failure != null && failedAt - came > 0) {
+                    throw again(failure);
+                }
+            }
+            ask(left);
+        } finally {
+            asking.unlock();
+            closeSourcesIfClosed();
+        }
+    }
+
+    /** Under {@link #asking}. {@code left} is for how long the token in hand is good, in ns. */
+    private void ask(long left) throws IOException {
+        try {
+            refresh(left <= 0 ? oauth.endpoint : hurried(oauth.endpoint, left / 1_000_000));
+            synchronized (this) {
+                failure = null;
+            }
+        } catch (IOException | space.seclume.secret.SecretUnavailableException e) {
+            long now = System.nanoTime();
+            synchronized (this) {
+                if (token != null && now - endsAt < 0 && !(e instanceof Refused)) {
+                    // At its end at the latest: past it the token is not handed out any more.
+                    refreshAt = now + Math.min(RETRY_NANOS, endsAt - now);
+                    return;
+                }
+                failure = e;
+                failedAt = now;
+            }
+            throw e;
+        }
+    }
+
+    /** What another met, said to one more: its own exception, whose cause is the first. */
+    private static IOException again(Exception failure) {
+        return failure instanceof Refused ? new Refused(failure.getMessage(), failure)
+                : new IOException(failure.getMessage(), failure);
+    }
+
+    /** So long a request waits for a token it could do without, and no longer. */
+    private static final int HURRY_MILLIS = 5_000;
+
+    private static HttpSettings.Endpoint hurried(HttpSettings.Endpoint endpoint, long left) {
+        int most = (int) Math.max(1_000, Math.min(HURRY_MILLIS, left / 2));
+        return new HttpSettings.Endpoint(endpoint.host(), endpoint.port(), endpoint.trust(),
+                least(endpoint.connectTimeout(), most), least(endpoint.timeout(), most));
+    }
+
+    /** Zero is no limit. */
+    private static int least(int timeout, int most) {
+        return timeout <= 0 ? most : Math.min(timeout, most);
+    }
+
+    /** How long the token endpoint is left alone after it did not answer. */
+    private static final long RETRY_NANOS = 5_000_000_000L;
+    /** {@link System#nanoTime()} at which the token in hand is no longer good. */
+    private long endsAt;
+
+    /** The token endpoint said no. */
+    private static final class Refused extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        Refused(String message) {
+            super(message);
+        }
+
+        Refused(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     /** The largest token {@link #writeToken} writes. */
@@ -150,20 +279,44 @@ final class OAuthToken implements BearerSource {
     }
 
     @Override
-    public synchronized void close() {
-        closed = true;
-        invalidate();
-        if (assertions != null) {
-            assertions.close();
-        } else {
-            clientSecret.close();
+    public void close() {
+        synchronized (this) {
+            closed = true;
+            invalidate();
+        }
+        closeSourcesIfClosed();
+    }
+
+    /** What the token is asked for with goes once nobody asks: by close, or by whoever does. */
+    private void closeSourcesIfClosed() {
+        synchronized (this) {
+            if (!closed || sourcesClosed) {
+                return;
+            }
+        }
+        if (!asking.tryLock()) {
+            return;                              // it looks once more when it is done
+        }
+        try {
+            synchronized (this) {
+                if (sourcesClosed) {
+                    return;
+                }
+                sourcesClosed = true;
+            }
+            if (assertions != null) {
+                assertions.close();
+            } else {
+                clientSecret.close();
+            }
+        } finally {
+            asking.unlock();
         }
     }
 
     // ---- the token request ---------------------------------------------------
 
-    private void refresh() throws IOException {
-        invalidate();
+    private void refresh(HttpSettings.Endpoint endpoint) throws IOException {
         String publicForm = "grant_type=client_credentials&client_id=" + form(oauth.clientId)
                 + (oauth.scope == null ? "" : "&scope=" + form(oauth.scope))
                 + (oauth.resource == null ? "" : "&resource=" + form(oauth.resource))
@@ -178,15 +331,15 @@ final class OAuthToken implements BearerSource {
             String form = publicForm + "&client_assertion_type="
                     + form("urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
                     + "&client_assertion=" + assertion();
-            try (HttpWire wire = HttpWire.connect(oauth.endpoint)) {
+            try (HttpWire wire = HttpWire.connect(endpoint)) {
                 wire.writeAscii(head + "Content-Length: " + form.length() + "\r\n\r\n" + form);
                 space.seclume.jfr.Observed.secretUse("http", oauth.endpoint.host() + ":"
                         + oauth.endpoint.port(), "oauth2-client-assertion");
-                readAnswer(wire);
+                readAnswer(wire, endpoint.timeout());
             }
             return;
         }
-        try (HttpWire wire = HttpWire.connect(oauth.endpoint);
+        try (HttpWire wire = HttpWire.connect(endpoint);
              SecretScope secret = SecretScope.fromProvider(clientSecret)) {
             space.seclume.jfr.Observed.secretUse("http", oauth.endpoint.host() + ":"
                     + oauth.endpoint.port(), "oauth2-client-secret");
@@ -198,7 +351,7 @@ final class OAuthToken implements BearerSource {
             } else {
                 postBody(wire, secret, publicForm);
             }
-            readAnswer(wire);
+            readAnswer(wire, endpoint.timeout());
         }
     }
 
@@ -284,7 +437,8 @@ final class OAuthToken implements BearerSource {
 
     // ---- the answer -----------------------------------------------------------
 
-    private void readAnswer(HttpWire wire) throws IOException {
+    private void readAnswer(HttpWire wire, int timeout) throws IOException {
+        wire.allWithin(timeout);
         String statusLine = wire.readLine(MAX_LINE);
         if (statusLine == null || !statusLine.startsWith("HTTP/1.") || statusLine.length() < 12) {
             throw new IOException("no HTTP answer from the token endpoint "
@@ -430,8 +584,17 @@ final class OAuthToken implements BearerSource {
             throw e;
         }
         long margin = Math.min(60, lifetime / 10);
-        refreshAt = System.nanoTime() + Math.max(1, lifetime - margin) * 1_000_000_000L;
-        token = fresh;
+        long now = System.nanoTime();
+        synchronized (this) {
+            invalidate();
+            if (closed) {
+                fresh.close();
+                throw new IllegalStateException("this client was closed while it asked for a token");
+            }
+            refreshAt = now + Math.max(1, lifetime - margin) * 1_000_000_000L;
+            endsAt = now + lifetime * 1_000_000_000L;
+            token = fresh;
+        }
     }
 
     /** {@code expires_in}: a number as RFC 6749 says, or a string as older Entra ID sends. */
@@ -458,9 +621,10 @@ final class OAuthToken implements BearerSource {
     private IOException refusal(int status, MemorySegment json, int length) {
         String error = publicField(json, length, "error");
         String description = publicField(json, length, "error_description");
-        return new IOException("the token endpoint " + oauth.authority + " refused the client "
+        String message = "the token endpoint " + oauth.authority + " refused the client "
                 + oauth.clientId + " (" + status + (error == null ? "" : ", " + error) + ")"
-                + (description == null ? "" : ": " + description));
+                + (description == null ? "" : ": " + description);
+        return status >= 500 || status == 429 ? new IOException(message) : new Refused(message);
     }
 
     /** A field of the answer that is not secret - an error, a type, a lifetime. */

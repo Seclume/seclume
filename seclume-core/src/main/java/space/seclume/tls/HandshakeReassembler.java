@@ -33,7 +33,8 @@ import java.lang.foreign.MemorySegment;
 public final class HandshakeReassembler implements AutoCloseable {
 
     private final int maxLength;
-    private Arena arena = Arena.ofShared();
+    private final boolean confined;
+    private Arena arena;
     private MemorySegment buffer;
     private int length;
 
@@ -44,10 +45,21 @@ public final class HandshakeReassembler implements AutoCloseable {
      *                  it to allocate
      */
     public HandshakeReassembler(int maxLength) {
+        this(maxLength, false);
+    }
+
+    /** One the calling thread alone uses - for the length of its handshake. */
+    static HandshakeReassembler confined(int maxLength) {
+        return new HandshakeReassembler(maxLength, true);
+    }
+
+    private HandshakeReassembler(int maxLength, boolean confined) {
         if (maxLength <= 0) {
             throw new IllegalArgumentException("maxLength must be positive");
         }
         this.maxLength = maxLength;
+        this.confined = confined;
+        this.arena = arena();
         this.buffer = arena.allocate(Math.min(maxLength, 4096));
     }
 
@@ -153,6 +165,10 @@ public final class HandshakeReassembler implements AutoCloseable {
         return buffer;
     }
 
+    private Arena arena() {
+        return confined ? Arena.ofConfined() : Arena.ofShared();
+    }
+
     private void ensure(int needed) {
         if (needed <= buffer.byteSize()) {
             return;
@@ -162,7 +178,7 @@ public final class HandshakeReassembler implements AutoCloseable {
             grown *= 2;
         }
         grown = Math.min(grown, maxLength);
-        Arena replacement = Arena.ofShared();
+        Arena replacement = arena();
         MemorySegment bigger = replacement.allocate(grown);
         if (length > 0) {
             MemorySegment.copy(buffer, 0, bigger, 0, length);

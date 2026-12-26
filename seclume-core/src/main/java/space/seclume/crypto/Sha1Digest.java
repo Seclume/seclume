@@ -15,12 +15,7 @@ final class Sha1Digest extends BlockDigest {
     private static final long STATE_BYTES = W_OFFSET + 80 * 4L;
 
     Sha1Digest() {
-        this(false);
-    }
-
-    /** With its buffers in secret pages when {@code secret} - see BlockDigest. */
-    Sha1Digest(boolean secret) {
-        super(64, 8, STATE_BYTES, secret);
+        super(64, 8, STATE_BYTES);
     }
 
     @Override

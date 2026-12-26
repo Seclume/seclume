@@ -57,6 +57,7 @@ public final class SeclumeMetrics implements AutoCloseable {
     private static final AttributeKey<String> FINGERPRINT = AttributeKey.stringKey("fingerprint");
 
     private final int fingerprintBound;
+    private final Duration queryThreshold;
     private final Set<String> named = ConcurrentHashMap.newKeySet();
     private final RecordingStream stream;
 
@@ -106,6 +107,7 @@ public final class SeclumeMetrics implements AutoCloseable {
 
     private SeclumeMetrics(Meter meter, Duration queryThreshold, int fingerprintBound) {
         this.fingerprintBound = Math.max(fingerprintBound, 0);
+        this.queryThreshold = queryThreshold;
         slowQueries = seconds(meter, "seclume.query.slow",
                 "statements that took longer than the configured threshold");
         statementCache = meter.counterBuilder("seclume.statement.cache")
@@ -171,6 +173,9 @@ public final class SeclumeMetrics implements AutoCloseable {
     }
 
     private void query(RecordedEvent event) {
+        if (event.getDuration().compareTo(queryThreshold) < 0) {
+            return;     // of another recording with a lower threshold: a JVM has one, the lowest
+        }
         slowQueries.record(seconds(event), Attributes.of(KIND, string(event, "kind"),
                 FINGERPRINT, bounded(string(event, "fingerprint")),
                 OUTCOME, event.getBoolean("failed") ? "failed" : "ok"));

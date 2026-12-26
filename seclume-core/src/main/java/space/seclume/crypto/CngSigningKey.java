@@ -144,7 +144,8 @@ public final class CngSigningKey implements PrivateSigningKey {
             MemorySegment source = encoded;
             int sourceLength = length;
             if (length > 0 && encoded.get(ValueLayout.JAVA_BYTE, 0) != 0x30) {
-                der.length(pem(encoded, length, der.segment()));
+                MemorySegment block = PemKeys.privateKey(encoded, length);
+                der.length(pem(block, (int) block.byteSize(), der.segment()));
                 source = der.segment();
                 sourceLength = der.length();
             }

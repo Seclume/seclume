@@ -2,7 +2,6 @@ package space.seclume.http;
 
 import java.security.KeyManagementException;
 import java.security.SecureRandom;
-import java.util.Map;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
@@ -47,10 +46,8 @@ public final class SeclumeSslContext extends SSLContext {
 
     /** A context with {@code tlsRootCert} and {@code tlsPin} from {@code options}. */
     public static SSLContext of(String options) {
-        Map<String, String> parsed = SeclumeSslSocketFactory.parse(options);
-        TrustChoice.Choice trust = SeclumeSslSocketFactory.trust(
-                parsed.get(TrustChoice.ROOT_CERT), parsed.get(TrustChoice.PIN));
-        return new SeclumeSslContext(new Spi(trust, SeclumeSslSocketFactory.of(options)));
+        SeclumeSslSocketFactory sockets = SeclumeSslSocketFactory.of(options);
+        return new SeclumeSslContext(new Spi(sockets.trust(), sockets));
     }
 
     private static final class Spi extends SSLContextSpi {
@@ -113,8 +110,10 @@ public final class SeclumeSslContext extends SSLContext {
         }
 
         private static SSLParameters parameters() {
-            return new SSLParameters(new String[] {"TLS_AES_256_GCM_SHA384",
-                "TLS_AES_128_GCM_SHA256"}, new String[] {"TLSv1.3"});
+            // Both: a client sets on its engine what it finds here, and TLS 1.3 alone refuses a
+            // server that has nothing newer than TLS 1.2 - which is the client's to decide.
+            return new SSLParameters(SeclumeSslEngine.suites(true),
+                    new String[] {"TLSv1.3", "TLSv1.2"});
         }
     }
 }

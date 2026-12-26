@@ -62,7 +62,7 @@ public final class AwsSigV4a {
      * {@code Authorization} header carries it.
      */
     public static String sign(AwsSigV4.SecretKey secretKey, String accessKeyId, String toSign) {
-        try (Arena arena = Arena.ofConfined();
+        try (Arena arena = SecretMemoryArena.ofScratch();
              PrivateSigningKey key = derive(arena, secretKey, accessKeyId)) {
             MemorySegment message = arena.allocate(toSign.length() * 3L + 1);
             int length = AwsSigV4.writeAscii(message, toSign);
@@ -77,7 +77,7 @@ public final class AwsSigV4a {
      * what AWS's test vectors give, and so what a test compares.
      */
     public static byte[] publicKey(AwsSigV4.SecretKey secretKey, String accessKeyId) {
-        try (Arena arena = Arena.ofConfined();
+        try (Arena arena = SecretMemoryArena.ofScratch();
              PrivateSigningKey key = derive(arena, secretKey, accessKeyId)) {
             return key.publicKey();
         }

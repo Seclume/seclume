@@ -8,7 +8,6 @@ import java.sql.SQLFeatureNotSupportedException;
 import java.util.ArrayList;
 import java.util.List;
 
-import space.seclume.internal.jdbc.ParameterSetters;
 import space.seclume.sqlserver.tds.TdsParameters;
 import space.seclume.sqlserver.tds.TdsSession;
 
@@ -27,13 +26,14 @@ import space.seclume.sqlserver.tds.TdsSession;
  * <p>Parameters travel as parameters, never as text inside the SQL. SQL
  * injection is not a danger warded off here, it does not exist on this path.
  */
-final class TdsPreparedStatement extends TdsStatement implements ParameterSetters,
+final class TdsPreparedStatement extends TdsStatement implements TdsSetters,
         space.seclume.SensitiveParameters {
 
     private final String originalSql;
     private final String sql;
     private final int parameterCount;
     private final TdsParameters parameters = new TdsParameters();
+    private final space.seclume.internal.jdbc.Given given = new space.seclume.internal.jdbc.Given();
     /**
      * The handle the server gave this statement, once it has one.
      *
@@ -177,10 +177,7 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
             // need an answer of their own, and a block that quietly sent them
             // anyway would be a block that sometimes saves a round trip and
             // sometimes does not, which is worse than one that never does.
-            if (parameters.count() < parameterCount) {
-                throw new SQLException("the statement has " + parameterCount
-                        + " parameters but only " + parameters.count() + " were set");
-            }
+            given.all(parameterCount);
             String text = currentSql();
             connection.sessionState().note(text);
             if (!encrypting(text)) {
@@ -202,10 +199,7 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
 
     private void runNow() throws SQLException {
         checkOpen();
-        if (parameters.count() < parameterCount) {
-            throw new SQLException("the statement has " + parameterCount
-                    + " parameters but only " + parameters.count() + " were set");
-        }
+        given.all(parameterCount);
         TdsSession session = connection.session();
         String sql = currentSql();
         // The driver's own question about another statement's parameters is not asked
@@ -257,36 +251,76 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
     }
 
     /**
-     * Whether a statement is a query, by its first word after comments and
-     * spaces - {@code select}, or {@code with} for a common table expression.
+     * Whether the server opens a cursor over a statement: for a {@code select}, with or
+     * without a common table expression in front. Not for one that writes behind its
+     * {@code with}, for {@code select ... into}, nor for {@code for json} and {@code for xml},
+     * which it refuses (16937, 16938).
      *
      * <p>Anything else runs as before and reads its result whole, which is
      * always correct and only costs memory for a result that is large.
      */
     static boolean returnsRows(String text) {
+        boolean with = false;
+        boolean selects = false;
+        boolean clause = false;
+        int depth = 0;
         int at = 0;
-        int length = text.length();
-        while (at < length) {
+        while (at < text.length()) {
             char c = text.charAt(at);
-            if (Character.isWhitespace(c) || c == '(') {
-                at++;
-            } else if (text.startsWith("--", at)) {
-                int end = text.indexOf('\n', at);
-                at = end < 0 ? length : end + 1;
-            } else if (text.startsWith("/*", at)) {
-                int end = text.indexOf("*/", at + 2);
-                at = end < 0 ? length : end + 2;
-            } else {
-                break;
+            int behind = pastText(text, at, c);
+            if (behind != at) {
+                at = behind;
+                continue;
             }
+            if (!namePart(c)) {
+                depth += c == '(' ? 1 : c == ')' ? -1 : 0;
+                at++;
+                continue;
+            }
+            int from = at;
+            while (at < text.length() && namePart(text.charAt(at))) {
+                at++;
+            }
+            // "(select 1) union (select 2)" is a query from its first bracket on.
+            if (depth != 0 && (with || selects)) {
+                continue;
+            }
+            String word = text.substring(from, at).toLowerCase(java.util.Locale.ROOT);
+            if (!selects) {
+                switch (word) {
+                    case "select" -> selects = true;
+                    case "insert", "update", "delete", "merge" -> {
+                        return false;
+                    }
+                    default -> {
+                        if (!with && !word.equals("with")) {
+                            return false;
+                        }
+                        with = true;
+                    }
+                }
+            } else if (word.equals("into")
+                    || clause && (word.equals("json") || word.equals("xml") || word.equals("browse"))) {
+                return false;
+            }
+            clause = word.equals("for");
         }
-        return word(text, at, "select") || word(text, at, "with");
+        return selects;
     }
 
-    private static boolean word(String text, int at, String keyword) {
-        int end = at + keyword.length();
-        return text.regionMatches(true, at, keyword, 0, keyword.length())
-                && (end == text.length() || !Character.isLetterOrDigit(text.charAt(end)));
+    private static boolean namePart(char c) {
+        return Character.isLetterOrDigit(c) || c == '_' || c == '@' || c == '#' || c == '$';
+    }
+
+    /** Behind a literal, a quoted name or a comment that begins here; {@code at} at code. */
+    private static int pastText(String text, int at, char c) {
+        String end = c == '\'' || c == '"' ? String.valueOf(c) : c == '[' ? "]"
+                : text.startsWith("--", at) ? "\n" : text.startsWith("/*", at) ? "*/" : null;
+        if (end == null) {
+            return at;
+        }
+        int found = text.indexOf(end, at + (end.equals("*/") ? 2 : 1));
+        return found < 0 ? text.length() : found + end.length();
     }
 
     // ---- parameters ------------------------------------------------------
@@ -315,31 +349,14 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
                 value, space.seclume.internal.jdbc.InLists.Dialect.SQLSERVER);
         lists = space.seclume.internal.jdbc.InLists.note(lists, index, list);
         parameters.set(index, list == null ? connection.bindable(value) : list.payload());
-    }
-
-    /**
-     * A null with its type, because SQL Server declares every parameter.
-     *
-     * <p>The shared default throws the type away, which is right where the
-     * server infers it from the statement. An RPC does not: the parameter
-     * list says {@code @P1 nvarchar(1)}, and the server then refuses to put
-     * that into a {@code varbinary} column.
-     */
-    @Override
-    public void setNull(int index, int sqlType) throws SQLException {
-        setParameter(index, new space.seclume.sqlserver.tds
-                .TdsParameters.TypedNull(sqlType));
-    }
-
-    @Override
-    public void setNull(int index, int sqlType, String typeName) throws SQLException {
-        setNull(index, sqlType);
+        given.at(index);
     }
 
     @Override
     public void clearParameters() throws SQLException {
         checkOpen();
         parameters.clear();
+        given.clear();
         lists = null;
     }
 
@@ -352,6 +369,7 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         if (batch == null) {
             batch = new ArrayList<>();
         }
+        given.all(parameterCount);
         Object[] snapshot = new Object[parameters.count()]; // seclume-allow: statement parameters, user payload and never a secret
         for (int i = 0; i < snapshot.length; i++) {
             snapshot[i] = space.seclume.internal.jdbc.BatchValues.detached(
@@ -394,8 +412,11 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         for (int i = 0; i < own.length; i++) {
             own[i] = parameters.get(i + 1);
         }
+        long[][] counts = new long[1][];
         try {
-            return sendBatch(rows);
+            // Under the time limit like a single statement: the batch had none.
+            underDeadline(null, () -> counts[0] = sendBatch(rows));
+            return counts[0];
         } finally {
             parameters.clear();
             for (int i = 0; i < own.length; i++) {
@@ -426,8 +447,8 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
                 try {
                     return executeRewritten(session, shape, rows);
                 } catch (SQLException failure) {
-                    throw inDoubt(space.seclume.internal.jdbc.BatchStopped.at(0,
-                            new long[0], failure), null); // seclume-allow: update counts, not a secret
+                    throw space.seclume.internal.jdbc.BatchStopped.at(0,
+                            new long[0], failure); // seclume-allow: update counts, not a secret
                 }
             }
         }
@@ -438,7 +459,7 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
         parameters.preferVarchar(encrypted ? null
                 : VarcharParameters.of(connection, sql, parameters));
         // A batch in auto-commit mode commits as it goes, so a lost answer
-        // here is a lost commit - see inDoubt.
+        // here is a lost commit - underDeadline says so.
         try {
             return session.rpcBatch(prepared, sql, parameters, rows.size(), row -> {
                 Object[] values = rows.get(row);
@@ -449,36 +470,7 @@ final class TdsPreparedStatement extends TdsStatement implements ParameterSetter
             });
         } catch (SQLException failure) {
             EncryptedParameters.forget(connection, sql);
-            throw inDoubt(failure, null);
-        }
-    }
-
-    // A null without a type goes as nvarchar, and the server converts no nvarchar to a
-    // varbinary, a null one neither: what the caller said of the type goes with it.
-
-    @Override
-    public void setBytes(int index, byte[] value) throws SQLException { // seclume-allow: a parameter of the caller's
-        if (value == null) {
-            setNull(index, java.sql.Types.VARBINARY);
-        } else {
-            setParameter(index, value);
-        }
-    }
-
-    @Override
-    public void setBinaryStream(int index, java.io.InputStream stream, long length)
-            throws SQLException {
-        setBytes(index, stream == null ? null
-                : space.seclume.internal.jdbc.StreamValues.bytes(stream, length));
-    }
-
-    @Override
-    public void setObject(int index, Object value, int targetSqlType) throws SQLException {
-        if (value == null) {
-            setNull(index, targetSqlType);
-        } else {
-            space.seclume.internal.jdbc.ParameterSetters.super.setObject(index, value,
-                    targetSqlType);
+            throw failure;
         }
     }
 

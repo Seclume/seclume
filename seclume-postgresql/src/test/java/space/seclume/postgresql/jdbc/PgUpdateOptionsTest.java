@@ -22,17 +22,11 @@ class PgUpdateOptionsTest {
         @Override void checkOpen() { }
 
         @Override
-        public long executeLargeUpdate(String sql) throws SQLException {
-            execute(sql);
-            return getLargeUpdateCount();
-        }
-
-        @Override
-        public boolean execute(String sql) throws SQLException {
+        void run(String sql) throws SQLException {
             sent = sql;
             completed("UPDATE 0");
             completed("UPDATE 2147483648");
-            return getMoreResults();
+            getMoreResults();
         }
     }
 
@@ -60,7 +54,7 @@ class PgUpdateOptionsTest {
 
     @Test
     void preparedStatementsRejectReplacementSqlBeforeUsingTheSession() throws SQLException {
-        var prepared = new PgPreparedStatement(new PgConnection(null, "test"), "select ?", "test", null);
+        var prepared = new PgPreparedStatement(new PgConnection(null, "test"), "select ?");
         assertThrows(SQLException.class, () -> prepared.executeLargeUpdate(UPDATE));
         assertThrows(SQLException.class, () -> prepared.executeLargeUpdate(UPDATE, Statement.NO_GENERATED_KEYS));
     }

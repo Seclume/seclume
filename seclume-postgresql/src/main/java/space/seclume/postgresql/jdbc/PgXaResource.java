@@ -6,6 +6,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
+import javax.transaction.xa.XAException;
 import javax.transaction.xa.Xid;
 
 import space.seclume.internal.jdbc.AbstractXaResource;
@@ -40,7 +41,53 @@ final class PgXaResource extends AbstractXaResource {
 
     @Override
     protected void begin(Xid xid) throws SQLException {
+        before = session.getAutoCommit();
         session.setAutoCommit(false);
+    }
+
+    /** What the connection was set to outside of the branch. */
+    private boolean before = true;
+
+    /** The same transaction is still open: there is nothing to take up. */
+    @Override
+    protected void rejoin(Xid xid, int flags) {
+    }
+
+    /**
+     * Rolls back a transaction the server has given up, and says so. PostgreSQL answers
+     * {@code COMMIT} and {@code PREPARE TRANSACTION} in one with {@code ROLLBACK} and without
+     * an error: taken for done, the other databases' branches were committed, and this was not.
+     */
+    private void refuseIfFailed() throws SQLException {
+        if (session.session().transactionStatus() == 'E') {
+            leave();
+            throw new Refused(XAException.XA_RBROLLBACK, "a statement of the transaction had "
+                    + "failed, so the server rolled it back");
+        }
+    }
+
+    /** The last statement of the transaction: refused - by a deferred constraint - it is over. */
+    private void decide(Decision last) throws SQLException {
+        try {
+            last.send();
+        } catch (SQLException refused) {
+            if (session.session().isOpen()) {
+                leave();
+            }
+            throw refused;
+        }
+    }
+
+    private interface Decision {
+        void send() throws SQLException;
+    }
+
+    /** Out of the branch, whatever became of it. */
+    private void leave() throws SQLException {
+        if (session.session().transactionStatus() != 'I') {
+            session.rollback();
+        }
+        session.setAutoCommit(before);
     }
 
     @Override
@@ -51,14 +98,21 @@ final class PgXaResource extends AbstractXaResource {
 
     @Override
     protected void prepareBranch(Xid xid) throws SQLException {
-        run("prepare transaction " + quoted(XidText.of(xid)));
-        session.setAutoCommit(true);
+        refuseIfFailed();
+        decide(() -> run("prepare transaction " + quoted(XidText.of(xid))));
+        boolean prepared = !"ROLLBACK".equals(session.session().lastCommandTag());
+        leave();
+        if (!prepared) {
+            throw new Refused(XAException.XA_RBROLLBACK, "the server rolled the transaction "
+                    + "back instead of preparing it");
+        }
     }
 
     @Override
     protected void commitOnePhase(Xid xid) throws SQLException {
-        session.commit();
-        session.setAutoCommit(true);
+        refuseIfFailed();
+        decide(session::commit);
+        session.setAutoCommit(before);
     }
 
     @Override
@@ -69,8 +123,7 @@ final class PgXaResource extends AbstractXaResource {
     @Override
     protected void rollbackBranch(Xid xid, boolean open) throws SQLException {
         if (open) {
-            session.rollback();
-            session.setAutoCommit(true);
+            leave();
             return;
         }
         run("rollback prepared " + quoted(XidText.of(xid)));
@@ -92,6 +145,21 @@ final class PgXaResource extends AbstractXaResource {
             }
         }
         return found.toArray(new Xid[0]);
+    }
+
+    @Override
+    protected int codeOf(SQLException cause) {
+        String state = cause.getSQLState();
+        if (state == null) {
+            return 0;
+        }
+        return switch (state) {
+            case "42704" -> XAException.XAER_NOTA;                 // no such prepared one
+            case "42710" -> XAException.XAER_DUPID;
+            case "40P01" -> XAException.XA_RBDEADLOCK;
+            default -> state.startsWith("23") ? XAException.XA_RBINTEGRITY
+                    : state.startsWith("40") ? XAException.XA_RBROLLBACK : 0;
+        };
     }
 
     /**

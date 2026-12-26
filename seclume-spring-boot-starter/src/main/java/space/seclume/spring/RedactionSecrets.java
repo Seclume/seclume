@@ -46,7 +46,16 @@ public final class RedactionSecrets implements OffHeapSecrets, AutoCloseable {
 
     /** A data source's provider, to be looked for under {@code label}. */
     static void register(String label, SecretProvider provider) {
-        DATA_SOURCES.put(provider, label);
+        synchronized (DATA_SOURCES) {
+            // Two contexts of a process may both have a "main": under one label, one of the two
+            // passwords was not looked for.
+            String unique = label;
+            for (int n = 2; DATA_SOURCES.containsValue(unique)
+                    && !unique.equals(DATA_SOURCES.get(provider)); n++) {
+                unique = label + " (" + n + ")";
+            }
+            DATA_SOURCES.put(provider, unique);
+        }
     }
 
     /** A data source's provider no longer looked for: its pool closed with its context. */

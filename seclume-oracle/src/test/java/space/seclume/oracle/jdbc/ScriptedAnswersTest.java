@@ -1,5 +1,6 @@
 package space.seclume.oracle.jdbc;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -14,6 +15,7 @@ import static space.seclume.oracle.jdbc.ScriptedOracleServer.text;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.sql.BatchUpdateException;
 import java.sql.CallableStatement;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -339,6 +341,169 @@ class ScriptedAnswersTest {
                 assertEquals(first[i], rows.getString(1));
                 assertEquals(i + 1, rows.getInt(2));
             }
+        }
+    }
+
+    // ---- batches ----------------------------------------------------------
+
+    /** Whether a variable is described as a type of a size - type, flags, precision, scale. */
+    private static boolean describes(ScriptedOracleServer.Request request, int type, int size) {
+        String wanted = new String(new char[] {(char) type, 1, 0, 0, 1, (char) size});
+        return request.text().contains(wanted);
+    }
+
+    private static long[] batch(Connection connection, String sql, Object... values)
+            throws SQLException {
+        try (PreparedStatement insert = connection.prepareStatement(sql)) {
+            for (Object value : values) {
+                insert.setObject(1, value);
+                insert.addBatch();
+            }
+            return insert.executeLargeBatch();
+        }
+    }
+
+    /**
+     * A batch is described once. It was by its last row, and a null there made a text of the
+     * column: the bytes of every number went as characters.
+     */
+    @Test
+    void aBatchIsDescribedByTheRowsThatHaveAValue() throws Exception {
+        ScriptedOracleServer server = new ScriptedOracleServer(request ->
+                new Answer().end(0, 3, 6));
+        try (Connection connection = server.connect(false)) {
+            for (Object[] rows : new Object[][] {{7, 8, null}, {null, 7, null}, {null, null, 7}}) {
+                assertArrayEquals(new long[] {1, 1, 1},
+                        batch(connection, "insert into t values (?)", rows));
+                assertTrue(describes(server.requests().getLast(), OracleColumn.TYPE_NUMBER, 22));
+            }
+            batch(connection, "insert into t values (?)", null, null, null);
+            assertFalse(describes(server.requests().getLast(), OracleColumn.TYPE_NUMBER, 22));
+            assertEquals(4, server.calls(EXECUTE));
+            batch(connection, "insert into t values (?)", LocalDate.of(2024, 1, 2), null, null);
+            assertTrue(describes(server.requests().getLast(), OracleColumn.TYPE_DATE, 7));
+        }
+    }
+
+    /** Rows of another type are a call of their own, in the order of the batch. */
+    @Test
+    void aBatchOfSeveralTypesIsSeveralCalls() throws Exception {
+        int[] rows = {1, 3, 2};
+        int[] at = {0};
+        ScriptedOracleServer server = new ScriptedOracleServer(request ->
+                new Answer().end(0, rows[at[0]++], 6));
+        try (Connection connection = server.connect(false)) {
+            assertArrayEquals(new long[] {1, 1, 1, 1, 1, 1}, batch(connection,
+                    "insert into t values (?)", 7, "x", null, "y", 8, null));
+            assertEquals(3, server.calls(EXECUTE));
+            assertTrue(describes(server.requests().get(0), OracleColumn.TYPE_NUMBER, 22));
+            assertFalse(describes(server.requests().get(1), OracleColumn.TYPE_NUMBER, 22));
+            assertTrue(describes(server.requests().get(2), OracleColumn.TYPE_NUMBER, 22));
+        }
+    }
+
+    /** A row the driver refuses is refused ahead of the call: no row was changed by it. */
+    @Test
+    void aBatchThatWasNotSentHasChangedNothing() throws Exception {
+        ScriptedOracleServer server = new ScriptedOracleServer(request ->
+                request.function() == EXECUTE ? new Answer().end(0, 3, 6)
+                        : new Answer().end(0, 0, 0));
+        try (Connection connection = server.connect(false);
+             PreparedStatement insert = connection.prepareStatement("insert into t values (?)")) {
+            for (int i = 0; i < 3; i++) {
+                insert.setInt(1, i);
+                insert.addBatch();
+            }
+            assertArrayEquals(new long[] {1, 1, 1}, insert.executeLargeBatch());
+            int sent = server.requests().size();
+            for (String value : new String[] {"4", "5", "6", "1E130"}) {
+                insert.setBigDecimal(1, new BigDecimal(value));
+                insert.addBatch();
+            }
+            BatchUpdateException refused = assertThrows(BatchUpdateException.class,
+                    insert::executeLargeBatch);
+            assertArrayEquals(new long[0], refused.getLargeUpdateCounts());
+            assertEquals(sent, server.requests().size());
+        }
+    }
+
+    /** The rows ahead of the refused one are done; in auto-commit mode they were left open. */
+    @Test
+    void aBatchThatStopsSaysHowFarItCame() throws Exception {
+        for (boolean autoCommit : new boolean[] {true, false}) {
+            ScriptedOracleServer server = new ScriptedOracleServer(request ->
+                    request.function() == EXECUTE ? new Answer().end(1, 2, 6)
+                            : new Answer().end(0, 0, 0));
+            try (Connection connection = server.connect(autoCommit)) {
+                BatchUpdateException stopped = assertThrows(BatchUpdateException.class,
+                        () -> batch(connection, "insert into t values (?)", 1, 2, 2, 3));
+                assertArrayEquals(new long[] {1, 1}, stopped.getLargeUpdateCounts());
+                assertEquals(1, stopped.getErrorCode());
+                assertEquals("23000", stopped.getSQLState());
+                assertEquals(autoCommit ? 1 : 0, server.calls(COMMIT));
+                // Two rows changed, for nobody knows how many sets.
+                stopped = assertThrows(BatchUpdateException.class,
+                        () -> batch(connection, "update t set a = 1 where b = ?", 1, 2, 2, 3));
+                assertArrayEquals(new long[0], stopped.getLargeUpdateCounts());
+                stopped = assertThrows(BatchUpdateException.class, () -> batch(connection,
+                        "insert into t select a from u where b = ?", 1, 2, 2, 3));
+                assertArrayEquals(new long[0], stopped.getLargeUpdateCounts());
+            }
+        }
+    }
+
+    /** The server hands keys back for one execution at a time: a batch had none. */
+    @Test
+    void aBatchHasTheKeysOfItsRows() throws Exception {
+        int[] next = {40};
+        ScriptedOracleServer server = new ScriptedOracleServer(request ->
+                request.function() == EXECUTE && !request.text().contains("select")
+                        ? new Answer().put(7).count(1)
+                        .value(number(Integer.toString(++next[0]))).count(0).end(0, 1, 6)
+                        : new Answer().end(0, 0, 0));
+        try (Connection connection = server.connect(false); PreparedStatement insert =
+                connection.prepareStatement("insert into t (a) values (?)", new String[] {"ID"})) {
+            for (int i = 0; i < 3; i++) {
+                insert.setInt(1, i);
+                insert.addBatch();
+            }
+            assertArrayEquals(new int[] {1, 1, 1}, insert.executeBatch());
+            try (ResultSet keys = insert.getGeneratedKeys()) {
+                for (int key = 41; key <= 43; key++) {
+                    assertTrue(keys.next());
+                    assertEquals(key, keys.getInt(1));
+                }
+                assertFalse(keys.next());
+            }
+        }
+    }
+
+    /**
+     * A cursor run again is not parsed again: behind {@code setSchema} the statement went on
+     * in the schema it had been parsed in.
+     */
+    @Test
+    void theStatementsAreParsedAgainInAnotherSchema() throws Exception {
+        ScriptedOracleServer server = new ScriptedOracleServer(request ->
+                new Answer().end(0, 1, request.text().contains("alter session") ? 0 : 6));
+        try (Connection connection = server.connect(false); PreparedStatement update =
+                connection.prepareStatement("update t set a = ?")) {
+            for (int i = 0; i < 3; i++) {
+                if (i == 2) {
+                    connection.setSchema("TENANT2");
+                }
+                update.setInt(1, i);
+                update.executeUpdate();
+                assertEquals(i != 1, server.requests().getLast().text().contains("update t"),
+                        "execution " + i);
+            }
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("/* on purpose */ ALTER  session set nls_date_format = 'YYYY'");
+                statement.execute("alter table t add b number");
+            }
+            update.setInt(1, 3);
+            update.executeUpdate();
+            assertTrue(server.requests().getLast().text().contains("update t"));
         }
     }
 }

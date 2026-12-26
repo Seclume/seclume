@@ -3,10 +3,8 @@ package space.seclume.mongodb;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 
 import space.seclume.internal.TrustChoice;
@@ -174,9 +172,6 @@ public record MongoUrl(String host, int port, String user, String authSource,
                     || mechanism.equals(OIDC) ? "$external" : DEFAULT_AUTH_SOURCE;
         }
 
-        String rootCert = allOptions.get(TrustChoice.ROOT_CERT);
-        String pin = allOptions.get(TrustChoice.PIN);
-
         int connectTimeout = DEFAULT_CONNECT_TIMEOUT;
         if (allOptions.containsKey("connectTimeout")) {
             connectTimeout = Integer.parseInt(allOptions.get("connectTimeout"));
@@ -193,21 +188,7 @@ public record MongoUrl(String host, int port, String user, String authSource,
             timeout = Integer.parseInt(allOptions.get("socketTimeoutMS"));
         }
 
-        TrustChoice.Choice trust = null;
-        if (rootCert != null || pin != null) {
-            Properties named = new Properties();
-            if (rootCert != null) {
-                named.setProperty(TrustChoice.ROOT_CERT, rootCert);
-            }
-            if (pin != null) {
-                named.setProperty(TrustChoice.PIN, pin);
-            }
-            try {
-                trust = TrustChoice.of(null, named);
-            } catch (SQLException e) {
-                throw new IllegalArgumentException(e.getMessage(), e);
-            }
-        }
+        TrustChoice.Choice trust = TrustChoice.of(allOptions);
 
         // Separate seclume vs driver options
         Map<String, String> seclumeSettings = new LinkedHashMap<>();
@@ -226,8 +207,7 @@ public record MongoUrl(String host, int port, String user, String authSource,
                     || lower.startsWith("token-")
                     || lower.startsWith("session-token-")
                     || lower.startsWith(SECRET_TRUST)
-                    || key.equals(TrustChoice.ROOT_CERT)
-                    || key.equals(TrustChoice.PIN);
+                    || isTrust(key);
 
             if (isSeclume) {
                 seclumeSettings.put(key, val);
@@ -417,9 +397,14 @@ public record MongoUrl(String host, int port, String user, String authSource,
     private static Map<String, String> withoutIdentity(Map<String, String> settings) {
         Map<String, String> rest = new LinkedHashMap<>(settings);
         rest.keySet().removeIf(key -> key.startsWith("clientCert") || key.startsWith("clientKey-")
-                || key.equalsIgnoreCase("authMechanism") || key.equals(TrustChoice.ROOT_CERT)
-                || key.equals(TrustChoice.PIN));
+                || key.equalsIgnoreCase("authMechanism") || isTrust(key));
         return rest;
+    }
+
+    /** The server's CA or its pin, by whatever spelling TrustChoice takes them. */
+    private static boolean isTrust(String key) {
+        String name = space.seclume.internal.JdbcUrl.normalize(key);
+        return name.equals("tlsrootcert") || name.equals("tlspin");
     }
 
     private static String decode(String text) {

@@ -73,36 +73,60 @@ final class Http2Requests {
     void consume(byte[] source, int offset, int length) throws IOException {
         int at = offset;
         int end = offset + length;
+        // What goes through as it is goes in one piece: every frame's header and payload were
+        // two records and two system calls, however much the client wrote at once.
+        int run = offset;
+        int headerFrom = -1;                    // where the frame header began; -1: before this
         while (at < end) {
             if (preface > 0) {
                 int n = Math.min(preface, end - at);
-                sink.write(ByteBuffer.wrap(source, at, n));
                 at += n;
                 preface -= n;
             } else if (passing > 0) {
                 int n = (int) Math.min(passing, end - at);
-                sink.write(ByteBuffer.wrap(source, at, n));
                 at += n;
                 passing -= n;
             } else if (collecting > 0) {
                 int n = Math.min(collecting, end - at);
                 payload.write(source, at, n);
                 at += n;
+                run = at;
                 collecting -= n;
                 if (collecting == 0) {
                     headerPayload();
                 }
             } else {
-                header[headerFill++] = source[at++];
-                if (headerFill == header.length) {
-                    headerFill = 0;
-                    frame();
+                if (headerFill == 0) {
+                    headerFrom = at;
                 }
+                header[headerFill++] = source[at++];
+                if (headerFill < header.length) {
+                    continue;
+                }
+                headerFill = 0;
+                int type = header[3] & 0xff;
+                if (type == HEADERS || type == CONTINUATION) {
+                    pass(source, run, headerFrom);
+                    run = at;
+                } else if (headerFrom < 0) {
+                    sink.write(ByteBuffer.wrap(header.clone())); // seclume-allow: the frame's nine-byte header, not its payload
+                    run = at;
+                }
+                headerFrom = -1;
+                frame();
             }
+        }
+        pass(source, run, headerFill > 0 ? headerFrom : end);
+    }
+
+    /** Writes from {@code from} to {@code to}, where that is anything at all. */
+    private void pass(byte[] source, int from, int to) throws IOException {
+        if (to > from) {
+            sink.write(ByteBuffer.wrap(source, from, to - from));
         }
     }
 
-    /** A frame header is complete. */
+    /** A frame header is complete; one that is no header block's goes through with its payload. */
     private void frame() throws IOException {
         int length = (header[0] & 0xff) << 16 | (header[1] & 0xff) << 8 | header[2] & 0xff;
         int type = header[3] & 0xff;
@@ -112,7 +136,6 @@ final class Http2Requests {
                     + (inBlock ? " into a header block" : " without a header block to continue"));
         }
         if (!headers) {
-            sink.write(ByteBuffer.wrap(header.clone())); // seclume-allow: the frame's nine-byte header, not its payload
             passing = length;
             return;
         }
@@ -272,8 +295,9 @@ final class Http2Requests {
                 SecretProvider provider = found < 0 ? null
                         : provider(field.value(), found, end, target);
                 if (provider != null) {
-                    SecretScope secret = SecretScope.fromProvider(provider);
+                    SecretScope secret = SecretScope.fromProviderConfined(provider);
                     secrets.add(secret);
+                    Credential.requireOneLine(secret);
                     spans.add(new int[] {found, end});
                     valueLength += secret.length() - (end - found);
                 } else {
@@ -288,12 +312,12 @@ final class Http2Requests {
             int total = length + 9 * frames + (priority == null ? 0 : 5);
             if (!secrets.isEmpty()) {
                 space.seclume.jfr.Observed.secretUse("h2", target, "header");
-                try (SecretScope out = SecretScope.allocate(total)) {
+                try (SecretScope out = SecretScope.allocateConfined(total)) {
                     write(out.segment(), decoded, spans, secrets, length);
                     sink.write(out.segment().asSlice(0, total).asByteBuffer());
                 }
             } else {
-                try (Arena arena = Arena.ofConfined()) {
+                try (Arena arena = space.seclume.internal.SecretMemoryArena.ofScratch()) {
                     MemorySegment out = arena.allocate(total);
                     write(out, decoded, spans, secrets, length);
                     sink.write(out.asSlice(0, total).asByteBuffer());

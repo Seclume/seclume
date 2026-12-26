@@ -78,6 +78,15 @@ public final class PgParameters {
     }
 
     /**
+     * A batch's row as it was added: its values were accepted one by one then, by
+     * {@link #set}. Read from here and never written to.
+     */
+    public void take(Object[] row) {
+        values = row;
+        count = row.length;
+    }
+
+    /**
      * Whether {@link #encode} has a form for it. Asked when the value is bound: refused
      * only while the message is being written, it left half of one in the send buffer.
      */
@@ -92,6 +101,75 @@ public final class PgParameters {
         };
     }
 
+    /** A NULL: it goes with any type. */
+    public static final int ANY = -1;
+    /** Left to the server: a text, a date - what stands beside the parameter says what it is. */
+    public static final int UNSAID = 0;
+    /** {@code text}, for a parameter with nothing beside it that would say. */
+    public static final int TEXT = 25;
+
+    /**
+     * What the first {@code expected} values are to the server: the oid of the type for a
+     * number, a boolean, bytes and a UUID, {@link #UNSAID} for the others, {@link #ANY} for
+     * NULL. Left to the server, a number was a text wherever no column stood beside it:
+     * {@code greatest(?, ?)} of 9 and 10 was 9, and {@code ? + ?} no operator at all.
+     */
+    public int[] types(int expected) {
+        int[] types = new int[expected];
+        for (int i = 0; i < expected; i++) {
+            types[i] = typeOf(i < count ? values[i] : null);
+        }
+        return types;
+    }
+
+    /** The type one value is sent as - see {@link #types}. */
+    public static int typeOf(Object value) {
+        return switch (value) {
+            case null -> ANY;
+            case Integer _ -> 23;                                       // int4
+            case Long _ -> 20;                                          // int8
+            case Short _, Byte _ -> 21;                                 // int2
+            case BigDecimal _, java.math.BigInteger _ -> 1700;          // numeric // seclume-allow: user payload, not a database password
+            case Double _ -> 701;                                       // float8
+            case Float _ -> 700;                                        // float4
+            case Boolean _ -> 16;                                       // bool
+            case byte[] _ -> 17;                                        // bytea
+            case UUID _ -> 2950;                                        // uuid
+            // As pgjdbc says them; a java.sql one is left to the server there, too.
+            case LocalDate _ -> 1082;                                   // date
+            case LocalTime _ -> 1083;                                   // time
+            case LocalDateTime _ -> 1114;                               // timestamp
+            case OffsetDateTime _ -> 1184;                              // timestamptz
+            default -> UNSAID;
+        };
+    }
+
+    /**
+     * What a parameter is that is {@code one} in one row of a batch and {@code other} in
+     * another. Two kinds of number are the kind that holds both as they are; said to be
+     * nothing, they were compared as texts, and 9 was more than 10.
+     */
+    public static int common(int one, int other) {
+        if (one == ANY || one == other) {
+            return other;
+        }
+        if (other == ANY) {
+            return one;
+        }
+        int wider = NUMBERS.indexOf(one) > NUMBERS.indexOf(other) ? one : other;
+        if (!NUMBERS.contains(one) || !NUMBERS.contains(other)) {
+            return UNSAID;
+        }
+        // A float holds neither every long nor every numeric. A numeric does, and is what
+        // it was when it is stored as a float again.
+        return wider < 700 || one >= 700 && one < 1700 && other >= 700 && other < 1700
+                ? wider : 1700;
+    }
+
+    /** int2, int4, int8, float4, float8, numeric. */
+    private static final java.util.List<Integer> NUMBERS = java.util.List.of(21, 23, 20, 700, 701,
+            1700);
+
     public Object get(int index) {
         return index >= 1 && index <= count ? values[index - 1] : null;
     }
@@ -99,9 +177,12 @@ public final class PgParameters {
     /** The values bound natively - setSensitive's - for a server error that quotes one. */
     java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive()
             throws java.sql.SQLException {
-        java.util.List<space.seclume.internal.jdbc.NativeValue> found = new java.util.ArrayList<>();
-        for (Object value : values) {
-            if (value instanceof space.seclume.internal.jdbc.NativeValue nativeValue) {
+        java.util.List<space.seclume.internal.jdbc.NativeValue> found = java.util.List.of();
+        for (int i = 0; i < count; i++) {
+            if (values[i] instanceof space.seclume.internal.jdbc.NativeValue nativeValue) {
+                if (found.isEmpty()) {
+                    found = new java.util.ArrayList<>();        // hardly any statement has one
+                }
                 found.add(nativeValue.readable());
             }
         }
@@ -141,20 +222,22 @@ public final class PgParameters {
     /**
      * The text representation PostgreSQL expects for this type.
      *
-     * <p>Not {@code toString()}: {@code Boolean.toString()} yields "true", the
-     * server wants "t"; and {@code BigDecimal.toString()} can slip into exponential notation, which
-     * the server does accept as a number but rounds differently.
+     * <p>Not {@code toString()}: {@code BigDecimal.toString()} can slip into exponential
+     * notation, which the server does accept as a number but rounds differently. A boolean is
+     * "true" and not "t": that is what the server stores where one goes into a text.
      */
     private static byte[] encode(Object value) {
         String text;
-        if (value instanceof Boolean flag) {
-            text = flag ? "t" : "f";
+        if (value instanceof String || value instanceof Integer || value instanceof Long) {
+            text = value.toString();                    // most of them, asked for first
+        } else if (value instanceof Boolean flag) {
+            text = flag ? "true" : "false";
         } else if (value instanceof BigDecimal decimal) {
             text = decimal.toPlainString();
         } else if (value instanceof Timestamp timestamp) {
             text = PostgresTime.of(timestamp);
         } else if (value instanceof Date date) {
-            text = PostgresTime.of(date.toLocalDate());
+            text = PostgresTime.of(date);
         } else if (value instanceof Time time) {
             text = time.toLocalTime().toString();
         } else if (value instanceof LocalDateTime dateTime) {

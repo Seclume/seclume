@@ -58,10 +58,9 @@ public final class AwsSigV4 {
      */
     public static MemorySegment sign(Arena arena, SecretKey secretKey, String toSign,
             String day, String region, String service) {
-        MemorySegment key = arena.allocate(MAX_KEY_BYTES);
-        MemorySegment prefixed = arena.allocate(MAX_KEY_BYTES + 4);
-        try {
-            int length = secretKey.write(key);
+        try (Arena keys = SecretMemoryArena.ofScratch()) {
+            MemorySegment prefixed = keys.allocate(4 + MAX_KEY_BYTES);
+            int length = secretKey.write(prefixed.asSlice(4));
             if (length <= 0) {
                 throw new IllegalStateException(
                         "the AWS secret key source gave nothing - nothing can be signed "
@@ -69,19 +68,13 @@ public final class AwsSigV4 {
             }
             byte[] aws4 = {'A', 'W', 'S', '4'}; // seclume-allow: four constant letters, not a secret
             MemorySegment.copy(aws4, 0, prefixed, ValueLayout.JAVA_BYTE, 0, 4);
-            MemorySegment.copy(key, 0, prefixed, 4, length);
 
             // Each step is a key as well: the last signs for a day, a region and a service.
-            MemorySegment step = hmac(arena, prefixed, 0, 4 + length, day);
-            for (String part : new String[] {region, service, TERMINATOR, toSign}) {
-                MemorySegment before = step;
-                step = hmac(arena, before, 0, before.byteSize(), part);
-                before.fill((byte) 0);
+            MemorySegment step = hmac(keys, prefixed, 0, 4 + length, day);
+            for (String part : new String[] {region, service, TERMINATOR}) {
+                step = hmac(keys, step, 0, step.byteSize(), part);
             }
-            return step;
-        } finally {
-            key.fill((byte) 0);
-            prefixed.fill((byte) 0);
+            return hmac(arena, step, 0, step.byteSize(), toSign);
         }
     }
 

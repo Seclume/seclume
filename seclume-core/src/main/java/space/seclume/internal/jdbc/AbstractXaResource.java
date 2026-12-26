@@ -53,6 +53,16 @@ public abstract class AbstractXaResource implements XAResource {
     /** Opens the branch on the server - the transaction starts here. */
     protected abstract void begin(Xid xid) throws SQLException;
 
+    /**
+     * Takes up the work on a branch this connection ended - {@code TMJOIN} or
+     * {@code TMRESUME}. Refused where the server has no such thing: taken for done, the
+     * statements that followed ran outside of the branch, or were refused one by one.
+     */
+    protected void rejoin(Xid xid, int flags) throws SQLException {
+        throw new Refused(XAException.XAER_INVAL, "this server does not take a branch up again "
+                + "whose work was ended - leave it open until it is prepared");
+    }
+
     /** Ends the work on the branch; nothing is decided yet. */
     protected abstract void finish(Xid xid) throws SQLException;
 
@@ -76,6 +86,49 @@ public abstract class AbstractXaResource implements XAResource {
     /** Everything prepared and unfinished on this server. */
     protected abstract Xid[] scan() throws SQLException;
 
+    /** Called by {@link #prepareBranch}: the branch wrote nothing and is over with it. */
+    protected final void wroteNothing() {
+        wroteNothing = true;
+    }
+
+    private boolean wroteNothing;
+
+    /**
+     * The XA code of a server's error, 0 for one that says nothing in particular. A manager
+     * decides by it: whether the branch is rolled back, unknown, or to be asked about again.
+     */
+    protected int codeOf(SQLException cause) {
+        return 0;
+    }
+
+    /** A failure that is of the driver's own finding, with its XA code. */
+    protected static final class Refused extends SQLException {
+
+        private static final long serialVersionUID = 1L;
+
+        private final int code;
+
+        public Refused(int code, String message) {
+            super(message, "XA000");
+            this.code = code;
+        }
+    }
+
+    /** {@code XA_RB...}: the server has rolled the branch back and forgotten it. */
+    protected static boolean rolledBack(int code) {
+        return code >= XAException.XA_RBBASE && code <= XAException.XA_RBEND;
+    }
+
+    private XAException refused(String what, SQLException cause) {
+        String state = cause.getSQLState();
+        int code = cause instanceof Refused own ? own.code
+                // Nobody knows what the server did. A manager asks again after this, and took
+                // the plain error to mean that the branch was rolled back.
+                : state != null && state.startsWith("08") ? XAException.XAER_RMFAIL
+                : codeOf(cause);
+        return failed(code == 0 ? XAException.XAER_RMERR : code, what, cause);
+    }
+
     /**
      * Whether the server has two-phase commit switched off rather than having
      * refused this particular transaction. Some do by default, and then saying
@@ -93,9 +146,16 @@ public abstract class AbstractXaResource implements XAResource {
     @Override
     public final void start(Xid xid, int flags) throws XAException {
         if (flags == TMRESUME || flags == TMJOIN) {
-            // The same branch again on the same connection - already open.
-            active = xid;
-            return;
+            require(xid);
+            if (ended) {
+                try {
+                    deciding(() -> rejoin(xid, flags));
+                } catch (SQLException e) {
+                    throw refused("the branch could not be taken up again", e);
+                }
+                ended = false;
+            }
+            return;                              // the same branch again, and still open
         }
         if (active != null) {
             throw error(XAException.XAER_PROTO,
@@ -106,7 +166,7 @@ public abstract class AbstractXaResource implements XAResource {
         try {
             begin(xid);
         } catch (SQLException e) {
-            throw failed(XAException.XAER_RMERR, "could not open the transaction", e);
+            throw refused("could not open the transaction", e);
         } finally {
             deciding = false;
         }
@@ -144,7 +204,7 @@ public abstract class AbstractXaResource implements XAResource {
         try {
             deciding(() -> finish(xid));
         } catch (SQLException e) {
-            throw failed(XAException.XAER_RMERR, "could not end the transaction", e);
+            throw refused("could not end the transaction", e);
         }
         ended = true;
     }
@@ -153,14 +213,15 @@ public abstract class AbstractXaResource implements XAResource {
     public final int prepare(Xid xid) throws XAException {
         require(xid);
         try {
+            wroteNothing = false;
             deciding(() -> prepareBranch(xid));
             active = null;
-            return XA_OK;
+            return wroteNothing ? XA_RDONLY : XA_OK;
         } catch (SQLException e) {
             if (twoPhaseDisabled(e)) {
                 throw error(XAException.XAER_RMERR, twoPhaseHint());
             }
-            throw failed(XAException.XAER_RMERR, "the prepare failed", e);
+            throw over(refused("the prepare failed", e));
         }
     }
 
@@ -175,8 +236,17 @@ public abstract class AbstractXaResource implements XAResource {
             }
             deciding(() -> commitPrepared(xid));
         } catch (SQLException e) {
-            throw failed(XAException.XAER_RMERR, "the commit failed", e);
+            XAException failure = refused("the commit failed", e);
+            throw onePhase ? over(failure) : failure;
         }
+    }
+
+    /** With a branch the server has rolled back the connection is free for the next. */
+    private XAException over(XAException failure) {
+        if (rolledBack(failure.errorCode)) {
+            active = null;
+        }
+        return failure;
     }
 
     @Override
@@ -188,7 +258,7 @@ public abstract class AbstractXaResource implements XAResource {
                 active = null;
             }
         } catch (SQLException e) {
-            throw failed(XAException.XAER_RMERR, "the rollback failed", e);
+            throw refused("the rollback failed", e);
         }
     }
 
@@ -207,7 +277,7 @@ public abstract class AbstractXaResource implements XAResource {
         try {
             return scan();
         } catch (SQLException e) {
-            throw failed(XAException.XAER_RMERR, "could not list the prepared transactions", e);
+            throw refused("could not list the prepared transactions", e);
         }
     }
 

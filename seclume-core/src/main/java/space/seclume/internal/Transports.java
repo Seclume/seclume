@@ -82,27 +82,7 @@ public final class Transports {
      * @return null when neither names one
      */
     public static String option(String url, Properties properties) {
-        if (properties != null) {
-            String value = properties.getProperty(OPTION);
-            if (value != null && !value.isBlank()) {
-                return value.trim();
-            }
-        }
-        if (url == null) {
-            return null;
-        }
-        int query = url.indexOf('?');
-        if (query < 0) {
-            return null;
-        }
-        for (String pair : url.substring(query + 1).split("[&;]")) {
-            int equals = pair.indexOf('=');
-            if (equals > 0 && pair.substring(0, equals).trim().equalsIgnoreCase(OPTION)) {
-                String value = pair.substring(equals + 1).trim();
-                return value.isEmpty() ? null : value;
-            }
-        }
-        return null;
+        return JdbcUrl.option(url, properties, OPTION);
     }
 
     /**
@@ -127,9 +107,45 @@ public final class Transports {
         }
     }
 
+    /** Until when whoever opens on this thread waits, by {@link System#nanoTime()}. */
+    private static final ThreadLocal<Long> UNTIL = new ThreadLocal<>();
+    /** What a server is given to answer in any case: a borrow may begin with little time left. */
+    private static final long LEAST_MILLIS = 1000;
+
+    /**
+     * Opens a connection for somebody who waits until {@code until}: a server that says nothing
+     * is not waited for beyond that - a pool's connection timeout of two seconds was the
+     * connect timeout's ten, for each host. One that answers may finish, late as it is: a pool
+     * whose logins take longer than its timeout would otherwise never have a connection.
+     */
+    public static <T> T within(long until, Opening<T> opening) throws SQLException {
+        Long before = UNTIL.get();
+        UNTIL.set(until);
+        try {
+            return opening.open();
+        } finally {
+            if (before == null) {
+                UNTIL.remove();
+            } else {
+                UNTIL.set(before);
+            }
+        }
+    }
+
+    /** {@code millis}, or what is left for whoever waits; 0 is no limit. */
+    static int silence(int millis) {
+        Long until = UNTIL.get();
+        if (until == null) {
+            return millis;
+        }
+        long left = Math.max(LEAST_MILLIS, (until - System.nanoTime()) / 1_000_000L);
+        return (int) (millis <= 0 ? Math.min(left, Integer.MAX_VALUE) : Math.min(left, millis));
+    }
+
     public static Transport open(String kind, String host, int port, int connectTimeoutMillis)
             throws IOException {
-        Transport opened = connect(kind, host, port, connectTimeoutMillis);
+        int silence = silence(connectTimeoutMillis);
+        Transport opened = connect(kind, host, port, silence);
         // The login is watched with the same bound as the connect: a server
         // that accepts the connection and then says nothing - an Aurora
         // instance in the middle of a failover did exactly that, 26.09.2026 -
@@ -138,7 +154,7 @@ public final class Transports {
         // timeout applies from there.
         if (connectTimeoutMillis > 0) {
             try {
-                opened.networkTimeout(connectTimeoutMillis);
+                opened.networkTimeout(silence);
             } catch (IOException notOffered) {
                 // a transport without a timeout of its own: the login is not watched
             }
@@ -245,12 +261,18 @@ public final class Transports {
             new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final class Budget {
-        static final java.util.concurrent.ScheduledExecutorService SERVICE =
-                java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-                    Thread t = new Thread(r, "seclume-login-budget");
-                    t.setDaemon(true);
-                    return t;
-                });
+        static final java.util.concurrent.ScheduledExecutorService SERVICE = service();
+
+        private static java.util.concurrent.ScheduledExecutorService service() {
+            java.util.concurrent.ScheduledThreadPoolExecutor service =
+                    new java.util.concurrent.ScheduledThreadPoolExecutor(1, r -> {
+                        Thread t = new Thread(r, "seclume-login-budget");
+                        t.setDaemon(true);
+                        return t;
+                    });
+            service.setRemoveOnCancelPolicy(true);     // a login that is done is let go of
+            return service;
+        }
     }
 
     /** Runs {@code task} after {@code millis}, on the thread that watches logins. */

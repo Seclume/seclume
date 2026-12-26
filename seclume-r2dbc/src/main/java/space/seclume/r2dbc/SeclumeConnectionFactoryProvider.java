@@ -32,10 +32,8 @@ public final class SeclumeConnectionFactoryProvider implements ConnectionFactory
             Set.of("postgresql", "postgres", "mysql", "mariadb", "sqlserver", "mssql", "oracle");
 
     /**
-     * The seclume JDBC options passed on when they are in the URL. R2DBC hands
-     * a provider the options it asks for by name, not a list of what is
-     * there, so the names are spelled out here; {@code options} carries any
-     * other ones as a raw query string ({@code a=1&b=2}).
+     * The options that have a place of their own: {@code options}, a raw query string
+     * ({@code a=1&b=2}), may not set them - see {@link #checkedOptions}.
      */
     private static final List<String> PASSED_ON = List.of(
             "provider", "path", "env", "secret", "vault", "region", "key", "role", "audience",
@@ -47,13 +45,84 @@ public final class SeclumeConnectionFactoryProvider implements ConnectionFactory
             "allowCleartextOverUnverifiedTls", "allowLegacyHashOverUnverifiedTls",
             "allowPublicKeyRetrieval", "options");
 
+    /** What the secret providers read, besides what is above - ProviderTest keeps it in step. */
+    private static final List<String> OF_PROVIDERS = List.of(
+            "aad", "access-key-id", "account", "address", "algorithm", "alt-names", "auth-method",
+            "auth-mount", "auth-role", "auth-role-id", "azure-client-id", "azure-resource",
+            "azure-resource-group", "azure-subscription-id", "azure-vm-name", "azure-vmss-name",
+            "ciphertext", "client-id", "command", "common-name", "container-relative-uri",
+            "container-token-file", "container-uri", "context", "credentials", "db-user", "dpapi",
+            "endpoint", "entropy", "env-file", "field", "file", "gcp-account", "gcp-audience",
+            "ip-sans", "key-name", "key-version", "max-length", "name", "namespace", "pki-mount",
+            "pki-role", "project", "renew-at", "request", "resource", "role-arn",
+            "role-session-name", "scopes", "secret-id", "session-token", "socket", "spiffe-id",
+            "sts-endpoint", "target", "threshold", "timeout-millis", "transit-mount", "ttl",
+            "unix-socket", "vault-uri", "verify", "version", "web-identity-token-file");
+
+    /** Ahead of the settings of a provider that another one, or a key, takes its secret from. */
+    private static final List<String> PREFIXES = List.of("token-", "secret-id-", "jwt-", "key-",
+            "cipher-", "aws-", "session-token-", "share-1-", "share-2-", "share-3-", "share-4-",
+            "share-5-", "clientKey-", "clientCertVaultPki-", "clientCertPin-", "columnMasterKey-");
+
+    /**
+     * Every name the URL may hold. R2DBC hands a provider the options it asks for by name, and
+     * no list of what is there: one that was not asked for - a limit on the size of a result,
+     * the login methods the server may ask for - was dropped without a word.
+     */
+    static final Set<String> NAMES = names();
+
+    private static Set<String> names() {
+        Set<String> names = new java.util.LinkedHashSet<>(PASSED_ON);
+        names.addAll(new java.util.TreeSet<>(space.seclume.internal.jdbc.DriverOptions.names()));
+        List<String> settings = new java.util.ArrayList<>(List.of("provider", "path", "env", "key",
+                "region", "audience", "service"));
+        settings.addAll(OF_PROVIDERS);
+        for (String setting : settings) {
+            for (String spelt : List.of(setting, camel(setting))) {
+                names.add(spelt);
+                PREFIXES.forEach(prefix -> names.add(prefix + spelt));
+            }
+        }
+        // These are R2DBC's own, and in the URL already.
+        names.removeAll(Set.of("user", "password", "host", "port", "database"));
+        return java.util.Collections.unmodifiableSet(names);
+    }
+
+    /** {@code key-name}, as application.properties spells it, is {@code keyName} in a URL. */
+    private static String camel(String name) {
+        StringBuilder camel = new StringBuilder();
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c != '-') {
+                camel.append(i > 0 && name.charAt(i - 1) == '-' ? Character.toUpperCase(c) : c);
+            }
+        }
+        return camel.toString();
+    }
+
     /** For the ServiceLoader. */
     public SeclumeConnectionFactoryProvider() {
     }
 
     @Override
     public ConnectionFactory create(ConnectionFactoryOptions options) {
-        return SeclumeConnectionFactory.forUrl(jdbcUrl(options), protocol(options));
+        return SeclumeConnectionFactory.forUrl(jdbcUrl(options), protocol(options))
+                .withTimeouts(duration(options, ConnectionFactoryOptions.LOCK_WAIT_TIMEOUT),
+                        duration(options, ConnectionFactoryOptions.STATEMENT_TIMEOUT));
+    }
+
+    /** One of R2DBC's own options that say how long: a Duration, or its text in a URL. */
+    private static java.time.Duration duration(ConnectionFactoryOptions options, Option<?> option) {
+        Object value = options.getValue(option);
+        if (value == null || value instanceof java.time.Duration) {
+            return (java.time.Duration) value;
+        }
+        try {
+            return java.time.Duration.parse(String.valueOf(value));
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new IllegalArgumentException(option.name() + " is a duration like PT5S, not "
+                    + value);
+        }
     }
 
     /** The seclume JDBC URL the options describe. */
@@ -101,7 +170,7 @@ public final class SeclumeConnectionFactoryProvider implements ConnectionFactory
             url.append(separator).append("tls=off");
             separator = '&';
         }
-        for (String name : PASSED_ON) {
+        for (String name : NAMES) {
             Object value = options.getValue(Option.valueOf(name));
             if (value == null) {
                 continue;
@@ -184,6 +253,8 @@ public final class SeclumeConnectionFactoryProvider implements ConnectionFactory
     }
 
     private static String encode(Object value) {
-        return URLEncoder.encode(String.valueOf(value), StandardCharsets.UTF_8);
+        // CONNECT_TIMEOUT is a Duration to R2DBC; the driver reads milliseconds.
+        Object plain = value instanceof java.time.Duration duration ? duration.toMillis() : value;
+        return URLEncoder.encode(String.valueOf(plain), StandardCharsets.UTF_8);
     }
 }

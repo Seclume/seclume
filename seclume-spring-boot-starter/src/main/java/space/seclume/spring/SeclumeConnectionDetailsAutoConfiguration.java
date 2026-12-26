@@ -167,9 +167,23 @@ public class SeclumeConnectionDetailsAutoConfiguration {
      * seclume's where they mean the same or more ({@code sslmode=verify-full},
      * {@code sslrootcert}, {@code encrypt=strict}); one that asks for less, or
      * for TLS seclume cannot take from here, is refused. Other vendor options
-     * are dropped, as for a container.
+     * are dropped, as for a container, and said to be: a {@code currentSchema} or a timeout
+     * that is gone is looked for in the application otherwise.
      */
     static String translateVerified(String url) {
+        java.util.Set<String> lost = new java.util.TreeSet<>();
+        String translated = translateVerified(url, lost);
+        if (!lost.isEmpty()) {
+            LOG.log(System.Logger.Level.WARNING, "seclume: these options of the connection "
+                    + "details' URL are the vendor driver's and are not carried over: "
+                    + space.seclume.internal.ServerText.printable(String.join(", ", lost))
+                    + ". What of it the application needs goes into seclume.datasources.main.url");
+        }
+        return translated;
+    }
+
+    /** As {@link #translateVerified(String)}; the names of what is left out go to {@code lost}. */
+    static String translateVerified(String url, java.util.Set<String> lost) {
         String lower = url.toLowerCase(Locale.ROOT);
         if (lower.startsWith("jdbc:seclume:")) {
             return url;                            // seclume's own: what it says is what it gets
@@ -189,7 +203,10 @@ public class SeclumeConnectionDetailsAutoConfiguration {
                     case "ssl" -> require(url, option, value.equals("true"));
                     case "sslrootcert" -> added.add("tlsRootCert=" + option.getValue());
                     case "sslnegotiation" -> added.add("tlsNegotiation=" + value);
-                    default -> refuseTls(url, option.getKey(), "ssl");
+                    default -> {
+                        refuseTls(url, option.getKey(), "ssl");
+                        lost.add(option.getKey());
+                    }
                 }
             }
         } else if (lower.startsWith("jdbc:mysql:") || lower.startsWith("jdbc:mariadb:")) {
@@ -206,8 +223,11 @@ public class SeclumeConnectionDetailsAutoConfiguration {
                     case "verifyservercertificate" -> require(url, option, value.equals("true"));
                     case "trustservercertificate", "allowpublickeyretrieval" ->
                             require(url, option, value.equals("false"));
-                    default -> refuseTls(url, option.getKey(), "ssl", "trustcertificate",
-                            "clientcertificate", "serversslcert", "keystore", "truststore");
+                    default -> {
+                        refuseTls(url, option.getKey(), "ssl", "trustcertificate",
+                                "clientcertificate", "serversslcert", "keystore", "truststore");
+                        lost.add(option.getKey());
+                    }
                 }
             }
         } else if (lower.startsWith("jdbc:sqlserver:")) {
@@ -232,8 +252,11 @@ public class SeclumeConnectionDetailsAutoConfiguration {
                         }
                     }
                     case "trustservercertificate" -> require(url, option, value.equals("false"));
-                    default -> refuseTls(url, option.getKey(), "trust", "hostnameincertificate",
-                            "servercertificate", "ssl", "keystore");
+                    default -> {
+                        refuseTls(url, option.getKey(), "trust", "hostnameincertificate",
+                                "servercertificate", "ssl", "keystore");
+                        lost.add(option.getKey());
+                    }
                 }
             }
             base = "jdbc:seclume:sqlserver:" + parts[0] + "/" + database;
@@ -256,6 +279,7 @@ public class SeclumeConnectionDetailsAutoConfiguration {
             for (String key : options.keySet()) {
                 refuseTls(url, key, "oracle.net.ssl", "javax.net.ssl", "oracle.net.wallet",
                         "wallet");
+                lost.add(key);
             }
         } else {
             throw new IllegalStateException("seclume cannot use the connection details' URL "

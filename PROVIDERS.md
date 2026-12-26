@@ -250,6 +250,10 @@ Only the PostgreSQL row is measured; the other three are the same idea in each d
 A KV secret has no lease, so nothing says when it changed: it is read again once it is
 `seclume.vault.kvMaxAgeSeconds` old (60 by default), so that a rotation reaches the pool.
 
+**While Vault does not answer** - unreachable, sealed, 429 or 5xx, at the request or at a login - the
+secret in hand is used, a leased one until its lease ends. Any other 4xx is a refusal. One
+connection asks again; the others take the secret in hand meanwhile.
+
 #### Logging in instead of a token file
 
 The Vault token is the secret that unlocks the others, and a file holding it is only as
@@ -631,7 +635,7 @@ alternative yet, and a guard that blocks what cannot be fixed gets switched off.
 logged, never values.**
 
 ```properties
-# warn (default), fail, off
+# warn (default), fail, off - any other word stops the start
 seclume.secret-guard=warn
 seclume.secret-guard-allow=spring.mail.password
 ```

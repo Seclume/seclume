@@ -106,7 +106,9 @@ nothing but a ClientHello. Compare it with what the server's
 owner says before it goes into the URL. Both options work on all four drivers and both TLS
 stacks, SQL Server's TDS 7.4 handshake included (until 25.09.2026 it ignored them and checked
 no host name). A pin is the trust on its own, even with `trustServerCertificate=true`. A wrong
-pin is refused before a byte of the protocol, naming the pin the server did present.
+pin is refused before a byte of the protocol, naming the pin the server did present, and before a
+client certificate goes out. `tlsPin=` or `tlsRootCert=` with nothing behind it, as a placeholder
+that resolved to nothing leaves it, is refused too.
 
 ### The secret manager's certificate
 
@@ -309,7 +311,8 @@ directly, when the application builds it itself:
 try (ClientIdentity me = new EcClientIdentity(Path.of("/etc/tls/client.crt"),
                                               SecretProviders.of(Map.of(
                                                   "provider", "file",
-                                                  "path", "/etc/tls/client.key")))) {
+                                                  "path", "/etc/tls/client.key",
+                                                  "max-length", "4096")))) {
     dataSource.setClientIdentity(me);
 }
 ```

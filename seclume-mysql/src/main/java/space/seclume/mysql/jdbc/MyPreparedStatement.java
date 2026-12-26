@@ -29,6 +29,7 @@ final class MyPreparedStatement extends MyStatement
 
     private final String sql;
     private final MyParameters parameters = new MyParameters(8);
+    private final space.seclume.internal.jdbc.Given given = new space.seclume.internal.jdbc.Given();
     private List<Object[]> batch;
     private boolean released;
     /** Lists bound to {@code in (?)}, by parameter index - see InLists; null for none. */
@@ -63,8 +64,12 @@ final class MyPreparedStatement extends MyStatement
      * be the one evicted to make room.
      */
     private MySession.Prepared prepare() throws SQLException {
-        return connection.session().prepareCached(space.seclume.internal.jdbc.InLists.apply(
-                sql, lists, space.seclume.internal.jdbc.InLists.Dialect.MYSQL));
+        return connection.session().prepareCached(text());
+    }
+
+    private String text() throws SQLException {
+        return space.seclume.internal.jdbc.InLists.apply(sql, lists,
+                space.seclume.internal.jdbc.InLists.Dialect.MYSQL);
     }
 
     // ---- executing -------------------------------------------------------
@@ -99,11 +104,8 @@ final class MyPreparedStatement extends MyStatement
             // Inside a pipeline block: written now, sent later. The answer is
             // SUCCESS_NO_INFO because the count really is not known yet - see
             // space.seclume.Pipeline.
-            MySession.Prepared statement = prepare();
-            if (parameters.count() < statement.parameterCount()) {
-                throw new SQLException("the statement has " + statement.parameterCount()
-                        + " parameters but only " + parameters.count() + " were set");
-            }
+            MySession.Prepared statement = session.prepareCached(text(), parameters);
+            given.all(statement.parameterCount());
             connection.sessionState().note(sql);
             return session.pipelineExecute(statement, parameters, sql);
         }
@@ -117,15 +119,25 @@ final class MyPreparedStatement extends MyStatement
 
     private void runPreparedNow() throws SQLException {
         checkOpen();
-        String text = space.seclume.internal.jdbc.InLists.apply(sql, lists,
-                space.seclume.internal.jdbc.InLists.Dialect.MYSQL);
-        MySession.Prepared statement = connection.session().prepareCached(text);
-        if (parameters.count() < statement.parameterCount()) {
-            throw new SQLException("the statement has " + statement.parameterCount()
-                    + " parameters but only " + parameters.count() + " were set");
+        String text = text();
+        MySession.Prepared statement;
+        try {
+            statement = connection.session().prepareCached(text, parameters);
+        } catch (SQLException refused) {
+            if (refused.getErrorCode() != NOT_PREPARED || text.indexOf('?') >= 0) {
+                throw refused;
+            }
+            // USE, LOCK TABLES, BEGIN, SAVEPOINT, HANDLER ...: the server runs them as a text
+            // only, and without parameters that is the same statement.
+            runAsText(text);
+            return;
         }
+        given.all(statement.parameterCount());
         executePrepared(connection.session(), statement, parameters, text);
     }
+
+    /** ER_UNSUPPORTED_PS: "This command is not supported in the prepared statement protocol yet". */
+    private static final int NOT_PREPARED = 1295;
 
     // ---- parameters ------------------------------------------------------
 
@@ -136,6 +148,7 @@ final class MyPreparedStatement extends MyStatement
                 value, space.seclume.internal.jdbc.InLists.Dialect.MYSQL);
         lists = space.seclume.internal.jdbc.InLists.note(lists, index, list);
         parameters.set(index, list == null ? inZone(value) : list.payload());
+        given.at(index);
     }
 
     /**
@@ -191,6 +204,7 @@ final class MyPreparedStatement extends MyStatement
     public void clearParameters() throws SQLException {
         checkOpen();
         parameters.clear();
+        given.clear();
         lists = null;
     }
 
@@ -203,6 +217,7 @@ final class MyPreparedStatement extends MyStatement
         if (batch == null) {
             batch = new ArrayList<>();
         }
+        given.all(parameters.count());
         Object[] snapshot = new Object[parameters.count()];
         for (int i = 0; i < snapshot.length; i++) {
             snapshot[i] = space.seclume.internal.jdbc.BatchValues.detached(
@@ -235,8 +250,11 @@ final class MyPreparedStatement extends MyStatement
         for (int i = 0; i < own.length; i++) {
             own[i] = parameters.get(i + 1);
         }
+        long[][] counts = new long[1][];
         try {
-            return sendBatch(rows);
+            // Under the time limit like a single statement: the batch had none.
+            underDeadline(null, () -> counts[0] = sendBatch(rows));
+            return counts[0];
         } finally {
             parameters.clear();
             for (int i = 0; i < own.length; i++) {
@@ -250,11 +268,7 @@ final class MyPreparedStatement extends MyStatement
             InsertBatch shape = InsertBatch.parse(sql);
             if (shape != null) {
                 batchKeys(null);
-                try {
-                    return executeRewritten(shape, rows);
-                } catch (SQLException failure) {
-                    throw inDoubt(failure, null);
-                }
+                return executeRewritten(shape, rows);
             }
         }
         MySession.Prepared statement = prepare();
@@ -271,10 +285,10 @@ final class MyPreparedStatement extends MyStatement
         // unless it is told otherwise, so this is where the difference is a
         // factor rather than a percentage.
         // A batch in auto-commit mode commits as it goes, so a lost answer
-        // here is a lost commit - see inDoubt.
+        // here is a lost commit - underDeadline says so.
         long[] counts;
         try {
-            counts = session.executePreparedBatch(statement, parameters,
+            counts = session.executePreparedBatch(text(), parameters,
                     rows.size(), index -> {
                         Object[] values = rows.get(index);
                         parameters.clear();
@@ -282,8 +296,6 @@ final class MyPreparedStatement extends MyStatement
                             parameters.set(p + 1, values[p]);
                         }
                     });
-        } catch (SQLException failure) {
-            throw inDoubt(failure, null);
         } finally {
             batchKeys(session.batchKeys());
         }
@@ -323,18 +335,18 @@ final class MyPreparedStatement extends MyStatement
             int left = rows.size() - at;
             int size = Integer.highestOneBit(Math.min(most, left));
             int blocks = size == most ? left / size : 1;
-            MySession.Prepared statement = connection.session().prepareCached(shape.sql(size));
+            String block = shape.sql(size);
             int base = at;
             long[] affected;
             java.sql.BatchUpdateException failed = null;
             try {
-                affected = connection.session().executePreparedBatch(statement, parameters,
-                        blocks, block -> {
+                affected = connection.session().executePreparedBatch(block, parameters,
+                        blocks, index -> {
                         parameters.clear();
                         for (int row = 0; row < size; row++) {
-                            Object[] values = rows.get(base + block * size + row);
+                            Object[] values = rows.get(base + index * size + row);
                             if (values.length != width) {
-                                throw new SQLException("batch row " + (base + block * size + row
+                                throw new SQLException("batch row " + (base + index * size + row
                                         + 1) + " has " + values.length + " values, the insert "
                                         + "takes " + width, "07001");
                             }
@@ -348,11 +360,11 @@ final class MyPreparedStatement extends MyStatement
                 affected = blockFailed.getLargeUpdateCounts();
             }
             blocks = affected.length;              // fewer than asked for: one was refused here
-            for (int block = 0; block < blocks; block++) {
-                long each = affected[block] == java.sql.Statement.EXECUTE_FAILED
+            for (int done = 0; done < blocks; done++) {
+                long each = affected[done] == java.sql.Statement.EXECUTE_FAILED
                         ? java.sql.Statement.EXECUTE_FAILED
-                        : affected[block] == size ? 1 : java.sql.Statement.SUCCESS_NO_INFO;
-                java.util.Arrays.fill(counts, base + block * size, base + (block + 1) * size, each);
+                        : affected[done] == size ? 1 : java.sql.Statement.SUCCESS_NO_INFO;
+                java.util.Arrays.fill(counts, base + done * size, base + (done + 1) * size, each);
             }
             at += blocks * size;
             if (failed != null) {

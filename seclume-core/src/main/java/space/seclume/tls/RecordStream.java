@@ -82,7 +82,9 @@ final class RecordStream implements AutoCloseable {
     RecordStream(Transport transport) {
         this.transport = transport;
         this.incoming = arena.allocate(RecordProtection.HEADER + MAX_CIPHERTEXT_12);
-        this.opened = arena.allocate(MAX_CIPHERTEXT);
+        this.opened = transport.carriesSecrets()
+                ? space.seclume.internal.SecretMemoryArena.scratch(arena, MAX_CIPHERTEXT)
+                : arena.allocate(MAX_CIPHERTEXT);
         this.outgoing = arena.allocate(RecordProtection.HEADER + MAX_CIPHERTEXT);
     }
 
@@ -153,7 +155,7 @@ final class RecordStream implements AutoCloseable {
     Incoming next() throws IOException {
         wipeOpened();
         while (true) {
-            readFully(RecordProtection.HEADER, 0);
+            readUpTo(0, RecordProtection.HEADER);
             int type = byteAt(incoming, 0);
             int length = (byteAt(incoming, 3) << 8) | byteAt(incoming, 4);
             if (length > (reading == null ? MAX_PLAINTEXT
@@ -161,7 +163,8 @@ final class RecordStream implements AutoCloseable {
                 throw new TlsProtocolException(TlsAlertException.RECORD_OVERFLOW,
                         "a record announced " + length + " bytes, more than TLS allows");
             }
-            readFully(length, RecordProtection.HEADER);
+            readUpTo(RecordProtection.HEADER, length);
+            arrived = 0;
 
             if (type == 20 && tls12) {
                 // TLS 1.2: the peer's keys change after this one-byte record,
@@ -366,15 +369,31 @@ final class RecordStream implements AutoCloseable {
         return new TlsAlertException(byteAt(data, offset), byteAt(data, offset + 1));
     }
 
-    private void readFully(int count, long into) throws IOException {
-        ByteBuffer buffer = incoming.asByteBuffer().position((int) into).limit((int) into + count);
+    /**
+     * How much of the record being read has arrived. Kept here, so that a transport that gives
+     * up waiting without ending the connection - a client's SO_TIMEOUT - loses nothing: the
+     * next read goes on in the middle of it.
+     */
+    private int arrived;
+
+    /** Whether a record has begun to arrive and is not here whole. */
+    boolean betweenRecords() {
+        return arrived == 0;
+    }
+
+    /** Reads until {@code count} bytes are here behind the first {@code from} of the record. */
+    private void readUpTo(int from, int count) throws IOException {
+        if (arrived >= from + count) { // mutation-equivalent: (> for >=) with exactly all of it here the loop has nothing to read
+            return;
+        }
+        ByteBuffer buffer = incoming.asByteBuffer().position(arrived).limit(from + count);
         while (buffer.hasRemaining()) {
             int read = transport.read(buffer);
             if (read < 0) {
                 throw new EOFException("the connection ended in the middle of a TLS record - "
-                        + count + " bytes were expected, " + (count - buffer.remaining())
-                        + " arrived");
+                        + count + " bytes were expected, " + (arrived - from) + " arrived");
             }
+            arrived += read;
         }
     }
 

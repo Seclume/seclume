@@ -2,6 +2,7 @@ package space.seclume.internal;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
@@ -41,6 +42,7 @@ public final class SecretFetch {
 
     /** As much of an answer as any credential response has a right to be. */
     public static final int MAX_RESPONSE = 256 * 1024;
+    private static final int FIRST_RESPONSE = 16 * 1024;
 
     private SecretFetch() {
     }
@@ -224,15 +226,16 @@ public final class SecretFetch {
             MemorySegment body) throws IOException {
         unverifiedOnlyWhereAllowed(host, verify);
 
-        try (SocketTransport socket = timed(SocketTransport.connect(host, port, timeoutMillis),
-                     timeoutMillis);
+        try (Arena arena = SecretMemoryArena.ofConfined();
+             SocketTransport socket = timed(SocketTransport.connect(host, port, timeoutMillis)
+                     .forSecrets(), timeoutMillis);
              space.seclume.internal.jdbc.Deadline whole = space.seclume.internal.jdbc.Deadline.of(
                      budget(timeoutMillis), socket::close);
              TlsLayer tls = late(whole, host, port, timeoutMillis,
                      () -> startTls(socket, host, port, verify))) {
 
-            ByteBuffer request = ByteBuffer.allocateDirect(8 * 1024
-                    + (secretBody == null ? 0 : secretBody.length()));
+            ByteBuffer request = arena.allocate(room(host, path, headers, secretHeaders,
+                    requestBody) + (secretBody == null ? 0 : secretBody.length())).asByteBuffer();
             try {
                 // Inside the try: a request that outgrows the buffer fails
                 // with the secret header already copied in, and that copy
@@ -365,11 +368,13 @@ public final class SecretFetch {
             throw new IOException("refusing plain HTTP to " + host + " (" + address.getHostAddress()
                     + "): only a link-local metadata service may be asked without TLS");
         }
-        try (SocketTransport socket = timed(SocketTransport.connect(address.getHostAddress(),
+        try (Arena arena = SecretMemoryArena.ofConfined();
+             SocketTransport socket = timed(SocketTransport.connect(address.getHostAddress(),
                      port, timeoutMillis), timeoutMillis);
              space.seclume.internal.jdbc.Deadline whole = space.seclume.internal.jdbc.Deadline.of(
                      budget(timeoutMillis), socket::close)) {
-            ByteBuffer request = ByteBuffer.allocateDirect(8 * 1024);
+            ByteBuffer request = arena.allocate(room(host, path, headers, secretHeaders, null))
+                    .asByteBuffer();
             try {
                 writeRequest(request, host, method, path, headers, secretHeaders, null);
                 request.flip();
@@ -393,6 +398,19 @@ public final class SecretFetch {
 
     /** A header whose value must not become a {@code String}. */
     public record SecretHeader(String name, MemorySegment value, int length) {
+    }
+
+    /** What a request needs at most: with 8 KiB for all of them, a long token overran it. */
+    static int room(String host, String path, Map<String, String> headers,
+            List<SecretHeader> secretHeaders, String body) {
+        int room = 1024 + host.length() + path.length();
+        for (Map.Entry<String, String> header : headers.entrySet()) {
+            room += header.getKey().length() + header.getValue().length() + 4;
+        }
+        for (SecretHeader header : secretHeaders) {
+            room += header.name().length() + header.length() + 4;
+        }
+        return room + (body == null ? 0 : 3 * body.length());       // UTF-8 at its widest
     }
 
     private static void writeRequest(ByteBuffer request, String host, String method, String path,
@@ -463,14 +481,24 @@ public final class SecretFetch {
      * <p>Package-private for {@code SecretFetchFuzzTest}: the parser alone, fed any bytes.
      */
     static Response readResponse(Source tls, MemorySegment body) throws IOException {
-        ByteBuffer buffer = ByteBuffer.allocateDirect(MAX_RESPONSE);
-        try {
+        try (Arena arena = SecretMemoryArena.ofConfined()) {
+            // Grown as the answer does: nearly all of them are a few kilobytes, and each page of
+            // secret memory is a call to the kernel.
+            ByteBuffer buffer = arena.allocate(FIRST_RESPONSE).asByteBuffer();
             // Where the search for the end of the headers goes on from: each
             // read looks at what it brought, not again at everything before -
             // a head sent a byte at a time cost a scan of the whole buffer per
             // byte, and a quarter of a mebibyte of it took a CPU for minutes.
             int[] scan = {0, -1};
-            while (buffer.hasRemaining() && !complete(buffer, scan)) {
+            while (!complete(buffer, scan)) {
+                if (!buffer.hasRemaining()) {
+                    if (buffer.capacity() == MAX_RESPONSE) {
+                        break;
+                    }
+                    ByteBuffer larger = arena.allocate(4L * buffer.capacity()).asByteBuffer();
+                    larger.put(buffer.flip());
+                    buffer = larger;
+                }
                 if (tls.read(buffer) < 0) {
                     break;                      // the server closed; parse what came
                 }
@@ -487,8 +515,6 @@ public final class SecretFetch {
                     ? dechunk(buffer, headerEnd, body)
                     : copyBody(buffer, headerEnd, body);
             return new Response(status, length, challenge);
-        } finally {
-            wipe(buffer);
         }
     }
 

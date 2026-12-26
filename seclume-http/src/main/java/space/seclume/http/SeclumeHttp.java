@@ -122,6 +122,7 @@ public final class SeclumeHttp implements AutoCloseable {
                 if (body != null && body.length > 0) {
                     wire.write(ByteBuffer.wrap(body));
                 }
+                wire.allWithin(settings.timeout);
                 Response response = readResponse(wire, verb);
                 if (response == null) {
                     // closed before a byte of the answer: a kept connection the server
@@ -148,7 +149,10 @@ public final class SeclumeHttp implements AutoCloseable {
                     wire.close();
                 }
                 if (reused && !retried && IDEMPOTENT.contains(verb)
-                        && !(e instanceof IllegalArgumentException)) {
+                        && !(e instanceof IllegalArgumentException)
+                        // It has the request, and is slow: sent again, it had it twice, and
+                        // the caller waited twice.
+                        && !(e instanceof java.net.SocketTimeoutException)) {
                     retried = true;
                     continue;
                 }
@@ -272,6 +276,7 @@ public final class SeclumeHttp implements AutoCloseable {
             if (status >= 100 && status < 200) {
                 continue;                          // 100 Continue, 103 Early Hints
             }
+            wire.allWithin(0);                     // a body takes as long as it is long
             boolean keepAlive = !http10 && !hasToken(headers, "Connection", "close")
                     || http10 && hasToken(headers, "Connection", "keep-alive");
             Body body;
@@ -357,7 +362,7 @@ public final class SeclumeHttp implements AutoCloseable {
         }
         while (!idle.isEmpty()) {
             HttpWire wire = idle.pollLast();
-            if (wire.isOpen() && !wire.staleAfter(settings.idleTimeoutMillis)) {
+            if (wire.isOpen() && !wire.staleAfter(settings.idleTimeoutMillis) && wire.quiet()) {
                 return wire;
             }
             wire.close();

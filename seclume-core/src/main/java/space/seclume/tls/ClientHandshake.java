@@ -261,8 +261,9 @@ public final class ClientHandshake {
                 NativeEcdh x25519 = offers13 ? NativeEcdh.generate(NativeEcdh.Group.X25519) : null;
                 space.seclume.crypto.HybridMlKem hybrid = offers13 && postQuantum()
                         ? space.seclume.crypto.HybridMlKem.generate() : null;
-                SecretScope shared = SecretScope.allocate(space.seclume.crypto.HybridMlKem.SECRET);
-                HandshakeReassembler plainFlight = new HandshakeReassembler(1 << 20)) {
+                SecretScope shared = SecretScope.allocateConfined(
+                        space.seclume.crypto.HybridMlKem.SECRET);
+                HandshakeReassembler plainFlight = HandshakeReassembler.confined(1 << 20)) {
 
             // ---- ClientHello ------------------------------------------------
             MemorySegment random = arena.allocate(32);
@@ -401,7 +402,7 @@ public final class ClientHandshake {
             int keyLength = facts.keyLength();
             try (TranscriptHash transcript = new TranscriptHash(hash);
                     KeySchedule schedule = KeySchedule.withoutPsk(hash);
-                    SecretScope digest = SecretScope.allocate(hash.digestLength())) {
+                    SecretScope digest = SecretScope.allocateConfined(hash.digestLength())) {
 
                 if (retryRequest != null) {
                     // RFC 8446 section 4.4.1: the first ClientHello is replaced by
@@ -982,7 +983,7 @@ public final class ClientHandshake {
             KeySchedule schedule, SecretScope digest, HashAlgorithm hash, String host,
             CertificateTrust trust, List<X509Certificate> chain, String alpn)
             throws IOException {
-        try (HandshakeReassembler flight = new HandshakeReassembler(1 << 20)) {
+        try (HandshakeReassembler flight = HandshakeReassembler.confined(1 << 20)) {
             Expect[] expect = {Expect.ENCRYPTED_EXTENSIONS};
             boolean[] verified = {false};
             byte[][] certificateRequest = {null};
@@ -1355,12 +1356,13 @@ public final class ClientHandshake {
     }
 
     /** SNI carries names, never addresses - an IP there is a protocol error. */
-    private static String serverNameFor(String host) {
-        if (host == null || host.isBlank()) {
+    static String serverNameFor(String host) {
+        if (host == null) {
             return null;
         }
-        boolean looksLikeAddress = host.indexOf(':') >= 0
-                || host.chars().allMatch(c -> (c >= '0' && c <= '9') || c == '.');
-        return looksLikeAddress ? null : host;
+        // RFC 6066: without the dot at the end of a fully qualified name. What is no DNS name
+        // is not sent - the connection failed for it, the certificate check says what it thinks.
+        String name = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
+        return ClientHello.isDnsName(name) ? name : null;
     }
 }

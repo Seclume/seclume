@@ -1,8 +1,5 @@
 package space.seclume.aws;
 
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
@@ -18,6 +15,7 @@ import software.amazon.awssdk.identity.spi.ResolveIdentityRequest;
 import software.amazon.awssdk.regions.Region;
 
 import space.seclume.internal.TrustChoice;
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 
@@ -243,25 +241,18 @@ public final class SeclumeAws {
                             TemporaryCredentials temporary, TrustChoice.Choice trust) {
 
         static Settings of(String spec) {
-            Map<String, String> options = new LinkedHashMap<>();
-            for (String pair : (spec.startsWith("?") ? spec.substring(1) : spec).split("&")) {
-                int equals = pair.indexOf('=');
-                if (equals > 0) {
-                    options.put(URLDecoder.decode(pair.substring(0, equals),
-                            StandardCharsets.UTF_8), URLDecoder.decode(pair.substring(equals + 1),
-                            StandardCharsets.UTF_8));
-                }
-            }
+            Map<String, String> options = UrlOptions.of(spec);
             String region = options.remove("region");
             String kind = options.remove("credentials");
-            TrustChoice.Choice trust = trust(options);
+            TrustChoice.Choice trust = TrustChoice.take(options, "");
             if (options.containsKey("secret-access-key")) {
                 throw new IllegalArgumentException("the secret access key is not given here: "
                         + "name it with provider= (provider=file&path=..., provider=vault&...)");
             }
             if (kind != null && !kind.equals("static")) {
-                return new Settings(null, region, null,
-                        CredentialSources.of(kind, options, trust, region), trust);
+                TemporaryCredentials source = CredentialSources.of(kind, options, trust, region);
+                UrlOptions.refuseUnknown(options);
+                return new Settings(null, region, null, source, trust);
             }
             String accessKeyId = options.remove("access-key-id");
             if (accessKeyId == null || accessKeyId.isBlank()) {
@@ -275,26 +266,6 @@ public final class SeclumeAws {
             }
             return new Settings(accessKeyId.trim(), region, SecretProviders.of(options), null,
                     trust);
-        }
-
-        private static TrustChoice.Choice trust(Map<String, String> options) {
-            String rootCert = options.remove(TrustChoice.ROOT_CERT);
-            String pin = options.remove(TrustChoice.PIN);
-            if (rootCert == null && pin == null) {
-                return null;
-            }
-            java.util.Properties named = new java.util.Properties();
-            if (rootCert != null) {
-                named.setProperty(TrustChoice.ROOT_CERT, rootCert);
-            }
-            if (pin != null) {
-                named.setProperty(TrustChoice.PIN, pin);
-            }
-            try {
-                return TrustChoice.of(null, named);
-            } catch (java.sql.SQLException e) {
-                throw new IllegalArgumentException(e.getMessage(), e);
-            }
         }
     }
 }

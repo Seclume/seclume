@@ -56,7 +56,9 @@ public final class Recordings {
     private static final Set<String> REFERENCE = Set.of("file", "files", "path", "dir",
             "directory", "url", "uri", "location", "type", "mode", "method", "enabled",
             "disabled", "required", "sock", "socket", "length", "size", "algorithm",
-            "algorithms", "provider", "ttl", "expiry", "name", "header");
+            "algorithms", "provider", "ttl", "expiry", "name", "header", "timeout", "interval",
+            "seconds", "millis", "minutes", "lifetime", "validity", "age", "count", "limit",
+            "port", "retries");
     /** The shell's working directories, which say {@code pwd} and are paths. */
     private static final Set<String> NOT_SECRETS = Set.of("pwd", "oldpwd");
     /** Values that are a setting's state, not a secret - and are found everywhere. */
@@ -66,9 +68,13 @@ public final class Recordings {
     /** What a redaction leaves where a value was. */
     private static final Pattern MASKED = Pattern.compile("\\*+");
     private static final Pattern ARGUMENT = Pattern.compile("^-{0,2}(?:D)?([^=\\s]+)=(\\S+)$");
+    /** {@code --admin-password}, whose value is the argument behind it. */
+    private static final Pattern OPTION = Pattern.compile("^--?([^=\\s:/-][^=\\s:/]*)$");
 
     /** The shortest value taken for a secret: shorter ones would be found everywhere. */
     static final int SHORTEST = 4;
+    /** The same for digits alone: 5432 and 30000 are in every recording. */
+    static final int SHORTEST_NUMBER = 6;
 
     private Recordings() {
     }
@@ -153,17 +159,21 @@ public final class Recordings {
     }
 
     /**
-     * Whether {@code value} could be a secret at all, rather than a state, a
-     * number or one masked already.
+     * Whether {@code value} can be looked for as a secret: it is no state and none masked
+     * already, and long enough that not every recording has it somewhere.
      */
     static boolean secretValue(String value) {
         if (value == null) {
             return false;
         }
         String stripped = value.strip();
-        return stripped.length() >= SHORTEST
-                && !NOT_VALUES.contains(stripped.toLowerCase(Locale.ROOT))
-                && !NUMBER.matcher(stripped).matches()
+        return stripped.length() >= (NUMBER.matcher(stripped).matches() ? SHORTEST_NUMBER
+                : SHORTEST) && says(stripped);
+    }
+
+    /** Whether it is more than a setting's state, nothing at all, or one masked already. */
+    private static boolean says(String stripped) {
+        return !stripped.isEmpty() && !NOT_VALUES.contains(stripped.toLowerCase(Locale.ROOT))
                 && !MASKED.matcher(stripped).matches();
     }
 
@@ -175,7 +185,26 @@ public final class Recordings {
      * hunts for: this is for the process that searches, never the one recorded.
      */
     public static Map<String, String> secretSettings(Path recording) throws IOException {
-        Map<String, String> found = new LinkedHashMap<>();
+        return settings(recording).found;
+    }
+
+    /**
+     * Where a setting's name says secret and its value is too short to be looked for - a PIN,
+     * three letters: it would be found, and overwritten, all over the file. They stay as they
+     * are, in a redacted copy too, and whoever hands that on has to know.
+     */
+    public static List<String> notLookedFor(Path recording) throws IOException {
+        return List.copyOf(settings(recording).passedOver);
+    }
+
+    /** What a recording's settings gave. */
+    private static final class Settings {
+        final Map<String, String> found = new LinkedHashMap<>();
+        final Set<String> passedOver = new java.util.LinkedHashSet<>();
+    }
+
+    private static Settings settings(Path recording) throws IOException {
+        Settings found = new Settings();
         try (RecordingFile file = new RecordingFile(recording)) {
             while (file.hasMoreEvents()) {
                 RecordedEvent event = file.readEvent();
@@ -211,23 +240,43 @@ public final class Recordings {
         return event.hasField(field) ? event.getString(field) : null;
     }
 
-    private static void take(Map<String, String> found, String kind, String name,
-            String value) {
-        // -Dapi.token= is a system property and an argument: once is enough
-        if (secretName(name) && secretValue(value) && !found.containsValue(value)) {
-            found.putIfAbsent(kind + name, value);
+    private static void take(Settings into, String kind, String name, String value) {
+        if (!secretName(name) || value == null) {
+            return;
         }
+        if (!secretValue(value)) {
+            if (says(value.strip())) {
+                into.passedOver.add(kind + name);
+            }
+            return;
+        }
+        // -Dapi.token= is a system property and an argument: once is enough
+        if (into.found.containsValue(value)) {
+            return;
+        }
+        // The same name with another value is another secret: an argument given twice.
+        String label = kind + name;
+        for (int i = 2; into.found.containsKey(label); i++) {
+            label = kind + name + " (" + i + ")";
+        }
+        into.found.put(label, value);
     }
 
-    private static void arguments(Map<String, String> found, String line) {
+    private static void arguments(Settings into, String line) {
         if (line == null) {
             return;
         }
+        String option = null;
         for (String argument : line.split("\\s+")) {
             Matcher setting = ARGUMENT.matcher(argument);
-            if (setting.matches()) {
-                take(found, "argument ", setting.group(1), setting.group(2));
+            Matcher name = OPTION.matcher(argument);
+            if (option != null && !argument.startsWith("--")) {
+                take(into, "argument ", option, argument);
             }
+            if (setting.matches()) {
+                take(into, "argument ", setting.group(1), setting.group(2));
+            }
+            option = name.matches() ? name.group(1) : null;
         }
     }
 

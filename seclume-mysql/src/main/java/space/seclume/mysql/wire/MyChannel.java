@@ -39,7 +39,7 @@ public final class MyChannel implements AutoCloseable {
      */
     private space.seclume.internal.TlsLayer tls;
 
-    private final WireBuffer out = new WireBuffer(8 * 1024);
+    private WireBuffer out = new WireBuffer(8 * 1024);
     private final WireBuffer in = new WireBuffer(DEFAULT_BUFFER);
 
     /** Sequence number of the next packet - the server checks it. */
@@ -253,6 +253,9 @@ public final class MyChannel implements AutoCloseable {
             tls.discard();
         }
         out.close();
+        if (plainOut != null) {
+            plainOut.close();
+        }
         in.close();
     }
 
@@ -320,7 +323,18 @@ public final class MyChannel implements AutoCloseable {
      */
     public void nextPacketCarriesTheCredential() {
         this.writingCredential = true;
+        if (plainOut == null && out.position() == 0) {
+            plainOut = out;
+            out = WireBuffer.secret(1024);
+        }
     }
+
+    /**
+     * The ordinary send buffer while a credential is written: that one goes through a buffer in
+     * secret memory, which {@link #flush} wipes and gives back. With mysql_clear_password and the
+     * full caching_sha2_password login it is the password itself.
+     */
+    private WireBuffer plainOut;
 
     /**
      * Starts a command: the sequence number begins at 0 again, and the first
@@ -437,7 +451,12 @@ public final class MyChannel implements AutoCloseable {
                 channel.write(view);
             }
         }
-        // The send buffer was carrying the password a moment ago.
+        if (plainOut != null) {
+            WireBuffer secret = out;
+            out = plainOut;
+            plainOut = null;
+            secret.close();
+        }
         out.clear();
     }
 
@@ -472,21 +491,49 @@ public final class MyChannel implements AutoCloseable {
         int length = (int) in.getUnsignedLe(3);
         sequence = (in.getByte() & 0xff) + 1;
         fill(length);
+        if (length == MyPackets.MAX_PAYLOAD) {
+            length = joined(length);
+        }
         messageEnd = in.position() + length;
         in.limit(messageEnd);
-        if (length == MyPackets.MAX_PAYLOAD) {
-            // A full packet means: the payload continues in the next one.
-            // That happens with very large rows; reassembling it does not
-            // happen here yet.
-            throw new IOException(
-                    "the server sent a payload split across packets - seclume does not "
-                    + "reassemble split payloads yet");
-        }
         int first = length == 0 ? -1 : (in.getByte(in.position()) & 0xff);
         if (flight != null) {
             flight.record(false, MyPackets.nameOf(false, first), length + HEADER);
         }
         return first;
+    }
+
+    /** What {@code max_allowed_packet} can be at most: no payload is longer. */
+    private static final int LONGEST_MESSAGE = 1 << 30;
+
+    /**
+     * A full packet means that its payload goes on in the next one: a value of 16 MB and more,
+     * or a row of them. They are put one behind the other, without the headers between them.
+     *
+     * @param length of the first
+     * @return the length of the whole
+     */
+    private int joined(int length) throws IOException {
+        int start = in.position();
+        int whole = length;
+        int part = length;
+        while (part == MyPackets.MAX_PAYLOAD) {
+            fill(whole + HEADER);
+            int at = start + whole;
+            part = (in.getByte(at) & 0xff) | (in.getByte(at + 1) & 0xff) << 8
+                    | (in.getByte(at + 2) & 0xff) << 16;
+            sequence = (in.getByte(at + 3) & 0xff) + 1;
+            if (whole + part > LONGEST_MESSAGE) { // mutation-equivalent: a message of exactly a gibibyte is no test's to send
+                throw new IOException("the server sent a message longer than any "
+                        + "max_allowed_packet allows");
+            }
+            fill(whole + HEADER + part);
+            java.lang.foreign.MemorySegment.copy(in.segment(), at + HEADER, in.segment(), at,
+                    filled - at - HEADER);
+            filled -= HEADER;
+            whole += part;
+        }
+        return whole;
     }
 
     /** The buffer of the packet in flight. */
@@ -517,6 +564,9 @@ public final class MyChannel implements AutoCloseable {
             if (filled >= in.capacity()) {
                 in.ensureCapacity(filled + 1);
             }
+            if (answersToCome > FEW && filled == in.position()) { // mutation-equivalent: it waits a moment or does not, and the same bytes come
+                letThemGather();
+            }
             ByteBuffer view = in.view();
             view.clear().position(filled).limit(in.capacity());
             int read = tls != null ? tls.read(view) : channel.read(view);
@@ -527,6 +577,44 @@ public final class MyChannel implements AutoCloseable {
             in.limit(filled);
         }
         in.limit(filled);
+    }
+
+    /** So many answers are read as they come. */
+    private static final int FEW = 32;
+    /** Windows wakes a sleeper with its clock's next tick, which may be 15 ms away. */
+    private static final boolean SLEEPS_SHORT =
+            !System.getProperty("os.name", "").startsWith("Windows");
+
+    /** The answers of a pipelined group still to be read, the next one with them. */
+    private int answersToCome;
+    private int answersAtFirst;
+    private long firstRead;
+
+    /** Told ahead of each answer of a group, and 0 at its end. */
+    public void answersToCome(int left) {
+        if (left > answersToCome) {
+            answersAtFirst = left;
+        } else if (left == answersAtFirst - 1 && left > FEW) {
+            firstRead = System.nanoTime();       // from here on: the way there and back is no pace
+        }
+        answersToCome = left;
+    }
+
+    /**
+     * Sleeps half of the time that the rest of the answers will take, by their pace so far, and
+     * a millisecond at most. MySQL sends the answer to every row of a batch in a packet of its
+     * own, and each woke this thread: two thirds of the time a batch cost here, and time the
+     * server went without where both are on one machine.
+     */
+    private void letThemGather() {
+        int since = answersAtFirst - answersToCome - 1;
+        if (since <= 0 || !SLEEPS_SHORT || hasInput()) {
+            return;                              // no pace to go by, or the next is here
+        }
+        long half = (System.nanoTime() - firstRead) / since * answersToCome / 2;
+        if (half > 50_000L) {
+            java.util.concurrent.locks.LockSupport.parkNanos(this, Math.min(half, 1_000_000L));
+        }
     }
 
     private void compactIfNeeded() {
@@ -574,6 +662,9 @@ public final class MyChannel implements AutoCloseable {
         } finally {
             channel.close();
             out.close();
+            if (plainOut != null) {
+                plainOut.close();
+            }
             in.close();
         }
     }

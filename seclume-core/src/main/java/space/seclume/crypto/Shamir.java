@@ -5,6 +5,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 import space.seclume.internal.Entropy;
+import space.seclume.internal.SecretMemoryArena;
 
 /**
  * Shamir's secret sharing over GF(2^8), byte by byte, in native memory.
@@ -68,7 +69,7 @@ public final class Shamir {
     public static void split(MemorySegment secret, long offset, int length, int threshold,
             int shares, MemorySegment[] out, long outOffset) {
         check(threshold, shares, out.length);
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment coefficients = arena.allocate(Math.max(1L, (long) (threshold - 1) * length));
             try {
                 Entropy.fill(coefficients);

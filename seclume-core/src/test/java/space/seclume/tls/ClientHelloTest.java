@@ -86,7 +86,7 @@ class ClientHelloTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "127.0.0.1", "::1", "db..test", "db.test.", "-db.test", "db-.test", "bücher.test", "db_test", "db/test"})
+    @ValueSource(strings = {"", "127.0.0.1", "::1", "db..test", "db.test.", "-db.test", "db-.test", "bücher.test", "db/test"})
     void rejectsInvalidSniBeforeWriting(String name) {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment out = arena.allocate(512).fill((byte) 0x5a);

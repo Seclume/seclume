@@ -70,7 +70,7 @@ public final class NativeP256 implements AutoCloseable {
         checkOpen();
         publicPoint(peer);
         writableNative(out, SECRET_SIZE);
-        try (SecretScope secret = SecretScope.allocate(SECRET_SIZE)) {
+        try (SecretScope secret = SecretScope.allocateConfined(SECRET_SIZE)) {
             backend.derive(peer, secret.segment());
             MemorySegment.copy(secret.segment(), 0, out, 0, SECRET_SIZE);
         }
@@ -87,7 +87,7 @@ public final class NativeP256 implements AutoCloseable {
     void privateScalar(MemorySegment out) {
         checkOpen();
         writableNative(out, SECRET_SIZE);
-        try (SecretScope secret = SecretScope.allocate(SECRET_SIZE)) {
+        try (SecretScope secret = SecretScope.allocateConfined(SECRET_SIZE)) {
             backend.privateScalar(secret.segment());
             MemorySegment.copy(secret.segment(), 0, out, 0, SECRET_SIZE);
         }

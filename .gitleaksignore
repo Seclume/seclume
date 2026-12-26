@@ -35,3 +35,4 @@ ecd52e80d20da0f260b8351002664d31c01548f2:seclume-mongodb/src/test/java/space/sec
 22f93f97dcc74681f0a876e023f09c7108be53dd:seclume-sqlserver/src/test/java/space/seclume/sqlserver/tds/AlwaysEncryptedFuzzTest.java:private-key:78
 bdd666eb1e6c1d49ab61c0185ee741f8069fb25c:seclume-diff/src/test/java/space/seclume/diff/AlwaysEncryptedTest.java:private-key:254
 bdd666eb1e6c1d49ab61c0185ee741f8069fb25c:seclume-sqlserver/src/test/java/space/seclume/sqlserver/tds/SettingsAtTest.java:private-key:64
+6022a7c354813b1e04b5334c2f31c415d1e8f967:seclume-core/src/test/java/space/seclume/crypto/PemKeysTest.java:private-key:15

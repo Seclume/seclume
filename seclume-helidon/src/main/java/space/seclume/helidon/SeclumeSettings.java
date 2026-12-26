@@ -12,6 +12,7 @@ import java.util.regex.Pattern;
 import space.seclume.field.FieldKeys;
 import space.seclume.pool.PoolConfiguration;
 import space.seclume.pool.SeclumePool;
+import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 
 /**
@@ -28,6 +29,7 @@ import space.seclume.secret.SecretProviders;
 public final class SeclumeSettings {
 
     static final String DATASOURCES = "seclume.datasources.";
+    static final String FIELD_ENCRYPTION = "seclume.field-encryption.";
     static final String KEYS = "seclume.field-encryption.keys.";
     static final String PRIMARY = "seclume.field-encryption.primary";
 
@@ -103,6 +105,11 @@ public final class SeclumeSettings {
         Map<Integer, Map<String, String>> byId = new TreeMap<>();
         for (Map.Entry<String, String> entry : all.entrySet()) {
             if (!entry.getKey().startsWith(KEYS)) {
+                if (entry.getKey().startsWith(FIELD_ENCRYPTION) && !entry.getKey().equals(PRIMARY)) {
+                    // primry=1 left the newest key the primary one, key.1.uri= no ring at all.
+                    throw new IllegalArgumentException(entry.getKey() + " is not a setting - "
+                            + KEYS + "<number>.<provider setting> and " + PRIMARY + " are");
+                }
                 continue;
             }
             String rest = entry.getKey().substring(KEYS.length());
@@ -124,19 +131,32 @@ public final class SeclumeSettings {
             return null;
         }
         FieldKeys.Builder builder = FieldKeys.builder();
-        for (Map.Entry<Integer, Map<String, String>> key : byId.entrySet()) {
-            String uri = key.getValue().get("uri");
-            builder.key(key.getKey(), uri != null ? SecretProviders.fromUri(uri) : SecretProviders.of(key.getValue()));
-        }
-        String primary = all.get(PRIMARY);
-        if (primary != null && !primary.isBlank()) {
-            try {
-                builder.primary(Integer.parseInt(primary.trim()));
-            } catch (NumberFormatException e) {
-                throw new IllegalArgumentException(PRIMARY + " is a key's number, not '" + primary + "'", e);
+        List<SecretProvider> made = new ArrayList<>();
+        try {
+            for (Map.Entry<Integer, Map<String, String>> key : byId.entrySet()) {
+                String uri = key.getValue().get("uri");
+                if (uri != null && key.getValue().size() > 1) {
+                    throw new IllegalArgumentException(KEYS + key.getKey() + ".uri names the whole "
+                            + "key, and there are other settings beside it that nobody would read");
+                }
+                SecretProvider provider = uri != null ? SecretProviders.fromUri(uri)
+                        : SecretProviders.of(key.getValue());
+                made.add(provider);
+                builder.key(key.getKey(), provider);
             }
+            String primary = all.get(PRIMARY);
+            if (primary != null && !primary.isBlank()) {
+                try {
+                    builder.primary(Integer.parseInt(primary.trim()));
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException(PRIMARY + " is a key's number, not '" + primary + "'", e);
+                }
+            }
+            return builder.build();
+        } catch (RuntimeException e) {
+            made.forEach(SecretProvider::close);
+            throw e;
         }
-        return builder.build();
     }
 
     /**

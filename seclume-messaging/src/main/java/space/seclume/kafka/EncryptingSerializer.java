@@ -86,9 +86,18 @@ public class EncryptingSerializer<T> implements Serializer<T> {
         this.isKey = isKey;
         Object bind = configs == null ? null : configs.get(BIND_TO_KEY);
         if (bind != null) {
-            bindToKey = Boolean.parseBoolean(bind.toString().strip());
+            bindToKey = flag(BIND_TO_KEY, bind);
         }
         inner.configure(configs, isKey);
+    }
+
+    /** {@code true} or {@code false}; {@code yes} was a quiet false - values a broker can move. */
+    static boolean flag(String name, Object value) {
+        String said = value.toString().strip();
+        if (!said.equalsIgnoreCase("true") && !said.equalsIgnoreCase("false")) {
+            throw new IllegalArgumentException(name + " is true or false, not '" + said + "'");
+        }
+        return said.equalsIgnoreCase("true");
     }
 
     @Override

@@ -1,5 +1,6 @@
 package space.seclume.spring;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -124,5 +125,20 @@ class StrictLogRedactionTest {
         assertFalse(SeclumeLogRedactionAutoConfiguration.redactStrict(null, false));
         assertFalse(SeclumeLogRedactionAutoConfiguration.redactStrict(false, false));
         assertTrue(SeclumeLogRedactionAutoConfiguration.redactStrict(true, false));
+    }
+
+    /** {@code on} and {@code yes} were a quiet {@code false}, and strict alone was nothing. */
+    @Test
+    void theSwitchIsTrueOrFalseAndStrictNeedsIt() {
+        assertEquals(true, RedactSwitch.Logging.on("true", null));
+        assertEquals(true, RedactSwitch.Logging.on("TRUE", "true"));
+        assertEquals(false, RedactSwitch.Logging.on(null, null));
+        assertEquals(false, RedactSwitch.Logging.on("false", "false"));
+        for (String[] wrong : new String[][] {{"on", null}, {"yes", "true"}, {null, "true"},
+            {"false", "TRUE"}}) {
+            assertThrows(IllegalStateException.class,
+                    () -> RedactSwitch.Logging.on(wrong[0], wrong[1]), String.join(",",
+                            String.valueOf(wrong[0]), String.valueOf(wrong[1])));
+        }
     }
 }

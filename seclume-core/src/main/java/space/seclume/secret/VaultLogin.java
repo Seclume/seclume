@@ -381,6 +381,16 @@ public final class VaultLogin implements SecretProvider, ExpiringCredentials {
         space.seclume.internal.Checkpoint.register(this, login -> login.forget(false));
     }
 
+    /**
+     * {@code settings} with the port in their address, for a login on behalf of what asks at
+     * {@code port}: without one in the address, the login was made at 8200 and the request
+     * after it at 443.
+     */
+    static Map<String, String> at(Map<String, String> settings, String host, int port) {
+        return space.seclume.internal.UrlOptions.with(settings, "address",
+                "https://" + host + ":" + port);
+    }
+
     private static String stripSlashes(String path) {
         String trimmed = path.trim();
         while (trimmed.startsWith("/")) {
@@ -432,12 +442,29 @@ public final class VaultLogin implements SecretProvider, ExpiringCredentials {
         }
         if (token == null) {
             login();
-        } else if (due()) {
+        } else if (due() && !clock.instant().isBefore(askAgain)) {
             if (!renewable || !renewSelf()) {
-                login();
+                try {
+                    login();
+                } catch (SecretUnavailableException e) {
+                    Instant now = clock.instant();
+                    if (!now.isBefore(validUntil)) {
+                        throw e;
+                    }
+                    // Half its time is left: a Vault that restarts - or a secret id that has
+                    // just been used up - need not stop every login to every database now.
+                    askAgain = now.plusSeconds(RETRY_SECONDS);
+                    LOG.log(System.Logger.Level.WARNING, "no new Vault token; the current one is " // mutation-equivalent: a warning only
+                            + "used until " + validUntil + ": " + e.getMessage());
+                }
             }
         }
     }
+
+    /** How long Vault is left alone after a login that failed while the token was good. */
+    static final long RETRY_SECONDS = 5;
+    private static final System.Logger LOG = System.getLogger(VaultLogin.class.getName());
+    private Instant askAgain = Instant.MIN;
 
     /** When the current token ends, or {@code null} for one without a TTL or before the first login. */
     @Override
@@ -513,10 +540,15 @@ public final class VaultLogin implements SecretProvider, ExpiringCredentials {
                         new SecretFetch.SecretBody(request.segment(), request.length()),
                         answer.segment());
             } catch (IOException e) {
-                throw new SecretUnavailableException("cannot reach Vault at " + host + ":" + port
-                        + " to log in: " + e.getMessage(), e);
+                throw new VaultSecretProvider.NoAnswer("cannot reach Vault at " + host + ":"
+                        + port + " to log in: " + e.getMessage(), e);
             }
             answer.length(response.bodyLength());
+            if (VaultSecretProvider.NoAnswer.is(response.status())) {
+                // Not a refusal: what was read with the last token stays in use where it can.
+                throw new VaultSecretProvider.NoAnswer("Vault answered the login at auth/" + mount
+                        + " with " + response.status() + ": sealed, a standby or overloaded", null);
+            }
             if (!response.ok()) {
                 // The answer is not quoted: an error from a login endpoint is
                 // not a place to go looking for what is in it.

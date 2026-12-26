@@ -6,22 +6,57 @@ import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 
+import space.seclume.internal.NetworkTimeouts;
 import space.seclume.internal.Transport;
 
 /**
  * The socket the NATS client opened, as seclume's TLS - or, without TLS, the
  * CONNECT line - writes to it: through its streams, which take arrays only.
  */
-final class SocketStreamTransport implements Transport {
+final class SocketStreamTransport implements Transport, NetworkTimeouts.Watched {
 
     private final Socket socket;
     private final InputStream in;
     private final OutputStream out;
 
-    SocketStreamTransport(Socket socket, InputStream in, OutputStream out) {
+    /** How long a write may take, in milliseconds; 0 for as long as it does. */
+    private final int writeTimeout;
+    /** When the write under way began; 0 while there is none. */
+    private volatile long writingSince;
+
+    SocketStreamTransport(Socket socket, InputStream in, OutputStream out, int writeTimeout) {
         this.socket = socket;
         this.in = in;
         this.out = out;
+        this.writeTimeout = writeTimeout;
+        NetworkTimeouts.watch(this, writeTimeout);
+    }
+
+    @Override
+    public long busySince() {
+        return writingSince;
+    }
+
+    @Override
+    public int timeoutMillis() {
+        return writeTimeout;
+    }
+
+    /** A server that stopped reading: the write fails, and the client opens another connection. */
+    @Override
+    public void expire() {
+        close();
+    }
+
+    private void send(byte[] bytes, int from, int length) throws IOException {
+        long now = System.nanoTime();
+        writingSince = now == 0 ? 1 : now;
+        try {
+            out.write(bytes, from, length);
+            out.flush();
+        } finally {
+            writingSince = 0;
+        }
     }
 
     @Override
@@ -52,8 +87,7 @@ final class SocketStreamTransport implements Transport {
             return 0;
         }
         if (from.hasArray()) {
-            out.write(from.array(), from.arrayOffset() + from.position(), rem);
-            out.flush();
+            send(from.array(), from.arrayOffset() + from.position(), rem);
             from.position(from.limit());
             return rem;
         }
@@ -63,8 +97,7 @@ final class SocketStreamTransport implements Transport {
         byte[] buf = new byte[rem]; // seclume-allow: the stream takes an array; wiped below
         try {
             from.get(buf);
-            out.write(buf, 0, rem);
-            out.flush();
+            send(buf, 0, rem);
         } finally {
             java.util.Arrays.fill(buf, (byte) 0);
         }
@@ -78,6 +111,7 @@ final class SocketStreamTransport implements Transport {
 
     @Override
     public void close() {
+        NetworkTimeouts.forget(this);
         try {
             socket.close();
         } catch (IOException ignored) {

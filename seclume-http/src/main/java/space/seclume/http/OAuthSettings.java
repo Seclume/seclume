@@ -1,10 +1,8 @@
 package space.seclume.http;
 
 import java.net.URI;
-import java.sql.SQLException;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Properties;
 
 import space.seclume.internal.TrustChoice;
 
@@ -82,8 +80,6 @@ final class OAuthSettings {
         String resource = options.remove("resource");
         String audience = options.remove("audience");
         String clientAuthName = options.remove("client-auth");
-        String rootCert = options.remove("token-" + TrustChoice.ROOT_CERT);
-        String pin = options.remove("token-" + TrustChoice.PIN);
         String assertionAlg = options.remove("assertion-alg");
         String assertionKid = options.remove("assertion-kid");
         String assertionCertificate = options.remove("assertion-certificate");
@@ -130,21 +126,7 @@ final class OAuthSettings {
             throw new IllegalArgumentException("assertion-alg, assertion-kid and "
                     + "assertion-certificate belong to client-auth=private_key_jwt");
         }
-        TrustChoice.Choice trust = null;
-        if (rootCert != null || pin != null) {
-            Properties named = new Properties();
-            if (rootCert != null) {
-                named.setProperty(TrustChoice.ROOT_CERT, rootCert);
-            }
-            if (pin != null) {
-                named.setProperty(TrustChoice.PIN, pin);
-            }
-            try {
-                trust = TrustChoice.of(null, named);
-            } catch (SQLException e) {
-                throw new IllegalArgumentException(e.getMessage(), e);
-            }
-        }
+        TrustChoice.Choice trust = TrustChoice.take(options, "token-");
         int port = uri.getPort() >= 0 ? uri.getPort() : 443;
         String host = uri.getHost();
         String name = host.indexOf(':') >= 0 ? "[" + host + "]" : host;

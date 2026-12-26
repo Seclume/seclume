@@ -75,6 +75,11 @@ public final class AwsInstanceRole {
     /** What a credentials source answered; package-private for the parser's tests. */
     record Fetched(String accessKeyId, Instant expires, SecretScope secretKey,
                            SecretScope sessionToken) {
+
+        void wipe() {
+            secretKey.close();
+            sessionToken.close();
+        }
     }
 
     /** Where the credentials come from; package-private for the refresh's tests. */
@@ -92,6 +97,8 @@ public final class AwsInstanceRole {
     private Instant expires = Instant.EPOCH;
     /** The source is not asked again before this, whatever it answered. */
     private Instant askAgain = Instant.MIN;
+    /** Whether somebody asks for the next set, outside the lock; guarded by this. */
+    private boolean fetching;
 
     AwsInstanceRole(String host, int port, int timeoutMillis) {
         this(() -> fetchImds(host, port, timeoutMillis));
@@ -253,6 +260,7 @@ public final class AwsInstanceRole {
         }
         for (Map.Entry<String, String> entry : settings.entrySet()) {
             if (entry.getKey().replace("-", "").equalsIgnoreCase(key.replace("-", ""))) {
+                space.seclume.internal.UrlOptions.asked(settings, entry.getKey());
                 String value = entry.getValue();
                 return value == null || value.isBlank() ? null : value;
             }
@@ -281,36 +289,123 @@ public final class AwsInstanceRole {
         T with(String accessKeyId, SecretProvider secretKey, SecretProvider sessionToken);
     }
 
+    /** As {@link Use}, told until when they are valid. */
+    @FunctionalInterface
+    public interface TimedUse<T> {
+        T with(String accessKeyId, SecretProvider secretKey, SecretProvider sessionToken,
+                Instant validUntil);
+    }
+
+    /** One caller's own copy, so that a set can be exchanged while it is used. */
+    private record Held(String accessKeyId, Instant expires, SecretScope secretKey,
+                        SecretScope sessionToken) implements AutoCloseable {
+        @Override
+        public void close() {
+            try {
+                secretKey.close();
+            } finally {
+                sessionToken.close();
+            }
+        }
+    }
+
     /**
      * Runs {@code use} with the current credentials, fetching them first if
      * they are missing or about to expire. The two providers it is given read
-     * from this object's native memory and are good only during the call.
+     * from native memory that is wiped afterwards, and are good only during the call. Calls do
+     * not wait for each other: a request to KMS takes as long as the network, and every one of
+     * the process stood behind it.
      */
-    public synchronized <T> T use(Use<T> use) {
+    public <T> T use(Use<T> use) {
+        return useTimed((id, key, session, until) -> use.with(id, key, session));
+    }
+
+    /** As {@link #use}, for a caller that keeps a copy and has to know when it is stale. */
+    public <T> T useTimed(TimedUse<T> use) {
+        try (Held held = current()) {
+            return use.with(held.accessKeyId(), view(held.secretKey()),
+                    view(held.sessionToken()), held.expires());
+        }
+    }
+
+    private Held current() {
         Instant now = clock.instant();
-        if (secretKey == null) {
-            refresh(now);
-        } else if (now.isAfter(expires.minusSeconds(MARGIN_SECONDS)) && !now.isBefore(askAgain)) {
-            try {
-                refresh(now);
-            } catch (RuntimeException e) {
-                if (!now.isBefore(expires)) {
-                    throw e;
+        int before;
+        synchronized (this) {
+            if (secretKey == null) {
+                refresh(source.fetch(), now);       // none to go on with: everybody waits
+                return held();
+            }
+            if (!now.isAfter(expires.minusSeconds(MARGIN_SECONDS)) || now.isBefore(askAgain)) {
+                return held();
+            }
+            if (!now.isBefore(expires)) {
+                refresh(source.fetch(), now);
+                return held();
+            }
+            if (fetching) {
+                return held();
+            }
+            fetching = true;
+            before = wipes;
+        }
+        // One asks for the next set, outside the lock; the others go on with the one at hand.
+        Fetched fetched = null;
+        RuntimeException failure = null;
+        try {
+            fetched = source.fetch();
+        } catch (RuntimeException e) {
+            failure = e;
+        } finally {
+            synchronized (this) {
+                fetching = false;               // whatever came, an Error too
+            }
+        }
+        synchronized (this) {
+            if (fetched != null && wipes != before) {
+                // Asked for before a checkpoint, and not to be in its image.
+                fetched.wipe();
+                if (secretKey == null) {
+                    refresh(source.fetch(), now);
                 }
+            } else if (fetched != null) {
+                refresh(fetched, now);
+            } else if (secretKey == null || !clock.instant().isBefore(expires)) {
+                throw failure;
+            } else {
                 // What is at hand is good for a while yet.
                 askAgain = now.plusSeconds(RETRY_SECONDS);
                 LOG.log(System.Logger.Level.WARNING, "the next AWS credentials could not be "
                         + "fetched; the current ones are used until " + expires + ": "
-                        + e.getMessage());
+                        + failure.getMessage());
             }
+            return held();
         }
-        return use.with(accessKeyId, view(secretKey), view(sessionToken));
+    }
+
+    /** A copy of what is current; under the lock. */
+    private Held held() {
+        SecretScope key = copy(secretKey);
+        try {
+            return new Held(accessKeyId, expires, key, copy(sessionToken));
+        } catch (Throwable e) {
+            key.close();
+            throw e;
+        }
+    }
+
+    private static SecretScope copy(SecretScope scope) {
+        int length = scope.length();
+        SecretScope copy = SecretScope.allocateShared(Math.max(1, length));
+        MemorySegment.copy(scope.segment(), 0, copy.segment(), 0, length);
+        copy.length(length);
+        return copy;
     }
 
     /**
      * When the credentials {@link #use} last handed out stop being valid -
      * {@link Instant#EPOCH} before the first use. A caller that copies them
-     * knows from this when its copy is stale.
+     * takes it from {@link #useTimed}: another caller may have fetched the next set since.
      */
     public synchronized Instant validUntil() {
         return expires;
@@ -335,10 +430,10 @@ public final class AwsInstanceRole {
         };
     }
 
-    private void refresh(Instant now) {
-        Fetched fetched = source.fetch();
+    /** Takes {@code fetched} on; under the lock. */
+    private void refresh(Fetched fetched, Instant now) {
         askAgain = now.plusSeconds(RETRY_SECONDS);
-        close();
+        wipe();
         accessKeyId = fetched.accessKeyId();
         secretKey = fetched.secretKey();
         sessionToken = fetched.sessionToken();
@@ -559,8 +654,16 @@ public final class AwsInstanceRole {
         return text.toString();
     }
 
+    /** How often what is kept was wiped: one who asks for the next set may hear of it so. */
+    private int wipes;
+
     /** Wipes what is kept. */
     synchronized void close() {
+        wipes++; // mutation-equivalent: (++ to --) another number is all that counts
+        wipe();
+    }
+
+    private void wipe() {
         if (secretKey != null) {
             secretKey.close();
             sessionToken.close();

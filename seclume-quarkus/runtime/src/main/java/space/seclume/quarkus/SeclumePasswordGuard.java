@@ -34,9 +34,14 @@ import io.quarkus.runtime.configuration.ConfigurationException;
 @Singleton
 public class SeclumePasswordGuard {
 
-    /** {@code quarkus.datasource.password} or {@code quarkus.datasource."name".password}. */
+    /**
+     * {@code quarkus.datasource.password} or {@code quarkus.datasource."name".password}, and the
+     * driver property that says the same, {@code ...jdbc.additional-jdbc-properties.password}.
+     */
     static final Pattern PASSWORD = Pattern.compile(
-            "quarkus\\.datasource(?:\\.(\"[^\"]+\"|[^.\"]+))?\\.password");
+            "quarkus\\.datasource(?:\\.(\"[^\"]+\"|[^.\"]+))?"
+                    + "(?:\\.jdbc\\.additional-jdbc-properties)?\\.\"?password\"?");
+    private static final String ADDITIONAL = "JDBC_ADDITIONAL_JDBC_PROPERTIES";
 
     /**
      * The same as an environment variable: {@code QUARKUS_DATASOURCE_PASSWORD},
@@ -100,6 +105,10 @@ public class SeclumePasswordGuard {
      */
     static Set<String> variableNames(String middle) {
         Set<String> names = new LinkedHashSet<>();
+        if (middle != null && middle.endsWith(ADDITIONAL)) {
+            String owner = middle.substring(0, middle.length() - ADDITIONAL.length());
+            return variableNames(owner.isEmpty() ? null : owner.substring(0, owner.length() - 1));
+        }
         if (middle == null) {
             names.add("");
             return names;

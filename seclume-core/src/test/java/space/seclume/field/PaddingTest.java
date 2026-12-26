@@ -109,6 +109,39 @@ class PaddingTest {
         }
     }
 
+    /**
+     * A new primary key took the padding off in a column that no longer names it: after the
+     * rotation the length showed that the padding was there to hide.
+     */
+    @Test
+    void aRotationLeavesThePaddingOn() {
+        var one = key();
+        var two = key();
+        for (Mode mode : Mode.values()) {
+            for (Padding before : new Padding[] {Padding.toMultipleOf(64), Padding.toPowerOfTwo(24)}) {
+                try (FieldKeys old = FieldKeys.builder().key(1, one).build();
+                     FieldKeys keys = FieldKeys.builder().key(1, one).key(2, two).primary(2).build()) {
+                    byte[] was = old.column("t.c", mode, Context.OPTIONAL, before).encrypt(text("ab"));
+                    EncryptedColumn now = keys.column("t.c", mode, Context.OPTIONAL,
+                            Padding.NONE.formerly(before));
+                    byte[] rotated = now.reencrypt(was);
+                    assertEquals(2, now.keyId(rotated));
+                    assertEquals(was.length, rotated.length);
+                    assertEquals("ab", read(now, rotated));
+                    assertFalse(now.needsReencryption(rotated));
+                    if (mode == Mode.DETERMINISTIC) {
+                        assertTrue(finds(now, "ab", rotated));
+                    }
+                    byte[] plain = old.column("t.c", mode).encrypt(text("ab"));
+                    assertEquals(plain.length, now.reencrypt(plain).length, "none is put on either");
+                    EncryptedColumn pads = keys.column("t.c", mode, Context.OPTIONAL,
+                            Padding.toMultipleOf(128));
+                    assertEquals(EncryptedColumn.OVERHEAD + 128, pads.reencrypt(was).length);
+                }
+            }
+        }
+    }
+
     /** The flag is authenticated: a value whose padding bit is flipped does not open. */
     @Test
     void thePaddingFlagCannotBeFlipped() {
@@ -126,5 +159,83 @@ class PaddingTest {
         assertThrows(IllegalArgumentException.class, () -> Padding.toMultipleOf(1));
         assertThrows(IllegalArgumentException.class, () -> Padding.toMultipleOf(65537));
         assertThrows(IllegalArgumentException.class, () -> Padding.toPowerOfTwo(0));
+    }
+
+    /** A row written before the padding was turned on is searched for as well, under every key. */
+    @Test
+    void aSearchFindsWhatWasWrittenBeforeThePadding() {
+        var one = key();
+        var two = key();
+        try (FieldKeys before = FieldKeys.builder().key(1, one).build();
+             FieldKeys keys = FieldKeys.builder().key(1, one).key(2, two).primary(2).build()) {
+            byte[] old = before.column("users.ssn", Mode.DETERMINISTIC).encrypt(text("123-45-6789"));
+            EncryptedColumn padded = keys.column("users.ssn", Mode.DETERMINISTIC, Context.OPTIONAL,
+                    Padding.toMultipleOf(16));
+            java.util.List<byte[]> terms = padded.searchTerms(text("123-45-6789"));
+            assertEquals(4, terms.size());
+            assertArrayEquals(padded.encrypt(text("123-45-6789")), terms.get(0));
+            assertEquals(1, terms.stream().filter(term -> java.util.Arrays.equals(term, old))
+                    .count(), "the old row was not found");
+            assertEquals(2, keys.column("users.ssn", Mode.DETERMINISTIC)
+                    .searchTerms(text("123-45-6789")).size());
+        }
+    }
+
+    private static boolean finds(EncryptedColumn column, String value, byte[] stored) {
+        return column.searchTerms(text(value)).stream()
+                .anyMatch(term -> java.util.Arrays.equals(term, stored));
+    }
+
+    /**
+     * Another padding, or none any more: a deterministic value is another one then, and the
+     * rows written before were not found - nor named by needsReencryption as to be rewritten.
+     */
+    @Test
+    void aSearchFindsWhatWasWrittenWithAnEarlierPadding() {
+        String value = "123-45-6789";
+        try (FieldKeys keys = FieldKeys.builder().key(1, key()).key(2, key()).build()) {
+            Padding[] all = {Padding.NONE, Padding.toMultipleOf(32), Padding.toMultipleOf(48),
+                Padding.toPowerOfTwo(16), Padding.toPowerOfTwo(24)};
+            for (Padding before : all) {
+                byte[] old = keys.column("users.ssn", Mode.DETERMINISTIC, Context.OPTIONAL, before)
+                        .encrypt(text(value));
+                for (Padding now : all) {
+                    EncryptedColumn told = keys.column("users.ssn", Mode.DETERMINISTIC,
+                            Context.OPTIONAL, now.formerly(before));
+                    assertTrue(finds(told, value, old), before + " to " + now);
+                    assertArrayEquals(told.encrypt(text(value)),
+                            told.searchTerms(text(value)).get(0), "the present one first");
+                    assertEquals(told.searchTerms(text("another")).size(),
+                            told.searchTerms(text(value)).size(), "as many for every value");
+                    assertEquals(value, read(told, told.reencrypt(old)));
+                }
+            }
+            EncryptedColumn now = keys.column("users.ssn", Mode.DETERMINISTIC, Context.OPTIONAL,
+                    Padding.toMultipleOf(48).formerly(all[1], all[3]));
+            assertEquals(2 * 4, now.searchTerms(text(value)).size());
+        }
+    }
+
+    /** What the present padding cannot have written is to be written again; as far as it shows. */
+    @Test
+    void aValueOfAnotherPaddingIsToBeWrittenAgain() {
+        Object[][] cases = {{Padding.toMultipleOf(32), 5, Padding.toMultipleOf(64), true},
+            {Padding.toMultipleOf(32), 50, Padding.toMultipleOf(64), false},
+            {Padding.toMultipleOf(64), 5, Padding.toMultipleOf(32), false},
+            {Padding.toMultipleOf(48), 5, Padding.toPowerOfTwo(16), true},
+            {Padding.toMultipleOf(96), 5, Padding.toPowerOfTwo(24), false},
+            {Padding.toMultipleOf(120), 5, Padding.toPowerOfTwo(24), true},
+            {Padding.toPowerOfTwo(16), 5, Padding.toPowerOfTwo(64), true},
+            {Padding.toPowerOfTwo(16), 5, Padding.toMultipleOf(16), false}};
+        try (FieldKeys keys = FieldKeys.builder().key(1, key()).build()) {
+            for (Object[] c : cases) {
+                byte[] old = keys.column("t.c", Mode.RANDOMIZED, Context.OPTIONAL, (Padding) c[0])
+                        .encrypt(text("a".repeat((int) c[1])));
+                EncryptedColumn now = keys.column("t.c", Mode.RANDOMIZED, Context.OPTIONAL,
+                        (Padding) c[2]);
+                assertEquals(c[3], now.needsReencryption(old), c[0] + " to " + c[2]);
+                assertFalse(now.needsReencryption(now.reencrypt(old)));
+            }
+        }
     }
 }

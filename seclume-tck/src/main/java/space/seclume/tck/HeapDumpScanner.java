@@ -92,19 +92,77 @@ public final class HeapDumpScanner {
         List<Finding> findings = new ArrayList<>();
         try (FileChannel channel = FileChannel.open(dump, StandardOpenOption.READ)) {
             ByteBuffer buffer = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
-            for (Map.Entry<String, byte[]> needle : needles.entrySet()) {
-                long position = indexOf(buffer, needle.getValue(), 0);
-                while (position >= 0) {
-                    findings.add(new Finding("raw file", needle.getKey(), position,
+            search(buffer, buffer.limit(), 0, needles, findings);
+        }
+        return findings;
+    }
+
+    /** The most findings of one search: after that the file is full of it, and that is known. */
+    private static final int MOST_FINDINGS = 50;
+
+    /**
+     * Looks for all of {@code needles} in one reading of {@code data} - each in a reading of
+     * its own, a secret in two dozen encodings took minutes in a dump of gigabytes.
+     *
+     * @param starts   a match is taken only if it begins below this: the rest of a window is
+     *                 repeated at the start of the next
+     * @param base     where {@code data} begins in the file
+     * @param findings takes what is found, up to a bound
+     * @return whether the bound was reached
+     */
+    public static boolean search(ByteBuffer data, int starts, long base,
+            Map<String, byte[]> needles, List<Finding> findings) {
+        List<List<Map.Entry<String, byte[]>>> candidates = new ArrayList<>();
+        candidates.add(List.of());
+        char[] beginning = new char[1 << 16]; // seclume-allow: indexes, no character of a secret
+        for (Map.Entry<String, byte[]> needle : needles.entrySet()) {
+            byte[] bytes = needle.getValue();
+            if (bytes.length == 0) {
+                continue;
+            }
+            // One byte alone may be followed by any, and by none at the end of the file.
+            for (int second = bytes.length > 1 ? bytes[1] & 0xff : 0;
+                    second <= (bytes.length > 1 ? bytes[1] & 0xff : 0xff); second++) {
+                int two = (bytes[0] & 0xff) << 8 | second;
+                if (beginning[two] == 0) {
+                    beginning[two] = (char) candidates.size();
+                    candidates.add(new ArrayList<>(2));
+                }
+                candidates.get(beginning[two]).add(needle);
+            }
+        }
+        int limit = data.limit();
+        int here = limit > 0 ? data.get(0) & 0xff : 0;
+        for (int i = 0; i < starts && i < limit; i++) {
+            int next = i + 1 < limit ? data.get(i + 1) & 0xff : 0;
+            int at = beginning[here << 8 | next];
+            here = next;
+            if (at == 0) {
+                continue;
+            }
+            for (Map.Entry<String, byte[]> needle : candidates.get(at)) {
+                if (matches(data, i, needle.getValue())) {
+                    findings.add(new Finding("raw file", needle.getKey(), base + i,
                             needle.getValue().length));
-                    if (findings.size() > 50) {
-                        return findings;
+                    if (findings.size() > MOST_FINDINGS) {
+                        return true;
                     }
-                    position = indexOf(buffer, needle.getValue(), (int) position + 1);
                 }
             }
         }
-        return findings;
+        return false;
+    }
+
+    private static boolean matches(ByteBuffer data, int at, byte[] needle) {
+        if (at + needle.length > data.limit()) {
+            return false;
+        }
+        for (int i = 2; i < needle.length; i++) {
+            if (data.get(at + i) != needle[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The structured scan over every {@code byte[]} and {@code char[]}. */

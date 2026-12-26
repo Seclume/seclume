@@ -193,7 +193,12 @@ database does not need renaming it here.
    primary key - the plaintext only in locked native memory on the way.
 3. While rows are under both keys, look up deterministic columns with
    `where col in (?, ?, ...)` and `searchTerms(value)`: one ciphertext per key, the primary's
-   first. A unique index holds within a key, not across two, until the move is done.
+   first - and in a column with a padding one more per key, for rows written before the padding.
+   A padding that is changed or taken away makes a deterministic value another one: name the
+   ones before, `Padding.toMultipleOf(64).formerly(Padding.toMultipleOf(32))` or
+   `Padding.NONE.formerly(...)`, and their terms are among them. Not named, a search passes over
+   the rows written with them, without a word.
+   Make as many `?` as it returns. A unique index holds within a key, not across two, until the move is done.
 4. Drop the old key from the ring when nothing is under it.
 
 `LocalEncryptedColumnTest` does exactly this against all four databases, with the table in use.
@@ -552,7 +557,8 @@ must be found.
   `Padding.toPowerOfTwo(16)` lets only the order of magnitude show, at less than twice the
   size. The column needs room for the padded size plus the overhead. Padded and unpadded
   values are read by every column. In a column that pads, `needsReencryption` is true for an
-  unpadded value, so a `ColumnRotation` pass pads what was written before. `plaintextLength`
+  unpadded value, so a `ColumnRotation` pass pads what was written before, and for one whose
+  length shows that another padding wrote it. `plaintextLength`
   is then the most a value holds; the length is what `decrypt` returns.
 - **Equality**, in deterministic columns.
 - **Access patterns**: which rows a query touches, how often.

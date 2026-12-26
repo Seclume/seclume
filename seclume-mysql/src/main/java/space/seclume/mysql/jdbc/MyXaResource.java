@@ -6,6 +6,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
+import javax.transaction.xa.XAException;
 import javax.transaction.xa.Xid;
 
 import space.seclume.internal.jdbc.AbstractXaResource;
@@ -56,14 +57,12 @@ final class MyXaResource extends AbstractXaResource {
 
     @Override
     protected void prepareBranch(Xid xid) throws SQLException {
-        endOnce(xid);
-        run("xa prepare " + parts(xid));
+        step(xid, "xa prepare " + parts(xid));
     }
 
     @Override
     protected void commitOnePhase(Xid xid) throws SQLException {
-        endOnce(xid);
-        run("xa commit " + parts(xid) + " one phase");
+        step(xid, "xa commit " + parts(xid) + " one phase");
     }
 
     @Override
@@ -74,9 +73,36 @@ final class MyXaResource extends AbstractXaResource {
     @Override
     protected void rollbackBranch(Xid xid, boolean open) throws SQLException {
         if (open) {
-            endOnce(xid);
+            try {
+                endOnce(xid);
+            } catch (SQLException e) {
+                if (!rolledBack(codeOf(e))) {
+                    throw e;
+                }                                // given up by the server: it is still to be told
+            }
         }
         run("xa rollback " + parts(xid));
+    }
+
+    /**
+     * Ends the branch and decides about it. One the server has given up - a deadlock - it
+     * keeps until it is rolled back, and takes nothing else until then. A manager that hears
+     * {@code XA_RB...} does not do that: it is done here.
+     */
+    private void step(Xid xid, String decision) throws SQLException {
+        try {
+            endOnce(xid);
+            run(decision);
+        } catch (SQLException e) {
+            if (rolledBack(codeOf(e))) {
+                try {
+                    run("xa rollback " + parts(xid));
+                } catch (SQLException forgotten) {
+                    // it was gone already
+                }
+            }
+            throw e;
+        }
     }
 
     @Override
@@ -117,7 +143,7 @@ final class MyXaResource extends AbstractXaResource {
     }
 
     /** ER_XAER_RMERR - what MySQL answers when XA_RECOVER_ADMIN is missing. */
-    private static final int MISSING_RECOVER_PRIVILEGE = 1399;
+    private static final int MISSING_RECOVER_PRIVILEGE = 1401;
 
     /** The three parts of the id, ready for an XA statement. */
     private static String parts(Xid xid) {
@@ -206,8 +232,29 @@ final class MyXaResource extends AbstractXaResource {
 
     private void endOnce(Xid xid) throws SQLException {
         if (!ended) {
-            run("xa end " + parts(xid));
+            // Said before it is sent: refused - the branch was rolled back in a deadlock - it
+            // is ended all the same, and sent again it kept XA ROLLBACK from ever going out.
             ended = true;
+            run("xa end " + parts(xid));
         }
+    }
+
+    /** What stands in the errors of the server's XA statements, by number. */
+    @Override
+    protected int codeOf(SQLException cause) {
+        return switch (cause.getErrorCode()) {
+            case 1397 -> XAException.XAER_NOTA;
+            case 1398 -> XAException.XAER_INVAL;
+            // "cannot be executed in this state" - and in this one no other end is left. It is
+            // how MariaDB answers XA END after a deadlock, where MySQL sends 1614.
+            case 1399 -> String.valueOf(cause.getMessage()).contains("ROLLBACK ONLY")
+                    ? XAException.XA_RBROLLBACK : XAException.XAER_PROTO;
+            case 1400 -> XAException.XAER_OUTSIDE;
+            case 1402 -> XAException.XA_RBROLLBACK;
+            case 1440 -> XAException.XAER_DUPID;
+            case 1613 -> XAException.XA_RBTIMEOUT;
+            case 1614 -> XAException.XA_RBDEADLOCK;
+            default -> 0;
+        };
     }
 }

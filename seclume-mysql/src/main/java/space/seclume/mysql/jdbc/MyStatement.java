@@ -98,10 +98,19 @@ class MyStatement implements Statement, MySession.RowHandler {
 
     private void executeNow(String sql) throws SQLException {
         checkOpen();
+        runAsText(sql);
+    }
+
+    /** One execution as a text, whose rows arrive as texts. */
+    final void runAsText(String sql) throws SQLException {
         MySession session = connection.session();
         collectingSql = sql;
         collect(session, handler -> session.query(sql, handler), false);
     }
+
+    private final space.seclume.internal.jdbc.CancelGate gate =
+            new space.seclume.internal.jdbc.CancelGate();
+
     /**
      * Runs one statement under this statement's time limit.
      *
@@ -112,8 +121,10 @@ class MyStatement implements Statement, MySession.RowHandler {
      * {@link space.seclume.internal.jdbc.Deadline}.
      */
     final void underDeadline(String sql, Work body) throws SQLException {
-        try (space.seclume.internal.jdbc.Deadline deadline =
-                     space.seclume.internal.jdbc.Deadline.forStatement(queryTimeout, this::stopNow,
+        try (space.seclume.internal.jdbc.CancelGate.Run run = gate.begin();
+             space.seclume.internal.jdbc.Deadline deadline =
+                     space.seclume.internal.jdbc.Deadline.forStatement(queryTimeout,
+                             () -> connection.session().cancel(run),
                              // A server that ignores the cancellation and trickles
                              // a byte now and then: closed after the grace.
                              () -> connection.session().transport().close())) {
@@ -125,7 +136,10 @@ class MyStatement implements Statement, MySession.RowHandler {
             // And the statement that came back without failing: on MySQL a
             // cancelled SLEEP() succeeds, so a check only on the failure path
             // would let a timed-out statement through as a short answer.
-            deadline.check();
+            // Not a write that came back with its count, nor a batch: that was done.
+            if (sql != null && updateCount <= 0) {
+                deadline.check();
+            }
         }
     }
 
@@ -151,11 +165,6 @@ class MyStatement implements Statement, MySession.RowHandler {
     @FunctionalInterface
     interface Work {
         void run() throws SQLException;
-    }
-
-    /** What the deadline runs when the time is up. */
-    private void stopNow() throws SQLException {
-        connection.session().cancel();
     }
 
 
@@ -268,6 +277,57 @@ class MyStatement implements Statement, MySession.RowHandler {
         updateCount = block != null ? -1 : session.affectedRows();
         long key = session.lastInsertId();
         generatedKeys = key == 0 ? NO_KEYS : new long[] {key}; // seclume-allow: an auto_increment value, not a secret
+        // Values only: the keys of "insert ... select" need not follow one another.
+        keysToCome = session.insertedRows() > 1 && !reads(collectingSql)
+                ? session.insertedRows() : 0;
+    }
+
+    /** Whether an insert takes its rows from a query: not for a "select" in one of its values. */
+    static boolean reads(String sql) {
+        int at = 0;
+        while (at < sql.length()) {
+            char c = sql.charAt(at);
+            if (c == '\'' || c == '"' || c == '`') {
+                at++;
+                while (at < sql.length() && sql.charAt(at) != c) {
+                    at += sql.charAt(at) == '\\' && c != '`' ? 2 : 1;
+                }
+                at++;
+            } else if (sql.startsWith("/*", at)) {
+                int end = sql.indexOf("*/", at + 2);
+                at = end < 0 ? sql.length() : end + 2;
+            } else if (Character.isJavaIdentifierStart(c)) {
+                int from = at;
+                while (at < sql.length() && Character.isJavaIdentifierPart(sql.charAt(at))) {
+                    at++;
+                }
+                String word = sql.substring(from, at);
+                if (word.equalsIgnoreCase("select") || word.equalsIgnoreCase("table")) {
+                    return true;
+                }
+            } else {
+                at++;
+            }
+        }
+        return false;
+    }
+
+    /** How many rows an insert of several wrote whose keys nobody has asked for yet; or 0. */
+    private int keysToCome;
+
+    /** The server names the first; the others follow it, in a simple insert without a gap. */
+    private void restOfTheKeys() throws SQLException {
+        int rows = keysToCome;
+        keysToCome = 0;
+        long first = generatedKeys[0];
+        long step = connection.session().keyStep(first);
+        if (step == 0) {
+            return;
+        }
+        generatedKeys = new long[rows]; // seclume-allow: auto_increment values, not a secret
+        for (int i = 0; i < rows; i++) {
+            generatedKeys[i] = first + i * step;
+        }
     }
 
     /**
@@ -329,6 +389,7 @@ class MyStatement implements Statement, MySession.RowHandler {
     /** The keys of a batch, or {@code null} where the server names only some of them. */
     void batchKeys(long[] keys) { // seclume-allow: auto_increment values, not a secret
         generatedKeys = keys;
+        keysToCome = 0;
     }
 
     /** What the server still has of this statement's result, or {@code null}. */
@@ -385,6 +446,11 @@ class MyStatement implements Statement, MySession.RowHandler {
 
     long updateCountValue() {
         return updateCount;
+    }
+
+    /** The count of a statement that ran for this one, which has no result of its own. */
+    final void countOnly(long count) {
+        updateCount = count;
     }
 
     // ---- results ---------------------------------------------------------
@@ -451,6 +517,7 @@ class MyStatement implements Statement, MySession.RowHandler {
         closeCursor();
         block = null;
         generatedKeys = NO_KEYS;
+        keysToCome = 0;
     }
 
     /**
@@ -467,6 +534,9 @@ class MyStatement implements Statement, MySession.RowHandler {
             throw new java.sql.SQLFeatureNotSupportedException("the keys of a batch sent as "
                     + "multi-row inserts are not known one by one: the server names the first of "
                     + "each - leave rewriteBatchedInserts off where they are needed");
+        }
+        if (keysToCome > 1) {
+            restOfTheKeys();
         }
         List<Object[]> rows = new ArrayList<>(generatedKeys.length);
         for (long key : generatedKeys) {
@@ -526,7 +596,7 @@ class MyStatement implements Statement, MySession.RowHandler {
                 throw space.seclume.internal.jdbc.BatchStopped.at(i, counts, failure);
             }
         }
-        generatedKeys = keys;
+        batchKeys(keys);
         return counts;
     }
 
@@ -685,7 +755,7 @@ class MyStatement implements Statement, MySession.RowHandler {
         // ordinary outcome of the race this method is in - it is the one
         // method on this class that is called from another thread.
         checkOpen();
-        connection.session().cancel();
+        connection.session().cancel(gate.running());
     }
 
     @Override

@@ -99,8 +99,12 @@ public final class SeclumeS3Presigner {
         if (endpoint == null) {
             bucketAsHost(bucket);
         }
+        // S3's certificate is for *.s3.<region>.amazonaws.com, one label: a bucket with a dot in
+        // its name goes into the path, or no client can check the host.
         URI uri = endpoint == null
-                ? URI.create("https://" + bucket + ".s3." + region + ".amazonaws.com/" + path)
+                ? URI.create(bucket.indexOf('.') < 0
+                        ? "https://" + bucket + ".s3." + region + ".amazonaws.com/" + path
+                        : "https://s3." + region + ".amazonaws.com/" + bucket + "/" + path)
                 : URI.create(endpoint.toString().replaceAll("/+$", "") + "/"
                         + AwsSigV4.urlEncode(bucket) + "/" + path);
         SdkHttpRequest signed = signer.sign(SignRequest.builder(identity)

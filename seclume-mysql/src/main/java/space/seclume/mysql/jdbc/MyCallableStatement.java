@@ -57,6 +57,10 @@ final class MyCallableStatement extends MyStatement implements ParameterSetters,
     private final Map<Integer, Object> inputs = new HashMap<>();
     /** Registered outputs in ascending order - the order they are selected back in. */
     private final List<Integer> outputs = new ArrayList<>(2);
+    /** The type each was registered with. */
+    private final Map<Integer, Integer> types = new HashMap<>();
+    /** Parameters that had a value once: their variables have one still. */
+    private final java.util.BitSet given = new java.util.BitSet();
     private final Map<Integer, Object> values = new HashMap<>();
     private boolean lastWasNull;
 
@@ -88,6 +92,35 @@ final class MyCallableStatement extends MyStatement implements ParameterSetters,
             outputs.add(index);
             outputs.sort(Integer::compareTo);
         }
+        types.put(index, sqlType);
+    }
+
+    /**
+     * The output as the type it was registered with. What comes back is a user variable, and
+     * those are texts and numbers: a date was a String, and a bit a BigInteger.
+     */
+    @Override
+    public Object getObject(int index) throws SQLException {
+        Object value = outValue(index);
+        if (value == null) {
+            return null;
+        }
+        return switch (types.get(index)) {
+            case java.sql.Types.DATE -> getDate(index);
+            case java.sql.Types.TIME -> getTime(index);
+            case java.sql.Types.TIMESTAMP -> getTimestamp(index);
+            case java.sql.Types.BIT, java.sql.Types.BOOLEAN -> getBoolean(index);
+            case java.sql.Types.TINYINT, java.sql.Types.SMALLINT, java.sql.Types.INTEGER ->
+                    getInt(index);
+            case java.sql.Types.BIGINT -> getLong(index);
+            case java.sql.Types.REAL -> getFloat(index);
+            case java.sql.Types.FLOAT, java.sql.Types.DOUBLE -> getDouble(index);
+            case java.sql.Types.NUMERIC, java.sql.Types.DECIMAL -> getBigDecimal(index);
+            case java.sql.Types.CHAR, java.sql.Types.VARCHAR, java.sql.Types.LONGVARCHAR,
+                 java.sql.Types.NCHAR, java.sql.Types.NVARCHAR, java.sql.Types.LONGNVARCHAR ->
+                    getString(index);
+            default -> value;
+        };
     }
 
     @Override
@@ -207,11 +240,15 @@ final class MyCallableStatement extends MyStatement implements ParameterSetters,
 
     @Override
     public boolean execute() throws SQLException {
-        checkOpen();
-        assignInputsToVariables();
-        boolean hasResult = runTheCall();
-        readVariablesBack();
-        return hasResult;
+        // The time limit and a cancellation are this statement's, and what runs are others.
+        boolean[] hasResult = new boolean[1];
+        underDeadline(call.name(), () -> {
+            checkOpen();
+            assignInputsToVariables();
+            hasResult[0] = runTheCall();
+            readVariablesBack();
+        });
+        return hasResult[0];
     }
 
     @Override
@@ -239,8 +276,10 @@ final class MyCallableStatement extends MyStatement implements ParameterSetters,
     private void assignInputsToVariables() throws SQLException {
         List<Integer> withValues = new ArrayList<>(outputs.size());
         for (int index : outputs) {
-            if (inputs.containsKey(index)) {
+            // One whose value was cleared is null, and not what the last call left in it.
+            if (inputs.containsKey(index) || given.get(index)) {
                 withValues.add(index);
+                given.set(index);
             }
         }
         if (withValues.isEmpty()) {
@@ -280,6 +319,7 @@ final class MyCallableStatement extends MyStatement implements ParameterSetters,
             for (int i = 0; i < bound.size(); i++) {
                 statement.setObject(i + 1, bound.get(i));
             }
+            countOnly(-1);                       // of the call before
             boolean hasResult = statement.execute();
             furtherResults = ((MyStatement) statement).furtherResults;
             if (call.returnsValue()) {
@@ -292,6 +332,8 @@ final class MyCallableStatement extends MyStatement implements ParameterSetters,
                 return false;
             }
             if (!hasResult) {
+                // The rows the procedure's last statement changed, as the server says.
+                countOnly(((MyStatement) statement).updateCountValue());
                 closeRows();
             }
             return hasResult;

@@ -108,10 +108,63 @@ public final class MyParameters {
         return found;
     }
 
-    /** Writes bitmask, types and values into the execute packet. */
-    void write(WireBuffer out, int expected) {
+    /**
+     * Whether {@code statement} can take these values as they are. The server decides what a
+     * parameter is by the values it has seen, and only ever upwards: once a number was sent, a
+     * text is turned into one - {@code "007"} found the rows of 7, and was stored as 7 - and
+     * once a double was, a long is. Such a plan is not used for them; a new one is.
+     */
+    boolean fits(MySession.Prepared statement) {
+        byte[] sent = statement.sent();
+        for (int i = 0; i < sent.length; i++) {
+            int kind = kindOf(value(i));
+            if (sent[i] > kind && kind != UNSEEN && (kind == TEXT || sent[i] == DOUBLE)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether {@code statement} takes these values and is afterwards what it was: one that has
+     * been sent texts only goes on taking texts.
+     */
+    boolean leaves(MySession.Prepared statement) {
+        byte[] sent = statement.sent();
+        for (int i = 0; i < sent.length; i++) {
+            if (kindOf(value(i)) > sent[i]) {
+                return false;
+            }
+        }
+        return fits(statement);
+    }
+
+    /** What a parameter has been to the server, in the order in which it is never taken back. */
+    private static final byte UNSEEN = 0;
+    private static final byte TEXT = 1;
+    private static final byte INTEGER = 2;
+    private static final byte DECIMAL = 3;
+    private static final byte DOUBLE = 4;
+
+    private static byte kindOf(Object value) {
+        return switch (typeOf(value)) {
+            case MyTypes.NULL -> UNSEEN;
+            case MyTypes.LONGLONG -> INTEGER;
+            case MyTypes.NEWDECIMAL -> DECIMAL;
+            case MyTypes.DOUBLE -> DOUBLE;
+            default -> TEXT;
+        };
+    }
+
+    /** Writes bitmask, types and values into the execute packet of {@code statement}. */
+    void write(WireBuffer out, MySession.Prepared statement) {
+        int expected = statement.parameterCount();
         if (expected == 0) {
             return;
+        }
+        byte[] sent = statement.sent();
+        for (int i = 0; i < expected; i++) {
+            sent[i] = (byte) Math.max(sent[i], kindOf(value(i)));
         }
         int bitmapLength = (expected + 7) / 8;
         int bitmapAt = out.position();
@@ -164,12 +217,25 @@ public final class MyParameters {
         if (value instanceof byte[] || value instanceof UUID) {
             return MyTypes.BLOB;
         }
-        if (value instanceof BigDecimal) {
+        if (value instanceof BigDecimal decimal && exact(decimal)
+                || value instanceof java.math.BigInteger integer // seclume-allow: a statement parameter, user payload
+                        && exact(new BigDecimal(integer))) {
             // As a text it was compared as one: MySQL turns both sides into a double then, and
             // two decimals that differ in the seventeenth digit were the same.
             return MyTypes.NEWDECIMAL;
         }
         return MyTypes.VAR_STRING;
+    }
+
+    /**
+     * Whether MySQL's own decimal holds it: 65 digits, 30 of them behind the point. It cuts
+     * what is larger to 65 nines without an error, even on the way to a double or a text. As
+     * a text such a number arrives whole, or is refused where it does not fit.
+     */
+    private static boolean exact(BigDecimal value) {
+        int behind = Math.max(value.scale(), 0);
+        return behind <= 30
+                && Math.max((long) value.precision() - value.scale(), 0) + behind <= 65;
     }
 
     private static void writeValue(WireBuffer out, Object value) {

@@ -324,12 +324,19 @@ public final class Topology implements AutoCloseable {
                 if (closed) {
                     return;
                 }
+                if (gone(server)) {
+                    continue;                  // another one's hello took it out meanwhile
+                }
                 try {
                     check(server);
                 } catch (RuntimeException e) {
                     // Whatever it was: this thread is the only one that looks
                     // at the servers, and it goes on looking.
                     unusable(server, e);
+                }
+                if (gone(server) && server.monitorConnection != null) {
+                    server.monitorConnection.close();      // opened for one that is no member
+                    server.monitorConnection = null;
                 }
             }
             lock.lock();
@@ -352,6 +359,15 @@ public final class Topology implements AutoCloseable {
                     return;
                 }
             }
+        }
+    }
+
+    private boolean gone(Server server) {
+        lock.lock();
+        try {
+            return servers.get(server.pool.address()) != server;
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -865,7 +881,30 @@ public final class Topology implements AutoCloseable {
         }
     }
 
+    /**
+     * Whether the servers know sessions. What any of them has said is enough: asked of the
+     * primary, a command to a secondary waited half a minute for one in a set without.
+     */
     private boolean sessionsSupported() {
+        if (kind != Kind.LOAD_BALANCED) {
+            lock.lock();
+            try {
+                boolean known = false;
+                boolean all = true;
+                for (Server server : servers.values()) {
+                    if (server.hello != null) {
+                        known = true;
+                        all &= server.hello.containsKey("logicalSessionTimeoutMinutes")
+                                || server.hello.containsKey("arbiterOnly");
+                    }
+                }
+                if (known) {
+                    return all;
+                }
+            } finally {
+                lock.unlock();
+            }
+        }
         BsonDocument hello = writableHello();
         return hello.containsKey("logicalSessionTimeoutMinutes");
     }
@@ -957,6 +996,9 @@ public final class Topology implements AutoCloseable {
                 retriedAfter(retried, earlier, reply, attempt);
                 return reply;
             } catch (MongoException failed) {
+                if (earlier != null && failed instanceof MongoTimeoutException) {
+                    throw earlier;             // what went wrong, not that nobody was left to ask
+                }
                 earlier = failed;
                 retried = space.seclume.jfr.Observed.beginAttempt();
                 // Once without timeoutMS; with it, as often as the time allows
@@ -1032,7 +1074,9 @@ public final class Topology implements AutoCloseable {
                         return again;
                     } catch (MongoException again) {
                         // NoWritesPerformed: the retry did nothing, the earlier error says more.
-                        last = again.hasErrorLabel("NoWritesPerformed") ? last : again;
+                        // Nor does it say more that nobody was left to ask.
+                        last = again.hasErrorLabel("NoWritesPerformed")
+                                || again instanceof MongoTimeoutException ? last : again;
                         if (!retryableWrite(again) || !again(++attempt)) {
                             throw last;
                         }
@@ -1127,6 +1171,11 @@ public final class Topology implements AutoCloseable {
             BsonDocument command, String sequenceId, List<? extends BsonDocument> sequence,
             boolean read) {
         ServerPool server;
+        if (session != null && !session.inTransaction()) {
+            // Kept for a commit that is sent again; this is something else, and any router
+            // will do - the one of the last transaction may be gone.
+            session.unpin();
+        }
         try {
             server = session != null && session.pinned() != null ? session.pinned()
                     : select(preference);
@@ -1251,6 +1300,11 @@ public final class Topology implements AutoCloseable {
         if (gossip != null && kind != Kind.SINGLE) {
             decorated.put("$clusterTime", gossip);
         }
+        if (session != null && session.inTransaction()) {
+            // Before the answer, not with it: one that was lost left the transaction as if
+            // nothing had been sent - a commit then returned, and nothing was committed.
+            session.transactionSent();
+        }
         BsonDocument reply;
         try {
             reply = server.run(db, decorated, sequenceId, sequence);
@@ -1258,7 +1312,6 @@ public final class Topology implements AutoCloseable {
             observe(session, e.getResponse());
             failed(server, e);
             if (session != null && session.inTransaction()) {
-                session.transactionSent();
                 unpinIfTransient(session, e);
             }
             if (e.getErrorCode() == MAX_TIME_EXPIRED && Deadline.active()) {
@@ -1283,7 +1336,6 @@ public final class Topology implements AutoCloseable {
         }
         observe(session, reply);
         if (session != null && session.inTransaction()) {
-            session.transactionSent();
             if (reply.containsKey("recoveryToken")) {
                 session.recoveryToken(reply.getDocument("recoveryToken"));
             }
@@ -1403,12 +1455,13 @@ public final class Topology implements AutoCloseable {
     private static boolean retryableRead(MongoException e) {
         return e instanceof MongoSocketException
                 || (e instanceof MongoCommandException command
-                        && RETRYABLE_READ.contains(command.getErrorCode()))
-                || e instanceof MongoTimeoutException;
+                        && RETRYABLE_READ.contains(command.getErrorCode()));
     }
 
     private static boolean retryableWrite(MongoException e) {
-        if (e instanceof MongoSocketException || e instanceof MongoTimeoutException) {
+        // No server, or no connection, in the time there is for it: waiting for it again is
+        // not another try, it doubled the time.
+        if (e instanceof MongoSocketException) {
             e.addLabel(RETRYABLE_WRITE_ERROR);
             return true;
         }
@@ -1461,8 +1514,10 @@ public final class Topology implements AutoCloseable {
             try {
                 endTransaction(session, "commitTransaction", true);
             } catch (MongoException second) {
-                labelCommit(second);
-                throw second;
+                // That nobody was left to ask says less than what went wrong.
+                MongoException said = second instanceof MongoTimeoutException ? first : second;
+                labelCommit(said);
+                throw said;
             }
         }
     }
@@ -1562,8 +1617,10 @@ public final class Topology implements AutoCloseable {
         } catch (MongoSocketException e) {
             failed(server, e);
             session.markDirty();
-            if (kind == Kind.LOAD_BALANCED) {
-                session.unpin();               // a retried commit takes another connection
+            if (kind == Kind.LOAD_BALANCED || kind == Kind.SHARDED) {
+                // Sent again it takes another connection, or another router: with the recovery
+                // token any of them finishes it, and the one it was on may be gone.
+                session.unpin();
             }
             throw e;
         }

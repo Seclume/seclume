@@ -6,6 +6,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 
 import space.seclume.crypto.Ed25519;
+import space.seclume.internal.SecretMemoryArena;
 
 /**
  * NATS NKey seeds and {@code .creds} files decoded and signed in native memory.
@@ -42,7 +43,7 @@ final class NKeyOff {
      * raw NKey seed or a {@code .creds} file in {@code source}.
      */
     static char[] publicKey(MemorySegment source, int length) { // seclume-allow: the public key (U...) - public by definition
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment seed = arena.allocate(SEED_LENGTH);
             MemorySegment pub = arena.allocate(Ed25519.PUBLIC_KEY_LENGTH);
             MemorySegment framed = arena.allocate(1 + Ed25519.PUBLIC_KEY_LENGTH + 2);
@@ -71,7 +72,7 @@ final class NKeyOff {
         if (nonce == null) {
             throw new IllegalArgumentException("the NATS server challenge nonce cannot be null");
         }
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment seed = arena.allocate(SEED_LENGTH);
             MemorySegment msg = arena.allocate(nonce.length);
             MemorySegment sig = arena.allocate(Ed25519.SIGNATURE_LENGTH);

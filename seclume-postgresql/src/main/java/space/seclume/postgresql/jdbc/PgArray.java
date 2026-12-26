@@ -9,10 +9,6 @@ import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.sql.Types;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.LocalTime;
-import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -131,7 +127,10 @@ final class PgArray implements java.sql.Array {
             throw new SQLException("this Array has been freed");
         }
         if (parsed == null) {
-            parsed = PgArrayText.parse(text, PgOids.arrayDelimiter(elementOid));
+            parsed = text.startsWith("{") || text.startsWith("[")
+                    ? PgArrayText.parse(text, PgOids.arrayDelimiter(elementOid))
+                    : text.isBlank() ? List.of()           // an oidvector: 1 2 3
+                    : List.of((Object[]) text.strip().split(" +"));
         }
         return parsed;
     }
@@ -154,11 +153,16 @@ final class PgArray implements java.sql.Array {
             }
         }
         if (nested) {
-            Object[] out = new Object[to - from];
+            // Integer[][] and not Object[]: whoever casts gets what the element type says.
+            Object out = null;
             for (int i = from; i < to; i++) {
                 @SuppressWarnings("unchecked")
                 List<Object> inner = (List<Object>) level.get(i);
-                out[i - from] = build(inner, 0, inner.size());
+                Object built = build(inner, 0, inner.size());
+                if (out == null) {
+                    out = Array.newInstance(built.getClass(), to - from);
+                }
+                Array.set(out, i - from, built);
             }
             return out;
         }
@@ -193,14 +197,14 @@ final class PgArray implements java.sql.Array {
         return switch (elementOid) {
             case PgOids.BOOL -> Boolean.class;
             case PgOids.INT2 -> Short.class;
-            case PgOids.INT4, PgOids.OID -> Integer.class;
-            case PgOids.INT8 -> Long.class;
+            case PgOids.INT4 -> Integer.class;
+            case PgOids.INT8, PgOids.OID -> Long.class;           // an oid has 32 bits, unsigned
             case PgOids.FLOAT4 -> Float.class;
             case PgOids.FLOAT8 -> Double.class;
             case PgOids.NUMERIC -> BigDecimal.class;
             case PgOids.BYTEA -> byte[].class;
             case PgOids.DATE -> Date.class;
-            case PgOids.TIME -> Time.class;
+            case PgOids.TIME, PgOids.TIMETZ -> Time.class;
             case PgOids.TIMESTAMP, PgOids.TIMESTAMPTZ -> Timestamp.class;
             case PgOids.UUID -> UUID.class;
             default -> String.class;
@@ -208,13 +212,17 @@ final class PgArray implements java.sql.Array {
     }
 
     /**
-     * One element, from its text form to the Java type.
-     *
-     * <p>The timestamp types go through {@code java.time} rather than through
-     * {@code Timestamp.valueOf}, because the latter reads the text in the
-     * JVM's default zone and would make the same array come back differently
-     * on two machines.
+     * A date or a time as a column of its type holds it: {@code infinity}, a year before 1 or
+     * after 9999 and 24:00 are read there, and were refused here.
      */
+    private ResultSet asColumn(String value) throws SQLException {
+        ResultSet column = new ListResultSet(new String[] {"VALUE"}, new int[] {getBaseType()},
+                new String[] {getBaseTypeName()}, List.<Object[]>of(new Object[] {value}));
+        column.next();
+        return column;
+    }
+
+    /** One element, from its text form to the Java type. */
     private Object convert(String value) throws SQLException {
         if (value == null) {
             return null;
@@ -223,39 +231,23 @@ final class PgArray implements java.sql.Array {
             return switch (elementOid) {
                 case PgOids.BOOL -> value.equals("t") || value.equals("true") || value.equals("1");
                 case PgOids.INT2 -> Short.valueOf(value);
-                case PgOids.INT4, PgOids.OID -> Integer.valueOf(value);
-                case PgOids.INT8 -> Long.valueOf(value);
+                case PgOids.INT4 -> Integer.valueOf(value);
+                case PgOids.INT8, PgOids.OID -> Long.valueOf(value);
                 case PgOids.FLOAT4 -> Float.valueOf(value);
                 case PgOids.FLOAT8 -> Double.valueOf(value);
                 case PgOids.NUMERIC -> new BigDecimal(value);
                 case PgOids.BYTEA -> bytes(value);
-                case PgOids.DATE -> Date.valueOf(LocalDate.parse(value));
-                case PgOids.TIME -> Time.valueOf(LocalTime.parse(value));
-                case PgOids.TIMESTAMP -> Timestamp.valueOf(
-                        LocalDateTime.parse(value.replace(' ', 'T')));
-                case PgOids.TIMESTAMPTZ -> Timestamp.from(
-                        OffsetDateTime.parse(withColonInOffset(value.replace(' ', 'T'))).toInstant());
+                case PgOids.DATE -> asColumn(value).getDate(1);
+                case PgOids.TIME, PgOids.TIMETZ -> asColumn(value).getTime(1);
+                case PgOids.TIMESTAMP, PgOids.TIMESTAMPTZ -> asColumn(value).getTimestamp(1);
                 case PgOids.UUID -> UUID.fromString(value);
                 default -> value;
             };
-        } catch (RuntimeException notThatType) {
+        } catch (RuntimeException | SQLException notThatType) {
             // Without the value: it may be anything, and messages are logged.
             throw new SQLException("an array element is not a " + getBaseTypeName(),
                     "22018", notThatType);
         }
-    }
-
-    /**
-     * PostgreSQL writes the zone as {@code +02}, and {@code OffsetDateTime}
-     * wants {@code +02:00}. Two characters, and without them every
-     * {@code timestamptz} array fails to parse.
-     */
-    private static String withColonInOffset(String value) {
-        int sign = Math.max(value.lastIndexOf('+'), value.lastIndexOf('-'));
-        if (sign > 10 && value.length() - sign == 3) {
-            return value + ":00";
-        }
-        return value;
     }
 
     /** {@code bytea} inside an array, in the same two texts as outside one. */

@@ -204,12 +204,23 @@ public final class DriverXaConnection implements XAConnection {
             });
         }
 
+        private boolean reported;
+
+        private boolean brokeUnseen() {
+            try {
+                return !reported && session.isClosed();
+            } catch (SQLException cannotSay) {
+                return true;
+            }
+        }
+
         /** A broken line, not a rejected statement - only that one is fatal. */
         private void report(SQLException failure) {
             String state = failure.getSQLState();
             if (state == null || !state.startsWith("08")) {
                 return;
             }
+            reported = true;
             ConnectionEvent event = new ConnectionEvent(DriverXaConnection.this, failure);
             for (ConnectionEventListener listener : listeners) {
                 listener.connectionErrorOccurred(event);
@@ -226,6 +237,11 @@ public final class DriverXaConnection implements XAConnection {
                 detached = true;
                 if (session instanceof Fronted fronted) {
                     fronted.front(null);
+                }
+                // One that broke under a statement: statements are the session's own and tell
+                // nobody, and the container kept the connection for its next user.
+                if (!closed && brokeUnseen()) {
+                    report(new SQLException("the connection to the server is gone", "08006"));
                 }
                 ConnectionEvent event = new ConnectionEvent(DriverXaConnection.this);
                 for (ConnectionEventListener listener : listeners) {

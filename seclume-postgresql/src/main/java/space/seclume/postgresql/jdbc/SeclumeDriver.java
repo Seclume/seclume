@@ -55,6 +55,7 @@ public final class SeclumeDriver implements Driver {
         PgSession.Settings settings = SeclumeUrl.settings(url, properties);
         boolean pooler = SeclumeUrl.transactionPooler(url, properties);
         PgSession.Autosave autosave = SeclumeUrl.autosaveMode(SeclumeUrl.autosave(url, properties));
+        boolean typed = SeclumeUrl.typedParameters(SeclumeUrl.parameterTypes(url, properties));
         PgConnection connection = new PgConnection(space.seclume.internal.TrustChoice.using(
                 space.seclume.internal.TrustChoice.of(url, properties),
                 () -> space.seclume.internal.Transports.using(
@@ -63,6 +64,7 @@ public final class SeclumeDriver implements Driver {
                 SeclumeUrl.statementCacheSize(url, properties));
         connection.transactionPooler(pooler);
         connection.rewriteBatchedInserts(SeclumeUrl.rewriteBatchedInserts(url, properties));
+        connection.typedParameters(typed);
         connection.session().autosave(autosave);
         return connection;
     }
@@ -90,6 +92,9 @@ public final class SeclumeDriver implements Driver {
             info("autosave", "never (the default), always or conservative, as pgjdbc's: what a "
                     + "failed statement in a transaction takes back - itself, or only a plan the "
                     + "server no longer runs, which then runs again", false),
+            info("parameterTypes", "java (the default): numbers, booleans, bytes and UUIDs are "
+                    + "announced as what they are, as pgjdbc does; unspecified: the server says "
+                    + "what a parameter is", false),
             info("options", "startup settings, -c name=value, as pgjdbc's: the session's own "
                     + "defaults, kept by a pool's RESET ALL", false),
             info("replication", "database for a logical replication connection - see "

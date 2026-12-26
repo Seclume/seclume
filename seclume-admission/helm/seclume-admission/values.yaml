@@ -10,7 +10,10 @@ imagePullSecrets: []
 replicaCount: 2
 
 # How the webhook's serving certificate is made:
-#   selfSigned      - a CA made by Helm, kept across upgrades (the default)
+#   selfSigned      - a CA made by Helm, kept across upgrades (the default).
+#                     Only where Helm itself installs: "helm template" and Argo CD
+#                     render without the cluster, do not see the CA made before and
+#                     make a new one each time - take one of the other two there.
 #   certManager     - cert-manager issues it and injects the CA bundle
 #   existingSecret  - a kubernetes.io/tls secret you provide, with caBundle below
 tls:

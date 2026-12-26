@@ -335,4 +335,185 @@ class DumpFolderTest {
         assumeFalse(Files.isReadable(file), "root reads every file");
         return () -> { };
     }
+
+    /**
+     * A dump is written when the heap has run out, and redacting it needs some: the error ended
+     * the thread that watches, and this dump and every later one kept their secrets.
+     */
+    @Test
+    void aJvmWithoutMemoryTriesAgain(@TempDir Path folder) throws Exception {
+        int[] opened = {0};
+        int[] fails = {2};
+        OffHeapSecrets noMemoryAtFirst = () -> {
+            if (opened[0]++ < fails[0]) {
+                throw new OutOfMemoryError("Java heap space");
+            }
+            return new OffHeapSecrets.Opened() {
+                @Override
+                public List<OffHeapSecrets.Needle> needles() {
+                    return List.of();
+                }
+
+                @Override
+                public void close() {
+                }
+            };
+        };
+        DumpFolder.Settings settings = new DumpFolder.Settings(List.of(), true, Set.of(), true,
+                noMemoryAtFirst);
+        List<DumpFolder.Outcome> told = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder, settings, java.time.Duration.ofHours(1),
+                told::add)) {
+            Files.write(folder.resolve("java_pid1.hprof"), dump("ghp_" + alnum(36), true));
+            assertEquals(0, watch.checkNow());
+            assertEquals(0, watch.checkNow());
+            assertEquals(0, watch.checkNow());
+            assertEquals(1, told.size(), "said once, not at every look");
+            assertFalse(told.get(0).deleted(), "the dump is not why");
+            assertTrue(told.get(0).describe().contains("tried again"), told.get(0).describe());
+            assertEquals(1, watch.checkNow());
+            assertTrue(told.get(1).ok(), told.get(1).describe());
+
+            // With no memory for good it is one that cannot be redacted, and goes.
+            opened[0] = 0;
+            fails[0] = Integer.MAX_VALUE;
+            Files.write(folder.resolve("java_pid2.hprof"), dump("ghp_" + alnum(36), true));
+            int looks = 1;
+            for (watch.checkNow(); watch.checkNow() == 0; looks++) {
+                assertTrue(looks < 50, "tried for ever");
+            }
+            assertTrue(told.getLast().deleted());
+            assertFalse(Files.exists(folder.resolve("java_pid2.hprof")));
+        }
+        // Asked for once, there is no next time.
+        Path dump = Files.write(folder.resolve("java_pid3.hprof"), dump("ghp_" + alnum(36), true));
+        assertTrue(DumpFolder.redact(dump, settings).deleted());
+    }
+
+    /** The watch goes on whatever its listener throws and whatever a look runs into. */
+    @Test
+    void theWatchOutlivesItsListener(@TempDir Path folder) throws Exception {
+        java.util.concurrent.CountDownLatch told = new java.util.concurrent.CountDownLatch(2);
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder, DumpFolder.Settings.discovery(Set.of()),
+                java.time.Duration.ofMillis(100), outcome -> {
+                    told.countDown();
+                    throw told.getCount() == 1 ? new IllegalStateException("mine")
+                            : new IllegalArgumentException("mine");
+                })) {
+            assertEquals(0, watch.checkNow());
+            for (long left = 1; left >= 0; left--) {
+                Files.write(folder.resolve("java_pid" + left + ".hprof"),
+                        dump("ghp_" + alnum(36), true));
+                long until = System.nanoTime() + 20_000_000_000L;
+                while (told.getCount() > left && System.nanoTime() < until) {
+                    Thread.sleep(20);
+                }
+            }
+            assertEquals(0, told.getCount());
+        }
+    }
+
+    /** {@code HeapDumpGzipLevel} packs the dump: it was never taken on, and nobody was told. */
+    @Test
+    void aPackedDumpIsSaidNotToBeRedacted(@TempDir Path folder) throws Exception {
+        byte[] whole = dump("ghp_" + alnum(36), true);
+        java.io.ByteArrayOutputStream packed = new java.io.ByteArrayOutputStream();
+        try (var gzip = new java.util.zip.GZIPOutputStream(packed)) {
+            gzip.write(whole);
+        }
+        Files.write(folder.resolve("java_pid1.hprof.gz"), packed.toByteArray());
+        Files.write(folder.resolve("java_pid2.hprof"), packed.toByteArray());
+        List<DumpFolder.Outcome> outcomes = DumpFolder.redactAll(folder,
+                DumpFolder.Settings.discovery(Set.of()));
+        assertEquals(2, outcomes.size());
+        for (DumpFolder.Outcome outcome : outcomes) {
+            assertFalse(outcome.ok());
+            assertTrue(outcome.describe().contains("packed with gzip"), outcome.describe());
+            assertTrue(Files.exists(outcome.original()));
+        }
+        DumpFolder.Settings strict = new DumpFolder.Settings(List.of(), true, Set.of(), true);
+        // Written just now: whoever writes it may not be done, and nothing in it says so.
+        for (DumpFolder.Outcome young : DumpFolder.redactAll(folder, strict)) {
+            assertFalse(young.deleted());
+            assertTrue(young.describe().contains("not deleted yet"), young.describe());
+        }
+        List<DumpFolder.Outcome> told = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder, strict,
+                java.time.Duration.ofHours(1), told::add)) {
+            for (int look = 0; look < 12; look++) {
+                assertEquals(0, watch.checkNow());
+            }
+            assertEquals(List.of(), told);
+            for (String name : names(folder)) {
+                Files.setLastModifiedTime(folder.resolve(name), java.nio.file.attribute.FileTime
+                        .from(java.time.Instant.now().minusSeconds(61)));
+            }
+            assertEquals(2, watch.checkNow());
+            assertTrue(told.size() == 2 && told.stream().allMatch(DumpFolder.Outcome::deleted));
+        }
+        assertEquals(List.of(), names(folder));
+        // Redacted, and packed since: nothing to be done about it, and nothing to be deleted.
+        Files.write(folder.resolve("app-20261225T000000Z.redacted.hprof.gz"), packed.toByteArray());
+        assertEquals(List.of(), DumpFolder.candidates(folder, name -> true));
+        assertEquals(List.of(), DumpFolder.unfinished(folder));
+        Files.delete(folder.resolve("app-20261225T000000Z.redacted.hprof.gz"));
+        String[][] formats = {{"zip", "504b0304"}, {"zstd", "28b52ffd"}, {"xz", "fd377a585a00"},
+            {"lz4", "04224d18"}, {"bzip2", "425a6839"}, {null, "4a415641"}, {null, "1f"}, {null, ""}};
+        for (String[] format : formats) {
+            assertEquals(format[0], DumpFolder.packedAs(Files.write(folder.resolve("x"),
+                    java.util.HexFormat.of().parseHex(format[1]))));
+        }
+    }
+
+    /** A JVM killed over its dump leaves one without an end, and what is in it stays. */
+    @Test
+    void aDumpThatIsNeverFinishedIsSaid(@TempDir Path folder) throws Exception {
+        byte[] whole = dump("ghp_" + alnum(36), true);
+        Path cut = Files.write(folder.resolve("java_pid1.hprof"),
+                Arrays.copyOf(whole, whole.length - 9));
+        assertEquals(List.of(cut), DumpFolder.unfinished(folder));
+        List<DumpFolder.Outcome> told = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder,
+                DumpFolder.Settings.discovery(Set.of()), java.time.Duration.ofSeconds(20),
+                told::add)) {
+            for (int look = 0; look < 3; look++) {
+                watch.checkNow();
+            }
+            assertEquals(0, told.size(), "it may be being written");
+            for (int look = 0; look < 5; look++) {
+                watch.checkNow();
+            }
+            assertEquals(1, told.size());
+            assertTrue(told.get(0).describe().contains("not grown for a minute"),
+                    told.get(0).describe());
+            Files.write(cut, whole);
+            watch.checkNow();
+            assertEquals(1, watch.checkNow());
+            assertTrue(told.get(1).ok(), told.get(1).describe());
+        }
+        assertEquals(List.of(), DumpFolder.unfinished(folder));
+    }
+
+    /** While what to look for cannot be read, a dump waits: a copy with a rotated secret is none. */
+    @Test
+    void aDumpWaitsForWhatIsToBeLookedFor(@TempDir Path folder) throws Exception {
+        boolean[] known = {false};
+        List<DumpFolder.Outcome> told = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (DumpFolder.Watch watch = DumpFolder.watch(folder, name -> false, () -> {
+            if (!known[0]) {
+                throw new IllegalStateException("a secret file cannot be read");
+            }
+            return DumpFolder.Settings.discovery(Set.of());
+        }, java.time.Duration.ofHours(1), told::add)) {
+            Files.write(folder.resolve("java_pid1.hprof"), dump("ghp_" + alnum(36), true));
+            for (int look = 0; look < 4; look++) {
+                assertEquals(0, watch.checkNow());
+            }
+            assertEquals(1, told.size());
+            assertTrue(told.get(0).describe().contains("cannot be read"), told.get(0).describe());
+            known[0] = true;
+            assertEquals(1, watch.checkNow());
+            assertTrue(told.get(1).ok());
+        }
+    }
 }

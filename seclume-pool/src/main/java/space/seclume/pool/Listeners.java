@@ -17,31 +17,34 @@ final class Listeners implements PoolListener {
         return all.length == 0 ? null : all.length == 1 ? all[0] : new Listeners(all);
     }
 
+    /** Each is told, whatever the one before it throws. */
+    private void each(java.util.function.Consumer<PoolListener> event) {
+        for (PoolListener listener : all) {
+            try {
+                event.accept(listener);
+            } catch (Throwable ignored) {
+                // Its own data point; see SeclumePool.tell.
+            }
+        }
+    }
+
     @Override
     public void acquired(long waitedNanos) {
-        for (PoolListener listener : all) {
-            listener.acquired(waitedNanos);
-        }
+        each(listener -> listener.acquired(waitedNanos));
     }
 
     @Override
     public void released(long heldNanos) {
-        for (PoolListener listener : all) {
-            listener.released(heldNanos);
-        }
+        each(listener -> listener.released(heldNanos));
     }
 
     @Override
     public void opened(long tookNanos) {
-        for (PoolListener listener : all) {
-            listener.opened(tookNanos);
-        }
+        each(listener -> listener.opened(tookNanos));
     }
 
     @Override
     public void resetRefused() {
-        for (PoolListener listener : all) {
-            listener.resetRefused();
-        }
+        each(PoolListener::resetRefused);
     }
 }

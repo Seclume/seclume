@@ -165,12 +165,12 @@ final class Placeholders {
                 name = Integer.toString(found.size());              // positional
             } else if (dialect == Dialect.SQLSERVER && c == '@' && i + 1 < n
                     && isNameStart(sql.charAt(i + 1)) && (i == 0 || sql.charAt(i - 1) != '@')) {
-                next = nameEnd(sql, i + 1);
+                next = nameEnd(sql, i + 1, "$#@");
                 name = sql.substring(i + 1, next).toLowerCase(Locale.ROOT);
             } else if (dialect == Dialect.ORACLE && c == ':' && i + 1 < n
                     && (isNameStart(sql.charAt(i + 1)) || Character.isDigit(sql.charAt(i + 1)))
                     && (i == 0 || sql.charAt(i - 1) != ':')) {
-                next = nameEnd(sql, i + 1);
+                next = nameEnd(sql, i + 1, "$#");
                 name = sql.substring(i + 1, next).toLowerCase(Locale.ROOT);
             }
             if (name == null) {
@@ -232,9 +232,14 @@ final class Placeholders {
         }
         if (c == '[' && dialect == Dialect.SQLSERVER) {
             int close = sql.indexOf(']', i + 1);
+            while (close >= 0 && close + 1 < n && sql.charAt(close + 1) == ']') {
+                close = sql.indexOf(']', close + 2);          // doubled: part of the name
+            }
             return close < 0 ? n : close + 1;
         }
-        if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-') {
+        if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-'
+                // To MySQL a comment begins behind "-- ": in 5--1 there are two signs.
+                && (dialect != Dialect.MYSQL || i + 2 >= n || sql.charAt(i + 2) <= ' ')) {
             int line = sql.indexOf('\n', i);
             return line < 0 ? n : line + 1;
         }
@@ -243,8 +248,8 @@ final class Placeholders {
             return line < 0 ? n : line + 1;
         }
         if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {
-            int close = sql.indexOf("*/", i + 2);
-            return close < 0 ? n : close + 2;
+            return commentEnd(sql, i, dialect == Dialect.POSTGRESQL
+                    || dialect == Dialect.SQLSERVER);
         }
         if (c == '$' && dialect == Dialect.POSTGRESQL && i + 1 < n
                 && !Character.isDigit(sql.charAt(i + 1)) && !inIdentifier(sql, i)) {
@@ -341,12 +346,34 @@ final class Placeholders {
         return j;
     }
 
-    private static int nameEnd(String sql, int from) {
+    /** The end of a name, of letters, digits, the underscore and {@code others}. */
+    private static int nameEnd(String sql, int from, String others) {
         int j = from;
-        while (j < sql.length() && isNamePart(sql.charAt(j))) {
+        while (j < sql.length() && (isNamePart(sql.charAt(j))
+                || others.indexOf(sql.charAt(j)) >= 0)) {
             j++;
         }
         return j;
+    }
+
+    /** Behind the comment that begins at {@code i}; to some servers it may hold others. */
+    private static int commentEnd(String sql, int i, boolean nested) {
+        int depth = 1;
+        int at = i + 2;
+        while (at + 1 < sql.length()) {
+            if (sql.startsWith("*/", at)) {
+                at += 2;
+                if (--depth == 0) {
+                    return at;
+                }
+            } else if (nested && sql.startsWith("/*", at)) {
+                depth++;
+                at += 2;
+            } else {
+                at++;
+            }
+        }
+        return sql.length();
     }
 
     private static boolean isNameStart(char c) {

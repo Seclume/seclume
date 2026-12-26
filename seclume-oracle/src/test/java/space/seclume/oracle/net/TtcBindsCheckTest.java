@@ -20,4 +20,44 @@ class TtcBindsCheckTest {
         assertDoesNotThrow(() -> TtcBinds.check("text"));
         assertDoesNotThrow(() -> TtcBinds.check(java.time.LocalDate.EPOCH));
     }
+
+    /** How far one description fits: a null has any type, and a row what it has been given. */
+    @Test
+    void theRowsOfABatchAreAlikeUpToAnotherType() throws SQLException {
+        java.util.List<Object[]> rows = java.util.List.of(new Object[] {null, "a"},
+                new Object[] {1, null}, new Object[] {2, "b"}, new Object[] {"3", "c"},
+                new Object[] {null, "d"});
+        assertEquals(3, TtcBinds.alike(rows, 0));
+        assertEquals(5, TtcBinds.alike(rows, 3));
+        assertEquals(5, TtcBinds.alike(rows, 4));
+        java.util.List<Object[]> uneven = java.util.List.of(new Object[] {1, "a"},
+                new Object[] {1}, new Object[] {1, "a", 7});
+        assertEquals(3, TtcBinds.alike(uneven, 0));
+    }
+
+    /** The shorter forms write what the whole one does. */
+    @Test
+    void theDescriptionIsTheSameHoweverItIsAskedFor() throws SQLException {
+        assertEquals(described(null), described(TtcDataTypes.FIELD_VERSION));
+        org.junit.jupiter.api.Assertions.assertNotEquals("", described(null));
+    }
+
+    private static String described(Integer version) throws SQLException {
+        TtcBinds binds = new TtcBinds();
+        binds.setAll(new Object[] {7, "text"});
+        long[] sizes = new long[2];
+        binds.measure(sizes, new Object[2]);
+        try (space.seclume.internal.WireBuffer out = new space.seclume.internal.WireBuffer(4096)) {
+            if (version == null) {
+                binds.putDescriptors(out, sizes);
+            } else {
+                binds.putDescriptors(out, sizes, null, version);
+            }
+            StringBuilder written = new StringBuilder();
+            for (int i = 0; i < out.position(); i++) {
+                written.append(Integer.toHexString(out.getByte(i) & 0xff)).append(' ');
+            }
+            return written.toString();
+        }
+    }
 }

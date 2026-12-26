@@ -667,7 +667,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 self.signaled = false;
                 if ((refused == null || System.nanoTime() - retryAt >= 0) && permits.tryAcquire()) {
                     try {
-                        return newEntry();
+                        return space.seclume.internal.Transports.within(deadline, this::newEntry);
                     } catch (java.sql.SQLTransientException e) {
                         permits.release();
                         refused = e;
@@ -859,8 +859,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
         try {
             event.accept(told);
-        } catch (RuntimeException ignored) {
-            // The pool's work is done either way; a lost data point is all it costs.
+        } catch (Throwable ignored) {
+            // The pool's work is done either way; a lost data point is all it costs. An Error
+            // as well: a class missing in a metrics library took a connection each time.
         }
     }
 
@@ -1192,6 +1193,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 throw new SQLException("this pool is closed", "08003");
             }
             entry = new PoolEntry(connection);
+            if (ownNetworkTimeout < 0) { // mutation-equivalent: (< to <=) asked again, a connection of the same pool says 0 again
+                ownNetworkTimeout = networkTimeoutOf(connection);
+            }
             entry.credential(credentialTimes());
         } catch (Throwable failure) {
             // Anything between the login and the entry - the capacity probe,
@@ -1480,6 +1484,36 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
 
     // ---- handing a connection on ------------------------------------------
 
+    /** The network timeout of the connections this pool opens, once it has opened one. */
+    private volatile int ownNetworkTimeout = -1;
+
+    /**
+     * The isolation level a connection's sessions begin with. Not the one it has: that is what
+     * the borrower chose before it was handed over, and every later one here had it for the
+     * default. From a driver that does not say, there is no other.
+     */
+    private static int defaultIsolationOf(Connection connection) throws SQLException {
+        try {
+            return connection.getMetaData().getDefaultTransactionIsolation();
+        } catch (SQLException | RuntimeException saysNothing) {
+            return connection.getTransactionIsolation();
+        }
+    }
+
+    /** What a connection taken in goes back to at its return. */
+    int ownNetworkTimeout() {
+        return Math.max(0, ownNetworkTimeout);
+    }
+
+    /** A connection's network timeout; 0, which is none, from a driver that has not got one. */
+    static int networkTimeoutOf(Connection connection) {
+        try {
+            return connection.getNetworkTimeout();
+        } catch (SQLException | RuntimeException | AbstractMethodError notOffered) {
+            return 0;
+        }
+    }
+
     /** Connections taken in by {@link #adopt}. */
     private final LongAdder adopted = new LongAdder();
     /** Connections given up by {@link #detach}. */
@@ -1560,7 +1594,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             java.util.Iterator<PoolEntry> standing = entries.iterator();
             PoolEntry template = standing.hasNext() ? standing.next() : null;
             PoolEntry made = template == null
-                    ? new PoolEntry(connection, true, false, connection.getTransactionIsolation())
+                    ? new PoolEntry(connection, true, false, defaultIsolationOf(connection))
                     : new PoolEntry(connection, template.initialAutoCommit(),
                             template.initialReadOnly(), template.initialIsolation());
             made.credential(credentialTimes());

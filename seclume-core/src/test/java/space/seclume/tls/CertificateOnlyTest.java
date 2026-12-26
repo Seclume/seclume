@@ -194,7 +194,8 @@ class CertificateOnlyTest {
             assertEquals(serverPin, TrustChoice.pinOf(presented));
             assertFalse(loggedIn.get(), "the connection went on past the handshake");
             assertEquals(0, server.receivedWhenDone(), "bytes reached the server after the handshake");
-            assertTrue(server.handshook.get(), "the server finished its handshake");
+            assertEquals(stack == TlsStack.JSSE, server.handshook.get(),
+                    "the own stack ends where the certificate is, the JDK's after the handshake");
         }
     }
 

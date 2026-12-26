@@ -100,7 +100,7 @@ class VaultSecretProviderTest {
         private final List<String> requests = new CopyOnWriteArrayList<>();
         private final AtomicInteger served = new AtomicInteger();
         private final List<String> bodies;
-        private final int status;
+        private volatile int status;
         private volatile boolean stopped;
 
         FakeVault(int status, String... bodies) throws IOException {
@@ -784,6 +784,103 @@ class VaultSecretProviderTest {
             assertTrue(SecretScope.open() <= open - 1, "the cached credential survived");
             assertEquals("cached", read(provider));
             assertEquals(2, vault.served(), "fetched again after the checkpoint");
+        }
+    }
+
+    /**
+     * KV version 1 names a duration - 32 days by default - and no lease. Taken for one, a
+     * rotated password was not seen for sixteen days. A shorter one is when to read again.
+     */
+    @Test
+    void theDurationOfKvVersion1IsNoLease() throws Exception {
+        String answer = "{\"lease_id\":\"\",\"renewable\":false,\"lease_duration\":%d,"
+                + "\"data\":{\"password\":\"%s\"}}";
+        MovingClock clock = new MovingClock(Instant.parse("2026-11-07T09:00:00Z"));
+        try (FakeVault vault = new FakeVault(200, answer.formatted(2_764_800, "first"),
+                answer.formatted(5, "second"), answer.formatted(5, "third"));
+             VaultSecretProvider provider = provider(vault, "secret/app", clock)) {
+            assertEquals("first", read(provider));
+            assertEquals(null, provider.credentialsValidUntil(), "it does not end");
+            clock.advance(Duration.ofSeconds(59));
+            assertEquals("first", read(provider));
+            clock.advance(Duration.ofSeconds(1));
+            assertEquals("second", read(provider));
+            clock.advance(Duration.ofSeconds(4));
+            assertEquals("second", read(provider));
+            clock.advance(Duration.ofSeconds(1));
+            assertEquals("third", read(provider));
+        }
+    }
+
+    /**
+     * A Vault that restarts, is sealed or a standby: what is in hand is still good, and every
+     * new connection failed for as long as it took. One that says no is believed.
+     */
+    @Test
+    void whileVaultDoesNotAnswerWhatIsInHandIsUsed() throws Exception {
+        MovingClock clock = new MovingClock(Instant.parse("2026-11-07T09:00:00Z"));
+        try (FakeVault vault = new FakeVault(200, "{\"lease_id\":\"\",\"lease_duration\":0,"
+                + "\"data\":{\"data\":{\"password\":\"stored\"}}}");
+             VaultSecretProvider provider = provider(vault, "secret/data/app", clock)) {
+            assertEquals("stored", read(provider));
+            for (int status : new int[] {503, 429, 500}) {
+                vault.status = status;
+                clock.advance(Duration.ofMinutes(2));
+                int before = vault.served();
+                assertEquals("stored", read(provider));
+                clock.advance(Duration.ofSeconds(4));
+                assertEquals("stored", read(provider));
+                assertEquals(before + 1, vault.served(), "left alone for a few seconds");
+            }
+            clock.advance(Duration.ofSeconds(1));
+            vault.status = 403;
+            assertThrows(SecretUnavailableException.class, () -> read(provider));
+            vault.status = 200;
+            assertEquals("stored", read(provider));
+        }
+    }
+
+    /** A leased one is good until its end, and not a second longer. */
+    @Test
+    void aLeaseIsUsedToItsEndWhileVaultDoesNotAnswer() throws Exception {
+        MovingClock clock = new MovingClock(Instant.parse("2026-11-07T09:00:00Z"));
+        try (FakeVault vault = new FakeVault(200, "{\"lease_id\":\"database/creds/app/y\","
+                + "\"renewable\":false,\"lease_duration\":3600,"
+                + "\"data\":{\"password\":\"leased\"}}");
+             VaultSecretProvider provider = provider(vault, "database/creds/app", clock)) {
+            assertEquals("leased", read(provider));
+            vault.status = 503;
+            clock.advance(Duration.ofSeconds(1801));
+            assertEquals("leased", read(provider));
+            int asked = vault.served();
+            clock.advance(Duration.ofSeconds(4));
+            assertEquals("leased", read(provider));
+            assertEquals(asked, vault.served(), "left alone for a few seconds");
+            clock.advance(Duration.ofSeconds(1));
+            assertEquals("leased", read(provider));
+            assertTrue(vault.served() > asked);
+            clock.advance(Duration.ofSeconds(3600 - 1806));
+            SecretUnavailableException ended = assertThrows(SecretUnavailableException.class,
+                    () -> read(provider));
+            assertTrue(ended.getMessage().contains("503"), ended.getMessage());
+        }
+    }
+
+    /** With nothing in hand there is nothing to go on with. */
+    @Test
+    void aVaultThatNeverAnsweredIsAFailure() throws Exception {
+        MovingClock clock = new MovingClock(Instant.parse("2026-11-07T09:00:00Z"));
+        try (FakeVault vault = new FakeVault(503, "{}");
+             VaultSecretProvider provider = provider(vault, "app", clock)) {
+            SecretUnavailableException sealed = assertThrows(SecretUnavailableException.class,
+                    () -> read(provider));
+            assertTrue(sealed.getMessage().contains("503"), sealed.getMessage());
+        }
+        try (VaultSecretProvider provider = new VaultSecretProvider("https://127.0.0.1:1", "app",
+                "password", tokenProvider("hvs.testtoken"), null, false, 2_000, 256, clock)) {
+            SecretUnavailableException gone = assertThrows(SecretUnavailableException.class,
+                    () -> read(provider));
+            assertTrue(gone.getMessage().contains("cannot reach Vault"), gone.getMessage());
         }
     }
 }

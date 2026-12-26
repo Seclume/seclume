@@ -307,11 +307,23 @@ public final class TtcBinds {
     /** The same for a server of {@code fieldVersion}: before 12.2 there is no oaccolid. */
     public void putDescriptors(WireBuffer out, long[] sizes, int fieldVersion)
             throws SQLException {
+        putDescriptors(out, sizes, null, fieldVersion);
+    }
+
+    /**
+     * The same for the rows of a batch.
+     *
+     * @param likes per variable a value of the rows that says its type, as {@link #measure}
+     *              found it; null where every row has a null
+     */
+    void putDescriptors(WireBuffer out, long[] sizes, Object[] likes, int fieldVersion)
+            throws SQLException {
         bigChunks = TtcParameters.bigChunks(fieldVersion);
         messageRules = null;                           // a new message, a fresh look
         described = new boolean[values.size()];
         for (int index = 0; index < values.size(); index++) {
-            Object value = values.get(index);
+            Object value = likes == null || likes[index] == null ? values.get(index)
+                    : likes[index];
             int type = value instanceof Output output ? output.type() : typeOf(value);
             long size = value instanceof Output
                     ? outputBufferSize(type)
@@ -492,11 +504,40 @@ public final class TtcBinds {
      * How much room this row would need per variable - for a batch that has
      * to describe them all with one size.
      */
-    public void measure(long[] sizes) throws SQLException {
+    public void measure(long[] sizes, Object[] likes) throws SQLException {
         for (int index = 0; index < values.size() && index < sizes.length; index++) {
             Object value = values.get(index);
             sizes[index] = Math.max(sizes[index], bufferSizeOf(value, typeOf(value)));
+            if (likes[index] == null) {
+                likes[index] = value;
+            }
         }
+    }
+
+    /**
+     * How far the rows of a batch go from {@code from} on that one description fits: with one
+     * type for each variable, whatever its nulls. The description was the last row's, and a
+     * null there made every number of the column a text to the server.
+     *
+     * @return behind the last of them
+     */
+    public static int alike(java.util.List<Object[]> rows, int from) throws SQLException {
+        Object[] first = rows.get(from);
+        int[] types = new int[first.length]; // seclume-allow: type codes, not a secret
+        for (int row = from; row < rows.size(); row++) {
+            Object[] values = rows.get(row);
+            for (int i = 0; i < types.length && i < values.length; i++) {
+                if (values[i] == null) {
+                    continue;
+                }
+                int type = typeOf(values[i]);
+                if (types[i] != 0 && types[i] != type) {
+                    return row;
+                }
+                types[i] = type;
+            }
+        }
+        return rows.size();
     }
 
     /**

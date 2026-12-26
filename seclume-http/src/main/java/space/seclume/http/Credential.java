@@ -33,14 +33,14 @@ final class Credential {
     static void write(HttpWire wire, HttpSettings settings) throws IOException {
         String headText = settings.headerName + ": " + settings.prefix;
         byte[] head = headText.getBytes(StandardCharsets.ISO_8859_1); // seclume-allow: the header name and its fixed prefix, e.g. 'Authorization: Bearer ' - the secret follows off the heap
-        try (SecretScope secret = SecretScope.fromProvider(settings.secret)) {
+        try (SecretScope secret = SecretScope.fromProviderConfined(settings.secret)) {
             requireOneLine(secret);
             if (settings.auth == HttpSettings.Auth.BASIC) {
                 basic(wire, settings, head, secret);
                 return;
             }
             int length = head.length + secret.length() + 2;
-            try (SecretScope line = SecretScope.allocate(length)) {
+            try (SecretScope line = SecretScope.allocateConfined(length)) {
                 MemorySegment out = line.segment();
                 MemorySegment.copy(head, 0, out, ValueLayout.JAVA_BYTE, 0, head.length);
                 MemorySegment.copy(secret.segment(), 0, out, head.length, secret.length());
@@ -55,13 +55,13 @@ final class Credential {
                               SecretScope password) throws IOException {
         byte[] user = settings.user.getBytes(StandardCharsets.UTF_8); // seclume-allow: the user name, which is public
         int rawLength = user.length + 1 + password.length();
-        try (SecretScope raw = SecretScope.allocate(rawLength)) {
+        try (SecretScope raw = SecretScope.allocateConfined(rawLength)) {
             MemorySegment at = raw.segment();
             MemorySegment.copy(user, 0, at, ValueLayout.JAVA_BYTE, 0, user.length);
             at.set(ValueLayout.JAVA_BYTE, user.length, (byte) ':');
             MemorySegment.copy(password.segment(), 0, at, user.length + 1, password.length());
             int encoded = Base64Off.encodedLength(rawLength);
-            try (SecretScope line = SecretScope.allocate(head.length + encoded + 2)) {
+            try (SecretScope line = SecretScope.allocateConfined(head.length + encoded + 2)) {
                 MemorySegment out = line.segment();
                 MemorySegment.copy(head, 0, out, ValueLayout.JAVA_BYTE, 0, head.length);
                 int written = Base64Off.encode(at, 0, rawLength, out, head.length);
@@ -82,7 +82,7 @@ final class Credential {
      * Refused rather than sent; a trailing newline from {@code echo > file} is
      * the usual cause, and the file provider already drops that one.
      */
-    private static void requireOneLine(SecretScope secret) throws IOException {
+    static void requireOneLine(SecretScope secret) throws IOException {
         MemorySegment at = secret.segment();
         for (int i = 0; i < secret.length(); i++) {
             byte b = at.get(ValueLayout.JAVA_BYTE, i);

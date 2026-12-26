@@ -12,7 +12,6 @@ import java.util.Map;
 import space.seclume.internal.jdbc.CallSyntax;
 import space.seclume.internal.jdbc.OutParameters;
 import space.seclume.internal.jdbc.ParameterNames;
-import space.seclume.internal.jdbc.ParameterSetters;
 
 /**
  * {@code {call p(?, ?)}} on SQL Server, as one batch.
@@ -43,7 +42,7 @@ import space.seclume.internal.jdbc.ParameterSetters;
  * who needs more says so with {@code registerOutParameter(i, VARCHAR,
  * "nvarchar(max)")} - the type name is passed through as written.
  */
-final class TdsCallableStatement extends TdsStatement implements ParameterSetters, OutParameters {
+final class TdsCallableStatement extends TdsStatement implements TdsSetters, OutParameters {
 
     private final CallSyntax call;
     private final Map<Integer, Object> inputs = new HashMap<>();
@@ -222,6 +221,13 @@ final class TdsCallableStatement extends TdsStatement implements ParameterSetter
      *               mssql-jdbc reads a call, see {@link ResultOrder}
      */
     private boolean execute(ResultOrder.Method method) throws SQLException {
+        // The time limit and a cancellation are this statement's, and what runs is another.
+        boolean[] hasRows = new boolean[1];
+        underDeadline(call.name(), () -> hasRows[0] = executeNow(method));
+        return hasRows[0];
+    }
+
+    private boolean executeNow(ResultOrder.Method method) throws SQLException {
         checkOpen();
         closeRun();
         List<Object> bound = new ArrayList<>(call.parameters());
@@ -414,9 +420,14 @@ final class TdsCallableStatement extends TdsStatement implements ParameterSetter
             case Types.DATE -> "date";
             case Types.TIME -> "time";
             case Types.TIMESTAMP -> "datetime2";
-            case Types.BINARY, Types.VARBINARY, Types.LONGVARBINARY -> "varbinary(8000)";
-            case Types.CHAR, Types.VARCHAR, Types.LONGVARCHAR,
-                 Types.NCHAR, Types.NVARCHAR, Types.LONGNVARCHAR -> "nvarchar(4000)";
+            case Types.TIMESTAMP_WITH_TIMEZONE -> "datetimeoffset";
+            case Types.BINARY, Types.VARBINARY -> "varbinary(8000)";
+            case Types.CHAR, Types.VARCHAR, Types.NCHAR, Types.NVARCHAR -> "nvarchar(4000)";
+            // Registered as long, and longer than 4000 characters: cut there without a word.
+            case Types.LONGVARBINARY, Types.BLOB -> "varbinary(max)";
+            case Types.LONGVARCHAR, Types.LONGNVARCHAR, Types.CLOB, Types.NCLOB ->
+                    "nvarchar(max)";
+            case Types.SQLXML -> "xml";
             default -> "sql_variant";
         };
     }

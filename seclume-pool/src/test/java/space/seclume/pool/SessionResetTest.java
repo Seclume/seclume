@@ -289,6 +289,64 @@ class SessionResetTest {
     }
 
     /**
+     * The level a pool goes back to is what the server gives a session. Where the pool had no
+     * connection of its own yet and nobody had asked, the driver's guess was taken: behind an
+     * adoption every borrower was on REPEATABLE READ, on a server told to use READ COMMITTED.
+     */
+    @Test
+    void anAdoptedConnectionGoesBackToTheServersLevel() throws Exception {
+        Db db = databases().get(1);
+        String url = url(db);
+        String variable;
+        try (Connection c = DriverManager.getConnection(url)) {
+            // Which of the two names there are: MariaDB has MySQL's from 11.1 on.
+            try (Statement s = c.createStatement(); ResultSet names = s.executeQuery(
+                    "show variables like 'transaction_isolation'")) {
+                variable = names.next() ? "transaction_isolation" : "tx_isolation";
+            }
+            assertEquals(ask(c, "select @@global." + variable).replace('-', '_'),
+                    levelName(c.getMetaData().getDefaultTransactionIsolation()));
+        }
+        url += "&sessionVariables=" + variable + "%3D'READ-COMMITTED'";
+        for (int level : new int[] {0, Connection.TRANSACTION_SERIALIZABLE}) {
+            try (SeclumePool pool = new SeclumePool(new UrlSource(url), settings())) {
+                Connection given = DriverManager.getConnection(url);
+                if (level != 0) {
+                    given.getTransactionIsolation();
+                    given.setTransactionIsolation(level);
+                }
+                try (Connection taken = pool.adopt(given)) {
+                    assertEquals(level != 0 ? "SERIALIZABLE" : "READ-COMMITTED",
+                            ask(taken, "select @@" + variable));
+                }
+                for (int i = 0; i < 2; i++) {
+                    try (Connection next = pool.getConnection()) {
+                        assertEquals("READ-COMMITTED", ask(next, "select @@" + variable));
+                        assertEquals(Connection.TRANSACTION_READ_COMMITTED,
+                                next.getTransactionIsolation());
+                    }
+                }
+            }
+        }
+        // Set before anybody asked: what the server gives a new session is all there is to know.
+        try (Connection c = DriverManager.getConnection(url(db))) {
+            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            assertEquals(ask(c, "select @@global." + variable).replace('-', '_'),
+                    levelName(c.getMetaData().getDefaultTransactionIsolation()));
+            assertEquals(Connection.TRANSACTION_SERIALIZABLE, c.getTransactionIsolation());
+        }
+    }
+
+    private static String levelName(int level) {
+        return switch (level) {
+            case Connection.TRANSACTION_READ_UNCOMMITTED -> "READ_UNCOMMITTED";
+            case Connection.TRANSACTION_READ_COMMITTED -> "READ_COMMITTED";
+            case Connection.TRANSACTION_SERIALIZABLE -> "SERIALIZABLE";
+            default -> "REPEATABLE_READ";
+        };
+    }
+
+    /**
      * MySQL: what COM_RESET_CONNECTION is relied on to put back - the active
      * roles, sql_mode and the connection's character set - is put back for
      * the next borrower. A role is set only where the test user has one to

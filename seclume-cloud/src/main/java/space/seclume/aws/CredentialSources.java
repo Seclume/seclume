@@ -50,9 +50,7 @@ final class CredentialSources {
                                    TrustChoice.Choice trust, String region) {
         return switch (kind) {
             case "instance" -> new Instance();
-            case "container" -> new Container(option(options, "container-uri",
-                    "AWS_CONTAINER_CREDENTIALS_FULL_URI"), tokenFile(options,
-                    "container-token-file", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"));
+            case "container" -> container(options, System::getenv);
             case "web-identity" -> new WebIdentity(option(options, "role-arn", "AWS_ROLE_ARN"),
                     tokenFile(options, "web-identity-token-file", "AWS_WEB_IDENTITY_TOKEN_FILE"),
                     options.getOrDefault("role-session-name", "seclume"),
@@ -61,6 +59,38 @@ final class CredentialSources {
             default -> throw new IllegalArgumentException("credentials= is static, instance, "
                     + "container or web-identity, not '" + kind + "'");
         };
+    }
+
+    /**
+     * ECS names a path on its own address and gives no token; EKS and what else sets the whole
+     * address has a token file. Only the second was known here, and a task on ECS was told that
+     * a variable is missing which ECS never sets.
+     */
+    static Container container(Map<String, String> options,
+            java.util.function.UnaryOperator<String> environment) {
+        String uri = given(options.get("container-uri"));
+        String relative = given(options.get("container-relative-uri"));
+        if (uri == null && relative == null) {
+            uri = given(environment.apply("AWS_CONTAINER_CREDENTIALS_FULL_URI"));
+            if (uri == null) {
+                relative = given(environment.apply("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"));
+            }
+        }
+        if (uri == null && relative == null) {
+            throw new IllegalArgumentException("container-uri= is missing, and so are "
+                    + "AWS_CONTAINER_CREDENTIALS_FULL_URI and "
+                    + "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI in the environment");
+        }
+        boolean token = uri != null || options.containsKey("container-token-file")
+                || given(environment.apply("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")) != null;
+        return new Container(uri != null ? uri : "http://169.254.170.2"
+                + (relative.startsWith("/") ? "" : "/") + relative,
+                token ? tokenFile(options, "container-token-file",
+                        "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE") : null);
+    }
+
+    private static String given(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     /**
@@ -100,10 +130,15 @@ final class CredentialSources {
 
         @Override
         Fetched fetch() {
-            AwsInstanceRole role = AwsInstanceRole.shared();
-            return role.use((accessKeyId, secretKey, token) -> new Fetched(accessKeyId,
-                    role.validUntil(), SecretScope.fromProvider(secretKey),
-                    SecretScope.fromProvider(token)));
+            return AwsInstanceRole.shared().useTimed((accessKeyId, secretKey, token, until) -> {
+                SecretScope key = SecretScope.fromProvider(secretKey);
+                try {
+                    return new Fetched(accessKeyId, until, key, SecretScope.fromProvider(token));
+                } catch (Throwable e) {
+                    key.close();
+                    throw e;
+                }
+            });
         }
 
         @Override
@@ -115,26 +150,32 @@ final class CredentialSources {
     /** ECS and EKS Pod Identity: a link-local endpoint, asked with the container's token. */
     static final class Container extends TemporaryCredentials {
 
-        private final URI uri;
-        private final java.util.function.Supplier<SecretProvider> tokenFile;
+        final URI uri;
+        /** {@code null} on ECS, whose endpoint asks for none. */
+        final java.util.function.Supplier<SecretProvider> tokenFile;
 
         Container(String uri, java.util.function.Supplier<SecretProvider> tokenFile) {
             this.uri = URI.create(uri);
             this.tokenFile = tokenFile;
         }
 
+        /** With its query: an endpoint may tell the task by it. */
+        static String path(URI uri) {
+            return (uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/"
+                    : uri.getRawPath()) + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
+        }
+
         @Override
         Fetched fetch() {
             try (Arena arena = Arena.ofConfined();
-                 SecretProvider file = tokenFile.get();
-                 SecretScope token = SecretScope.fromProvider(file);
+                 SecretProvider file = tokenFile == null ? null : tokenFile.get();
+                 SecretScope token = file == null ? null : SecretScope.fromProvider(file);
                  SecretScope answer = SecretScope.in(arena, SecretFetch.MAX_RESPONSE)) {
                 SecretFetch.Response response = SecretFetch.sendLinkLocal(uri.getHost(),
-                        uri.getPort() < 0 ? 80 : uri.getPort(), 5_000, "GET",
-                        uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/"
-                                : uri.getRawPath(), Map.of(),
-                        List.of(new SecretFetch.SecretHeader("Authorization", token.segment(),
-                                token.length())), answer.segment());
+                        uri.getPort() < 0 ? 80 : uri.getPort(), 5_000, "GET", path(uri), Map.of(),
+                        token == null ? List.of() : List.of(new SecretFetch.SecretHeader(
+                                "Authorization", token.segment(), token.length())),
+                        answer.segment());
                 if (response.status() != 200) {
                     throw new SecretUnavailableException("the container credentials endpoint "
                             + "answered " + response.status());

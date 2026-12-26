@@ -87,4 +87,22 @@ class JdbcUrlRedactSyntaxTest {
             hidden(url, a, b);
         }
     }
+
+    /** SQL Server's vendor writes options so: a password was part of the port, or of the database. */
+    @Test
+    void optionsBehindASemicolonAreRefusedAndNotQuoted() {
+        for (String rest : new String[] {"//db:1433;password=hunter2", "//db;user=sa;password=hunter2",
+            "//db:1433/app;password=hunter2", "//db:1433/app;password=hunter2?tls=require"}) {
+            IllegalArgumentException refused = org.junit.jupiter.api.Assertions.assertThrows(
+                    IllegalArgumentException.class, () -> JdbcUrl.parse("jdbc:seclume:sqlserver:"
+                            + rest, null, "jdbc:seclume:sqlserver:", 1433), rest);
+            org.junit.jupiter.api.Assertions.assertFalse(
+                    refused.getMessage().contains("hunter2"), refused.getMessage());
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    refused.getMessage().contains("behind a ?"), refused.getMessage());
+        }
+        org.junit.jupiter.api.Assertions.assertEquals("odd;name", JdbcUrl.parse(
+                "jdbc:seclume:sqlserver://db/odd;name?user=a", null, "jdbc:seclume:sqlserver:",
+                1433).database());
+    }
 }

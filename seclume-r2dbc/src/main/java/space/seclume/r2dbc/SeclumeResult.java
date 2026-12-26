@@ -32,9 +32,17 @@ final class SeclumeResult implements Result {
     private final ResultSet rows;
     private final Predicate<Segment> filter;
     private final AtomicBoolean consumed;
+    /** How many rows were written, {@link #NO_COUNT} or {@link #AS_MANY_AS_ROWS}. */
+    private final long written;
+
+    /** A query: it wrote none. */
+    static final long NO_COUNT = -1;
+    /** The rows are the ones written. */
+    static final long AS_MANY_AS_ROWS = -2;
 
     private SeclumeResult(Lane lane, Statement statement, ResultSet rows,
-                          Predicate<Segment> filter, AtomicBoolean consumed) {
+                          Predicate<Segment> filter, AtomicBoolean consumed, long written) {
+        this.written = written;
         this.lane = lane;
         this.statement = statement;
         lane.opened(statement);
@@ -43,8 +51,13 @@ final class SeclumeResult implements Result {
         this.consumed = consumed;
     }
 
+    static SeclumeResult ofRows(Lane lane, Statement statement, ResultSet rows, long written) {
+        return new SeclumeResult(lane, statement, rows, segment -> true, new AtomicBoolean(),
+                written);
+    }
+
     static SeclumeResult ofRows(Lane lane, Statement statement, ResultSet rows) {
-        return new SeclumeResult(lane, statement, rows, segment -> true, new AtomicBoolean());
+        return ofRows(lane, statement, rows, NO_COUNT);
     }
 
     /**
@@ -67,7 +80,25 @@ final class SeclumeResult implements Result {
 
     @Override
     public Publisher<Long> getRowsUpdated() {
-        return close().then(Mono.empty());
+        // A write whose rows come back - generated values, a "returning" - has a count all the
+        // same: an application that asked for it was told of none.
+        return Mono.defer(() -> consumed.get() || written == NO_COUNT
+                ? lane.<Long>call(() -> {
+                    closeQuietly();
+                    return null;
+                })
+                : lane.call(() -> {
+                    consumed.set(true);
+                    try {
+                        long count = Math.max(written, 0);
+                        while (written == AS_MANY_AS_ROWS && rows.next()) {
+                            count++;
+                        }
+                        return count;
+                    } finally {
+                        closeQuietly();
+                    }
+                }));
     }
 
     @Override
@@ -86,7 +117,7 @@ final class SeclumeResult implements Result {
 
     @Override
     public Result filter(Predicate<Segment> wanted) {
-        return new SeclumeResult(lane, statement, rows, filter.and(wanted), consumed);
+        return new SeclumeResult(lane, statement, rows, filter.and(wanted), consumed, written);
     }
 
     @Override
@@ -141,11 +172,15 @@ final class SeclumeResult implements Result {
         return read.filter(filter);
     }
 
-    private Mono<Void> close() {
-        return lane.run(this::closeQuietly);
+    /** From any thread, for a result nobody will read; on a closed connection it is closed. */
+    void closeLater() {
+        if (!lane.isClosed()) {
+            lane.scheduler.schedule(this::closeQuietly);
+        }
     }
 
-    private void closeQuietly() {
+    /** On the lane. */
+    void closeQuietly() {
         try {
             if (rows != null) {
                 rows.close();

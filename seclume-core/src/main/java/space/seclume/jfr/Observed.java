@@ -141,6 +141,19 @@ public final class Observed {
         }
     }
 
+    /** Whether anybody records {@link #statementCache}: the fingerprint is worth working out. */
+    public static boolean recordsStatementCache() {
+        return new SeclumeEvents.StatementCache().isEnabled();
+    }
+
+    /** The same, by the fingerprint of the statement. */
+    public static void statementCache(String fingerprint, boolean hit) {
+        SeclumeEvents.StatementCache event = new SeclumeEvents.StatementCache();
+        event.fingerprint = fingerprint;
+        event.hit = hit;
+        event.commit();
+    }
+
     /** A server-side plan looked up; cheap enough to record every time. */
     public static void statementCache(String sql, QueryFingerprint.Dialect dialect, boolean hit) {
         SeclumeEvents.StatementCache event = new SeclumeEvents.StatementCache();

@@ -117,7 +117,7 @@ public final class VaultPkiIssuer implements AutoCloseable {
             throw new IllegalArgumentException("renew-at is a fraction of the certificate's "
                     + "lifetime between 0.1 and 0.95, not " + renewAt);
         }
-        this.token = SecretProviders.vaultToken(settings);
+        this.token = SecretProviders.vaultToken(VaultLogin.at(settings, host, port));
     }
 
     private static String required(Map<String, String> settings, String name) {

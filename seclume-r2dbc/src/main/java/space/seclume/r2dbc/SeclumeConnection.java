@@ -100,6 +100,11 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
             // Before anything changes: a level that cannot be mapped fails the begin.
             IsolationLevel level = asked == null ? null : standard(asked);
             Boolean readOnly = definition.getAttribute(TransactionDefinition.READ_ONLY);
+            Duration lockWait = definition.getAttribute(TransactionDefinition.LOCK_WAIT_TIMEOUT);
+            String limit = lockWait == null ? null : lockWaitSql(lockWait);
+            if (lockWait != null && limit == null) {
+                throw noLockWait();
+            }
             try {
                 if (level != null && !level.equals(isolation)) {
                     IsolationLevel before = isolation;
@@ -114,8 +119,15 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
                         readOnlyBefore = before;
                     }
                 }
+                if (limit != null && dialect != Placeholders.Dialect.POSTGRESQL) {
+                    lockWaitBefore = lockWaitNow();
+                    execute(limit);
+                }
                 jdbc.setAutoCommit(false);
                 autoCommit = false;
+                if (limit != null && dialect == Placeholders.Dialect.POSTGRESQL) {
+                    execute(limit.replace("set ", "set local "));   // over with the transaction
+                }
             } catch (java.sql.SQLException | RuntimeException failed) {
                 undoTheBegin(failed);
                 throw failed;
@@ -144,6 +156,7 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
             failed.addSuppressed(undo);
             isolationBefore = null;
             readOnlyBefore = null;
+            lockWaitBefore = null;
             try {
                 jdbc.close();
             } catch (java.sql.SQLException | RuntimeException closing) {
@@ -156,13 +169,36 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
     public Mono<Void> commitTransaction() {
         return lane.run(() -> {
             if (!jdbc.getAutoCommit()) {
+                boolean failed = hasFailed();
                 jdbc.commit();
                 jdbc.setAutoCommit(true);
                 autoCommit = true;
                 savepoints.clear();
                 restoreAfterTransaction();
+                refuseIf(failed);
             }
         });
+    }
+
+    /**
+     * Whether a statement of the transaction failed and PostgreSQL will answer its commit with
+     * a rollback. JDBC's commit returns as if nothing were wrong, as pgjdbc's does; who writes
+     * for R2DBC and went on after an error is told, as by its own driver for PostgreSQL.
+     */
+    private boolean hasFailed() throws java.sql.SQLException {
+        if (jdbc instanceof space.seclume.internal.jdbc.FailedTransaction own) {
+            return own.transactionFailed();
+        }
+        return jdbc.isWrapperFor(space.seclume.internal.jdbc.FailedTransaction.class)
+                && jdbc.unwrap(space.seclume.internal.jdbc.FailedTransaction.class)
+                        .transactionFailed();
+    }
+
+    private static void refuseIf(boolean failed) throws java.sql.SQLException {
+        if (failed) {
+            throw new java.sql.SQLException("nothing was committed: a statement of the "
+                    + "transaction had failed, and the server rolled it back", "40000");
+        }
     }
 
     @Override
@@ -233,11 +269,13 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
             // it as a commit does - its savepoints go, and what its
             // definition changed is put back.
             boolean ending = value && !jdbc.getAutoCommit();
+            boolean failed = ending && hasFailed();
             jdbc.setAutoCommit(value);
             autoCommit = value;
             if (ending) {
                 savepoints.clear();
                 restoreAfterTransaction();
+                refuseIf(failed);
             }
         });
     }
@@ -264,25 +302,54 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
 
     @Override
     public Mono<Void> setLockWaitTimeout(Duration timeout) {
-        // No portable JDBC call; each database has its own statement for it.
         // An empty Mono used to answer success and set nothing.
+        String set = lockWaitSql(timeout);
+        if (set == null) {
+            return Mono.error(Errors.translate(noLockWait()));
+        }
+        return lane.run(() -> {
+            execute(set);
+            lockWaitBefore = null;               // asked for in its own words: it stays
+        });
+    }
+
+    private void execute(String sql) throws java.sql.SQLException {
+        try (java.sql.Statement statement = jdbc.createStatement()) {
+            statement.execute(sql);
+        }
+    }
+
+    /** No portable JDBC call; each database has its own statement for it, Oracle none. */
+    private String lockWaitSql(Duration timeout) {
         long millis = upTo(timeout, 1_000_000L, Integer.MAX_VALUE);
-        String set = switch (dialect) {
+        return switch (dialect) {
             case POSTGRESQL -> "set lock_timeout = " + millis;
             case MYSQL -> "set innodb_lock_wait_timeout = " + Math.max(1, (millis + 999) / 1000);
             case SQLSERVER -> "set lock_timeout " + (millis == 0 ? -1 : millis);
             case ORACLE -> null;
         };
-        if (set == null) {
-            return Mono.error(new io.r2dbc.spi.R2dbcNonTransientResourceException(
-                    "Oracle has no session setting for a lock wait timeout - use "
-                            + "select ... for update wait n in the statement", "0A000"));
+    }
+
+    private static java.sql.SQLException noLockWait() {
+        return new java.sql.SQLFeatureNotSupportedException("Oracle has no session setting for a "
+                + "lock wait timeout - use select ... for update wait n in the statement", "0A000");
+    }
+
+    /**
+     * What puts back the limit there was before a transaction with one of its own; null for
+     * nothing to put back.
+     */
+    private String lockWaitBefore;
+
+    private String lockWaitNow() throws java.sql.SQLException {
+        boolean mysql = dialect == Placeholders.Dialect.MYSQL;
+        try (java.sql.Statement statement = jdbc.createStatement();
+             java.sql.ResultSet now = statement.executeQuery(mysql
+                     ? "select @@innodb_lock_wait_timeout" : "select @@lock_timeout")) {
+            now.next();
+            return (mysql ? "set innodb_lock_wait_timeout = " : "set lock_timeout ")
+                    + now.getLong(1);
         }
-        return lane.run(() -> {
-            try (java.sql.Statement statement = jdbc.createStatement()) {
-                statement.execute(set);
-            }
-        });
     }
 
     @Override
@@ -375,14 +442,19 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
     private void restoreAfterTransaction() throws java.sql.SQLException {
         IsolationLevel level = isolationBefore;
         Boolean readOnly = readOnlyBefore;
+        String lockWait = lockWaitBefore;
         isolationBefore = null;
         readOnlyBefore = null;
+        lockWaitBefore = null;
         if (level != null) {
             jdbc.setTransactionIsolation(jdbcIsolation(level));
             isolation = level;
         }
         if (readOnly != null) {
             jdbc.setReadOnly(readOnly);
+        }
+        if (lockWait != null) {
+            execute(lockWait);
         }
     }
 

@@ -182,8 +182,8 @@ final class SeclumeSharedKeyPolicy extends HttpPipelineSyncPolicy {
 
     /** base64(HMAC-SHA256(base64-decoded key, text)) - the key decoded and used off the heap. */
     private String sign(String text) {
-        try (SecretScope encoded = SecretScope.fromProvider(key);
-             SecretScope decoded = SecretScope.allocate(KEY_ROOM);
+        try (SecretScope encoded = SecretScope.fromProviderConfined(key);
+             SecretScope decoded = SecretScope.allocateConfined(KEY_ROOM);
              Arena arena = Arena.ofConfined()) {
             int length = Base64Off.decode(encoded.segment(), 0, encoded.length(),
                     decoded.segment(), 0);

@@ -36,6 +36,7 @@ final class OpenSslAesGcm implements AesGcmCipher {
     private final Arena arena = Arena.ofShared();
     private final MemorySegment encryptWritten = arena.allocate(JAVA_INT);
     private final MemorySegment decryptWritten = arena.allocate(JAVA_INT);
+    private final MemorySegment lastByte = arena.allocate(1);
     private MemorySegment encrypting = MemorySegment.NULL;
     private MemorySegment decrypting = MemorySegment.NULL;
 
@@ -75,6 +76,22 @@ final class OpenSslAesGcm implements AesGcmCipher {
                 "EVP_CipherFinal_ex");
         check(ctrl(encrypting, GET_TAG, out.asSlice(outOffset + length, AesGcm.TAG)),
                 "reading the GCM tag");
+    }
+
+    @Override
+    public synchronized boolean encrypt(MemorySegment nonce, long nonceOffset, MemorySegment aad,
+                           long aadOffset, long aadLength, MemorySegment in, long inOffset,
+                           long length, byte last, MemorySegment out, long outOffset) {
+        checkOpen(encrypting);
+        run(encrypting, nonce, nonceOffset, aad, aadOffset, aadLength, in, inOffset, length,
+                out, outOffset, encryptWritten);
+        // The counter goes on in the middle of a block, where the first part ended.
+        MemorySegment behind = out.asSlice(outOffset + length, 1L + AesGcm.TAG);
+        lastByte.set(ValueLayout.JAVA_BYTE, 0, last);
+        check(update(encrypting, behind, encryptWritten, lastByte, 1), "EVP_CipherUpdate"); // mutation-equivalent: no input makes it fail, the context has just taken the other bytes
+        check(finish(encrypting, behind.asSlice(1), encryptWritten), "EVP_CipherFinal_ex"); // mutation-equivalent: no input makes it fail, only opening compares a tag
+        check(ctrl(encrypting, GET_TAG, behind.asSlice(1, AesGcm.TAG)), "reading the GCM tag"); // mutation-equivalent: behind a finished encryption there is a tag
+        return true;
     }
 
     @Override

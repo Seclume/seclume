@@ -23,7 +23,8 @@ import space.seclume.secret.SecretScope;
  * goes as one record, rewritten. It never goes out in parts, so a
  * placeholder is never sent unreplaced because it straddled two writes.
  */
-final class HttpCredentialRewriter implements SeclumeSslEngine.Outgoing {
+final class HttpCredentialRewriter implements SeclumeSslEngine.Outgoing,
+        SeclumeSslEngine.Incoming {
 
     private final HttpFraming framing = new HttpFraming();
     private final String where;
@@ -32,12 +33,42 @@ final class HttpCredentialRewriter implements SeclumeSslEngine.Outgoing {
         this.where = where;
     }
 
+    /** Nothing a server answers is hidden from an HTTP client; it is only listened to. */
+    @Override
+    public boolean guarding() {
+        return false;
+    }
+
+    @Override
+    public void mask(MemorySegment plain, int length) {
+        // never asked for
+    }
+
+    @Override
+    public void passed(ByteBuffer plain, int from, int length) {
+        if (framing.asking()) {
+            framing.answer(plain, from, length);
+        }
+    }
+
+    /** What goes through as it is from {@code already} bytes behind the position on, in one run. */
+    private Step run(ByteBuffer plain, int already) throws IOException {
+        int most = Math.min(plain.remaining(), SeclumeSslEngine.MAX_PLAINTEXT);
+        ByteBuffer rest = plain.duplicate();
+        int run = already;
+        while (run < most && !framing.inHead()) {
+            rest.position(plain.position() + run);
+            run += framing.passThrough(rest, most - run);
+        }
+        return Step.unchanged(run);
+    }
+
     @Override
     public Step next(ByteBuffer plain) throws IOException {
         if (!framing.inHead()) {
-            return Step.unchanged(framing.passThrough(plain,
-                    Math.min(plain.remaining(), SeclumeSslEngine.MAX_PLAINTEXT)));
+            return run(plain, 0);
         }
+        boolean whole = framing.held() == 0;
         int consumed = 0;
         byte[] head = null;
         for (int at = plain.position(); at < plain.limit() && head == null; at++) {
@@ -47,7 +78,11 @@ final class HttpCredentialRewriter implements SeclumeSslEngine.Outgoing {
         if (head == null) {
             return Step.replace(consumed, held());
         }
-        SecretScope out = HttpFraming.carriesPlaceholder(head) ? rewritten(head) : copy(head);
+        boolean placeholder = HttpFraming.carriesPlaceholder(head);
+        if (whole && !placeholder && consumed <= SeclumeSslEngine.MAX_PLAINTEXT) {
+            return run(plain, consumed);
+        }
+        SecretScope out = placeholder ? rewritten(head) : copy(head);
         if (out.length() > SeclumeSslEngine.MAX_PLAINTEXT) {
             int length = out.length();
             out.close();
@@ -67,7 +102,7 @@ final class HttpCredentialRewriter implements SeclumeSslEngine.Outgoing {
 
     /** A head without a placeholder, as it is - in a scope only because a step takes one. */
     private static SecretScope copy(byte[] head) {
-        SecretScope out = SecretScope.allocateShared(Math.max(1, head.length));
+        SecretScope out = SecretScope.allocateConfined(Math.max(1, head.length));
         MemorySegment.copy(head, 0, out.segment(), ValueLayout.JAVA_BYTE, 0, head.length);
         out.length(head.length);
         return out;
@@ -75,7 +110,7 @@ final class HttpCredentialRewriter implements SeclumeSslEngine.Outgoing {
 
     /** Taken, and nothing sent yet: the rest of the head is still to come. */
     private static SecretScope held() {
-        SecretScope nothing = SecretScope.allocateShared(1);
+        SecretScope nothing = SecretScope.allocateConfined(1);
         nothing.length(0);
         return nothing;
     }

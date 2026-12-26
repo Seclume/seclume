@@ -12,7 +12,7 @@ class HttpSettingsTest {
 
     @Test
     void defaults() {
-        HttpSettings s = HttpSettings.of("https://api.example.com/v1/?x=1" + SECRET);
+        HttpSettings s = HttpSettings.of("https://api.example.com/v1/?timeout=60000" + SECRET);
         assertEquals("api.example.com", s.host);
         assertEquals(443, s.port);
         assertEquals("/v1", s.basePath);
@@ -21,7 +21,7 @@ class HttpSettingsTest {
         assertEquals("Bearer ", s.prefix);
         assertEquals("api.example.com", s.authority());
         assertEquals("api.example.com:8443",
-                HttpSettings.of("https://api.example.com:8443?y=1" + SECRET).authority());
+                HttpSettings.of("https://api.example.com:8443?timeout=60000" + SECRET).authority());
     }
 
     @Test

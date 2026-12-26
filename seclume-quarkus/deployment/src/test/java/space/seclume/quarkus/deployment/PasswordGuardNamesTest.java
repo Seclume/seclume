@@ -98,6 +98,30 @@ class PasswordGuardNamesTest {
                 "quarkus.datasource.\"orders\".password", "x"));
     }
 
+    /** The driver's own property says the same, and Agroal keeps it just as long. */
+    @Test
+    void aPasswordAmongTheDriversProperties() {
+        assertEquals(List.of("quarkus.datasource.jdbc.additional-jdbc-properties.password"), refused(
+                "quarkus.datasource.db-kind", "seclume-postgresql",
+                "quarkus.datasource.jdbc.additional-jdbc-properties.password", "x"));
+        assertEquals(List.of("QUARKUS_DATASOURCE_JDBC_ADDITIONAL_JDBC_PROPERTIES_PASSWORD"), refused(
+                "quarkus.datasource.db-kind", "seclume-postgresql",
+                "QUARKUS_DATASOURCE_JDBC_ADDITIONAL_JDBC_PROPERTIES_PASSWORD", "x"));
+        assertEquals(List.of("quarkus.datasource.\"orders\".jdbc.additional-jdbc-properties.password"),
+                refused("quarkus.datasource.\"orders\".db-kind", "seclume-oracle",
+                        "quarkus.datasource.\"orders\".jdbc.additional-jdbc-properties.password", "x"));
+        for (String variable : List.of("QUARKUS_DATASOURCE_USERS_JDBC_ADDITIONAL_JDBC_PROPERTIES_PASSWORD",
+                "QUARKUS_DATASOURCE__USERS__JDBC_ADDITIONAL_JDBC_PROPERTIES_PASSWORD")) {
+            assertEquals(List.of(variable), refused("quarkus.datasource.\"users\".db-kind",
+                    "seclume-postgresql", variable, "x"));
+        }
+        assertEquals(List.of("quarkus.datasource.jdbc.password"), refused(
+                "quarkus.datasource.jdbc.db-kind", "seclume-mysql",
+                "quarkus.datasource.jdbc.password", "x"), "a datasource that is called jdbc");
+        assertEquals(List.of(), refused("quarkus.datasource.db-kind", "h2",
+                "quarkus.datasource.jdbc.additional-jdbc-properties.password", "x"));
+    }
+
     @Test
     void anotherDriversPasswordIsNotSeclumesBusiness() {
         assertEquals(List.of(), refused(

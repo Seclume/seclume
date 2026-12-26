@@ -46,6 +46,9 @@ class RecordingRedactionTest {
     private static final String PROPERTY = "prop-" + alnum(24);
     private static final String ARGUMENT = "arg-" + alnum(24);
     private static final String GITHUB = "ghp_" + alnum(36);
+    private static final String DIGITS = "8" + (10_000_000 + RANDOM.nextInt(80_000_000));
+    private static final String SECOND = "second-" + alnum(20);
+    private static final String BEHIND = "behind-" + alnum(20);
     private static final String VISIBLE_PROPERTY = "visible-" + alnum(12);
     private static final String VISIBLE_ENVIRONMENT = "plain-" + alnum(12);
     private static final String REFERENCE = "/run/secrets/keystore-" + alnum(8);
@@ -88,9 +91,12 @@ class RecordingRedactionTest {
                 List.of("-XX:StartFlightRecording:dumponexit=true,filename=" + recording,
                         "-Dapi.token=" + PROPERTY, "-Dapp.name=" + VISIBLE_PROPERTY,
                         "-Dseclume.test.github=" + GITHUB),
-                List.of("--db.password=" + ARGUMENT),
+                List.of("-plugin:/opt/secret-agent.jar", "no-secret-behind-it",
+                        "--db.password=" + ARGUMENT, "--db.password=" + SECOND,
+                        "--admin-password", BEHIND, "--verbose", "--token", "--dry-run"),
                 Map.of("DB_PASSWORD", ENVIRONMENT, "APP_MODE", VISIBLE_ENVIRONMENT,
-                        "KEYSTORE_PASSWORD_FILE", REFERENCE),
+                        "KEYSTORE_PASSWORD_FILE", REFERENCE, "VAULT_PASSWORD", DIGITS,
+                        "DOOR_PASSWORD", "7351", "SESSION_TOKEN_TIMEOUT", "3600000"),
                 120);
         assertEquals(0, result.exitCode(), result.output());
         assertTrue(Files.size(recording) > 0, "no recording was written: " + result.output());
@@ -132,7 +138,8 @@ class RecordingRedactionTest {
     @Test
     void theRecordingItselfIsTheOriginalWithEverySecretInIt() throws IOException {
         byte[] raw = Files.readAllBytes(recording);
-        for (String secret : List.of(ENVIRONMENT, PROPERTY, ARGUMENT, GITHUB)) {
+        for (String secret : List.of(ENVIRONMENT, PROPERTY, ARGUMENT, GITHUB, DIGITS, SECOND,
+                BEHIND)) {
             assertTrue(contains(raw, secret), "the recording does not hold what this test "
                     + "redacts, so the test would prove nothing");
         }
@@ -153,6 +160,31 @@ class RecordingRedactionTest {
         assertFalse(settings.keySet().stream().anyMatch(k -> k.endsWith(" PWD")));
     }
 
+    /** A copy was said to hold none of what was looked for, and three kinds never were. */
+    @Test
+    void digitsASecondValueAndOneBehindABlankAreLookedFor() throws IOException {
+        Map<String, String> settings = Recordings.secretSettings(recording);
+        assertEquals(DIGITS, settings.get("environment variable VAULT_PASSWORD"),
+                settings.keySet().toString());
+        assertEquals(SECOND, settings.get("argument db.password (2)"),
+                settings.keySet().toString());
+        assertEquals(BEHIND, settings.get("argument admin-password"),
+                settings.keySet().toString());
+        assertFalse(settings.containsValue("3600000"), "how long a token lives is no secret");
+        assertFalse(settings.containsValue("--dry-run"), "that is another option, no value");
+    }
+
+    /** What is too short to be told from the rest of the file is named, as it stays there. */
+    @Test
+    void aValueTooShortToBeLookedForIsNamed() throws IOException {
+        assertTrue(Recordings.secretSettings(recording).keySet().stream().noneMatch(
+                label -> label.contains("agent")), "an option with a path in it, as -javaagent: is: "
+                + Recordings.secretSettings(recording).keySet());
+        assertEquals(List.of("environment variable DOOR_PASSWORD"),
+                Recordings.notLookedFor(recording));
+        assertFalse(Recordings.secretSettings(recording).containsValue("7351"));
+    }
+
     @Test
     void aRecordingIsRedactedAndStillReadsEventForEvent(@TempDir Path out) throws IOException {
         Path copy = out.resolve("app.redacted.jfr");
@@ -160,7 +192,8 @@ class RecordingRedactionTest {
         Redactor.Report report = Redactor.redact(recording, copy, List.of(), true, Set.of());
 
         byte[] raw = Files.readAllBytes(copy);
-        for (String secret : List.of(ENVIRONMENT, PROPERTY, ARGUMENT, GITHUB.substring(4))) {
+        for (String secret : List.of(ENVIRONMENT, PROPERTY, ARGUMENT,
+                GITHUB.substring(4), DIGITS, SECOND, BEHIND)) {
             assertFalse(contains(raw, secret), "a secret is still in the redacted recording");
         }
         assertEquals(Files.size(recording), raw.length, "the copy is not as long as the original");
@@ -279,6 +312,11 @@ class RecordingRedactionTest {
         assertFalse(contains(raw, GITHUB.substring(4)));
         assertTrue(DumpFolder.complete(outcome.redacted()));
         assertFalse(outcome.describe().contains(ENVIRONMENT), outcome.describe());
+        assertTrue(outcome.describe().contains("NOT LOOKED FOR, and still in it: environment "
+                + "variable DOOR_PASSWORD"), "the original is gone, and nobody was told: "
+                + outcome.describe());
+        assertEquals(List.of("environment variable DOOR_PASSWORD"),
+                outcome.report().notLookedFor());
         assertEquals(List.of(), DumpFolder.redactAll(folder,
                 DumpFolder.Settings.discovery(Set.of())), "a redacted copy was taken again");
     }

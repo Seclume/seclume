@@ -254,7 +254,9 @@ public final class CryptoPolicy {
                         + ", which has no forward secrecy");
             }
         }
-        if (requireHybrid && (group == null || !group.toUpperCase(Locale.ROOT).contains("MLKEM"))) {
+        // What only says that nobody checked the server names no key exchange, and lacks none.
+        boolean handshake = !version.isEmpty() || !suite.isEmpty();
+        if (requireHybrid && handshake && (group == null || !group.toUpperCase(Locale.ROOT).contains("MLKEM"))) {
             add(findings, "tls.require-hybrid", asset, "agreed its key with "
                     + (group == null ? "a classical exchange" : group)
                     + ", not a post-quantum hybrid (X25519MLKEM768)");

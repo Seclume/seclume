@@ -59,6 +59,9 @@ class ProtocolTest {
                 .allowingLegacyHash();
     }
 
+    /** Behind the roles, whose change takes the rights on the current database away. */
+    private static final String USE = "<use testdb>";
+
     @Test
     void handshakeAndTextQuery() throws Exception {
         try (FakeMySqlServer server = new FakeMySqlServer(USER, PASSWORD)) {
@@ -227,8 +230,8 @@ class ProtocolTest {
             server.rethrowFailure();
             // Behind each reset, in the same write, the login's roles put back:
             // COM_RESET_CONNECTION leaves the active roles as they were.
-            assertEquals(List.of("<reset>", "SET ROLE NONE", "select 'next borrower'",
-                    "<reset>", "SET ROLE NONE"), server.received());
+            assertEquals(List.of("<reset>", "SET ROLE NONE", USE, "select 'next borrower'",
+                    "<reset>", "SET ROLE NONE", USE), server.received());
         }
     }
 
@@ -250,8 +253,8 @@ class ProtocolTest {
                 session.ping();
             }
             server.rethrowFailure();
-            assertEquals(List.of("select ?", "<reset>", "SET ROLE NONE", "select ?", "<reset>",
-                    "SET ROLE NONE", "select ?"), server.received());
+            assertEquals(List.of("select ?", "<reset>", "SET ROLE NONE", USE, "select ?",
+                    "<reset>", "SET ROLE NONE", USE, "select ?"), server.received());
         }
     }
 
@@ -276,7 +279,7 @@ class ProtocolTest {
             server.awaitDone();              // the SET ROLE arrived behind the refusal
             // Nothing of the next borrower's: the roles' line was written with
             // the reset, before anybody could have asked for anything.
-            assertEquals(List.of("<reset>", "SET ROLE NONE"), server.received());
+            assertEquals(List.of("<reset>", "SET ROLE NONE", USE), server.received());
         }
     }
 
@@ -299,7 +302,7 @@ class ProtocolTest {
                                 + "would read the SET ROLE's answer as its own");
             }
             server.awaitDone();              // the SET ROLE arrived behind the refusal
-            assertEquals(List.of("<reset>", "SET ROLE NONE"), server.received());
+            assertEquals(List.of("<reset>", "SET ROLE NONE", USE), server.received());
         }
     }
 
@@ -337,8 +340,8 @@ class ProtocolTest {
                 session.resetConnection();
             }
             server.rethrowFailure();
-            assertEquals(List.of("<reset>", "SET ROLE `app_read`@`%`,`app_write`@`%`",
-                    "<reset>", "SET ROLE `app_read`@`%`,`app_write`@`%`"), server.received());
+            assertEquals(List.of("<reset>", "SET ROLE `app_read`@`%`,`app_write`@`%`", USE,
+                    "<reset>", "SET ROLE `app_read`@`%`,`app_write`@`%`", USE), server.received());
         }
     }
 
@@ -356,7 +359,7 @@ class ProtocolTest {
                 session.resetConnection();
             }
             server.rethrowFailure();
-            assertEquals(List.of("<reset>", "SET ROLE DEFAULT"), server.received());
+            assertEquals(List.of("<reset>", "SET ROLE DEFAULT", USE), server.received());
         }
     }
 
@@ -376,7 +379,7 @@ class ProtocolTest {
                 session.resetConnection();
             }
             server.rethrowFailure();
-            assertEquals(List.of("<reset>", "SET ROLE DEFAULT"), server.received());
+            assertEquals(List.of("<reset>", "SET ROLE DEFAULT", USE), server.received());
         }
     }
 

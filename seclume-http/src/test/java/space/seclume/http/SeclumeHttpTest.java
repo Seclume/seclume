@@ -203,10 +203,15 @@ class SeclumeHttpTest {
             assertEquals("GET /b", text(http.send("GET", "/b", Map.of(), null)));
             assertEquals(2, server.connections.get());
             Thread.sleep(200);
-            assertThrows(IOException.class, () -> http.send("POST", "/c", Map.of(),
+            // Seen before it is used: a POST, which is not sent twice, failed on it.
+            assertEquals("POST /c once", text(http.send("POST", "/c", Map.of(),
+                    "once".getBytes(StandardCharsets.UTF_8))));
+            server.dropSilently = false;
+            assertEquals("GET /d", text(http.send("GET", "/d", Map.of(), null)));
+            assertThrows(IOException.class, () -> http.send("POST", "/drop", Map.of(),
                     "once".getBytes(StandardCharsets.UTF_8)));
-            assertFalse(server.received.stream().anyMatch(r -> r.target().equals("/c")),
-                    "a POST is not sent twice");
+            assertEquals(1, server.received.stream().filter(r -> r.target().equals("/drop"))
+                    .count(), "a POST is not sent twice");
         }
     }
 
@@ -279,6 +284,68 @@ class SeclumeHttpTest {
              SeclumeHttp http = SeclumeHttp.of(url(server, "", ""))) {
             assertThrows(IOException.class, () -> http.send("GET", "/", Map.of(), null));
             assertTrue(server.received.isEmpty());
+        }
+    }
+
+    /**
+     * An answer nobody asked for was taken for the one to the next request, and from then on
+     * every request got the answer to the one before - somebody else's data.
+     */
+    @Test
+    void anAnswerNobodyAskedForIsNobodys() throws Exception {
+        try (FakeHttpsServer server = new FakeHttpsServer(pki.serverContext());
+             SeclumeHttp http = SeclumeHttp.of(url(server, "", ""))) {
+            assertEquals("one", text(http.send("GET", "/twice", Map.of(), null)));
+            Thread.sleep(200);
+            assertEquals("GET /mine", text(http.send("GET", "/mine", Map.of(), null)));
+            assertEquals("GET /next", text(http.send("GET", "/next", Map.of(), null)));
+            assertEquals(2, server.connections.get());
+        }
+    }
+
+    /**
+     * The timeout was one of silence alone: a server that sends one interim answer after the
+     * other held its caller for good. The head has to be there within it; a body takes as
+     * long as it is long.
+     */
+    @Test
+    void theHeadComesWithinTheTimeoutWhateverComesBefore() throws Exception {
+        try (FakeHttpsServer server = new FakeHttpsServer(pki.serverContext());
+             SeclumeHttp http = SeclumeHttp.of(url(server, "", "&timeout=1000"))) {
+            java.net.SocketTimeoutException late = assertThrows(
+                    java.net.SocketTimeoutException.class, () -> org.junit.jupiter.api.Assertions
+                            .assertTimeoutPreemptively(java.time.Duration.ofSeconds(20),
+                                    () -> http.send("POST", "/hints", Map.of(), null)));
+            assertTrue(late.getMessage().contains("within 1000 ms"), late.getMessage());
+            assertEquals("xxxxxxxx", text(http.send("GET", "/slow-body", Map.of(), null)));
+        }
+    }
+
+    /**
+     * What is left of the timeout, and not the whole again for each read; and a server that is
+     * slow has the request: on a kept connection it got a DELETE twice, and the caller waited
+     * twice as long again.
+     */
+    @Test
+    void theTimeoutIsOneAndTheRequestGoesOnce() throws Exception {
+        try (FakeHttpsServer server = new FakeHttpsServer(pki.serverContext());
+             SeclumeHttp http = SeclumeHttp.of(url(server, "", "&timeout=1400"))) {
+            for (boolean kept : new boolean[] {false, true}) {
+                if (kept) {
+                    assertEquals("GET /a", text(http.send("GET", "/a", Map.of(), null)));
+                }
+                int before = server.received.size();
+                long start = System.nanoTime();
+                java.net.SocketTimeoutException late = assertThrows(
+                        java.net.SocketTimeoutException.class,
+                        () -> http.send("DELETE", "/late", Map.of(), null));
+                long millis = (System.nanoTime() - start) / 1_000_000;
+                assertTrue(late.getMessage().contains("within 1400 ms"), late.getMessage());
+                assertTrue(millis >= 1300 && millis < 2300, "kept " + kept + ": " + millis);
+                assertEquals(1, server.received.size() - before, "kept " + kept);
+            }
+            // Behind the head the timeout is one of silence again.
+            assertEquals("xxxxxxxx", text(http.send("GET", "/slow-body", Map.of(), null)));
         }
     }
 }

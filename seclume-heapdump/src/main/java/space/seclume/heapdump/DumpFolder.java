@@ -116,7 +116,8 @@ public final class DumpFolder {
             if (ok()) {
                 return original + " redacted to " + redacted.getFileName() + " - "
                         + report.regions() + " place(s) overwritten, " + report.stringHashes()
-                        + " String hash(es) cleared; the original is deleted";
+                        + " String hash(es) cleared" + report.stays()
+                        + "; the original is deleted";
             }
             return original + " NOT redacted - " + failure + (deleted
                     ? "; the dump is deleted" : "; the dump is kept and still holds its secrets");
@@ -133,25 +134,66 @@ public final class DumpFolder {
             return Recordings.complete(file);
         }
         try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
-            long size = channel.size();
-            if (size < HEADER.length + 9) {
-                return false;
-            }
-            // seclume-allow: the file's header and last record - structure, no secret
-            ByteBuffer head = ByteBuffer.allocate(HEADER.length);
-            channel.read(head, 0);
-            if (!java.util.Arrays.equals(head.array(), HEADER)) {
-                return false;
-            }
-            // seclume-allow: the file's header and last record - structure, no secret
-            ByteBuffer tail = ByteBuffer.allocate(9);
-            channel.read(tail, size - 9);
-            tail.flip();
-            if ((tail.get() & 0xff) != HEAP_DUMP_END) {
-                return false;
-            }
-            tail.getInt();                        // the time offset, whatever it is
-            return tail.getInt() == 0;            // a record without a body
+            return complete(channel);
+        }
+    }
+
+    /** Whether the file {@code open} is an HPROF dump that was written to its end. */
+    public static boolean complete(FileChannel open) throws IOException {
+        long size = open.size();
+        if (size < HEADER.length + 9) {
+            return false;
+        }
+        // seclume-allow: the file's header and last record - structure, no secret
+        ByteBuffer head = ByteBuffer.allocate(HEADER.length);
+        open.read(head, 0);
+        if (!java.util.Arrays.equals(head.array(), HEADER)) {
+            return false;
+        }
+        // seclume-allow: the file's header and last record - structure, no secret
+        ByteBuffer tail = ByteBuffer.allocate(9);
+        open.read(tail, size - 9);
+        tail.flip();
+        if ((tail.get() & 0xff) != HEAP_DUMP_END) {
+            return false;
+        }
+        tail.getInt();                        // the time offset, whatever it is
+        return tail.getInt() == 0;            // a record without a body
+    }
+
+    /**
+     * Whether {@code dump} is packed and was written to within the last minute. Where a dump
+     * ends is seen in it; of a packed one nothing says that whoever writes it is done, and it
+     * is not deleted from under them.
+     */
+    private static boolean perhapsBeingPacked(Path dump) {
+        try {
+            return packedAs(dump) != null && Files.getLastModifiedTime(dump,
+                    LinkOption.NOFOLLOW_LINKS).toInstant().isAfter(Instant.now().minusSeconds(60));
+        } catch (IOException e) {
+            return false;                         // the redaction says what is wrong with it
+        }
+    }
+
+    /**
+     * What packed the file {@code open}, or {@code null} for one not packed. A dump HotSpot
+     * wrote with {@code HeapDumpGzipLevel} holds its secrets as any other does, and they are
+     * not found by looking for them.
+     */
+    public static String packedAs(FileChannel open) throws IOException {
+        // seclume-allow: the first bytes of a file say its format, no secret
+        ByteBuffer head = ByteBuffer.allocate(4);
+        open.read(head, 0);
+        int four = head.getInt(0);
+        return four >>> 16 == 0x1f8b ? "gzip" : four == 0x504b0304 ? "zip"
+                : four == 0x28b52ffd ? "zstd" : four == 0xfd377a58 ? "xz"
+                : four == 0x04224d18 ? "lz4" : four >>> 8 == 0x425a68 ? "bzip2" : null;
+    }
+
+    static String packedAs(Path file) throws IOException {
+        try (FileChannel open = FileChannel.open(file, StandardOpenOption.READ,
+                LinkOption.NOFOLLOW_LINKS)) {
+            return packedAs(open);
         }
     }
 
@@ -180,8 +222,9 @@ public final class DumpFolder {
                     .filter(file -> {
                         String name = file.getFileName().toString();
                         return (name.endsWith(".hprof") || name.endsWith(".jfr")
-                                        || named.test(name))
+                                        || name.endsWith(".hprof.gz") || named.test(name))
                                 && !name.endsWith(REDACTED) && !name.endsWith(REDACTED_RECORDING)
+                                && !name.endsWith(REDACTED + ".gz")       // packed since
                                 && !name.startsWith(".");
                     })
                     .sorted()
@@ -211,8 +254,26 @@ public final class DumpFolder {
 
     /** Redacts one finished dump and deletes it; see the class comment for what happens on failure. */
     public static Outcome redact(Path dump, Settings settings) {
+        return redact(dump, settings, false);
+    }
+
+    /**
+     * @param again whether it is tried again where the JVM, and not the dump, is why it failed:
+     *              it is kept until then, whatever the settings say of one that cannot be redacted
+     */
+    private static Outcome redact(Path dump, Settings settings, boolean again) {
         Path target = null;
         try {
+            String packed = packedAs(dump);
+            if (packed != null) {
+                String why = "it is packed with " + packed + ", and nothing is "
+                        + "found in it - unpack it, or have the JVM write it without "
+                        + "-XX:HeapDumpGzipLevel";
+                return settings.deleteUnredactable() && perhapsBeingPacked(dump)
+                        ? new Outcome(dump, null, null, why + "; written to within the last "
+                                + "minute, it is not deleted yet", false)
+                        : refused(dump, settings, why);
+            }
             if (!complete(dump)) {
                 return new Outcome(dump, null, null, recording(dump)
                         ? "not a finished Flight Recorder recording" : "not a finished HPROF dump",
@@ -223,20 +284,49 @@ public final class DumpFolder {
                     settings.offHeap(), settings.discover(), settings.ignore());
             Files.delete(dump);
             return new Outcome(dump, target, report, null, true);
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Error e) {
+            // An Error too: the JVM that has just written a dump has often no memory left. It
+            // ended the thread that watches, and every dump stayed as it was from then on.
             String failure = e instanceof Redactor.Incomplete ? e.getMessage()
                     : e.getClass().getSimpleName() + ": " + e.getMessage();
-            boolean deleted = false;
-            if (settings.deleteUnredactable()) {
-                try {
-                    deleted = Files.deleteIfExists(dump);
-                } catch (IOException couldNot) {
-                    failure += "; and it could not be deleted: " + couldNot.getMessage();
-                }
+            if (again && e instanceof Error) {
+                return new Outcome(dump, null, null, failure + AGAIN, false);
             }
-            return new Outcome(dump, null, null, failure, deleted);
+            return refused(dump, settings, failure);
         }
     }
+
+    /** One that cannot be redacted: kept, or deleted where that was asked for. */
+    private static Outcome refused(Path dump, Settings settings, String why) {
+        String failure = why;
+        boolean deleted = false;
+        if (settings.deleteUnredactable()) {
+            try {
+                deleted = Files.deleteIfExists(dump);
+            } catch (IOException couldNot) {
+                failure += "; and it could not be deleted: " + couldNot.getMessage();
+            }
+        }
+        return new Outcome(dump, null, null, failure, deleted);
+    }
+
+    /**
+     * The dumps in {@code folder} that end before their end: being written, or left so by a
+     * JVM that was killed over it. They are not redacted, and hold what they hold.
+     */
+    public static List<Path> unfinished(Path folder) throws IOException {
+        List<Path> unfinished = new ArrayList<>();
+        for (Path dump : candidates(folder)) {
+            if (!due(dump)) {
+                unfinished.add(dump);
+            }
+        }
+        return unfinished;
+    }
+
+    private static final String AGAIN = " - it is tried again";
+    /** How often a dump is tried that the JVM had no memory for. */
+    private static final int TRIES = 10;
 
     /** Every finished dump in {@code folder}, redacted once. */
     public static List<Outcome> redactAll(Path folder, Settings settings) throws IOException {
@@ -258,7 +348,7 @@ public final class DumpFolder {
      */
     private static boolean due(Path dump) {
         try {
-            return complete(dump);
+            return complete(dump) || packedAs(dump) != null;
         } catch (IOException | RuntimeException e) {
             return true;
         }
@@ -324,6 +414,13 @@ public final class DumpFolder {
         private final Map<Path, Long> sizes = new HashMap<>();
         /** Dumps that could not be redacted, by when they were written: tried again only if rewritten. */
         private final Map<Path, Instant> failed = new HashMap<>();
+        /** How often a dump was tried in vain for want of memory. */
+        private final Map<Path, Integer> tries = new HashMap<>();
+        /** Dumps that wait for the settings to be there, and were said to. */
+        private final java.util.Set<Path> waiting = new java.util.HashSet<>();
+        /** For how many looks an unfinished dump has had the same size. */
+        private final Map<Path, Integer> still = new HashMap<>();
+        private final int looksToAMinute;
         private final Thread thread;
         private volatile boolean closed;
 
@@ -335,6 +432,7 @@ public final class DumpFolder {
             this.settings = settings;
             this.listener = listener;
             long millis = Math.max(100, interval.toMillis());
+            this.looksToAMinute = (int) Math.max(1, 60_000 / millis);
             // A look, then one an interval later: a dump is taken at the
             // second look that finds it finished and the same size.
             this.thread = new Thread(() -> {
@@ -344,7 +442,11 @@ public final class DumpFolder {
                     } catch (InterruptedException e) {
                         return;
                     }
-                    checkNow();
+                    try {
+                        checkNow();
+                    } catch (Throwable noMemory) {
+                        // The next look may have some; without this thread nobody looks.
+                    }
                 }
             }, "seclume-dump-folder " + folder);
             thread.setDaemon(true);
@@ -365,6 +467,9 @@ public final class DumpFolder {
                 Map<Path, Long> seen = new HashMap<>();
                 List<Path> candidates = candidates(folder, named);
                 failed.keySet().retainAll(candidates);
+                tries.keySet().retainAll(candidates);
+                waiting.retainAll(candidates);
+                still.keySet().retainAll(candidates);
                 for (Path dump : candidates) {
                     java.nio.file.attribute.BasicFileAttributes attributes;
                     try {
@@ -381,23 +486,63 @@ public final class DumpFolder {
                     }
                     seen.put(dump, size);
                     Long before = sizes.get(dump);
-                    if (before != null && before == size && due(dump)) {
-                        Outcome outcome = redact(dump, settings.get());
-                        if (!outcome.ok() && !outcome.deleted()) {
-                            failed.put(dump, written);
-                        }
-                        listener.accept(outcome);
-                        seen.remove(dump);
-                        taken++;
+                    if (before == null || before != size) {
+                        still.remove(dump);
+                        continue;
                     }
+                    if (!due(dump)) {
+                        if (still.merge(dump, 1, Integer::sum) == looksToAMinute) {
+                            tell(new Outcome(dump, null, null, "it is not a finished dump and has "
+                                    + "not grown for a minute - what wrote it has probably ended",
+                                    false));
+                        }
+                        continue;
+                    }
+                    Settings now;
+                    try {
+                        now = settings.get();
+                    } catch (RuntimeException notNow) {
+                        if (waiting.add(dump)) {
+                            tell(new Outcome(dump, null, null, "what to look for is not known "
+                                    + "now: " + notNow.getMessage() + AGAIN, false));
+                        }
+                        continue;
+                    }
+                    if (now.deleteUnredactable() && perhapsBeingPacked(dump)) {
+                        continue;             // at a later look, and said then
+                    }
+                    int tried = tries.merge(dump, 1, Integer::sum);
+                    Outcome outcome = redact(dump, now, tried < TRIES);
+                    if (!outcome.ok() && outcome.failure().endsWith(AGAIN)) {
+                        if (tried == 1) {
+                            tell(outcome);
+                        }
+                        continue;             // as it was seen, for the next look
+                    }
+                    if (!outcome.ok() && !outcome.deleted()) {
+                        failed.put(dump, written);
+                    }
+                    tell(outcome);
+                    seen.remove(dump);
+                    taken++;
                 }
                 sizes.clear();
                 sizes.putAll(seen);
             } catch (IOException | RuntimeException e) {
-                listener.accept(new Outcome(folder, null, null, "the folder could not be read: "
+                tell(new Outcome(folder, null, null, "the folder could not be read: "
                         + e.getMessage(), false));
             }
             return taken;
+        }
+
+        /** What a listener throws is its own affair, and stops no look. */
+        private void tell(Outcome outcome) {
+            try {
+                listener.accept(outcome);
+            } catch (RuntimeException e) {
+                System.getLogger("space.seclume.heapdump").log(System.Logger.Level.WARNING,
+                        "the listener of a watched dump folder failed", e);
+            }
         }
 
         @Override

@@ -94,4 +94,46 @@ class TransportsTest {
         assertTrue(!after.getMessage().contains("quantum"), after.getMessage());
         assertDoesNotThrow(() -> Transports.using(null, () -> "no transport named"));
     }
+
+    /** How long a silent server is waited for: what is left for whoever waits, a second at least. */
+    @Test
+    void aServersSilenceIsBoundByWhoeverWaits() throws Exception {
+        assertEquals(0, Transports.silence(0));
+        assertEquals(700, Transports.silence(700));
+        long now = System.nanoTime();
+        int bounded = Transports.within(now + 5_000_000_000L, () -> Transports.silence(30_000));
+        assertTrue(bounded > 2_000 && bounded <= 5_000, "five seconds: " + bounded);
+        assertEquals(700, Transports.within(now + 60_000_000_000L, () -> {
+            assertEquals(1_000, Transports.within(now - 1, () -> Transports.silence(30_000)),
+                    "none left: a second");
+            assertEquals(1_000, Transports.within(now - 1, () -> Transports.silence(0)));
+            int again = Transports.silence(90_000);
+            assertTrue(again > 30_000 && again <= 60_000, "the outer one holds again: " + again);
+            return Transports.silence(700);
+        }));
+        assertEquals(30_000, Transports.silence(30_000), "and no longer than that");
+    }
+
+    /** The login is watched with the same bound as the connect. */
+    @Test
+    void theLoginsSilenceIsBoundToo() throws Exception {
+        // Nobody accepts them: with room for one, macOS and Windows leave the second outside.
+        try (java.net.ServerSocket server = new java.net.ServerSocket(0, 50,
+                java.net.InetAddress.getLoopbackAddress())) {
+            try (Transport opened = Transports.open("socket", "127.0.0.1", server.getLocalPort(),
+                    7_000)) {
+                assertEquals(7_000, opened.networkTimeoutMillis());
+            }
+            try (Transport opened = Transports.within(System.nanoTime() + 3_000_000_000L, () -> {
+                try {
+                    return Transports.open("socket", "127.0.0.1", server.getLocalPort(), 7_000);
+                } catch (IOException e) {
+                    throw new java.sql.SQLException(e);
+                }
+            })) {
+                assertTrue(opened.networkTimeoutMillis() <= 3_000,
+                        "ms: " + opened.networkTimeoutMillis());
+            }
+        }
+    }
 }

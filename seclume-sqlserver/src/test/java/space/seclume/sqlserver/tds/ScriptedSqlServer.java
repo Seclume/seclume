@@ -74,8 +74,24 @@ final class ScriptedSqlServer implements Transport {
         return requests;
     }
 
+    /** How long a read waits for an answer that another thread's request may bring. */
+    private long patience;
+
+    /** A cancellation comes from another thread: its answer is waited for. */
+    public ScriptedSqlServer patient() {
+        patience = 5_000;
+        return this;
+    }
+
+    private Runnable beforeRead;
+
+    /** Run once when the driver reads next: its request is out, and nothing of the answer in. */
+    public void beforeTheAnswer(Runnable run) {
+        beforeRead = run;
+    }
+
     @Override
-    public int write(ByteBuffer from) {
+    public synchronized int write(ByteBuffer from) {
         int written = from.remaining();
         byte[] bytes = new byte[written];
         from.get(bytes);
@@ -98,6 +114,7 @@ final class ScriptedSqlServer implements Transport {
         }
         pending.reset();
         pending.write(all, at, all.length - at);
+        notifyAll();
         return written;
     }
 
@@ -111,7 +128,19 @@ final class ScriptedSqlServer implements Transport {
     }
 
     @Override
-    public int read(ByteBuffer into) throws IOException {
+    public synchronized int read(ByteBuffer into) throws IOException {
+        Runnable now = beforeRead;
+        beforeRead = null;
+        if (now != null) {
+            now.run();
+        }
+        if (answers.isEmpty() && patience > 0) {
+            try {
+                wait(patience);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         ByteBuffer next = answers.peek();
         if (next == null) {
             throw new IOException("the driver waits for an answer to nothing it asked");

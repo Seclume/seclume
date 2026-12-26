@@ -4,6 +4,8 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
+import space.seclume.internal.SecretMemoryArena;
+
 /**
  * AES-128/192/256 in CBC and CFB, off-heap.
  *
@@ -34,7 +36,7 @@ public final class Aes {
                                   MemorySegment in, long inOffset,
                                   MemorySegment out, long outOffset, long length) {
         requireBlocks(length);
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment state = arena.allocate(BLOCK);
             MemorySegment scratch = arena.allocate(BLOCK);
             MemorySegment feedback = arena.allocate(BLOCK);
@@ -61,7 +63,7 @@ public final class Aes {
                                   MemorySegment in, long inOffset,
                                   MemorySegment out, long outOffset, long length) {
         requireBlocks(length);
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment state = arena.allocate(BLOCK);
             MemorySegment scratch = arena.allocate(BLOCK);
             MemorySegment feedback = arena.allocate(BLOCK);
@@ -110,7 +112,7 @@ public final class Aes {
                             MemorySegment in, long inOffset,
                             MemorySegment out, long outOffset, long length,
                             boolean encrypting) {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment state = arena.allocate(BLOCK);
             MemorySegment scratch = arena.allocate(BLOCK);
             MemorySegment feedback = arena.allocate(BLOCK);
@@ -141,7 +143,7 @@ public final class Aes {
      * building block (Oracle computes the session key with it).
      */
     public static void encryptBlock(AesKey key, MemorySegment state) {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment scratch = arena.allocate(BLOCK);
             try {
                 encryptBlock(key, state, scratch);
@@ -153,7 +155,7 @@ public final class Aes {
 
     /** A single block, decrypted in place. */
     public static void decryptBlock(AesKey key, MemorySegment state) {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment scratch = arena.allocate(BLOCK);
             try {
                 decryptBlock(key, state, scratch);

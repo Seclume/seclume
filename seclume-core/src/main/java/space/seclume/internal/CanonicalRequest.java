@@ -46,7 +46,7 @@ public final class CanonicalRequest implements AutoCloseable {
      * @param capacity an upper bound on the finished request in bytes
      */
     public CanonicalRequest(Arena arena, int capacity) {
-        this.buffer = arena.allocate(capacity);
+        this.buffer = SecretMemoryArena.scratch(arena, capacity);
     }
 
     /** Appends public text - a method, a header name, a newline. */

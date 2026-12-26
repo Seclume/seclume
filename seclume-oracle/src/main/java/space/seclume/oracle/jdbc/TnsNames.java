@@ -12,6 +12,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 
+import space.seclume.internal.JdbcUrl;
+
 /**
  * {@code tnsnames.ora} and connect descriptors - how Oracle connections are
  * configured in practice.
@@ -191,15 +193,6 @@ final class TnsNames {
     }
 
     private static String option(String query, Properties properties, String name) {
-        if (properties != null && properties.getProperty(name) != null) {
-            return properties.getProperty(name);
-        }
-        for (String pair : query.split("&")) {
-            int equals = pair.indexOf('=');
-            if (equals > 0 && pair.substring(0, equals).equalsIgnoreCase(name)) {
-                return pair.substring(equals + 1);
-            }
-        }
-        return null;
+        return JdbcUrl.option("?" + query, properties, name);
     }
 }

@@ -38,6 +38,17 @@ public final class PatroniTopology implements ClusterTopology {
     private static final long KEEP_NANOS = 1_000_000_000L;
     private static final int TIMEOUT_MILLIS = 1500;
     private static final int MAX_ANSWER = 1 << 20;
+    /** How long an endpoint that did not answer is not asked again. */
+    private static final long SILENT_NANOS = 5_000_000_000L;
+
+    /** What the endpoints of a URL said last: the URL is read anew for every connection. */
+    private record Known(List<Member> members, long at) {
+    }
+
+    private static final Map<List<URI>, Known> KNOWN =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** The endpoints that did not answer, and when. */
+    private static final Map<URI, Long> SILENT = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** The REST endpoints, in the order they are asked. */
     List<URI> endpoints() {
@@ -49,8 +60,6 @@ public final class PatroniTopology implements ClusterTopology {
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private final List<URI> endpoints;
-    private volatile List<Member> cached;
-    private volatile long cachedAt;
 
     /** One member as Patroni lists it. */
     public record Member(String host, int port, String role, String state) {
@@ -265,18 +274,23 @@ public final class PatroniTopology implements ClusterTopology {
 
     /** The cluster as the first answering endpoint describes it; kept for a second. */
     List<Member> members() {
-        List<Member> known = cached;
-        if (known != null && System.nanoTime() - cachedAt < KEEP_NANOS) {
-            return known;
+        Known known = KNOWN.get(endpoints);
+        if (known != null && System.nanoTime() - known.at() < KEEP_NANOS) { // mutation-equivalent: (< to <=) one nanosecond
+            return known.members();
         }
         for (URI endpoint : endpoints) {
+            Long silent = SILENT.get(endpoint);
+            if (silent != null && System.nanoTime() - silent < SILENT_NANOS) { // mutation-equivalent: (< to <=) one nanosecond
+                continue;                   // or every connection waits for it, one after the other
+            }
             try {
                 List<Member> fresh = parse(get(endpoint.resolve("/cluster")));
-                cached = fresh;
-                cachedAt = System.nanoTime();
+                SILENT.remove(endpoint);
+                KNOWN.put(endpoints, new Known(fresh, System.nanoTime()));
                 return fresh;
             } catch (IOException | RuntimeException unanswered) {
                 // the next endpoint; a Patroni node that is down is the case this is for
+                SILENT.put(endpoint, System.nanoTime());
             }
         }
         return List.of();
@@ -284,6 +298,9 @@ public final class PatroniTopology implements ClusterTopology {
 
     /** {@code GET} over HTTP/1.1, or HTTPS through the JDK's TLS; the answer's body. */
     private static String get(URI uri) throws IOException {
+        // One limit for all of it: the socket's own starts again with every byte, and an
+        // endpoint that sent one a second held the connection for good.
+        long end = System.nanoTime() + 2 * TIMEOUT_MILLIS * 1_000_000L;
         boolean tls = "https".equalsIgnoreCase(uri.getScheme());
         int port = uri.getPort() > 0 ? uri.getPort() : (tls ? 443 : 80);
         try (Socket socket = tls ? javax.net.ssl.SSLSocketFactory.getDefault().createSocket()
@@ -295,6 +312,7 @@ public final class PatroniTopology implements ClusterTopology {
                 javax.net.ssl.SSLParameters parameters = secure.getSSLParameters();
                 parameters.setEndpointIdentificationAlgorithm("HTTPS");
                 secure.setSSLParameters(parameters);
+                secure.startHandshake();
             }
             OutputStream out = socket.getOutputStream();
             out.write(("GET " + uri.getRawPath() + " HTTP/1.1\r\nHost: " + uri.getHost()
@@ -307,6 +325,9 @@ public final class PatroniTopology implements ClusterTopology {
             int read;
             while ((read = in.read(chunk)) > 0) {
                 answer.write(chunk, 0, read);
+                if (System.nanoTime() - end > 0) { // mutation-equivalent: (> to >=) one nanosecond
+                    throw new IOException("the cluster description took too long");
+                }
                 if (answer.size() > MAX_ANSWER) {
                     throw new IOException("the cluster description is larger than " + MAX_ANSWER);
                 }
@@ -328,9 +349,12 @@ public final class PatroniTopology implements ClusterTopology {
         if (root instanceof Map<?, ?> map && map.get("members") instanceof List<?> list) {
             for (Object entry : list) {
                 if (entry instanceof Map<?, ?> member && member.get("host") instanceof String host) {
-                    Object port = member.get("port");
-                    members.add(new Member(host,
-                            port instanceof Number number ? number.intValue() : 5432,
+                    int port = member.get("port") instanceof Number number
+                            ? number.intValue() : 5432;
+                    if (port < 1 || port > 65_535) {
+                        continue;               // nothing to connect to, and no reason to fail
+                    }
+                    members.add(new Member(host, port,
                             String.valueOf(member.get("role")).toLowerCase(Locale.ROOT),
                             String.valueOf(member.get("state")).toLowerCase(Locale.ROOT)));
                 }

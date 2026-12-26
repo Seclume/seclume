@@ -33,18 +33,47 @@ public final class RsaPublicKey implements AutoCloseable {
             start++;
         }
         this.modulusBytes = modulusLength - start;
-        this.words = BigWords.wordCount(modulusBytes);
-        this.modulusWords = arena.allocate(words * 4L);
-        BigWords.fromBytes(modulus, modulusOffset + start, modulusBytes, modulusWords, words);
-
         int expStart = 0;
         while (expStart < exponentLength - 1
                 && exponentBytes.get(ValueLayout.JAVA_BYTE, exponentOffset + expStart) == 0) {
             expStart++;
         }
         this.exponentLength = exponentLength - expStart;
+        refuseUnlessSensible(modulusBytes,
+                modulus.get(ValueLayout.JAVA_BYTE, modulusOffset + modulusLength - 1),
+                this.exponentLength,
+                exponentBytes.get(ValueLayout.JAVA_BYTE, exponentOffset + exponentLength - 1));
+        this.words = BigWords.wordCount(modulusBytes);
+        this.modulusWords = arena.allocate(words * 4L);
+        BigWords.fromBytes(modulus, modulusOffset + start, modulusBytes, modulusWords, words);
         this.exponent = arena.allocate(this.exponentLength);
         MemorySegment.copy(exponentBytes, exponentOffset + expStart, exponent, 0, this.exponentLength);
+    }
+
+    /** 1024 bits, which is less than anybody makes today, to 16384, OpenSSL's own limit. */
+    private static final int LEAST_MODULUS = 128;
+    private static final int MOST_MODULUS = 2048;
+    /** 65537 has three. */
+    private static final int MOST_EXPONENT = 8;
+
+    /**
+     * A key comes from the server, before anything says who that is. The work grows with the
+     * square of the modulus and with the exponent, and nothing ends a computation: one packet
+     * kept the login's thread busy for as long as its sender liked.
+     */
+    private static void refuseUnlessSensible(int modulusBytes, byte modulusEnd,
+                                             int exponentLength, byte exponentEnd) {
+        if (modulusBytes < LEAST_MODULUS || modulusBytes > MOST_MODULUS
+                || (modulusEnd & 1) == 0) {
+            throw new IllegalArgumentException("not an RSA key to use: a modulus of "
+                    + modulusBytes + " bytes" + ((modulusEnd & 1) == 0 ? ", and even" : "")
+                    + " - " + LEAST_MODULUS + " to " + MOST_MODULUS + " are taken");
+        }
+        if (exponentLength > MOST_EXPONENT || (exponentEnd & 1) == 0
+                || exponentLength == 1 && exponentEnd == 1) {
+            throw new IllegalArgumentException("not an RSA key to use: a public exponent of "
+                    + exponentLength + " bytes that ends in " + (exponentEnd & 0xff));
+        }
     }
 
     /** From modulus and exponent, each as big-endian bytes. */

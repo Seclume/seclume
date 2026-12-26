@@ -9,6 +9,7 @@ import java.security.KeyStore;
 import java.security.cert.Certificate;
 import java.sql.SQLException;
 import java.util.Base64; // seclume-allow: encoding CA certificates - public
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -26,7 +27,7 @@ import space.seclume.internal.SeclumeSslEngine;
 import space.seclume.internal.TrustChoice;
 
 /**
- * Kafka's TLS on seclume's own TLS 1.3 stack - and the place where the
+ * Kafka's TLS on seclume's own stack - and the place where the
  * PLAIN password and the OAUTHBEARER token enter the connection:
  *
  * <pre>
@@ -52,7 +53,12 @@ import space.seclume.internal.TrustChoice;
  * PEM file is read at every connection, so a renewed CA is taken up; the
  * certificates of a JKS or PKCS12 store and those given inline are read once
  * and kept in memory.
- * TLS 1.3 only. Client certificates ({@code ssl.keystore.*}) are refused.
+ *
+ * <p>TLS 1.3, and a broker that has nothing newer than TLS 1.2 gets the small
+ * profile TLS.md describes - Kafka's own default allows both;
+ * {@code ssl.enabled.protocols=TLSv1.3} refuses it. A choice of
+ * {@code ssl.cipher.suites} that leaves one of this stack's out is refused,
+ * and so are client certificates ({@code ssl.keystore.*}).
  */
 public final class SeclumeSslEngineFactory implements SslEngineFactory {
 
@@ -62,6 +68,8 @@ public final class SeclumeSslEngineFactory implements SslEngineFactory {
     private static final AtomicBoolean CONFIGURED = new AtomicBoolean();
 
     private TrustChoice.Choice trust;
+    /** ssl.enabled.protocols, or null for all this stack has. */
+    private String[] protocols;
 
     /**
      * Brokers outside the domains of {@code bootstrap.servers} that may get
@@ -102,6 +110,16 @@ public final class SeclumeSslEngineFactory implements SslEngineFactory {
                         + "read by the JDK onto the heap");
             }
         }
+        protocols = list(configs, "ssl.enabled.protocols");
+        // Said now, and not at the first connection.
+        String[] offered = SeclumeSslEngine.suites(protocols == null
+                || SeclumeSslEngine.withTls12(protocols));
+        String[] suites = list(configs, "ssl.cipher.suites");
+        if (suites != null && !List.of(suites).containsAll(List.of(offered))) {
+            throw new IllegalArgumentException("ssl.cipher.suites leaves out one of "
+                    + String.join(", ", offered) + ", which SeclumeSslEngineFactory offers - "
+                    + "leave the option out, or TLS 1.2 with ssl.enabled.protocols=TLSv1.3");
+        }
         String pin = string(configs, PIN);
         String certificates = trustedCertificates(configs);
         String file = certificates != null ? null : pemFile(configs);
@@ -128,14 +146,19 @@ public final class SeclumeSslEngineFactory implements SslEngineFactory {
 
     /** bootstrap.servers as Kafka passes it: a list, or a comma-separated string. */
     private static List<String> bootstrapServers(Map<String, ?> configs) {
-        Object value = configs.get("bootstrap.servers");
-        if (value instanceof List<?> list) {
-            return list.stream().map(String::valueOf).toList();
-        }
-        if (value instanceof String text && !text.isBlank()) {
-            return List.of(text.split(","));
-        }
-        return List.of();
+        String[] servers = list(configs, "bootstrap.servers");
+        return servers == null ? List.of() : List.of(servers);
+    }
+
+    /** An option that is a list, or one written with commas; null when it is not set or empty. */
+    private static String[] list(Map<String, ?> configs, String key) {
+        Object value = configs.get(key);
+        String[] all = (value instanceof Collection<?> several
+                ? several.stream().map(String::valueOf)
+                : java.util.Arrays.stream(value == null ? new String[0]
+                        : value.toString().split(","))).map(String::trim)
+                .filter(one -> !one.isEmpty()).toArray(String[]::new);
+        return all.length == 0 ? null : all;
     }
 
     /**
@@ -160,8 +183,12 @@ public final class SeclumeSslEngineFactory implements SslEngineFactory {
     @Override
     public SSLEngine createClientSslEngine(String peerHost, int peerPort,
                                            String endpointIdentification) {
-        return new SeclumeSslEngine(peerHost, peerPort, trust, new SaslAuthenticateRewriter(
-                peerHost + ":" + peerPort, refusalFor(peerHost)));
+        SeclumeSslEngine engine = new SeclumeSslEngine(peerHost, peerPort, trust,
+                new SaslAuthenticateRewriter(peerHost + ":" + peerPort, refusalFor(peerHost)));
+        if (protocols != null) {
+            engine.setEnabledProtocols(protocols);
+        }
+        return engine;
     }
 
     @Override

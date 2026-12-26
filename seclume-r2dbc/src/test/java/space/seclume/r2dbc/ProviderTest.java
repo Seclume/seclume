@@ -57,4 +57,71 @@ class ProviderTest {
         org.junit.jupiter.api.Assertions.assertEquals("fetchSize=500&maxResultRows=10",
                 SeclumeConnectionFactoryProvider.checkedOptions("fetchSize=500&maxResultRows=10"));
     }
+
+    private static ConnectionFactoryOptions with(String more) {
+        return ConnectionFactoryOptions.parse("r2dbc:seclume:postgresql://svc@db.example/app?"
+                + "provider=file&path=/run/s" + more);
+    }
+
+    /** What was not asked for by name was dropped, a limit on the logins and results among it. */
+    @Test
+    void everyOptionOfTheDriversIsPassedOn() {
+        assertTrue(SeclumeConnectionFactoryProvider.jdbcUrl(with("&requireAuth=scram-sha-256"
+                + "&maxResultRows=1000&auth-method=approle&token-keyName=k")).endsWith(
+                "&maxResultRows=1000&requireAuth=scram-sha-256&auth-method=approle&token-keyName=k"));
+        for (String name : space.seclume.internal.jdbc.DriverOptions.names()) {
+            if (!java.util.Set.of("user", "options").contains(name)) {
+                assertTrue(SeclumeConnectionFactoryProvider.jdbcUrl(with("").mutate().option(
+                        io.r2dbc.spi.Option.valueOf(name), "v").build()).contains("&" + name + "=v"),
+                        name);
+            }
+        }
+    }
+
+    /** Every setting a secret provider reads, by its name in the source. */
+    @Test
+    void everySettingOfASecretProviderIsPassedOn() throws java.io.IOException {
+        java.nio.file.Path root = java.nio.file.Path.of("").toAbsolutePath();
+        while (!java.nio.file.Files.isDirectory(root.resolve("seclume-core"))) {
+            root = root.getParent();
+        }
+        java.util.regex.Pattern read = java.util.regex.Pattern.compile("(?:\\(settings,|settings"
+                + "\\.get\\(|settings\\.getOrDefault\\()\\s*\"([a-zA-Z][a-zA-Z-]*[a-zA-Z])\"");
+        java.util.Set<String> missing = new java.util.TreeSet<>();
+        int seen = 0;
+        try (var files = java.nio.file.Files.list(root.resolve(
+                "seclume-core/src/main/java/space/seclume/secret"))) {
+            for (java.nio.file.Path file : files.toList()) {
+                var names = read.matcher(java.nio.file.Files.readString(file));
+                while (names.find()) {
+                    seen++;
+                    if (!SeclumeConnectionFactoryProvider.NAMES.contains(names.group(1))) {
+                        missing.add(names.group(1));
+                    }
+                }
+            }
+        }
+        assertTrue(seen > 40, "the scan found " + seen + " - has the reading changed?");
+        // Those are in the URL as R2DBC's own; a password is refused.
+        missing.removeAll(java.util.Set.of("user", "host", "port", "database", "password"));
+        assertEquals(java.util.Set.of(), missing);
+    }
+
+    /** R2DBC's own durations: the driver reads milliseconds, and nobody read the others. */
+    @Test
+    void theDurationsOfR2dbcAreUnderstood() {
+        ConnectionFactoryOptions options = with("").mutate()
+                .option(ConnectionFactoryOptions.CONNECT_TIMEOUT, java.time.Duration.ofSeconds(3))
+                .option(ConnectionFactoryOptions.LOCK_WAIT_TIMEOUT, java.time.Duration.ofSeconds(4))
+                .build();
+        assertTrue(SeclumeConnectionFactoryProvider.jdbcUrl(options).endsWith("&connectTimeout=3000"),
+                SeclumeConnectionFactoryProvider.jdbcUrl(options));
+        assertInstanceOf(SeclumeConnectionFactory.class,
+                new SeclumeConnectionFactoryProvider().create(options));
+        new SeclumeConnectionFactoryProvider().create(with("&statementTimeout=PT5S"));
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new SeclumeConnectionFactoryProvider().create(with("&statementTimeout=soon")));
+        assertTrue(refused.getMessage().contains("statementTimeout is a duration"),
+                refused.getMessage());
+    }
 }

@@ -50,10 +50,13 @@ public final class MySqlAnswers implements AnswerBoundary {
     private static final int MORE_RESULTS = 0x0008;
     /** {@code CLIENT_DEPRECATE_EOF}. */
     private static final int DEPRECATE_EOF = 0x0100_0000;
+    /** {@code CLIENT_SESSION_TRACK}. */
+    private static final int SESSION_TRACK = 0x0080_0000;
 
     private enum Phase { FIRST, COLUMNS, ROWS }
 
     private final boolean deprecateEof;
+    private final boolean saysWhatChanged;
 
     private final byte[] header = new byte[HEADER];
     private int headerFilled;
@@ -62,12 +65,15 @@ public final class MySqlAnswers implements AnswerBoundary {
     /** The payload of the packet being read, kept only while it may be a terminator. */
     private byte[] payload = new byte[0];
     private int payloadFilled;
+    /** How long the packet being read is, of which that is the beginning. */
+    private int announced;
 
     private Phase phase = Phase.FIRST;
     private long columnsLeft;
 
     public MySqlAnswers(int capabilities) {
         this.deprecateEof = (capabilities & DEPRECATE_EOF) != 0;
+        this.saysWhatChanged = (capabilities & SESSION_TRACK) != 0;
     }
 
     @Override
@@ -98,16 +104,14 @@ public final class MySqlAnswers implements AnswerBoundary {
                 return -1;
             }
             headerFilled = 0;
-            int announced = (header[0] & 0xff) | ((header[1] & 0xff) << 8)
+            announced = (header[0] & 0xff) | ((header[1] & 0xff) << 8)
                     | ((header[2] & 0xff) << 16);
             boolean wasContinuation = continuation;
             continuation = announced == CONTINUES;
             remaining = announced;
             // A packet that carries the tail of a 16 MB value starts with data,
             // so its first byte says nothing about phases.
-            payload = !wasContinuation && announced > 0 && announced < 512
-                    ? new byte[Math.min(announced, 32)]
-                    : new byte[0];
+            payload = new byte[wasContinuation || continuation ? 0 : Math.min(announced, 32)];
             payloadFilled = 0;
             if (announced == 0) {
                 continue;
@@ -122,13 +126,14 @@ public final class MySqlAnswers implements AnswerBoundary {
      */
     private boolean finishesTheAnswer() {
         if (continuation || payload.length == 0) {
-            // Long packets are data: a row, or a column definition. Either way
-            // it is not a terminator, and in the FIRST phase it is the column
-            // count, which a packet that long cannot be.
+            // A packet that goes on in the next one is data, and so is what is behind it.
             return advanceOnData();
         }
         int first = payload[0] & 0xff;
-        boolean shortPacket = payloadFilled < 9;
+        // Less than nine bytes - unless the OK in the EOF's place says what the statement
+        // changed of the session as well. A row that begins like it has a first value of
+        // 16 MB, and does not end in this packet.
+        boolean shortPacket = announced < 9 || deprecateEof && saysWhatChanged;
         switch (phase) {
             case FIRST -> {
                 if (first == ERR) {

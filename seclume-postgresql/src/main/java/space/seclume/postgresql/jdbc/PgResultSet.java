@@ -544,7 +544,7 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
     @Override
     protected java.sql.Array arrayAt(int column) throws SQLException {
         int oid = block.fields().get(column).typeOid();
-        if (!PgOids.isArray(oid)) {
+        if (PgOids.elementOf(oid) == 0) {
             throw new SQLException("column " + (column + 1) + " is "
                     + PgOids.typeName(oid) + ", not an array", "42804");
         }
@@ -594,9 +594,6 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
     protected Object objectAt(int column) throws SQLException {
         PgSession.Field field = block.fields().get(column);
         int index = column + 1;
-        if (PgOids.isArray(field.typeOid())) {
-            return getArray(index);
-        }
         return switch (field.typeOid()) {
             case PgOids.BOOL -> getBoolean(index);
             // Integer for smallint as well - see PgOids.javaClass, and keep
@@ -620,7 +617,9 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
             case PgOids.UUID -> UUID.fromString(stringAt(column));
             case PgOids.XML -> getSQLXML(index);
             case PgOids.TID -> getRowId(index);
-            default -> stringAt(column);
+            case PgOids.VARCHAR, PgOids.TEXT -> stringAt(column);
+            // Last, for it is a look into a table: ahead of the switch every value paid for it.
+            default -> PgOids.isArray(field.typeOid()) ? getArray(index) : stringAt(column);
         };
     }
 
@@ -667,6 +666,9 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
      */
     @Override
     protected void release() {
+        if (owner != null) {
+            owner.releasePortal();                  // nobody reads on
+        }
         if (released != null) {
             released.run();
         }

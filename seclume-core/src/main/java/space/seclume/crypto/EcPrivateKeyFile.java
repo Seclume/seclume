@@ -44,6 +44,8 @@ public final class EcPrivateKeyFile {
     /** {@code -----BEGIN} - enough to tell PEM from DER. */
     private static final byte[] BEGIN = {'-', '-', '-', '-', '-', 'B', 'E', 'G', 'I', 'N'};
     private static final byte[] END = {'-', '-', '-', '-', '-', 'E', 'N', 'D'};
+    private static final byte[] ENCRYPTED = {'-', '-', '-', '-', '-', 'B', 'E', 'G', 'I', 'N', ' ',
+        'E', 'N', 'C', 'R', 'Y', 'P', 'T', 'E', 'D'};
 
     private EcPrivateKeyFile() {
     }
@@ -78,6 +80,15 @@ public final class EcPrivateKeyFile {
         }
         if (length > 0 && source.get(ValueLayout.JAVA_BYTE, 0) == 0x30) {
             return fromDer(source, 0, length, out, size);
+        }
+        return fromPem(PemKeys.privateKey(source, length), out, size);
+    }
+
+    /** Of the block with the key in it: the curve or the certificate may stand ahead of it. */
+    private static int fromPem(MemorySegment source, MemorySegment out, int size) {
+        int length = (int) source.byteSize();
+        if (indexOf(source, length, ENCRYPTED, 0) == 0) {
+            throw encrypted("this private key is encrypted");
         }
         try (Arena arena = Arena.ofConfined()) {
             long bodyAt = afterFirstLine(source, length);
@@ -124,10 +135,7 @@ public final class EcPrivateKeyFile {
         } else if (version == 1) {
             key = outer;                                   // SEC1, already here
         } else {
-            throw new IllegalArgumentException(
-                    "unsupported private key structure, version " + version
-                    + " - an encrypted key (-----BEGIN ENCRYPTED PRIVATE KEY-----) has to be "
-                    + "decrypted first; the 'encrypted' secret provider does that");
+            throw encrypted("unsupported private key structure, version " + version);
         }
 
         Der.Range scalar = key.readOctetStringRange();
@@ -142,6 +150,12 @@ public final class EcPrivateKeyFile {
         out.asSlice(0, size).fill((byte) 0);
         MemorySegment.copy(der, scalar.offset(), out, size - scalar.length(), scalar.length());
         return size;
+    }
+
+    private static IllegalArgumentException encrypted(String what) {
+        return new IllegalArgumentException(what + " - an encrypted key (-----BEGIN ENCRYPTED "
+                + "PRIVATE KEY-----) has to be decrypted first; the 'encrypted' secret provider "
+                + "does that");
     }
 
     /** The position just after the {@code -----BEGIN ...-----} line. */

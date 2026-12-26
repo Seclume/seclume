@@ -5,6 +5,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
+import space.seclume.internal.SecretMemoryArena;
+
 /**
  * No password at all: the database accepts this machine's Azure identity.
  *
@@ -238,7 +240,7 @@ public final class AzureManagedIdentitySecretProvider implements SecretProvider 
             throw new SecretUnavailableException("the Azure Arc agent could not be reached at "
                     + host + ":" + port + " - " + unreachable.getMessage(), unreachable);
         }
-        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined();
+        try (java.lang.foreign.Arena arena = SecretMemoryArena.ofScratch();
              FileSecretProvider file = new FileSecretProvider(challenge, ARC_CHALLENGE_MAX)) {
             MemorySegment header = arena.allocate(6 + ARC_CHALLENGE_MAX);
             try {

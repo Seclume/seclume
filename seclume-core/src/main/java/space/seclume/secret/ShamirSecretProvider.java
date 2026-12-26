@@ -69,7 +69,7 @@ public final class ShamirSecretProvider implements SecretProvider {
     @Override
     public int writeSecret(MemorySegment target) {
         List<String> missing = new ArrayList<>();
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = space.seclume.internal.SecretMemoryArena.ofConfined()) {
             List<ShamirShares.Share> found = new ArrayList<>();
             List<MemorySegment> buffers = new ArrayList<>();
             try {

@@ -756,6 +756,10 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             // was a day in the year 44.
             return Date.valueOf(temporal.date());
         }
+        int infinity = PostgresTime.infinity(text);
+        if (infinity != 0) {
+            return new Date(infinity > 0 ? PostgresTime.INFINITY : PostgresTime.MINUS_INFINITY); // mutation-equivalent: (> to >=) 0 is no infinity, and asked before
+        }
         return decoded != null ? Date.valueOf(decoded.toLocalDate())
                 : Date.valueOf(text.length() > 10 ? text.substring(0, 10) : text); // mutation-equivalent: (> to >=) the first 10 characters of a text 10 long are the text
     }
@@ -907,7 +911,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         if (!lastWasNull) {
             java.time.LocalDateTime fields = localDateTimeAt(column);
             if (fields != null) {
-                return Timestamp.valueOf(fields);
+                return stampOf(fields);
             }
         }
         String text = getString(columnIndex);
@@ -919,9 +923,10 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             return Timestamp.from(zoned.toInstant());
         }
         if (decoded instanceof java.time.LocalDateTime local) {
-            return Timestamp.valueOf(local);
+            return stampOf(local);
         }
-        Timestamp plain = localTimestamp(text);
+        java.time.LocalDateTime read = localDateTimeIn(text);
+        Timestamp plain = read == null ? null : stampOf(read);
         if (plain != null) {
             return plain;
         }
@@ -934,6 +939,12 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             // Christ or beyond 9999 is one like any other.
             return temporal.hasOffset() ? Timestamp.from(temporal.zoned().toInstant())
                     : Timestamp.valueOf(temporal.fields());
+        }
+        int infinity = PostgresTime.infinity(text);
+        if (infinity != 0) {
+            // valid until infinity: the value pgjdbc has for it, which goes back as infinity.
+            return new Timestamp(infinity > 0 ? PostgresTime.INFINITY // mutation-equivalent: (> to >=) 0 is no infinity, and asked before
+                    : PostgresTime.MINUS_INFINITY);
         }
         java.time.OffsetDateTime zoned = withOffset(text);
         return zoned == null ? Timestamp.valueOf(text.replace('T', ' ').trim())
@@ -963,6 +974,21 @@ public abstract class ReadOnlyResultSet implements ResultSet {
      * before.
      */
     static Timestamp localTimestamp(String text) {
+        java.time.LocalDateTime fields = localDateTimeIn(text);
+        return fields == null ? null : LocalStamps.here().of(fields);
+    }
+
+    private LocalStamps stamps;
+
+    /** {@code Timestamp.valueOf(fields)}; the JVM's zone is the one at this result's first. */
+    protected final Timestamp stampOf(java.time.LocalDateTime fields) {
+        if (stamps == null) {
+            stamps = LocalStamps.here();
+        }
+        return stamps.of(fields);
+    }
+
+    private static java.time.LocalDateTime localDateTimeIn(String text) {
         int length = text.length();
         if (length < 19 || length == 20 || length > 29 || text.charAt(4) != '-'
                 || text.charAt(7) != '-' || (text.charAt(10) != ' ' && text.charAt(10) != 'T')
@@ -995,7 +1021,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
                 scale /= 10;
             }
         }
-        return Timestamp.valueOf(java.time.LocalDateTime.of(year, month, day, hour, minute, second, nanos));
+        return java.time.LocalDateTime.of(year, month, day, hour, minute, second, nanos);
     }
 
     /**
@@ -1245,8 +1271,13 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         if (decoded != null) {
             return decoded.toLocalDate();
         }
-        if (temporal().read(getString(columnIndex)) && temporal.hasDate()) {
+        String text = getString(columnIndex);
+        if (temporal().read(text) && temporal.hasDate()) {
             return temporal.date();
+        }
+        int infinity = PostgresTime.infinity(text);
+        if (infinity != 0) {
+            return infinity > 0 ? java.time.LocalDate.MAX : java.time.LocalDate.MIN; // mutation-equivalent: (> to >=) 0 is no infinity, and asked before
         }
         Date date = getDate(columnIndex);
         return date == null ? null : date.toLocalDate();
@@ -1304,6 +1335,10 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         if (temporal().read(text) && temporal.hasDate()) {
             return temporal.fields();
         }
+        int infinity = PostgresTime.infinity(text);
+        if (infinity != 0) {
+            return infinity > 0 ? java.time.LocalDateTime.MAX : java.time.LocalDateTime.MIN; // mutation-equivalent: (> to >=) 0 is no infinity, and asked before
+        }
         java.time.OffsetDateTime zoned = withOffset(text);
         if (zoned != null) {
             return zoned.toLocalDateTime();
@@ -1334,6 +1369,11 @@ public abstract class ReadOnlyResultSet implements ResultSet {
                 }
                 fields = temporal.fields();
             } else {
+                int infinity = PostgresTime.infinity(text);
+                if (infinity != 0) {
+                    return infinity > 0 ? java.time.OffsetDateTime.MAX // mutation-equivalent: (> to >=) 0 is no infinity, and asked before
+                            : java.time.OffsetDateTime.MIN;
+                }
                 java.time.OffsetDateTime zoned = withOffset(text);
                 if (zoned != null) {
                     return zoned;

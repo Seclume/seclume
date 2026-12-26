@@ -51,7 +51,7 @@ class SocketStreamTransportTest {
             MemorySegment offHeap = arena.allocate(line.length);
             MemorySegment.copy(line, 0, offHeap, ValueLayout.JAVA_BYTE, 0, line.length);
             SocketStreamTransport transport = new SocketStreamTransport(socket,
-                    new ByteArrayInputStream(new byte[0]), out);
+                    new ByteArrayInputStream(new byte[0]), out, 0);
             assertEquals(line.length, transport.write(offHeap.asByteBuffer()));
         }
         assertArrayEquals(line, out.wire.toByteArray(), "what went to the socket");
@@ -65,7 +65,7 @@ class SocketStreamTransportTest {
         byte[] ciphertext = {1, 2, 3, 4};
         Remembering out = new Remembering();
         try (Socket socket = new Socket()) {
-            new SocketStreamTransport(socket, new ByteArrayInputStream(new byte[0]), out)
+            new SocketStreamTransport(socket, new ByteArrayInputStream(new byte[0]), out, 0)
                     .write(java.nio.ByteBuffer.wrap(ciphertext));
         }
         assertArrayEquals(new byte[] {1, 2, 3, 4}, ciphertext);

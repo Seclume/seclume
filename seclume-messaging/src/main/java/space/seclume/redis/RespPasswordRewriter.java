@@ -34,7 +34,7 @@ import space.seclume.secret.SecretScope;
  * somewhere it should not.
  *
  * <p>Every byte the connection writes has to pass {@link #next} or
- * {@link #observe}, in order - one rewriter per connection.
+ * {@link #through}, in order - one rewriter per connection.
  */
 final class RespPasswordRewriter implements SeclumeSslEngine.Outgoing {
 
@@ -110,16 +110,26 @@ final class RespPasswordRewriter implements SeclumeSslEngine.Outgoing {
         return "seclume-redis-" + HexFormat.of().formatHex(random); // seclume-allow: a random placeholder - public
     }
 
-    /** Whether {@code plain} holds any of our placeholders anywhere from its position. */
-    boolean contains(ByteBuffer plain) {
-        int from = plain.position();
+    /**
+     * Follows bytes up to where a password argument begins, or to their end where none does:
+     * they are written as they are. A value is passed over at once, whatever its length.
+     *
+     * @return the position behind them; {@code plain}'s own stays
+     */
+    int through(ByteBuffer plain) {
+        int i = plain.position();
         int to = plain.limit();
-        for (Binding binding : bindings) {
-            if (indexOf(plain, from, to, binding.placeholder) >= 0) {
-                return true;
+        while (i < to) {
+            int passed = pass(to - i);
+            if (passed > 0) {
+                i += passed;
+            } else if (state == State.BULK && passwordSlot()) {
+                return i;
+            } else {
+                step(plain.get(i++));
             }
         }
-        return false;
+        return i;
     }
 
     // ---- following the commands --------------------------------------------
@@ -143,20 +153,6 @@ final class RespPasswordRewriter implements SeclumeSslEngine.Outgoing {
     /** The user name of the current AUTH or HELLO ... AUTH as written; -1 if longer than kept. */
     private final byte[] user = new byte[MAX_USER];
     private int userLength;
-
-    /** Follows bytes that are written as they are - a write without the placeholder. */
-    void observe(ByteBuffer plain) {
-        int i = plain.position();
-        int to = plain.limit();
-        while (i < to) {
-            int passed = pass(to - i);
-            if (passed > 0) {
-                i += passed;
-            } else {
-                step(plain.get(i++));
-            }
-        }
-    }
 
     /**
      * Inside a bulk string none of whose bytes is looked at - a value, a key,
@@ -409,18 +405,5 @@ final class RespPasswordRewriter implements SeclumeSslEngine.Outgoing {
             out.length(3 + digits + length);
             return out;
         }
-    }
-
-    private static int indexOf(ByteBuffer in, int from, int to, byte[] placeholder) {
-        outer:
-        for (int i = from; i <= to - placeholder.length; i++) {
-            for (int j = 0; j < placeholder.length; j++) {
-                if (in.get(i + j) != placeholder[j]) {
-                    continue outer;
-                }
-            }
-            return i;
-        }
-        return -1;
     }
 }

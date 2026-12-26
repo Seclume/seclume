@@ -575,6 +575,18 @@ public final class Attribution {
 
     // --------------------------------------------------------- the answers --
 
+    /** {@link #stringOfArray} the other way round: gone through for each place, it took hours. */
+    private Map<Long, List<Long>> stringsOf;
+
+    private List<Long> stringsOf(long array) {
+        if (stringsOf == null) {
+            stringsOf = new HashMap<>();
+            stringOfArray.forEach((string, value) ->
+                    stringsOf.computeIfAbsent(value, v -> new ArrayList<>(1)).add(string));
+        }
+        return stringsOf.getOrDefault(array, List.of());
+    }
+
     private String describe(long offset) {
         Long array = arrayAt.get(offset);
         if (array == null) {
@@ -583,11 +595,9 @@ public final class Attribution {
         String kind = targetArrays.get(array);
         Set<String> found = new LinkedHashSet<>(holders.getOrDefault(array, Set.of()));
         boolean viaString = false;
-        for (Map.Entry<Long, Long> string : stringOfArray.entrySet()) {
-            if (string.getValue() == (long) array) {
-                viaString = true;
-                found.addAll(holders.getOrDefault(string.getKey(), Set.of()));
-            }
+        for (Long string : stringsOf(array)) {
+            viaString = true;
+            found.addAll(holders.getOrDefault(string, Set.of()));
         }
         if (found.isEmpty()) {
             return viaString ? "String, unreferenced" : kind + ", unreferenced";

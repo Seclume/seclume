@@ -387,10 +387,13 @@ public final class HeapCheck {
                     + "s: a finished heap dump or recording is redacted next to itself "
                     + "and deleted");
             // Read again for every dump: a secret is rotated while this runs, and the dump of
-            // that hour may hold the old one, the new one or both. A file that cannot be read
-            // at the moment is said, and looked for as it was.
+            // that hour may hold the old one, the new one or both. While a file cannot be read
+            // the dump waits: looked for as it was, a secret that had been rotated stayed in the
+            // copy, and the original was deleted.
             DumpFolder.Watch watching = DumpFolder.watch(folder, name -> false, () -> {
-                readInto(secrets, secretFiles);
+                if (!readInto(secrets, secretFiles)) {
+                    throw new IllegalStateException("a secret file cannot be read");
+                }
                 return new DumpFolder.Settings(needles(secrets), discover, ignore,
                         deleteUnredactable);
             }, interval,
@@ -410,6 +413,11 @@ public final class HeapCheck {
                 System.out.println("no finished heap dump or recording in " + folder);
             }
             boolean failed = false;
+            for (Path unfinished : DumpFolder.unfinished(folder)) {
+                System.err.println(unfinished + " NOT redacted - it has no end: it is being "
+                        + "written, or what wrote it was stopped. It is kept, with its secrets");
+                failed = true;
+            }
             for (DumpFolder.Outcome outcome : outcomes) {
                 (outcome.ok() ? System.out : System.err).println(outcome.describe());
                 failed |= !outcome.ok();
@@ -687,16 +695,44 @@ public final class HeapCheck {
             } else {
                 size = Files.size(dump);
             }
+            String packed;
+            boolean whole;
+            try (FileChannel open = FileChannel.open(dump)) {
+                packed = DumpFolder.packedAs(open);
+                whole = DumpFolder.complete(open);
+            }
+            if (packed != null) {
+                // Searched as it is, it holds nothing anybody looks for, and that was exit 0.
+                System.err.println((named == null ? dump : named) + " is packed with " + packed
+                        + " - unpack it first: nothing is found in a packed file");
+                return 2;
+            }
             // A recording holds the environment, the system properties and the
             // command line: what is named secret there is looked for as well.
             boolean recording = !takesDump && Recordings.isRecording(dump);
+            if (recording ? !Recordings.complete(dump) : !whole) {
+                // Half of one, or something else altogether: that nothing is found in it says
+                // nothing, and was exit 0.
+                System.err.println((named == null ? dump : named) + " is no finished "
+                        + (recording ? "recording" : "heap dump or recording")
+                        + " - it is empty, cut off or something else, and was not searched");
+                return 2;
+            }
             List<Secret> recorded = new ArrayList<>();
+            List<String> notLookedFor = new ArrayList<>();
             if (recording) {
                 // The names are the recorded process's: a recording from elsewhere
                 // may carry escape sequences in them, which redrew the terminal.
                 Recordings.secretSettings(dump).forEach((label, value) -> recorded.add(
                         new Secret(space.seclume.internal.ServerText.printable(label)
                                 + " (in the recording)", value.strip(), null)));
+                for (String label : Recordings.notLookedFor(dump)) {
+                    notLookedFor.add(space.seclume.internal.ServerText.printable(label));
+                    System.err.println("NOT LOOKED FOR: " + notLookedFor.getLast()
+                            + " - its name says secret, and its value is so short that it would "
+                            + "be found everywhere" + (options.redact() == null ? ""
+                                    : "; it stays in the redacted copy"));
+                }
             }
             if (secrets.isEmpty() && recorded.isEmpty() && !options.discover()) {
                 // Nothing to look for: "not found" would be true of anything, and
@@ -728,7 +764,8 @@ public final class HeapCheck {
                     ? attribute(dump, results, discovery) : Map.of();
             AuditReport report = new AuditReport(Instant.now(), host(),
                     target, new AuditReport.Dump(size, sha256(dump), !takesDump
-                            || options.keep() != null), results, discovery, heldBy);
+                            || options.keep() != null), results, discovery, heldBy,
+                    notLookedFor);
             print(report, recording);
             for (Path file : options.reports()) {
                 String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);

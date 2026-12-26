@@ -6,6 +6,7 @@ import java.lang.foreign.ValueLayout;
 
 import space.seclume.crypto.Digest;
 import space.seclume.crypto.HashAlgorithm;
+import space.seclume.internal.SecretMemoryArena;
 
 /**
  * PostgreSQL's {@code md5} authentication, off-heap.
@@ -40,7 +41,7 @@ public final class Md5Password {
      */
     public static int response(MemorySegment password, MemorySegment user, MemorySegment salt,
                                MemorySegment target) {
-        try (Arena arena = Arena.ofConfined();
+        try (Arena arena = SecretMemoryArena.ofScratch();
              Digest md5 = HashAlgorithm.MD5.newDigest()) {
             MemorySegment inner = arena.allocate(16);
             MemorySegment innerHex = arena.allocate(32);

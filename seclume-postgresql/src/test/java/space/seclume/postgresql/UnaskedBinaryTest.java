@@ -73,7 +73,9 @@ class UnaskedBinaryTest {
                 } catch (IOException gone) {
                     // the client gave up - what it should do
                 }
-            });
+                // Not in the JVM's pool: on two cores it is one thread, and another test's
+                // server may still sit on it.
+            }, Thread.ofVirtual()::start);
             PgSession.Settings settings = new PgSession.Settings("127.0.0.1",
                     listener.getLocalPort(), "app", "app",
                     new CallbackSecretProvider(64, target -> {

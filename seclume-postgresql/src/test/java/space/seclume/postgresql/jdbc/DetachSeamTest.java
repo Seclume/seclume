@@ -181,9 +181,8 @@ class DetachSeamTest {
         connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
         connection.setReadOnly(true);
         connection.setAutoCommit(false);
-        try (java.sql.PreparedStatement prepared = connection.prepareStatement("select 1")) {
-            assertFalse(prepared.isClosed());
-        }
+        // Left open: closed, its plan would be among the facts, for the taker to close.
+        assertTrue(connection.prepareStatement("select 1").execute());
         ConnectionFacts facts = connection.unwrap(PgConnection.class).facts();
         assertFalse(facts.autoCommit());
         assertTrue(facts.readOnly());
@@ -239,6 +238,180 @@ class DetachSeamTest {
              ResultSet rows = statement.executeQuery(sql)) {
             rows.next();
             return rows.getString(1);
+        }
+    }
+
+    private static Connection handedOver(Connection connection) throws Exception {
+        ConnectionFacts facts = connection.unwrap(PgConnection.class).facts();
+        PgSession.Detached detached = connection.unwrap(PgSession.class).detach();
+        return PgConnection.resume(PgSession.resume(detached.stream(), detached.parameters(),
+                detached.backendProcessId(), detached.backendSecretKey(), detached.tls(),
+                detached.answerOwed()), facts);
+    }
+
+    /**
+     * Handed over in the middle of a transaction, a connection thought it was in none:
+     * autosave set no savepoint, and one failed statement took the transaction with it.
+     */
+    @Test
+    void autosaveGoesOnInTheTransactionThatCameAlong() throws Exception {
+        Connection connection = DriverManager.getConnection(url + "&autosave=always");
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("create temporary table seam_autosave (n int primary key)");
+        }
+        connection.setAutoCommit(false);
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("insert into seam_autosave values (1)");
+        }
+        try (Connection resumed = handedOver(connection);
+             Statement statement = resumed.createStatement()) {
+            assertFalse(resumed.getAutoCommit());
+            assertEquals("23505", assertThrows(SQLException.class, () -> statement.execute(
+                    "insert into seam_autosave values (1)")).getSQLState());
+            statement.execute("insert into seam_autosave values (2)");
+            resumed.commit();
+            assertEquals("2", ask(resumed, "select count(*) from seam_autosave"));
+        }
+    }
+
+    /** A context set in the transaction before the hand-over ends with it, and its limit does not. */
+    @Test
+    void theContextAndTheResultLimitComeAlong() throws Exception {
+        Connection connection = DriverManager.getConnection(url + "&maxResultBytes=20000");
+        space.seclume.SessionContext context = (space.seclume.SessionContext) connection;
+        context.setSessionContext("app.tenant", "before");
+        connection.setAutoCommit(false);
+        ask(connection, "select 1");
+        context.setSessionContext("app.tenant", "within");
+        try (Connection resumed = handedOver(connection)) {
+            assertEquals("within", ask(resumed, "select current_setting('app.tenant')"));
+            resumed.rollback();
+            // The rollback took it off the server; the next statement has it again.
+            assertEquals("within", ask(resumed, "select current_setting('app.tenant')"));
+            resumed.rollback();
+            SQLException tooMuch = assertThrows(SQLException.class, () -> ask(resumed,
+                    "select repeat('x', 100000)"));
+            assertTrue(tooMuch.getMessage().contains("maxResultBytes")
+                    || tooMuch.getMessage().contains("20"), tooMuch.getMessage());
+        }
+    }
+
+    /**
+     * A transaction that only the hand-over began has nothing in it: the isolation level and
+     * read-only are set in the next one, as they are where the connection stayed. They were
+     * refused with 25001, and with them whatever a framework sets ahead of a transaction.
+     */
+    @Test
+    void whatIsSetBetweenTransactionsCanBeSetAfterAHandOver() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        connection.setAutoCommit(false);
+        try (Connection resumed = handedOver(connection)) {
+            resumed.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            resumed.setReadOnly(true);
+            assertFalse(resumed.getAutoCommit());
+            assertEquals("serializable", ask(resumed, "show transaction_isolation"));
+            assertEquals("on", ask(resumed, "show transaction_read_only"));
+            assertEquals("25001", assertThrows(SQLException.class,
+                    () -> resumed.setReadOnly(false)).getSQLState(), "a statement has run in it");
+            // Handed over with that one open, it is not one that nothing ran in.
+            try (Connection again = handedOver(resumed)) {
+                assertEquals("25001", assertThrows(SQLException.class,
+                        () -> again.setReadOnly(false)).getSQLState());
+                again.rollback();
+                again.setReadOnly(false);
+                assertEquals("off", ask(again, "show transaction_read_only"));
+            }
+        }
+    }
+
+    /** Handed over twice with nothing run between, it is still one that nothing ran in. */
+    @Test
+    void anUntouchedTransactionStaysOneOverSeveralHandOvers() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        connection.setAutoCommit(false);
+        try (Connection second = handedOver(connection); Connection third = handedOver(second)) {
+            third.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            assertEquals("repeatable read", ask(third, "show transaction_isolation"));
+            third.rollback();
+        }
+        // Only described, as for a copy: the session goes on, and the same holds for it.
+        try (Connection described = DriverManager.getConnection(url)) {
+            described.setAutoCommit(false);
+            described.unwrap(PgSession.class).snapshot();
+            described.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            assertEquals("serializable", ask(described, "show transaction_isolation"));
+            described.rollback();
+        }
+    }
+
+    /** The database is known to the login alone, and that was somewhere else. */
+    @Test
+    void askingWhetherItIsThereLeavesATransactionUntouched() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        connection.setAutoCommit(false);
+        try (Connection taken = handedOver(connection)) {
+            assertTrue(taken.isValid(5));
+            taken.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            assertEquals("serializable", ask(taken, "show transaction_isolation"));
+            assertTrue(taken.isValid(5));
+            assertThrows(SQLException.class, () -> taken.setTransactionIsolation(
+                    Connection.TRANSACTION_READ_COMMITTED), "something has run now");
+            taken.rollback();
+        }
+    }
+
+    /** Behind a transaction pooler each BEGIN says the level and read-only, and nothing else does. */
+    @Test
+    void theLevelBehindAPoolerHoldsForEachTransaction() throws Exception {
+        Connection connection = DriverManager.getConnection(url + "&proxyMode=transaction");
+        connection.setAutoCommit(false);
+        connection.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+        connection.setReadOnly(true);
+        assertEquals("serializable", ask(connection, "show transaction_isolation"));
+        connection.commit();
+        try (Connection taken = handedOver(connection)) {
+            for (int i = 0; i < 3; i++) {
+                assertEquals("serializable", ask(taken, "show transaction_isolation"), "" + i);
+                assertEquals("on", ask(taken, "show transaction_read_only"), "" + i);
+                taken.commit();
+            }
+            taken.setReadOnly(false);
+            assertEquals("off", ask(taken, "show transaction_read_only"));
+            taken.rollback();
+        }
+    }
+
+    @Test
+    void theTakerKnowsItsDatabase() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        String database = connection.getCatalog();
+        assertEquals(ask(connection, "select current_database()"), database);
+        try (Connection resumed = handedOver(connection)) {
+            assertEquals(database, resumed.getCatalog());
+            resumed.setCatalog(database);
+            assertThrows(SQLException.class, () -> resumed.setCatalog("another"));
+        }
+    }
+
+    /**
+     * A context said in a failed transaction waits for the rollback. Sent, it was refused like
+     * everything else, and took what went out with it along: the hand-over, or that rollback.
+     */
+    @Test
+    void aContextSaidInAFailedTransactionWaitsForTheRollback() throws Exception {
+        for (boolean handed : new boolean[] {false, true}) {
+            Connection connection = DriverManager.getConnection(url);
+            connection.setAutoCommit(false);
+            assertThrows(SQLException.class, () -> ask(connection, "select 1 / 0"));
+            ((space.seclume.SessionContext) connection).setSessionContext("app.tenant", "said");
+            try (Connection after = handed ? handedOver(connection) : connection) {
+                try (Statement statement = after.createStatement()) {
+                    statement.execute("rollback");
+                }
+                assertEquals("said", ask(after, "select current_setting('app.tenant')"));
+                after.rollback();
+                assertEquals("said", ask(after, "select current_setting('app.tenant')"));
+            }
         }
     }
 }

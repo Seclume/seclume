@@ -78,13 +78,23 @@ class ClientAuthTrustTest {
     /** Boot's own {@code server.ssl.client-auth} over a seclume bundle: the same rule. */
     @Test
     void bootsClientAuthOverASeclumeBundleNeedsItsTrustToo() {
+        bundleWithoutTrust("server.ssl");
+    }
+
+    /** The actuator's own port let in a client certificate of any public CA. */
+    @Test
+    void theManagementServersClientAuthNeedsItToo() {
+        bundleWithoutTrust("management.server.ssl");
+    }
+
+    private void bundleWithoutTrust(String server) {
         Map<String, Object> properties = new HashMap<>();
         properties.put("seclume.ssl.bundles.web.certificate", directory.resolve("chain.pem")
                 .toString());
         properties.put("seclume.ssl.bundles.web.key", "provider=file&path="
                 + directory.resolve("key.pem"));
-        properties.put("server.ssl.bundle", "web");
-        properties.put("server.ssl.client-auth", "need");
+        properties.put(server + ".bundle", "web");
+        properties.put(server + ".client-auth", "need");
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.getEnvironment().getPropertySources()
                 .addFirst(new MapPropertySource("test", properties));

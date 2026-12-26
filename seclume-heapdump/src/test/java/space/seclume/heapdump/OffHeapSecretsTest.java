@@ -49,7 +49,8 @@ class OffHeapSecretsTest {
         // uses (SecretEncodings): the redaction of an application's own secrets
         // looks for what the check after it, and heapcheck, look for.
         for (String text : List.of("a", "ab", "abc", "pässwörd", "日本語", "emoji 🔑 key",
-                "x".repeat(1000), "p@ss w\"rd+/=?&", "Qz-decoy+pw/\"with\\needs?3")) {
+                "x".repeat(1000), "p@ss w\"rd+/=?&", "Qz-decoy+pw/\"with\\needs?3",
+                " key=a:b#c!d\\e\tf\fg", "\u00e4\"\u20ac=")) {
             try (Arena arena = Arena.ofConfined()) {
                 OffHeapSecrets.Needle needle = OffHeapSecrets.text("t",
                         nativeCopy(arena, text.getBytes(StandardCharsets.UTF_8)), arena);
@@ -78,7 +79,7 @@ class OffHeapSecretsTest {
             // Not UTF-8: looked for as bytes.
             OffHeapSecrets.Needle binary = OffHeapSecrets.text("k",
                     nativeCopy(arena, new byte[] {(byte) 0xff, 1, 2}), arena);
-            assertEquals(List.of("bytes", "Base64"),
+            assertEquals(List.of("bytes", "Base64", "Base64 in UTF-16BE", "Base64 in UTF-16LE"),
                     binary.patterns().stream().map(OffHeapSecrets.Pattern::encoding).toList());
         }
     }

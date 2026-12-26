@@ -274,6 +274,119 @@ class ScriptedAnswersTest {
         }
     }
 
+    /**
+     * An error in the rest of a result that ends the transaction with it - the deadlock's
+     * victim - was kept for a result nobody read any more. The next statement ran on its own,
+     * commit() returned, and what had been written before was gone.
+     */
+    @Test
+    void aTransactionTheServerEndedIsNotCommittedInSilence() throws Exception {
+        for (String then : new String[] {"insert", "commit", "rollback"}) {
+            for (boolean closed : new boolean[] {true, false}) {
+                long[] open = {0};
+                java.util.List<String> kept = new java.util.ArrayList<>();
+                ScriptedSqlServer server = new ScriptedSqlServer(request -> {
+                    String sql = request.text();
+                    if (sql.contains("insert")) {
+                        Answer answer = new Answer();
+                        if (open[0] == 0) {
+                            open[0] = 7;
+                            answer.begun(open[0]);
+                        }
+                        kept.add(sql.substring(sql.indexOf("insert")));
+                        return answer.done(COUNT, INSERT, 1).bytes();
+                    }
+                    if (sql.contains("select")) {
+                        open[0] = 0;
+                        kept.clear();
+                        return numbers(1, 2000).error(1205, "chosen as the deadlock victim")
+                                .ended(10, 7).done(ERROR, SELECT, 0).bytes();
+                    }
+                    return new Answer().done(0, 0, 0).bytes();
+                });
+                try (Connection connection = server.connect();
+                     Statement writes = connection.createStatement();
+                     Statement reads = connection.createStatement()) {
+                    connection.setAutoCommit(false);
+                    writes.executeUpdate("insert into t values (1)");
+                    ResultSet rows = reads.executeQuery("select n from large");
+                    assertTrue(rows.next());
+                    if (closed) {
+                        rows.close();
+                    }
+                    if (then.equals("rollback")) {
+                        connection.rollback();             // is what the server has done
+                    } else {
+                        SQLException lost = assertThrows(SQLException.class, () -> {
+                            if (then.equals("insert")) {
+                                writes.executeUpdate("insert into t values (2)");
+                            } else {
+                                connection.commit();
+                            }
+                        }, then);
+                        assertEquals(1205, lost.getErrorCode());
+                        assertEquals(java.util.List.of(), kept, "it ran all the same");
+                        connection.rollback();
+                    }
+                    writes.executeUpdate("insert into t values (3)");
+                    assertEquals(java.util.List.of("insert into t values (3)"), kept,
+                            "told once, and the connection goes on");
+                }
+            }
+        }
+    }
+
+    /** SQL Server converts no nvarchar into a varbinary, a null one neither. */
+    @Test
+    void aBinaryNullIsDeclaredAsOneByEverySetterAndInCalls() throws Exception {
+        record Setter(String name, Setting setting) {
+        }
+        for (Setter setter : java.util.List.of(
+                new Setter("setBytes", s -> s.setBytes(1, null)),
+                new Setter("setNull", s -> s.setNull(1, java.sql.Types.VARBINARY)),
+                new Setter("setNull with a name", s -> s.setNull(1, java.sql.Types.BLOB, "x")),
+                new Setter("setObject", s -> s.setObject(1, null, java.sql.Types.VARBINARY)),
+                new Setter("setObject with a scale",
+                        s -> s.setObject(1, null, java.sql.Types.VARBINARY, 0)),
+                new Setter("setBinaryStream", s -> s.setBinaryStream(1, null, 0L)),
+                new Setter("setBlob", s -> s.setBlob(1, (java.sql.Blob) null)))) {
+            for (String sql : new String[] {"insert into t values (?)", "{call store(?)}"}) {
+                ScriptedSqlServer server = new ScriptedSqlServer(request -> new Answer()
+                        .doneInCall(0x11, INSERT, 1).returned(0).doneCall(0).bytes());
+                try (Connection connection = server.connect();
+                     PreparedStatement statement = sql.startsWith("{")
+                             ? connection.prepareCall(sql) : connection.prepareStatement(sql)) {
+                    setter.setting().on(statement);
+                    statement.execute();
+                    String sent = server.requests().get(0).text();
+                    assertTrue(sent.contains("varbinary("), setter.name() + " " + sql + ": " + sent);
+                }
+            }
+        }
+    }
+
+    /** What is done to a statement before it runs. */
+    @FunctionalInterface
+    private interface Setting {
+        void on(PreparedStatement statement) throws SQLException;
+    }
+
+    @Test
+    void aParameterNobodySetIsNotSent() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request ->
+                new Answer().done(0, 0, 0).bytes());
+        try (Connection connection = server.connect(); PreparedStatement insert =
+                connection.prepareStatement("insert into t values (?, ?, ?)")) {
+            insert.setInt(1, 1);
+            insert.setInt(3, 3);
+            assertEquals("07001", assertThrows(SQLException.class, insert::executeUpdate)
+                    .getSQLState());
+            assertEquals("07001", assertThrows(SQLException.class, insert::addBatch)
+                    .getSQLState());
+            assertEquals(0, server.requests().size());
+        }
+    }
+
     @Test
     void outputsAreWhatTheyWere() throws Exception {
         ScriptedSqlServer server = new ScriptedSqlServer(request -> new Answer()
@@ -284,6 +397,212 @@ class ScriptedAnswersTest {
             call.execute();
             assertTrue(server.requests().get(0).text().contains("decimal(38, 4)"),
                     "without a scale every price came back as a whole number");
+        }
+    }
+
+    /** ENVCHANGE of kind 1, as the server sends it behind {@code use}. */
+    private static byte[] into(String database) {
+        Tokens tokens = new Tokens().databaseChanged(database, "master");
+        byte[] change = tokens.bytes();
+        byte[] done = new Answer().done(0, 0, 0).bytes();
+        byte[] all = java.util.Arrays.copyOf(change, change.length + done.length);
+        System.arraycopy(done, 0, all, change.length, done.length);
+        return all;
+    }
+
+    /** A handle is compiled in a database, and goes on writing to it from another. */
+    @Test
+    void aBatchIsCompiledAgainInAnotherDatabase() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request -> {
+            if (request.text().contains("use [")) {
+                return into("tenant ]2");
+            }
+            if (request.procedure() == PREPARE_AND_EXECUTE) {
+                return new Answer().doneInCall(0x11, INSERT, 1).returned(41).doneCall(0).bytes();
+            }
+            return new Answer().doneInCall(0x11, INSERT, 1).doneCall(0).bytes();
+        });
+        try (Connection connection = server.connect(); PreparedStatement insert =
+                connection.prepareStatement("insert into t values (?)")) {
+            for (String database : new String[] {null, null, "tenant ]2"}) {
+                if (database != null) {
+                    connection.setCatalog(database);
+                    assertTrue(server.requests().getLast().text().contains("use [tenant ]]2]"));
+                }
+                for (int i = 0; i < 2; i++) {
+                    insert.setInt(1, i);
+                    insert.addBatch();
+                }
+                insert.executeBatch();
+            }
+            assertEquals(2, server.requests().stream()
+                    .filter(r -> r.procedure() == PREPARE_AND_EXECUTE).count());
+            assertThrows(SQLException.class, () -> connection.setCatalog(""));
+            assertThrows(SQLException.class, () -> connection.setCatalog(null));
+        }
+    }
+
+    /** Rows for a load read over the connection that loads them went in the middle of it. */
+    @Test
+    void nothingElseIsAskedWhileALoadReadsItsRows() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request ->
+                new Answer().done(COUNT, INSERT, 2).bytes());
+        TdsSession session = server.session();
+        try (Connection connection = ScriptedSqlServer.connect(session);
+             Statement same = connection.createStatement()) {
+            java.util.List<Object[]> rows = java.util.List.of(new Object[] {1}, new Object[] {2});
+            java.util.List<String> refused = new java.util.ArrayList<>();
+            java.util.Iterator<Object[]> source = new java.util.Iterator<>() {
+                private int at;
+
+                @Override
+                public boolean hasNext() {
+                    return at < rows.size();
+                }
+
+                @Override
+                public Object[] next() {
+                    try {
+                        same.executeUpdate("select " + at);
+                    } catch (SQLException e) {
+                        refused.add(e.getSQLState());
+                    }
+                    return rows.get(at++);
+                }
+            };
+            assertEquals(2, session.bulkLoad("insert bulk t (n int)",
+                    TdsBulk.columns(new String[] {"n"}, rows, null), source));
+            assertEquals(java.util.List.of("55000", "55000"), refused);
+            assertEquals(2, server.requests().size(), "the statement and the rows");
+            same.executeUpdate("update t set n = 3");
+            StackOverflowError mine = new StackOverflowError();
+            assertEquals(mine, assertThrows(StackOverflowError.class, () -> session.bulkLoad(
+                    "insert bulk t (n int)", TdsBulk.columns(new String[] {"n"}, rows, null),
+                    new java.util.Iterator<>() {
+                        @Override
+                        public boolean hasNext() {
+                            throw mine;
+                        }
+
+                        @Override
+                        public Object[] next() {
+                            throw mine;
+                        }
+                    })));
+            same.executeUpdate("update t set n = 3");
+        }
+    }
+
+    @Test
+    void longOutputsAreDeclaredWithoutALimit() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request -> new Answer()
+                .integers("n").integer(3).done(COUNT, SELECT, 1).bytes());
+        Object[][] cases = {{Types.LONGVARCHAR, "nvarchar(max)"}, {Types.CLOB, "nvarchar(max)"},
+            {Types.LONGVARBINARY, "varbinary(max)"}, {Types.BLOB, "varbinary(max)"},
+            {Types.VARCHAR, "nvarchar(4000)"}, {Types.VARBINARY, "varbinary(8000)"},
+            {Types.TIMESTAMP_WITH_TIMEZONE, "datetimeoffset"}, {Types.SQLXML, "xml"}};
+        try (Connection connection = server.connect()) {
+            for (Object[] one : cases) {
+                try (CallableStatement call = connection.prepareCall("{call p(?)}")) {
+                    call.registerOutParameter(1, (int) one[0]);
+                    call.execute();
+                    String sent = server.requests().getLast().text();
+                    assertTrue(sent.contains("@zl_out1 " + one[1] + ";"), one[1] + ": " + sent);
+                }
+            }
+        }
+    }
+
+    /** From another thread, and with no execution to ask it goes out in any case. */
+    @Test
+    void aCancellationReachesTheServer() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(request ->
+                new Answer().done(0x20, 0, 0).bytes());
+        TdsSession session = server.session();
+        session.cancel();
+        assertEquals(1, server.requests().size());
+        assertEquals(6, server.requests().getFirst().type(), "an ATTENTION");
+        var gate = new space.seclume.internal.jdbc.CancelGate();
+        var run = gate.begin();
+        session.cancel(run);
+        assertEquals(2, server.requests().size());
+        run.close();
+        session.cancel(run);
+        assertEquals(2, server.requests().size(), "too late for that one");
+    }
+
+    /** Done and committed as its time ran out: said to be cancelled, it is done again. */
+    @Test
+    void aWriteThatWasDoneInTimeIsNotSaidToBeCancelled() throws Exception {
+        for (boolean prepared : new boolean[] {false, true}) {
+            boolean[] slow = {true};
+            ScriptedSqlServer server = new ScriptedSqlServer(request -> {
+                if (request.type() == 6) {
+                    return new Answer().done(0x20, 0, 0).bytes();
+                }
+                if (slow[0]) {
+                    slow[0] = false;
+                    java.util.concurrent.locks.LockSupport.parkNanos(1_300_000_000L);
+                }
+                return request.type() == 1 ? new Answer().done(COUNT, INSERT, 1).bytes()
+                        : new Answer().doneInCall(MORE | COUNT, INSERT, 1).returned(5).doneCall(0)
+                                .bytes();
+            }).patient();
+            try (Connection connection = server.connect()) {
+                try (PreparedStatement insert = connection.prepareStatement(
+                        "insert into t values (?)"); Statement plain = connection.createStatement()) {
+                    Statement one = prepared ? insert : plain;
+                    one.setQueryTimeout(1);
+                    insert.setInt(1, 1);
+                    assertEquals(1, prepared ? insert.executeUpdate()
+                            : plain.executeUpdate("insert into t values (1)"));
+                    assertEquals(1, server.requests().stream().filter(r -> r.type() == 6).count(),
+                            "it was cancelled all the same");
+                    assertEquals(1, plain.executeUpdate("insert into t values (2)"), "in step");
+                }
+            }
+        }
+    }
+
+    /** What the server did not come to the end of is cancelled, rows changed or not. */
+    @Test
+    void whatWasStoppedIsSaidToBeCancelled() throws Exception {
+        java.util.Map<String, Answer> stopped = new java.util.LinkedHashMap<>();
+        stopped.put("a waitfor", new Answer().done(0, 0, 0));
+        stopped.put("a write of no row", new Answer().done(COUNT, INSERT, 0));
+        stopped.put("a number that is no count", new Answer().done(0, INSERT, 1));
+        stopped.put("a write and what came behind it", new Answer().done(MORE | COUNT, INSERT, 1));
+        stopped.put("a write, then a waitfor",
+                new Answer().done(MORE | COUNT, INSERT, 1).done(0, 0, 0));
+        stopped.put("a query", numbers(1, 3).done(COUNT, SELECT, 3));
+        for (var each : stopped.entrySet()) {
+            ScriptedSqlServer server = new ScriptedSqlServer(request -> request.type() == 6
+                    ? new Answer().done(0x20, 0, 0).bytes() : each.getValue().bytes());
+            TdsSession session = server.session();
+            try (Connection connection = ScriptedSqlServer.connect(session);
+                 Statement statement = connection.createStatement()) {
+                server.beforeTheAnswer(() -> {
+                    try {
+                        session.cancel();
+                    } catch (SQLException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+                assertEquals("HY008", assertThrows(SQLException.class,
+                        () -> statement.execute("a text")).getSQLState(), each.getKey());
+            }
+        }
+    }
+
+    /** The server's word for it alone does as well: the ATTENTION went out by another way. */
+    @Test
+    void anAnswerThatSaysItWasCancelledWas() throws Exception {
+        ScriptedSqlServer server = new ScriptedSqlServer(
+                request -> new Answer().done(0x20, 0, 0).bytes());
+        try (Connection connection = server.connect();
+             Statement statement = connection.createStatement()) {
+            assertEquals("HY008", assertThrows(SQLException.class,
+                    () -> statement.execute("a text")).getSQLState());
         }
     }
 }

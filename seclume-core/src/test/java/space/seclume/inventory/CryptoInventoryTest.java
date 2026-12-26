@@ -318,4 +318,58 @@ class CryptoInventoryTest {
         CryptoInventory.secretRead(null);
         assertTrue(CryptoInventory.snapshot().stream().noneMatch(a -> a.kind() == Kind.DATA_KEY));
     }
+
+    /** An RSA key that may only sign with PSS is an RSA key: too short, it passed as unknown. */
+    @Test
+    void aPssKeyIsAnRsaKey() throws Exception {
+        java.security.KeyPairGenerator pss = java.security.KeyPairGenerator.getInstance("RSASSA-PSS");
+        pss.initialize(1024);
+        assertEquals("[RSA, 1024]", java.util.Arrays.toString(CryptoInventory.algorithmOf(
+                pss.generateKeyPair().getPublic().getEncoded())));
+    }
+
+    /** {@code certificate} with another serial number, and the last year of its time. */
+    private static X509Certificate renewed(X509Certificate certificate, int serial, String year)
+            throws Exception {
+        String der = new String(certificate.getEncoded(), StandardCharsets.ISO_8859_1);
+        String number = new String(certificate.getSerialNumber().toByteArray(),
+                StandardCharsets.ISO_8859_1);
+        int at = der.indexOf(number) + number.length() - 1;
+        int until = der.indexOf(java.time.format.DateTimeFormatter.ofPattern("yyMMddHHmmss")
+                .withZone(java.time.ZoneOffset.UTC).format(certificate.getNotAfter().toInstant()));
+        der = der.substring(0, at) + (char) serial + der.substring(at + 1, until) + year
+                + der.substring(until + 2);
+        return (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
+                new java.io.ByteArrayInputStream(der.getBytes(StandardCharsets.ISO_8859_1)));
+    }
+
+    /**
+     * A renewed certificate takes the place of the one before - and not while another server
+     * behind the same name still shows that one: what the policy said depended on which of the
+     * two had been met last.
+     */
+    @Test
+    void anOldCertificateIsForgottenWhenNobodyShowsItAnyMore() throws Exception {
+        X509Certificate old = renewed(certificate("db-rsa2048.pem"), 1, "40");
+        X509Certificate next = renewed(old, 2, "41");
+        Instant now = Instant.parse("2026-12-25T00:00:00Z");
+        X509Certificate another = certificate("vault-p384.pem");
+        CryptoInventory.certificate(another, "db:5432", now);
+        for (int i = 0; i < 3; i++) {
+            CryptoInventory.certificate(old, "db:5432", now);
+            CryptoInventory.certificate(next, "db:5432", now.plusSeconds(60));
+            assertEquals(3, of(Kind.CERTIFICATE).size(), "both servers are there");
+            now = now.plusSeconds(3600);
+        }
+        now = now.plus(CryptoInventory.REPLACED_AFTER);
+        CryptoInventory.certificate(next, "other:5432", now);
+        assertEquals(3, of(Kind.CERTIFICATE).size(), "another server says nothing of this one");
+        CryptoInventory.certificate(next, "db:5432", now);
+        assertEquals(java.util.Set.of(next.getNotAfter().toInstant(),
+                another.getNotAfter().toInstant()), of(Kind.CERTIFICATE).stream()
+                .map(Asset::expires).collect(java.util.stream.Collectors.toSet()),
+                "and another name is another certificate");
+        CryptoInventory.certificate(old, "db:5432", now);
+        assertEquals(3, of(Kind.CERTIFICATE).size(), "seen again, it is in use");
+    }
 }

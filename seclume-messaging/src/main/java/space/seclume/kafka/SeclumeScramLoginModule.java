@@ -1,6 +1,5 @@
 package space.seclume.kafka;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 import javax.security.auth.Subject;
@@ -54,14 +53,8 @@ public final class SeclumeScramLoginModule implements LoginModule {
             throw new IllegalArgumentException("tokenauth: a delegation token is a secret Kafka "
                     + "hands out itself - use Kafka's ScramLoginModule for it");
         }
-        Map<String, String> settings = new LinkedHashMap<>();
-        for (Map.Entry<String, ?> option : options.entrySet()) {
-            if (!option.getKey().equals(USERNAME) && option.getValue() instanceof String value) {
-                settings.put(option.getKey(), value);
-            }
-        }
         // Refuses password=..., and names what it takes instead.
-        SecretProvider provider = SecretProviders.of(settings);
+        SecretProvider provider = LoginOptions.provider(LoginOptions.settings(options));
         subject.getPublicCredentials().add(name);
         subject.getPublicCredentials().add(new ScramSecret(provider));
     }

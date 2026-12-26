@@ -8,9 +8,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 import space.seclume.http.SeclumeSslSocketFactory;
+import space.seclume.internal.JdbcUrl;
+import space.seclume.internal.UrlOptions;
 
 /**
  * seclume's URL for an Elasticsearch or OpenSearch cluster:
@@ -32,9 +33,6 @@ record SearchUrl(List<Host> hosts, String pathPrefix, String authorization, Stri
 
     record Host(String name, int port) {
     }
-
-    private static final Set<String> TLS_OPTIONS = Set.of("tlsRootCert", "tlsPin",
-            "connectTimeout");
 
     static SearchUrl parse(String url) {
         if (url == null || !url.startsWith("https://")) {
@@ -74,19 +72,22 @@ record SearchUrl(List<Host> hosts, String pathPrefix, String authorization, Stri
             hosts.add(new Host(name, port));
         }
 
+        // An option without a value and one given twice are refused here: a "&tlsPin" was no
+        // pin, and of two providers the last one was asked.
+        UrlOptions.of(options);
         Map<String, String> secret = new LinkedHashMap<>();
         StringBuilder tls = new StringBuilder();
         String auth = null;
         for (String pair : options.split("&")) {
             int equals = pair.indexOf('=');
             if (equals <= 0) {
-                continue;
+                continue;                        // nothing at all, between two of them
             }
             String key = URLDecoder.decode(pair.substring(0, equals), StandardCharsets.UTF_8);
             if (key.equals("auth")) {
                 auth = URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8)
                         .toLowerCase(Locale.ROOT);
-            } else if (TLS_OPTIONS.contains(key)) {
+            } else if (JdbcUrl.normalize(key).startsWith("tls") || key.equals("connectTimeout")) {
                 tls.append(tls.isEmpty() ? "" : "&").append(pair);
             } else {
                 secret.put(key, URLDecoder.decode(pair.substring(equals + 1),

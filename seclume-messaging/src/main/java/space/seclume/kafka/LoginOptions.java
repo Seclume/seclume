@@ -3,6 +3,7 @@ package space.seclume.kafka;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 
@@ -26,17 +27,26 @@ final class LoginOptions {
             throw new IllegalArgumentException(module + " needs username=\"...\" in "
                     + "sasl.jaas.config");
         }
+        Map<String, String> settings = settings(options);
+        if (settings.containsKey("clientSecret") || settings.containsKey("client-secret")) {
+            throw new IllegalArgumentException("a client secret in sasl.jaas.config is a String "
+                    + "for the life of the client - name it with provider= and its options");
+        }
+        return new Parsed(needsUsername ? (String) username : null, settings);
+    }
+
+    /**
+     * Every option but the user name, and none that is passed over: with {@code token-url} spelt
+     * wrong, the client secret beside it was taken for the token, and went to the broker.
+     */
+    static Map<String, String> settings(Map<String, ?> options) {
         Map<String, String> settings = new LinkedHashMap<>();
         for (Map.Entry<String, ?> option : options.entrySet()) {
             if (!option.getKey().equals("username") && option.getValue() instanceof String value) {
                 settings.put(option.getKey(), value);
             }
         }
-        if (settings.containsKey("clientSecret") || settings.containsKey("client-secret")) {
-            throw new IllegalArgumentException("a client secret in sasl.jaas.config is a String "
-                    + "for the life of the client - name it with provider= and its options");
-        }
-        return new Parsed(needsUsername ? (String) username : null, settings);
+        return UrlOptions.watching(settings);
     }
 
     /** The secret provider the settings name; refuses {@code password=...}. */

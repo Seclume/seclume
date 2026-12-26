@@ -251,6 +251,24 @@ class SpiffeTest {
         }
     }
 
+    /** {@code peer-id=} was read by nobody, and the whole trust domain was let in. */
+    @Test
+    void aMisspeltOptionIsRefused() {
+        String near = "socket=unix:///nowhere&timeout-millis=100&name=a&stream=false&";
+        for (String wrong : new String[] {"peer-id=spiffe://example.org/a", "peerids=x"}) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> SeclumeKeys.spiffe(near + wrong), wrong);
+            assertTrue(refused.getMessage().contains("is it peer-ids?"), refused.getMessage());
+            assertFalse(refused.getMessage().contains("example.org"), refused.getMessage());
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> SeclumeKeys.spiffeKeyManager(near + "peer-ids=spiffe://example.org/a"),
+                "a key manager alone trusts nobody, and looks at no peer");
+        assertThrows(IllegalStateException.class,
+                () -> SeclumeKeys.spiffe(near + "peer-ids=spiffe://example.org/a").getClass(),
+                "there is no agent, and nothing else is wrong");
+    }
+
     /** The SVID as a database connection's client certificate, with seclume's own TLS. */
     @Test
     void theSvidLogsADatabaseConnectionIn() throws Exception {
@@ -787,6 +805,30 @@ class SpiffeTest {
                 }
             }
             return peer.get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * A stream always ends with an exception, so the pause before the next one only grew: after
+     * a few restarts of the agent a rotation was seen half a minute late. One that brought an
+     * SVID starts it over.
+     */
+    @Test
+    void aStreamThatWorkedIsOpenedAgainSoon() throws Exception {
+        try (FakeWorkloadApi agent = new FakeWorkloadApi(socket("again"),
+                () -> first.answer(ORDERS));
+             var watch = new space.seclume.secret.SpiffeWorkloadApi(agent.socket(), 5000)
+                     .watchX509Svids(svid -> svid.key().close(), failed -> { })) {
+            long start = System.nanoTime();
+            for (int i = 1; i <= 4; i++) {
+                int times = i;
+                waitFor(() -> watch.streams() >= times && agent.openStreams() == 1,
+                        "stream " + i + " was not opened");
+                Thread.sleep(200);                   // its first SVID is taken
+                agent.endStreams();
+            }
+            long millis = (System.nanoTime() - start) / 1_000_000;
+            assertTrue(millis < 6_500, "three pauses of a second, not of 1, 2 and 4: " + millis);
         }
     }
 }

@@ -1,5 +1,6 @@
 package space.seclume.kafka;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat; // seclume-allow: a random nonce for placeholders - public
 import java.util.Map;
@@ -9,9 +10,9 @@ import space.seclume.secret.SecretScope;
 
 /**
  * The secrets waiting to go out, each under the placeholder that stands for
- * it in what Kafka was given: {@code seclume-kafka-<nonce>-<n>}, a random
- * nonce per process - nobody can guess one and have a secret written into a
- * request of their making - and a number per login.
+ * it in what Kafka was given: {@code seclume-kafka-<nonce>}, random for each
+ * login - nobody can guess one and have a secret written into a request of
+ * their making.
  *
  * <p>A secret is taken once, by the engine that encrypts the request, and
  * closed there; the login that registered it closes it too, should the
@@ -20,6 +21,9 @@ import space.seclume.secret.SecretScope;
 final class SaslPlaceholders {
 
     static final byte[] PREFIX = "seclume-kafka-".getBytes(StandardCharsets.US_ASCII); // seclume-allow: the placeholder prefix, no secret
+    private static final int NONCE = 16;
+    /** A placeholder's: the prefix and the nonce's digits. */
+    static final int LENGTH = PREFIX.length + 2 * NONCE;
     private static final Map<String, SecretScope> WAITING = new ConcurrentHashMap<>();
 
     private SaslPlaceholders() {
@@ -43,13 +47,24 @@ final class SaslPlaceholders {
         return WAITING.remove(placeholder);
     }
 
-    /** Whether {@code c} can follow the prefix in a placeholder. */
-    static boolean placeholderChar(int c) {
-        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == '-';
+    /** Where in {@code in} the first whole placeholder begins, or -1. */
+    static int find(ByteBuffer in, int from, int to) {
+        next:
+        for (int i = from; i <= to - LENGTH; i++) {
+            for (int j = 0; j < LENGTH; j++) {
+                byte b = in.get(i + j);
+                if (j < PREFIX.length ? b != PREFIX[j]
+                        : !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f')) {
+                    continue next;
+                }
+            }
+            return i;
+        }
+        return -1;
     }
 
     private static byte[] nonce() {
-        byte[] bytes = new byte[16];
+        byte[] bytes = new byte[NONCE];
         space.seclume.internal.Entropy.fill(bytes);
         return bytes;
     }

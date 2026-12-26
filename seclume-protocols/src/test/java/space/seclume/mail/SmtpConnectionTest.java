@@ -303,4 +303,50 @@ class SmtpConnectionTest {
             assertTrue(server.received.get(0).mailCommand().endsWith(" SMTPUTF8"));
         }
     }
+
+    /** Refused once - try later - and every message after it was, for a MAIL within another. */
+    @Test
+    void theNextMessageGoesOutBehindOneWhoseDataWasRefused() throws Exception {
+        try (FakeSmtpServer server = new FakeSmtpServer(pki.serverContext(), false);
+             SmtpConnection smtp = SmtpConnection.open(MailSettings.of(url("smtp", server,
+                     login(passwordFile))))) {
+            for (String refusal : new String[] {"451 4.3.0 try later", "554 5.7.1 not today"}) {
+                server.refuseData = refusal;
+                MailException refused = assertThrows(MailException.class, () -> smtp.send(
+                        "a@example.com", List.of("b@example.com"), message("lost\r\n")));
+                assertTrue(refused.getMessage().contains(refusal.substring(4)),
+                        refused.getMessage());
+                smtp.send("a@example.com", List.of("b@example.com"), message("taken\r\n"));
+            }
+            assertEquals(2, server.received.size());
+            assertTrue(server.received.stream().allMatch(m -> m.data().equals("taken\r\n")));
+        }
+    }
+
+    /** The URL's timeout is the login's: an IDLE waited for a message no longer than that. */
+    @Test
+    void aMailboxIsWaitedForAsLongAsItsSocketSays() throws Exception {
+        try (FakeImapServer server = new FakeImapServer(pki.serverContext(), true)) {
+            MailSettings settings = MailSettings.of("imaps://localhost:" + server.port()
+                    + "?tlsPin=" + pki.pin() + "&timeout=700" + login(passwordFile));
+            try (java.net.Socket socket = MailSocket.factory(settings).createSocket("localhost", 1)) {
+                var in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                        socket.getInputStream(), StandardCharsets.US_ASCII));
+                assertTrue(in.readLine().startsWith("* PREAUTH"));
+                assertEquals(0, socket.getSoTimeout());
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        Thread.sleep(1_500);
+                        socket.getOutputStream().write("a1 NOOP\r\n".getBytes(
+                                StandardCharsets.US_ASCII));
+                    } catch (IOException | InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+                assertEquals("a1 OK NOOP completed", in.readLine());
+                socket.setSoTimeout(300);
+                assertThrows(java.net.SocketTimeoutException.class, in::readLine);
+            }
+        }
+    }
 }

@@ -133,10 +133,17 @@ class SeclumeMetricsTest {
         }
     }
 
-    /** A statement below the threshold is not measured; one above is, by its shape. */
+    /**
+     * A statement below the threshold is not measured; one above is, by its shape. Also beside
+     * another recording that wants them all: a JVM has one threshold for an event, the lowest
+     * of all that are asked for, and every statement was a slow one.
+     */
     @Test
     void onlySlowStatementsAreMeasured() throws Exception {
-        try (SeclumeMetrics _ = SeclumeMetrics.start(sdk, Duration.ofMillis(20), 100)) {
+        try (jdk.jfr.Recording all = new jdk.jfr.Recording();
+             SeclumeMetrics _ = SeclumeMetrics.start(sdk, Duration.ofMillis(20), 100)) {
+            all.enable("space.seclume.Query").withThreshold(Duration.ZERO);
+            all.start();
             awaitStarted();
             query("select ? from fast", 0);
             query("select ? from slow", 40);

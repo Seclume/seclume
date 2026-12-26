@@ -50,13 +50,16 @@ class AwsInstanceRoleRefreshTest {
     private long validFor = 3600;
     private boolean unreachable;
     private int asked;
+    private AwsInstanceRole.Fetched answered;
     private final AwsInstanceRole role = new AwsInstanceRole(() -> {
         asked++;
         if (unreachable) {
             throw new SecretUnavailableException("the metadata service could not be reached");
         }
-        return new AwsInstanceRole.Fetched("ASIA" + asked, clock.instant().plusSeconds(validFor),
-                secret("key-" + asked), secret("token-" + asked));
+        answered = new AwsInstanceRole.Fetched("ASIA" + asked,
+                clock.instant().plusSeconds(validFor), secret("key-" + asked),
+                secret("token-" + asked));
+        return answered;
     }, clock);
 
     @AfterEach
@@ -100,9 +103,12 @@ class AwsInstanceRoleRefreshTest {
     @Test
     void fiveMinutesBeforeTheirEndTheNextAreFetched() {
         assertEquals("ASIA1/key-1", current());
+        AwsInstanceRole.Fetched first = answered;
         clock.later(3600 - 299);
         assertEquals("ASIA2/key-2", current());
         assertEquals(2, asked);
+        assertThrows(IllegalStateException.class, first.secretKey()::secret, "the old key is kept");
+        assertThrows(IllegalStateException.class, first.sessionToken()::secret);
         assertEquals(clock.instant().plusSeconds(3600), role.validUntil());
     }
 
@@ -156,5 +162,134 @@ class AwsInstanceRoleRefreshTest {
         role.close();                               // a checkpoint drops them
         assertEquals("ASIA2/key-2", current());
         assertEquals(2, asked);
+    }
+
+    /** One use over the network, and every other one of the process stood behind it. */
+    @Test
+    void usesDoNotWaitForEachOther() throws Exception {
+        assertEquals("ASIA1/key-1", current());
+        String within = role.use((id, key, token) -> {
+            var other = new java.util.concurrent.FutureTask<>(this::current);
+            Thread.ofPlatform().start(other);
+            try {
+                String seen = other.get(10, java.util.concurrent.TimeUnit.SECONDS);
+                role.close();                       // a checkpoint, or the next set, meanwhile
+                try (Arena arena = Arena.ofConfined()) {
+                    assertEquals(5, key.writeSecret(arena.allocate(32)));
+                    assertEquals(7, token.writeSecret(arena.allocate(32)));
+                }
+                return seen;
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        assertEquals("ASIA1/key-1", within);
+    }
+
+    /** While one asks for the next set the others go on; after an Error somebody asks again. */
+    @Test
+    void theOthersGoOnWhileOneAsks() throws Exception {
+        java.util.concurrent.CountDownLatch asking = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch answer = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger times =
+                new java.util.concurrent.atomic.AtomicInteger();
+        AwsInstanceRole slow = new AwsInstanceRole(() -> {
+            int time = times.incrementAndGet();
+            if (time == 2) {
+                asking.countDown();
+                try {
+                    answer.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new StackOverflowError("a test's");
+            }
+            return new AwsInstanceRole.Fetched("ASIA" + time, clock.instant().plusSeconds(3600),
+                    secret("key-" + time), secret("token-" + time));
+        }, clock);
+        AwsInstanceRole.TimedUse<String> named = (id, key, token, until) -> id + " "
+                + java.time.Duration.between(clock.instant(), until).toSeconds();
+        assertEquals("ASIA1 3600", slow.useTimed(named));
+        clock.later(3600 - 60);
+        var one = new java.util.concurrent.FutureTask<>(() -> slow.useTimed(named));
+        Thread.ofPlatform().start(one);
+        org.junit.jupiter.api.Assertions.assertTrue(
+                asking.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals("ASIA1 60", org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                java.time.Duration.ofSeconds(5), () -> slow.useTimed(named)));
+        assertEquals(2, times.get());
+        answer.countDown();
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> one.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals("ASIA3 3600", slow.useTimed(named));
+        assertEquals(clock.instant().plusSeconds(3600), slow.validUntil());
+        slow.close();
+    }
+
+    /** A checkpoint wipes what there is; a set asked for before it came afterwards, and stayed. */
+    @Test
+    void whatWasAskedForBeforeACheckpointIsNotKept() throws Exception {
+        var ofTwo = new java.util.concurrent.CountDownLatch[] {
+            new java.util.concurrent.CountDownLatch(1), new java.util.concurrent.CountDownLatch(1)};
+        java.util.concurrent.atomic.AtomicInteger times =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.List<SecretScope> second = new java.util.concurrent.CopyOnWriteArrayList<>();
+        boolean[] refused = {false};
+        AwsInstanceRole slow = new AwsInstanceRole(() -> {
+            int time = times.incrementAndGet();
+            SecretScope key = secret("key-" + time);
+            SecretScope token = secret("token-" + time);
+            if (time == 2 || time == 4) {
+                second.add(key);
+                second.add(token);
+                ofTwo[0].countDown();
+                try {
+                    ofTwo[1].await(30, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (refused[0]) {
+                key.close();
+                token.close();
+                throw new SecretUnavailableException("a refusal");
+            }
+            return new AwsInstanceRole.Fetched("ASIA" + time, clock.instant().plusSeconds(3600),
+                    key, token);
+        }, clock);
+        try {
+            assertEquals("ASIA1", slow.use((id, key, token) -> id));
+            clock.later(3600 - 200);
+            var asked = new java.util.concurrent.FutureTask<>(
+                    () -> slow.use((id, key, token) -> id));
+            Thread.ofPlatform().start(asked);
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    ofTwo[0].await(10, java.util.concurrent.TimeUnit.SECONDS));
+            slow.close();
+            ofTwo[1].countDown();
+            assertEquals("ASIA3", asked.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            for (SecretScope each : second) {
+                assertThrows(IllegalStateException.class, each::segment);
+            }
+            assertEquals("ASIA3", slow.use((id, key, token) -> id));
+            // And where none came, the reason is told.
+            clock.later(3600 - 200);
+            refused[0] = true;
+            ofTwo[0] = new java.util.concurrent.CountDownLatch(1);
+            ofTwo[1] = new java.util.concurrent.CountDownLatch(1);
+            var none = new java.util.concurrent.FutureTask<>(
+                    () -> slow.use((id, key, token) -> id));
+            Thread.ofPlatform().start(none);
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    ofTwo[0].await(10, java.util.concurrent.TimeUnit.SECONDS));
+            slow.close();
+            ofTwo[1].countDown();
+            assertEquals("a refusal", assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> none.get(10, java.util.concurrent.TimeUnit.SECONDS)).getCause()
+                    .getMessage());
+        } finally {
+            ofTwo[1].countDown();
+            slow.close();
+        }
     }
 }

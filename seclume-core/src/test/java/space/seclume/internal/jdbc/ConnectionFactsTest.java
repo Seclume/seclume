@@ -32,4 +32,21 @@ class ConnectionFactsTest {
         assertThrows(UnsupportedOperationException.class,
                 () -> facts.options().put("x", "y"));
     }
+
+    /** A limit on results is a protection: a session handed over had none any more. */
+    @Test
+    void theResultLimitGoesAlong() {
+        Map<String, String> options = new HashMap<>();
+        ConnectionFacts.limit(options, ResultLimit.NONE);
+        assertEquals(Map.of(), options);
+        assertEquals(ResultLimit.NONE, ConnectionFacts.fresh(2).limit());
+        ConnectionFacts.limit(options, ResultLimit.of(1000, 20));
+        ResultLimit limit = new ConnectionFacts(true, false, 2, 0, 0, options).limit();
+        assertEquals(1000, limit.maxBytes());
+        assertEquals(20, limit.maxRows());
+        assertEquals(0, new ConnectionFacts(true, false, 2, 0, 0,
+                Map.of("maxResultRows", "5")).limit().maxBytes());
+        assertEquals(0, new ConnectionFacts(true, false, 2, 0, 0,
+                Map.of("maxResultBytes", "5")).limit().maxRows());
+    }
 }

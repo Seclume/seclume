@@ -153,6 +153,85 @@ class ChannelMechanicsTest {
         }
     }
 
+    private static boolean isSecret(WireBuffer buffer) throws Exception {
+        Field secret = WireBuffer.class.getDeclaredField("secret");
+        secret.setAccessible(true);
+        return secret.getBoolean(buffer);
+    }
+
+    private static void assertGone(WireBuffer buffer) {
+        assertThrows(IllegalStateException.class, () -> buffer.segment().get(
+                java.lang.foreign.ValueLayout.JAVA_BYTE, 0), "a buffer outlived it");
+    }
+
+    /**
+     * An answer to the server's login - a password under cleartext authentication, a bearer
+     * token - is written in secret memory, which is gone once it is sent; what comes behind goes
+     * through the ordinary buffer again.
+     */
+    @Test
+    void anAnswerToTheLoginIsNeverInOrdinaryMemory() throws Exception {
+        try (Pair pair = Pair.open()) {
+            PgChannel channel = PgChannel.wrap(pair.client());
+            WireBuffer ordinary = channel.begin((byte) 'Q');
+            channel.end();
+            channel.flush();
+            assertFalse(isSecret(ordinary));
+            assertEquals(null, field(channel, "plainOut"));
+
+            WireBuffer secret = channel.begin((byte) 'p');
+            assertTrue(isSecret(secret));
+            for (int i = 0; i < 3000; i++) {
+                secret.putByte((byte) 'w');            // longer than the buffer begins with
+            }
+            channel.end();
+            channel.flush();
+            assertGone(secret);
+
+            WireBuffer behind = channel.begin((byte) 'Q');
+            assertTrue(behind == ordinary, "another buffer than before");
+            channel.end();
+            channel.begin((byte) 'p');                 // with something ahead of it: in its place
+            channel.end();
+            channel.flush();
+            byte[] all = new byte[5 + 5 + 3000 + 5 + 5];
+            ByteBuffer into = ByteBuffer.wrap(all);
+            while (into.hasRemaining()) {
+                assertTrue(pair.server().read(into) > 0);
+            }
+            assertEquals('Q', all[0]);
+            assertEquals('p', all[5]);
+            assertEquals(3004, ByteBuffer.wrap(all, 6, 4).getInt());
+            for (int i = 10; i < 3010; i++) {
+                assertEquals('w', all[i]);
+            }
+            assertEquals('Q', all[3010]);
+            assertEquals('p', all[3015]);
+            channel.close();
+        }
+    }
+
+    /** A login broken off half way leaves neither buffer behind, however the channel ends. */
+    @Test
+    void anAnswerNeverSentIsFreedWithTheChannel() throws Exception {
+        for (boolean release : new boolean[] {false, true}) {
+            try (Pair pair = Pair.open()) {
+                PgChannel channel = PgChannel.wrap(pair.client());
+                WireBuffer secret = channel.begin((byte) 'p');
+                WireBuffer ordinary = field(channel, "plainOut");
+                assertTrue(isSecret(secret));
+                assertFalse(isSecret(ordinary));
+                if (release) {
+                    channel.release();
+                } else {
+                    channel.close();
+                }
+                assertGone(secret);
+                assertGone(ordinary);
+            }
+        }
+    }
+
     /**
      * Two Syncs in one flush owe two ReadyForQuery: after the first the
      * statement behind it is still running and a cancellation has something

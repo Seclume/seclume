@@ -34,20 +34,9 @@ public enum HashAlgorithm {
     }
 
     /**
-     * A digest for key material - an HMAC's padded key - whose buffers are
-     * secret pages where the kernel has them. See BlockDigest.
+     * A fresh digest. The caller closes it. Its buffers are secret pages where the kernel has
+     * them, see BlockDigest: what is hashed here is a password more often than not.
      */
-    Digest newKeyedDigest() {
-        return switch (this) {
-            case MD5 -> new Md5Digest(true);
-            case SHA_1 -> new Sha1Digest(true);
-            case SHA_256 -> new Sha256Digest(true);
-            case SHA_384 -> new Sha384Digest(true);
-            case SHA_512 -> new Sha512Digest(true);
-        };
-    }
-
-    /** A fresh digest. The caller closes it. */
     public Digest newDigest() {
         return switch (this) {
             case MD5 -> new Md5Digest();

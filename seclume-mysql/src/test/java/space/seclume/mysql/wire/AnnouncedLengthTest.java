@@ -54,6 +54,24 @@ class AnnouncedLengthTest {
         }
     }
 
+    /** Two packets that arrived together: who reads the first one ends where it ends. */
+    @Test
+    void aReaderDoesNotRunIntoTheNextPacket() throws Exception {
+        try (ServerSocketChannel listener = ServerSocketChannel.open()
+                .bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                SocketChannel client = SocketChannel.open(listener.getLocalAddress());
+                SocketChannel server = listener.accept();
+                MyChannel channel = MyChannel.wrap(client)) {
+            send(server, new byte[] {2, 0, 0, 1, 7, 8, 1, 0, 0, 2, 9});
+            assertEquals(7, channel.nextPacket());
+            assertEquals(2, channel.packet().remaining());
+            channel.packet().skip(2);
+            assertThrows(RuntimeException.class, () -> channel.packet().getByte());
+            channel.endPacket();
+            assertEquals(9, channel.nextPacket());
+        }
+    }
+
     private static void send(SocketChannel server, byte[] bytes) throws IOException {
         ByteBuffer out = ByteBuffer.wrap(bytes);
         while (out.hasRemaining()) {
@@ -120,5 +138,181 @@ class AnnouncedLengthTest {
                 channel.close();
             }
         }
+    }
+
+    /**
+     * A payload of 16 MB and more comes in several packets: the value behind the first was read
+     * as an answer of its own. Joined, without the headers in between - also when the last one
+     * is empty, which is how a payload of exactly that size ends.
+     */
+    @Test
+    void aPayloadOfSeveralPacketsIsOne() throws Exception {
+        int full = 0xffffff;
+        for (int rest : new int[] {5, 0}) {
+            try (ServerSocketChannel listener = ServerSocketChannel.open()
+                    .bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                    SocketChannel client = SocketChannel.open(listener.getLocalAddress());
+                    SocketChannel server = listener.accept();
+                    MyChannel channel = MyChannel.wrap(client)) {
+                byte[] sent = new byte[4 + full + 4 + rest + 4 + 2];
+                sent[0] = sent[1] = sent[2] = (byte) 0xff;
+                sent[3] = 1;
+                for (int i = 0; i < full; i++) {
+                    sent[4 + i] = (byte) (i % 251);
+                }
+                int second = 4 + full;
+                sent[second] = (byte) rest;
+                sent[second + 3] = 2;
+                for (int i = 0; i < rest; i++) {
+                    sent[second + 4 + i] = (byte) (100 + i);
+                }
+                int third = second + 4 + rest;         // and a packet of its own behind it
+                sent[third] = 2;
+                sent[third + 3] = 3;
+                sent[third + 4] = 77;
+                sent[third + 5] = 78;
+                Thread writer = Thread.ofVirtual().start(() -> {
+                    try {
+                        send(server, sent);
+                    } catch (IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                });
+                assertEquals(0, channel.nextPacket());
+                assertEquals(full + rest, channel.packetRemaining());
+                WireBuffer packet = channel.packet();
+                int start = packet.position();
+                for (int at : new int[] {0, 1, 250, 251, full / 2, full - 1}) {
+                    assertEquals(at % 251, packet.getByte(start + at) & 0xff, "byte " + at);
+                }
+                for (int i = 0; i < rest; i++) {
+                    assertEquals(100 + i, packet.getByte(start + full + i) & 0xff);
+                }
+                channel.endPacket();
+                assertEquals(77, channel.nextPacket(), "the next packet is where it was");
+                assertEquals(2, channel.packetRemaining());
+                writer.join(10_000);
+            }
+        }
+    }
+
+    /** A server whose bytes come in the portions a test says, and no further than that. */
+    private static final class Portions implements space.seclume.internal.Transport {
+
+        private final java.util.ArrayDeque<ByteBuffer> portions = new java.util.ArrayDeque<>();
+
+        Portions(byte[] sent, int... ends) {
+            int at = 0;
+            for (int end : ends) {
+                portions.add(ByteBuffer.wrap(sent, at, end - at));
+                at = end;
+            }
+            portions.add(ByteBuffer.wrap(sent, at, sent.length - at));
+        }
+
+        @Override
+        public int read(ByteBuffer into) {
+            ByteBuffer next = portions.peek();
+            if (next == null) {
+                return -1;
+            }
+            int size = Math.min(into.remaining(), next.remaining());
+            into.put(next.slice(next.position(), size));
+            next.position(next.position() + size);
+            if (!next.hasRemaining()) {
+                portions.remove();
+            }
+            return size;
+        }
+
+        @Override
+        public int write(ByteBuffer from) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean isOpen() {
+            return true;
+        }
+
+        @Override
+        public void close() {
+        }
+    }
+
+    /**
+     * The parts of a payload arrive as the network has them: a header in two halves, a part
+     * without its last bytes. The second one's length has something in each of its three
+     * bytes, and fills the buffer to its last byte.
+     */
+    @Test
+    void thePartsOfAPayloadArriveInPortions() throws Exception {
+        int full = 0xffffff;
+        int rest = (1 << 25) - 4 - full - 4;        // 0xfffff9
+        byte[] sent = new byte[4 + full + 4 + rest + 4 + 2 + 4 + 1];
+        for (int i = 0; i < sent.length; i++) {
+            sent[i] = (byte) (i % 251);
+        }
+        int second = 4 + full;
+        int third = second + 4 + rest;
+        header(sent, 0, full, 1);
+        header(sent, second, rest, 0x82);
+        header(sent, third, 2, 0x83);
+        header(sent, third + 6, 1, 0x84);
+        try (MyChannel channel = MyChannel.over(new Portions(sent, 3, 1000, second, second + 2,
+                second + 4, second + 100, third - 3, third, third + 6))) {
+            assertEquals(4, channel.nextPacket());
+            assertEquals(0x83, channel.sequence(), "the last part's number, and one");
+            assertEquals(full + rest, channel.packetRemaining());
+            WireBuffer packet = channel.packet();
+            int start = packet.position();
+            for (int at : new int[] {0, full - 1}) {
+                assertEquals((4 + at) % 251, packet.getByte(start + at) & 0xff, "byte " + at);
+            }
+            for (int at : new int[] {0, 1, 99, 100, rest - 4, rest - 3, rest - 1}) {
+                assertEquals((second + 4 + at) % 251, packet.getByte(start + full + at) & 0xff,
+                        "byte " + at + " of the second part");
+            }
+            channel.endPacket();
+            assertEquals((third + 4) % 251, channel.nextPacket());
+            assertEquals(2, channel.packetRemaining());
+            channel.endPacket();
+            assertEquals((third + 10) % 251, channel.nextPacket());
+        }
+    }
+
+    /** What follows a payload of two parts is read from where it is, however it arrives. */
+    @Test
+    void theNextPacketsAreWhereTheyWere() throws Exception {
+        int full = 0xffffff;
+        byte[] sent = new byte[4 + full + 4 + 3 + 4 + 2 + 4 + 2];
+        int second = 4 + full;
+        header(sent, 0, full, 1);
+        header(sent, second, 3, 2);
+        sent[second + 6] = 33;
+        header(sent, second + 7, 2, 3);
+        sent[second + 11] = 77;
+        sent[second + 12] = 78;
+        header(sent, second + 13, 2, 4);
+        sent[second + 17] = 87;
+        sent[second + 18] = 88;
+        // The third packet's header comes with the second part, its payload later.
+        try (MyChannel channel = MyChannel.over(new Portions(sent, second + 11, second + 13))) {
+            channel.nextPacket();
+            assertEquals(33, channel.packet().getByte(channel.packet().position() + full + 2));
+            channel.endPacket();
+            for (int expected : new int[] {77, 87}) {
+                assertEquals(expected, channel.nextPacket());
+                assertEquals(expected + 1, channel.packet().getByte(channel.packet().position() + 1));
+                channel.endPacket();
+            }
+        }
+    }
+
+    private static void header(byte[] into, int at, int length, int sequence) {
+        into[at] = (byte) length;
+        into[at + 1] = (byte) (length >> 8);
+        into[at + 2] = (byte) (length >> 16);
+        into[at + 3] = (byte) sequence;
     }
 }

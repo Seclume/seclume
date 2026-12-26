@@ -6,6 +6,7 @@ import java.lang.foreign.ValueLayout;
 
 import space.seclume.crypto.HashAlgorithm;
 import space.seclume.crypto.Hmac;
+import space.seclume.internal.SecretMemoryArena;
 
 /**
  * The TLS 1.2 pseudo-random function (RFC 5246, section 5) - the one piece of
@@ -45,7 +46,7 @@ public final class Tls12Prf {
         for (MemorySegment part : seed) {
             seedLength += part.byteSize();
         }
-        try (Arena arena = Arena.ofConfined();
+        try (Arena arena = SecretMemoryArena.ofScratch();
                 Hmac mac = new Hmac(hash, secret)) {
             MemorySegment labelAndSeed = arena.allocate(seedLength);
             long at = 0;

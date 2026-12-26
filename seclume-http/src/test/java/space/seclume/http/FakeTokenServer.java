@@ -40,11 +40,17 @@ final class FakeTokenServer implements AutoCloseable {
     /** When set, only this much of a response head is written, and the connection closed. */
     String rawHead;
     String tokenType = "Bearer";
+    /** What a good request is answered with. */
+    volatile int status = 200;
     /**
      * When set, the answer goes without a length, and then the TCP connection
      * is closed under TLS - no close_notify: what came may have been cut off.
      */
     volatile boolean cutWithoutCloseNotify;
+    /** While set, connections are taken and nothing is said on them. */
+    volatile boolean silent;
+    /** How many were. */
+    final AtomicInteger unanswered = new AtomicInteger();
 
     /** For private_key_jwt: the key that checks the client assertion, and the audience. */
     java.security.PublicKey assertionKey;
@@ -62,6 +68,7 @@ final class FakeTokenServer implements AutoCloseable {
     private final java.net.ServerSocket listener;
     private final SSLContext tls;
     private Thread acceptor;
+    private final List<Socket> mute = new CopyOnWriteArrayList<>();
 
     FakeTokenServer(SSLContext tls) throws IOException {
         this.tls = tls;
@@ -81,6 +88,11 @@ final class FakeTokenServer implements AutoCloseable {
         while (!listener.isClosed()) {
             try {
                 Socket plain = listener.accept();
+                if (silent) {
+                    unanswered.incrementAndGet();
+                    mute.add(plain);
+                    continue;
+                }
                 javax.net.ssl.SSLSocket socket = (javax.net.ssl.SSLSocket) tls.getSocketFactory()
                         .createSocket(plain, null, plain.getPort(), true);
                 socket.setUseClientMode(false);
@@ -146,6 +158,10 @@ final class FakeTokenServer implements AutoCloseable {
             if (!ok) {
                 answer(out, 401, "{\"error\":\"invalid_client\",\"error_description\":"
                         + "\"AADSTS7000215: Invalid client secret provided.\"}");
+                return;
+            }
+            if (status != 200) {
+                answer(out, status, "{\"error\":\"not_now\"}");
                 return;
             }
             String token = tokenPrefix + issued.incrementAndGet();
@@ -246,5 +262,8 @@ final class FakeTokenServer implements AutoCloseable {
     @Override
     public void close() throws IOException {
         listener.close();
+        for (Socket one : mute) {
+            one.close();
+        }
     }
 }

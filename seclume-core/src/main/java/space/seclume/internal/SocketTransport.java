@@ -67,6 +67,7 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
     public static SocketTransport connect(String host, int port, int connectTimeoutMillis)
             throws IOException {
         SocketChannel channel = SocketChannel.open();
+        boolean interrupted = Thread.interrupted();             // as read() has it
         try {
             channel.socket().connect(new InetSocketAddress(host, port), connectTimeoutMillis);
             channel.configureBlocking(true);
@@ -76,6 +77,10 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
         } catch (IOException e) {
             channel.close();
             throw e;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -131,8 +136,60 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
         }
     }
 
+    /**
+     * Sets aside an interrupt from before this call; the thread has it back at the end. A
+     * {@code SocketChannel} closes itself under a thread that was interrupted already, so the
+     * rollback in a {@code finally} after an {@code InterruptedException} broke the connection
+     * instead of rolling back - the drivers on {@code java.net.Socket} do not know this. An
+     * interrupt that arrives while the call waits still ends it, and the connection with it:
+     * a wait somebody gave up on.
+     */
     @Override
     public int read(ByteBuffer into) throws IOException {
+        boolean interrupted = Thread.interrupted();
+        try {
+            return reading(into);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /** See {@link #readPatience}; 0 for none. */
+    private volatile int patienceMillis;
+
+    /**
+     * How long a read waits for a first byte before it gives up <b>without ending the
+     * connection</b>, as {@link java.net.Socket#setSoTimeout} has it: for a client library that
+     * takes such a timeout for "nothing yet" and asks again, where {@link #networkTimeout} is
+     * the end. A write waits as long as it takes. 0 is for ever.
+     */
+    public void readPatience(int millis) {
+        patienceMillis = Math.max(0, millis);
+    }
+
+    /**
+     * Through the socket adaptor, which alone has a read that gives up: it goes by way of an
+     * array, so only while nothing is there.
+     */
+    private int patiently(ByteBuffer into, int millis) throws IOException {
+        java.net.Socket socket = channel.socket();
+        socket.setSoTimeout(millis);
+        byte[] some = new byte[Math.min(into.remaining(), 4096)]; // seclume-allow: what the peer sent, ciphertext under TLS
+        int read = socket.getInputStream().read(some, 0, some.length);
+        if (read > 0) { // mutation-equivalent: (>= for >) asked for one byte or more it never gives none
+            into.put(some, 0, read);
+            lastTraffic = System.nanoTime();
+        }
+        return read;
+    }
+
+    private int reading(ByteBuffer into) throws IOException {
+        int patience = patienceMillis;
+        if (patience > 0 && into.hasRemaining() && bytesWaiting() == 0) {
+            return patiently(into, patience);
+        }
         long quiet = System.nanoTime() - lastTraffic;
         int read;
         if (timeoutMillis == 0) {
@@ -164,8 +221,20 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
         return read;
     }
 
+    /** With an interrupt from before set aside, as {@link #read} does. */
     @Override
     public int write(ByteBuffer from) throws IOException {
+        boolean interrupted = Thread.interrupted();
+        try {
+            return writing(from);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private int writing(ByteBuffer from) throws IOException {
         long quiet = System.nanoTime() - lastTraffic;
         int written;
         if (timeoutMillis == 0) {
@@ -189,6 +258,19 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
             lastTraffic = System.nanoTime();
         }
         return written;
+    }
+
+    private boolean carriesSecrets;
+
+    /** For a connection to a secret manager, see {@link Transport#carriesSecrets}. */
+    SocketTransport forSecrets() {
+        carriesSecrets = true;
+        return this;
+    }
+
+    @Override
+    public boolean carriesSecrets() {
+        return carriesSecrets;
     }
 
     /**

@@ -336,25 +336,33 @@ public final class ClientHello {
     }
 
     private static String dnsName(String name) {
-        if (name == null) {
-            return null;
-        }
-        if (name.isEmpty() || name.length() > 253 || name.matches("[0-9.]+")) {
+        if (name != null && !isDnsName(name)) {
             throw new IllegalArgumentException("SNI must be an ASCII DNS name, not an IP address");
+        }
+        return name;
+    }
+
+    /**
+     * Whether {@code name} can be sent as a server name. An underscore is no letter of a host
+     * name and is in many: the services of a Compose file, a Windows host.
+     */
+    static boolean isDnsName(String name) {
+        if (name.length() > 253 || name.matches("[0-9.]*")) {
+            return false;
         }
         for (String label : name.split("\\.", -1)) {
             if (label.isEmpty() || label.length() > 63 || label.charAt(0) == '-'
                     || label.charAt(label.length() - 1) == '-') {
-                throw new IllegalArgumentException("invalid SNI DNS label");
+                return false;
             }
             for (int i = 0; i < label.length(); i++) {
                 char c = label.charAt(i);
                 if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
-                        || c >= '0' && c <= '9' || c == '-')) {
-                    throw new IllegalArgumentException("SNI requires an ASCII DNS name");
+                        || c >= '0' && c <= '9' || c == '-' || c == '_')) {
+                    return false;
                 }
             }
         }
-        return name;
+        return true;
     }
 }

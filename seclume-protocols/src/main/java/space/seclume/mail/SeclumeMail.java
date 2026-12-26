@@ -12,6 +12,8 @@ import jakarta.mail.Provider;
 import jakarta.mail.Session;
 import jakarta.mail.Store;
 
+import space.seclume.internal.KnownHosts;
+
 /**
  * Mail with the password or the OAuth token off the heap - sending over SMTP,
  * reading over IMAP and POP3.
@@ -224,6 +226,35 @@ public final class SeclumeMail {
             throw new AuthenticationFailedException("seclume-mail takes no password from "
                     + "Jakarta Mail: it is a String in the Session for as long as the "
                     + "application runs. Name the secret in the URL (provider=...)");
+        }
+    }
+
+    /**
+     * Refuses a server or a login other than the URL's. The URL's is the one that is connected
+     * to whatever is asked for here, and who asked for another mailbox read this one: the store
+     * even called itself by the name it had been given.
+     */
+    static void refuseOther(MailSettings settings, String host, int port, String user)
+            throws MessagingException {
+        if (host != null && !KnownHosts.same(host, settings.host)
+                || port != -1 && port != settings.port) {
+            throw new MessagingException("asked for " + host + (port == -1 ? "" : ":" + port)
+                    + ", and this session's URL is for " + settings.host + ":" + settings.port
+                    + " - make a session with a URL of its own for another server");
+        }
+        // Without a user= there is no login, and Jakarta Mail names the system's user by itself.
+        if (user != null && settings.user != null && !user.equals(settings.user)) {
+            throw new MessagingException("asked for another user than this session's URL has - "
+                    + "make a session with a URL of its own for another login");
+        }
+    }
+
+    /** Refuses what Angus would do as part of a login that is not its own here. */
+    static void refuseAuthorization(Session session, String protocol) throws MessagingException {
+        String name = "mail." + protocol + ".sasl.authorizationid";
+        if (session.getProperty(name) != null) {
+            throw new MessagingException(name + " is Angus' own login's, and seclume logs in: "
+                    + "the mailbox would be the login's and not the one named there");
         }
     }
 

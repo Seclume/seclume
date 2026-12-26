@@ -1191,6 +1191,9 @@ public final class OracleSession implements AutoCloseable {
                 result = more;
             }
             moreRows = false;
+            if (altersSession(sql)) {
+                forgetCursors();
+            }
             return result;
         } catch (IllegalArgumentException e) {
             throw unsent(e);
@@ -1928,6 +1931,16 @@ public final class OracleSession implements AutoCloseable {
         endTransaction(TtcMessage.FUNCTION_COMMIT, "commit");
     }
 
+    /** Says that no transaction of this session's own is open: what ran was a branch's. */
+    public void nothingOpen() {
+        inTransaction = false;
+    }
+
+    /** Commits what a failed call has done in auto-commit mode, which it left open. */
+    public void commitWhatIsOpen() throws SQLException {
+        endTransaction(TtcMessage.FUNCTION_COMMIT, "commit");
+    }
+
     /**
      * The logical id of the transaction now open or next to open - what a
      * Transaction Guard service handed out last; {@code null} from any other
@@ -2232,14 +2245,14 @@ public final class OracleSession implements AutoCloseable {
     /** How many statements one connection keeps parsed. */
     private static final int CURSOR_CACHE_SIZE = 64;
 
+    private final space.seclume.internal.jdbc.PlanLookups lookups =
+            new space.seclume.internal.jdbc.PlanLookups(
+                    space.seclume.QueryFingerprint.Dialect.ORACLE);
+
     /** The cursor the server has for this text, or 0. */
     public int cursorFor(String sql) {
         OpenCursor open = cursors.get(sql);
-        // Recorded by fingerprint, like everything else: a cache report that
-        // listed the statements by their text would carry every value in
-        // them, which is precisely the report nobody could then share.
-        space.seclume.jfr.Observed.statementCache(sql,
-                space.seclume.QueryFingerprint.Dialect.ORACLE, open != null);
+        lookups.looked(sql, open != null);
         // One a result is still being read from is not for a second execution of the text:
         // that starts the cursor over, and the first result went on with the second's rows.
         return open == null || readingOf(open.id()) != null ? 0 : open.id();
@@ -2260,6 +2273,40 @@ public final class OracleSession implements AutoCloseable {
      * execution, so its cursor can be kept like a query's.
      */
     public static boolean isDefinition(String sql) {
+        int at = codeStart(sql);
+        int length = sql.length();
+        int end = at;
+        while (end < length && Character.isLetter(sql.charAt(end))) {
+            end++;
+        }
+        return switch (sql.substring(at, end).toLowerCase(java.util.Locale.ROOT)) {
+            case "create", "drop", "alter", "truncate", "rename", "grant", "revoke",
+                 "comment", "analyze", "audit", "noaudit", "purge", "flashback",
+                 "associate", "disassociate" -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * Whether this text changes the session. A cursor is parsed in it - which schema a name
+     * without one means, how a date is read - and run again without its text, it is not
+     * parsed again: behind {@code setSchema} the statements known already could go on
+     * reading and writing the schema before.
+     */
+    static boolean altersSession(String sql) {
+        int at = codeStart(sql);
+        if (!sql.regionMatches(true, at, "alter", 0, 5)) {
+            return false;
+        }
+        at += 5;
+        while (at < sql.length() && Character.isWhitespace(sql.charAt(at))) {
+            at++;
+        }
+        return sql.regionMatches(true, at, "session", 0, 7);
+    }
+
+    /** Behind leading space and comments. */
+    private static int codeStart(String sql) {
         int at = 0;
         int length = sql.length();
         while (at < length) {
@@ -2276,16 +2323,18 @@ public final class OracleSession implements AutoCloseable {
                 break;
             }
         }
-        int end = at;
-        while (end < length && Character.isLetter(sql.charAt(end))) {
-            end++;
+        return at;
+    }
+
+    /** Gives back every cursor kept for a text; the next execution of it is parsed. */
+    private void forgetCursors() {
+        for (OpenCursor open : cursors.values()) {
+            // One that is being read goes on; closed with its result, it is not kept.
+            if (readingOf(open.id()) == null) {
+                giveCursorBack(open.id());
+            }
         }
-        return switch (sql.substring(at, end).toLowerCase(java.util.Locale.ROOT)) {
-            case "create", "drop", "alter", "truncate", "rename", "grant", "revoke",
-                 "comment", "analyze", "audit", "noaudit", "purge", "flashback",
-                 "associate", "disassociate" -> true;
-            default -> false;
-        };
+        cursors.clear();
     }
 
     /**
@@ -2988,12 +3037,19 @@ public final class OracleSession implements AutoCloseable {
      * @throws SQLException if the break could not be written
      */
     public void cancel() throws SQLException {
-        try {
-            channel.sendBreak();
-        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
-            throw new SQLNonTransientConnectionException(
-                    "the cancellation could not be sent: " + e.getMessage(), "08006", e);
-        }
+        cancel(null);
+    }
+
+    /** The same for one execution: a late one is not sent into the next. */
+    public void cancel(space.seclume.internal.jdbc.CancelGate.Run run) throws SQLException {
+        space.seclume.internal.jdbc.CancelGate.send(run, () -> {
+            try {
+                channel.sendBreak();
+            } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+                throw new SQLNonTransientConnectionException(
+                        "the cancellation could not be sent: " + e.getMessage(), "08006", e);
+            }
+        });
     }
 
     /** What this connection last sent and received - see space.seclume.Flight. */

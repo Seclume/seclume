@@ -25,10 +25,12 @@ import space.seclume.secret.SecretScope;
  * filter's configuration, on the heap for good. Here each secret is read once
  * ({@link SecretScope}, native memory) and kept as two numbers: a rolling
  * fingerprint of its characters and an HMAC-SHA-256 tag, both keyed with 32
- * random bytes that live in locked native memory. Neither says anything about
- * the secret without the key - a heap dump of the process finds no secret, no
- * hash to guess against - and the secret's own memory is wiped the moment both
- * are made.
+ * random bytes that live in locked native memory. The fingerprints and what
+ * they are computed with live there too: whoever has a fingerprint and its
+ * multiplier can test guesses against it. On the heap are the tags, which say
+ * nothing without the key, and how long each form is - a heap dump of the
+ * process finds no secret and no hash to guess against - and the secret's own
+ * memory is wiped the moment both are made.
  *
  * <p>A text is scanned with the fingerprint, rolled over every window as long
  * as a secret; a window that matches is confirmed by its tag. The secret is
@@ -72,8 +74,12 @@ public final class SecretMasker implements AutoCloseable {
 
     private static volatile SecretMasker installed;
 
-    /** One form a secret takes in text: its length in chars, fingerprint and tag. */
-    private record Form(String label, int length, long fingerprint, byte[] tag) {
+    /**
+     * One form a secret takes in text: its length in chars, fingerprint and tag. The
+     * fingerprint is covered with a number only the key gives - {@link #cover} - since this
+     * record is on the heap.
+     */
+    private record Form(String label, int length, long covered, byte[] tag) {
     }
 
     /**
@@ -83,22 +89,44 @@ public final class SecretMasker implements AutoCloseable {
      * again.
      *
      * @param forms   longest first
-     * @param base    the fingerprints' multiplier, of the key they were made with
+     * @param numbers in native memory, eight bytes each: the fingerprints' multiplier, of the
+     *                key they were made with; that to the power of each length less one; and
+     *                the fingerprint of each form. Null where there are no forms
      * @param lengths the distinct lengths, longest first
-     * @param powers  {@code base} to the power of each length less one
      * @param first   where in {@code forms} each length's forms begin; one more at the end
      */
-    private record Index(List<Form> forms, long base, int[] lengths, long[] powers, int[] first) {
-        static final Index EMPTY = new Index(List.of(), 1, new int[0], new long[0], new int[1]);
+    private record Index(List<Form> forms, SecretScope numbers, int[] lengths, int[] first) {
+        static final Index EMPTY = new Index(List.of(), null, new int[0], new int[1]);
         /**
          * Wiped for a checkpoint: no forms, as {@link #EMPTY}, but not "no
          * secrets" - a line that finds it is withheld until they are read again.
          * Compared by identity.
          */
-        static final Index FORGOTTEN = new Index(List.of(), 1, new int[0], new long[0], new int[1]);
+        static final Index FORGOTTEN = new Index(List.of(), null, new int[0], new int[1]);
 
-        static Index of(List<Form> sorted, long base) {
+        void close() {
+            if (numbers != null) {
+                numbers.close();
+            }
+        }
+
+        /** The power for the length at {@code l}. */
+        static long powerAt(int l) {
+            return Long.BYTES * (1L + l);
+        }
+
+        /** The fingerprint of the form at {@code f}. */
+        long fingerprintAt(int f) {
+            return Long.BYTES * (1L + lengths.length + f);
+        }
+
+        /** @param cover gives the number each form's fingerprint is covered with */
+        static Index of(List<Form> sorted, long base,
+                        java.util.function.ToLongFunction<Form> cover) {
             List<Form> forms = List.copyOf(sorted);
+            if (forms.isEmpty()) {
+                return new Index(forms, null, new int[0], new int[1]);
+            }
             int distinct = 0;
             for (int i = 0; i < forms.size(); i++) {
                 if (i == 0 || forms.get(i).length() != forms.get(i - 1).length()) {
@@ -106,8 +134,11 @@ public final class SecretMasker implements AutoCloseable {
                 }
             }
             int[] lengths = new int[distinct];
-            long[] powers = new long[distinct];
             int[] first = new int[distinct + 1];
+            Index index = new Index(forms, scope(
+                    Long.BYTES * (1 + distinct + forms.size())), lengths, first);
+            MemorySegment numbers = index.numbers().segment();
+            numbers.set(ValueLayout.JAVA_LONG_UNALIGNED, 0, base);
             int at = -1;
             for (int i = 0; i < forms.size(); i++) {
                 int length = forms.get(i).length();
@@ -119,11 +150,13 @@ public final class SecretMasker implements AutoCloseable {
                     for (int k = 1; k < length; k++) {
                         power *= base;
                     }
-                    powers[at] = power;
+                    numbers.set(ValueLayout.JAVA_LONG_UNALIGNED, powerAt(at), power);
                 }
+                numbers.set(ValueLayout.JAVA_LONG_UNALIGNED, index.fingerprintAt(i),
+                        forms.get(i).covered() ^ cover.applyAsLong(forms.get(i)));
             }
             first[distinct] = forms.size();
-            return new Index(forms, base, lengths, powers, first);
+            return index;
         }
     }
 
@@ -157,7 +190,7 @@ public final class SecretMasker implements AutoCloseable {
             return false;
         }
         for (int i = 0; i < a.size(); i++) {
-            if (a.get(i).fingerprint() != b.get(i).fingerprint()
+            if (!a.get(i).label().equals(b.get(i).label())
                     || !java.util.Arrays.equals(a.get(i).tag(), b.get(i).tag())) {
                 return false;
             }
@@ -199,8 +232,18 @@ public final class SecretMasker implements AutoCloseable {
         space.seclume.internal.Checkpoint.register(this, SecretMasker::forget);
     }
 
+    /**
+     * Secret memory that a wipe zeroes and the garbage collector gives back, once no line that
+     * is being masked reads it any more. To close a shared arena under a thread that reads it
+     * sets that thread's interrupt flag, in this JDK: a line of the application's log would
+     * have ended the application's next wait.
+     */
+    private static SecretScope scope(int size) {
+        return SecretScope.in(Arena.ofAuto(), size);
+    }
+
     private static SecretScope newKey() {
-        SecretScope fresh = SecretScope.allocateShared(32);
+        SecretScope fresh = scope(32);
         Entropy.fill(fresh.segment(), 0, 32);
         fresh.length(32);
         return fresh;
@@ -218,6 +261,7 @@ public final class SecretMasker implements AutoCloseable {
         long stamp = wiping.writeLock();
         try {
             generation++;
+            index.close();
             index = Index.FORGOTTEN;
             byLabel = new LinkedHashMap<>();
             retiring.clear();
@@ -389,10 +433,26 @@ public final class SecretMasker implements AutoCloseable {
         }
         retiring.keySet().retainAll(kept.keySet());
         byLabel = kept;
-        incomplete = missing;
+        if (missing) {
+            incomplete = true;                      // and complete only once what was read is used
+        }
         // Longest first: where two overlap, the longer one wins.
         next.sort(Comparator.comparingInt(Form::length).reversed());
-        index = Index.of(next, base());
+        if (index != Index.FORGOTTEN && sameForms(index.forms(), next)) {
+            incomplete = missing;
+            return;                                 // as nearly always: nothing was rotated
+        }
+        Index made = Index.of(next, base(), form -> cover(form.tag()));
+        // A line that is being masked meanwhile meets the closed numbers, or finds that it was
+        // overtaken, and is masked again.
+        long stamp = wiping.writeLock();
+        try {
+            index.close();
+            index = made;
+        } finally {
+            wiping.unlockWrite(stamp);
+        }
+        incomplete = missing;
     }
 
     /** The secret's forms - itself as UTF-16, its Base64 - kept as fingerprints and tags. */
@@ -410,14 +470,14 @@ public final class SecretMasker implements AutoCloseable {
             return;
         }
         List<Form> mine = new ArrayList<>();
-        try (SecretScope text = SecretScope.allocate(units * 2)) {
+        try (SecretScope text = SecretScope.allocateConfined(units * 2)) {
             utf16(utf8, length, text.segment());
             mine.add(form(label, text.segment(), units));
         }
         for (boolean url : new boolean[] {false, true}) {
             base64Forms(label, utf8, length, url, mine);
         }
-        try (SecretScope escaped = SecretScope.allocate(length * 3 * 2)) {
+        try (SecretScope escaped = SecretScope.allocateConfined(length * 3 * 2)) {
             for (boolean form : new boolean[] {false, true}) {
                 int count = percent(utf8, length, form, escaped.segment());
                 if (count >= 0) {
@@ -429,7 +489,7 @@ public final class SecretMasker implements AutoCloseable {
                 }
             }
         }
-        try (SecretScope escaped = SecretScope.allocate(units * 2 * 2)) {
+        try (SecretScope escaped = SecretScope.allocateConfined(units * 2 * 2)) {
             int count = json(utf8, length, escaped.segment());
             if (count >= 0) {
                 mine.add(form(label, escaped.segment(), count));
@@ -440,7 +500,6 @@ public final class SecretMasker implements AutoCloseable {
             boolean seen = false;
             for (Form other : into) {
                 seen |= other.label().equals(form.label()) && other.length() == form.length()
-                        && other.fingerprint() == form.fingerprint()
                         && java.util.Arrays.equals(other.tag(), form.tag());
             }
             if (!seen && form.length() >= SHORTEST) {
@@ -460,8 +519,8 @@ public final class SecretMasker implements AutoCloseable {
         for (int shift = 0; shift <= 2; shift++) {
             int total = shift + length;
             int encoded = ((total + 2) / 3) * 4;
-            try (SecretScope shifted = SecretScope.allocate(total);
-                 SecretScope base64 = SecretScope.allocate(encoded * 2)) {
+            try (SecretScope shifted = SecretScope.allocateConfined(total);
+                 SecretScope base64 = SecretScope.allocateConfined(encoded * 2)) {
                 MemorySegment.copy(utf8, 0, shifted.segment(), shift, length);
                 base64(shifted.segment(), total, base64.segment());
                 boolean differs = false;
@@ -548,7 +607,7 @@ public final class SecretMasker implements AutoCloseable {
      */
     static int json(MemorySegment utf8, int length, MemorySegment out) {
         int units = utf16Units(utf8, length);
-        try (SecretScope text = SecretScope.allocate(Math.max(1, units * 2))) {
+        try (SecretScope text = SecretScope.allocateConfined(Math.max(1, units * 2))) {
             utf16(utf8, length, text.segment());
             int at = 0;
             boolean changed = false;
@@ -580,16 +639,37 @@ public final class SecretMasker implements AutoCloseable {
         for (int i = 0; i < count; i++) {
             fingerprint = fingerprint * base + units.get(ValueLayout.JAVA_CHAR_UNALIGNED, 2L * i);
         }
-        return new Form(label, count, fingerprint, tag(units, count));
+        byte[] tag = tag(units, count);
+        return new Form(label, count, fingerprint ^ cover(tag), tag);
+    }
+
+    /**
+     * What the fingerprint beside {@code tag} is covered with on the heap. The tags are of
+     * texts, an even number of bytes; this is of an odd one, and never one of them.
+     */
+    private long cover(byte[] tag) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment of = arena.allocate(tag.length + 1L);
+            MemorySegment.copy(tag, 0, of, ValueLayout.JAVA_BYTE, 0, tag.length);
+            MemorySegment out = hmac(arena, of, of.byteSize());
+            long cover = out.get(ValueLayout.JAVA_LONG_UNALIGNED, 0);
+            out.fill((byte) 0);
+            return cover;
+        }
     }
 
     private byte[] tag(MemorySegment units, int count) {
-        try (Hmac hmac = new Hmac(HashAlgorithm.SHA_256, key.segment(), 0, 32);
-             Arena arena = Arena.ofConfined()) {
-            hmac.update(units, 0, 2L * count);
+        try (Arena arena = Arena.ofConfined()) {
+            return hmac(arena, units, 2L * count).toArray(ValueLayout.JAVA_BYTE);
+        }
+    }
+
+    private MemorySegment hmac(Arena arena, MemorySegment of, long length) {
+        try (Hmac hmac = new Hmac(HashAlgorithm.SHA_256, key.segment(), 0, 32)) {
+            hmac.update(of, 0, length);
             MemorySegment out = arena.allocate(32);
             hmac.doFinal(out, 0);
-            return out.toArray(ValueLayout.JAVA_BYTE);
+            return out;
         }
     }
 
@@ -608,7 +688,7 @@ public final class SecretMasker implements AutoCloseable {
         if (text == null) {
             return null;
         }
-        for (int attempt = 0; attempt < 3; attempt++) {
+        for (int attempt = 0; attempt < 2; attempt++) {
             long stamp = wiping.tryOptimisticRead();
             String masked;
             try {
@@ -625,7 +705,13 @@ public final class SecretMasker implements AutoCloseable {
                 return masked;
             }
         }
-        return closed ? CLOSED : WITHHELD;
+        // Overtaken twice: now a refresh or a wipe waits for this line.
+        long stamp = wiping.readLock();
+        try {
+            return closed ? CLOSED : index == Index.FORGOTTEN ? WITHHELD : maskOnce(text);
+        } finally {
+            wiping.unlockRead(stamp);
+        }
     }
 
     /** One masking of {@code text}, trusted only if no wipe overtook it - see mask. */
@@ -712,26 +798,29 @@ public final class SecretMasker implements AutoCloseable {
      */
     private List<int[]> scan(Index scanned, int size, Chars chars, int[] from, int[] to) {
         List<Form> now = scanned.forms();
-        long base = scanned.base();
+        MemorySegment numbers = scanned.numbers().segment();
+        long base = numbers.get(ValueLayout.JAVA_LONG_UNALIGNED, 0);
         List<int[]> hits = null;
         for (int l = 0; l < scanned.lengths().length; l++) {
             int length = scanned.lengths()[l];
             if (length > size) {
                 continue;
             }
-            long power = scanned.powers()[l];
+            long power = numbers.get(ValueLayout.JAVA_LONG_UNALIGNED, Index.powerAt(l));
             int first = scanned.first()[l];
             int last = scanned.first()[l + 1];
+            // Most lengths have one form: its fingerprint is read once, and not at each window.
+            long only = numbers.get(ValueLayout.JAVA_LONG_UNALIGNED, scanned.fingerprintAt(first));
             long rolling = 0;
             for (int i = 0; i < length; i++) {
                 rolling = rolling * base + chars.at(i);
             }
             for (int start = 0; ; start++) {
                 for (int f = first; f < last; f++) {
-                    Form form = now.get(f);
-                    if (form.fingerprint() == rolling
+                    if ((f == first ? only : numbers.get(ValueLayout.JAVA_LONG_UNALIGNED,
+                                    scanned.fingerprintAt(f))) == rolling
                             && (hits == null || !covered(hits, start, start + length))
-                            && confirmed(chars, start, form)) {
+                            && confirmed(chars, start, now.get(f))) {
                         if (hits == null) {
                             hits = new ArrayList<>();
                         }
@@ -819,28 +908,31 @@ public final class SecretMasker implements AutoCloseable {
         int size = text.length();
         int[] from = new int[size];
         int[] to = new int[size];
-        try (SecretScope decoded = SecretScope.allocate(Math.max(2, size * 2));
-             SecretScope bytes = SecretScope.allocate(Math.max(1, size))) {
-            MemorySegment out = decoded.segment();
-            int count = switch (view) {
-                case JSON -> unescaped(text, out, from, to);
-                case MARKUP -> entitiesRead(text, out, from, to);
-                default -> percentDecoded(text, view == View.FORM, out, bytes.segment(), from, to);
-            };
-            if (count < 0) {
-                return hits;                          // nothing decoded: the text itself
+        // Ordinary memory, wiped: the line is a String as it is. Secret pages end at the memlock
+        // limit, and a line of some megabytes was withheld for that - "after a restore".
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment both = arena.allocate(Math.max(1, size) * 3L);
+            try {
+                return viewed(scanned, text, view, hits, both.asSlice(0, Math.max(1, size) * 2L),
+                        both.asSlice(Math.max(1, size) * 2L), from, to);
+            } finally {
+                both.fill((byte) 0);
             }
-            List<int[]> found = scan(scanned, count,
-                    i -> out.get(ValueLayout.JAVA_CHAR_UNALIGNED, 2L * i), from, to);
-            if (found == null) {
-                return hits;
-            }
-            if (hits == null) {
-                return found;
-            }
-            hits.addAll(found);
-            return hits;
         }
+    }
+
+    private List<int[]> viewed(Index scanned, String text, View view, List<int[]> hits,
+            MemorySegment out, MemorySegment bytes, int[] from, int[] to) {
+        int count = switch (view) {
+            case JSON -> unescaped(text, out, from, to);
+            case MARKUP -> entitiesRead(text, out, from, to);
+            default -> percentDecoded(text, view == View.FORM, out, bytes, from, to);
+        };
+        if (count < 0) {
+            return hits;                              // nothing decoded: the text itself
+        }
+        return merged(hits, scan(scanned, count,
+                i -> out.get(ValueLayout.JAVA_CHAR_UNALIGNED, 2L * i), from, to));
     }
 
     /**
@@ -1068,7 +1160,7 @@ public final class SecretMasker implements AutoCloseable {
 
     /** Whether the window's tag is the form's - the window copied to native memory and wiped. */
     private boolean confirmed(Chars text, int start, Form form) {
-        try (SecretScope window = SecretScope.allocate(form.length() * 2)) {
+        try (SecretScope window = SecretScope.allocateConfined(form.length() * 2)) {
             for (int i = 0; i < form.length(); i++) {
                 window.segment().set(ValueLayout.JAVA_CHAR_UNALIGNED, 2L * i,
                         text.at(start + i));
@@ -1175,6 +1267,7 @@ public final class SecretMasker implements AutoCloseable {
         try {
             closed = true;
             generation++;
+            index.close();
             index = Index.EMPTY;
             key.close();
         } finally {

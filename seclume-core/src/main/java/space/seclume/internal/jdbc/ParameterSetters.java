@@ -96,9 +96,14 @@ public interface ParameterSetters extends PreparedStatement {
         setParameter(index, value);
     }
 
+    /** A null says that it is a binary one: SQL Server takes no other for a binary column. */
     @Override
     default void setBytes(int index, byte[] value) throws SQLException {
-        setParameter(index, value);
+        if (value == null) {
+            setNull(index, java.sql.Types.VARBINARY);
+        } else {
+            setParameter(index, value);
+        }
     }
 
     @Override
@@ -180,13 +185,17 @@ public interface ParameterSetters extends PreparedStatement {
 
     @Override
     default void setObject(int index, Object value, int targetSqlType) throws SQLException {
-        setParameter(index, value);
+        if (value == null) {
+            setNull(index, targetSqlType);
+        } else {
+            setParameter(index, value);
+        }
     }
 
     @Override
     default void setObject(int index, Object value, int targetSqlType, int scale)
             throws SQLException {
-        setParameter(index, scaled(value, targetSqlType, scale));
+        setObject(index, scaled(value, targetSqlType, scale), targetSqlType);
     }
 
     /**
@@ -273,7 +282,7 @@ public interface ParameterSetters extends PreparedStatement {
 
     @Override
     default void setBinaryStream(int index, InputStream stream, long length) throws SQLException {
-        setParameter(index, StreamValues.bytes(stream, length));
+        setBytes(index, StreamValues.bytes(stream, length));
     }
 
     @Override
@@ -320,7 +329,7 @@ public interface ParameterSetters extends PreparedStatement {
 
     @Override
     default void setBlob(int index, Blob value) throws SQLException {
-        setParameter(index, value == null ? null
+        setBytes(index, value == null ? null
                 : StreamValues.bytes(value.getBinaryStream(), value.length()));
     }
 

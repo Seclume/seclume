@@ -172,4 +172,23 @@ class AuditVerifyTest {
         assertEquals(1, AuditVerify.run(List.of(gap.toString(), newer.toString()), print, print),
                 "an entry between the two files is missing: " + out.toString(StandardCharsets.UTF_8));
     }
+
+    /** Emptied, a log held - with the key given, and exit 0. */
+    @Test
+    void anEmptiedLogIsNotVouchedFor() throws Exception {
+        assumeTrue(PrivateSigningKey.available(), "no OpenSSL 3 or CNG to sign with");
+        try (PrivateSigningKey key = PrivateSigningKey.generateP256()) {
+            Path der = Files.write(directory.resolve("emptied-key.der"), key.publicKey());
+            Path emptied = Files.createFile(directory.resolve("emptied.jsonl"));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            PrintStream print = new PrintStream(out, true, StandardCharsets.UTF_8);
+            assertEquals(3, AuditVerify.run(List.of(emptied.toString(), der.toString()), print, print),
+                    out.toString(StandardCharsets.UTF_8));
+            assertTrue(out.toString(StandardCharsets.UTF_8).contains("the log is empty"),
+                    out.toString(StandardCharsets.UTF_8));
+            // Without the key as well: there it held, with exit 0.
+            assertEquals(3, AuditVerify.run(List.of(emptied.toString()), print, print),
+                    out.toString(StandardCharsets.UTF_8));
+        }
+    }
 }

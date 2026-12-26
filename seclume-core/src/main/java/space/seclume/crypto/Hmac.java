@@ -4,6 +4,8 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
+import space.seclume.internal.SecretMemoryArena;
+
 /**
  * HMAC (RFC 2104) off-heap.
  *
@@ -19,7 +21,7 @@ import java.lang.foreign.ValueLayout;
  */
 public final class Hmac implements AutoCloseable {
 
-    private final Arena arena = Arena.ofConfined();
+    private final Arena arena = SecretMemoryArena.ofScratch();
     private final BlockDigest inner;
     private final BlockDigest outer;
     /**
@@ -44,15 +46,15 @@ public final class Hmac implements AutoCloseable {
         this.digestLength = algorithm.digestLength();
         // Everything here is the key or follows from it: secret pages where
         // the kernel has them, which not even root reads - see BlockDigest.
-        this.inner = (BlockDigest) algorithm.newKeyedDigest();
-        this.outer = (BlockDigest) algorithm.newKeyedDigest();
-        this.innerChain = BlockDigest.allocate(arena, inner.chainLength(), true);
-        this.outerChain = BlockDigest.allocate(arena, outer.chainLength(), true);
-        this.scratch = BlockDigest.allocate(arena, digestLength, true);
+        this.inner = (BlockDigest) algorithm.newDigest();
+        this.outer = (BlockDigest) algorithm.newDigest();
+        this.innerChain = arena.allocate(inner.chainLength());
+        this.outerChain = arena.allocate(outer.chainLength());
+        this.scratch = arena.allocate(digestLength);
 
         // K0: longer keys are hashed, shorter ones padded with zeroes.
-        MemorySegment k0 = BlockDigest.allocate(arena, blockLength, true);
-        MemorySegment pad = BlockDigest.allocate(arena, blockLength, true);
+        MemorySegment k0 = arena.allocate(blockLength);
+        MemorySegment pad = arena.allocate(blockLength);
         try {
             if (keyLength > blockLength) {
                 algorithm.hash(key, keyOffset, keyLength, k0, 0);

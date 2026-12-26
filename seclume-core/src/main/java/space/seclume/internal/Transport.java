@@ -118,6 +118,14 @@ public interface Transport extends AutoCloseable {
         return -1;
     }
 
+    /**
+     * Whether what comes over it is secret as such - a secret manager's answer - so that the TLS
+     * records on it are opened into secret memory, as far as there is any.
+     */
+    default boolean carriesSecrets() {
+        return false;
+    }
+
     /** Whether this transport can still carry bytes. */
     boolean isOpen();
 

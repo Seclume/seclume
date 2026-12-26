@@ -122,6 +122,9 @@ public final class SeclumeQueryMetrics implements MeterBinder, AutoCloseable {
      * paged about.
      */
     private void query(MeterRegistry registry, RecordedEvent event) {
+        if (event.getDuration().compareTo(threshold) < 0) {
+            return;     // of another recording with a lower threshold: a JVM has one, the lowest
+        }
         Timer.builder("seclume.query.slow")
                 .description("statements that took longer than the configured threshold")
                 .tag("kind", string(event, "kind"))

@@ -136,9 +136,12 @@ abstract class TemporaryCredentials {
             fetched = fetch();
         } catch (RuntimeException e) {
             failure = e;
+        } finally {
+            synchronized (this) {
+                fetching = false;                   // after an Error too, or nobody asks again
+            }
         }
         synchronized (this) {
-            fetching = false;
             Generation latest = generations.peekLast();
             if (failure != null) {
                 RuntimeException failed = failure;

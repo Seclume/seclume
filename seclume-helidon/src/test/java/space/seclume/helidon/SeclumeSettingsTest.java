@@ -92,6 +92,24 @@ class SeclumeSettingsTest {
                 "seclume.field-encryption.keys.1.path", directory.resolve("absent").toString())).fieldKeys());
     }
 
+    /** {@code primry=1} left key 2 the primary one, and nobody was told. */
+    @Test
+    void aKeySettingNobodyReadsStopsTheStart() throws Exception {
+        for (String wrong : List.of("seclume.field-encryption.primry",
+                "seclume.field-encryption.key.3.uri", "seclume.field-encryption.keys.2.path")) {
+            Map<String, String> all = new LinkedHashMap<>();
+            all.put("seclume.field-encryption.keys.1.provider", "file");
+            all.put("seclume.field-encryption.keys.1.path", keyFile("w1", 1).toString());
+            all.put("seclume.field-encryption.keys.2.uri", "file:" + keyFile("w2", 2));
+            SeclumeSettings.of(all).fieldKeys().close();
+            all.put(wrong, "1");
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> SeclumeSettings.of(all).fieldKeys(), wrong);
+            assertTrue(refused.getMessage().contains("is not a setting")
+                    || refused.getMessage().contains("beside it"), refused.getMessage());
+        }
+    }
+
     @Test
     void passwordsWhereSeclumeWouldHaveKeptThemOffTheHeap() {
         Map<String, String> all = new LinkedHashMap<>();

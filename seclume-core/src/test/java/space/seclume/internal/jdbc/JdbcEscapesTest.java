@@ -124,4 +124,70 @@ class JdbcEscapesTest {
         assertEquals("select id from t where note like 'a!_b' ESCAPE '!'",
                 ora("select id from t where note like 'a!_b' {escape '!'}"));
     }
+
+    /** The functions JDBC names that PostgreSQL has under another name, or as an expression. */
+    @Test
+    void postgresHasItsOwnNamesForMany() {
+        String[][] cases = {
+            {"char(65)", "CHR(65)"}, {"space(3)", "REPEAT(' ', 3)"},
+            {"length(note)", "LENGTH(RTRIM(note))"},
+            {"insert(note, 2, 3, 'x')", "OVERLAY(note PLACING 'x' FROM 2 FOR 3)"},
+            {"truncate(1.29, 1)", "TRUNC(1.29, 1)"}, {"rand()", "RANDOM()"},
+            {"dayname(d)", "TO_CHAR(d, 'Day')"}, {"monthname(d)", "TO_CHAR(d, 'Month')"},
+            {"dayofweek(d)", "EXTRACT(DOW FROM d) + 1"},
+            {"dayofyear(d)", "EXTRACT(DOY FROM d)"}, {"week(d)", "EXTRACT(WEEK FROM d)"},
+            {"quarter(d)", "EXTRACT(QUARTER FROM d)"},
+            {"timestampadd(SQL_TSI_SECOND, 1, d)", "(d + (1) * INTERVAL '1 second')"},
+            {"timestampadd(SQL_TSI_MINUTE, n, d)", "(d + (n) * INTERVAL '1 minute')"},
+            {"timestampadd(SQL_TSI_HOUR, 1, d)", "(d + (1) * INTERVAL '1 hour')"},
+            {"timestampadd(sql_tsi_day, 1, d)", "(d + (1) * INTERVAL '1 day')"},
+            {"timestampadd(SQL_TSI_WEEK, 1, d)", "(d + (1) * INTERVAL '7 days')"},
+            {"timestampadd(SQL_TSI_MONTH, 1, d)", "(d + (1) * INTERVAL '1 month')"},
+            {"timestampadd(SQL_TSI_QUARTER, 1, d)", "(d + (1) * INTERVAL '3 months')"},
+            {"timestampadd(SQL_TSI_YEAR, 1, d)", "(d + (1) * INTERVAL '1 year')"},
+        };
+        for (String[] c : cases) {
+            assertEquals("select " + c[1], pg("select {fn " + c[0] + "}"));
+        }
+    }
+
+    @Test
+    void aDifferenceIsCountedInWholeUnits() {
+        String of = "CAST(a AS TIMESTAMP)";
+        String to = "CAST(b AS TIMESTAMP)";
+        String seconds = "EXTRACT(EPOCH FROM " + to + " - " + of + ")";
+        String months = "(EXTRACT(YEAR FROM AGE(" + to + ", " + of + ")) * 12 + "
+                + "EXTRACT(MONTH FROM AGE(" + to + ", " + of + ")))";
+        String[][] units = {{"SECOND", seconds}, {"MINUTE", seconds + " / 60"},
+            {"HOUR", seconds + " / 3600"}, {"DAY", seconds + " / 86400"},
+            {"WEEK", seconds + " / 604800"}, {"MONTH", months}, {"QUARTER", months + " / 3"},
+            {"YEAR", months + " / 12"}};
+        for (String[] unit : units) {
+            assertEquals("select CAST(TRUNC(" + unit[1] + ") AS BIGINT)",
+                    pg("select {fn timestampdiff(SQL_TSI_" + unit[0] + ", a, b)}"));
+        }
+        assertEquals(pg("select {fn timestampdiff(SQL_TSI_FRAC_SECOND, a, b)}"),
+                "select timestampdiff(SQL_TSI_FRAC_SECOND, a, b)", "left for the server to name");
+        assertEquals("select timestampadd(SQL_TSI_FRAC_SECOND, 1, b)",
+                pg("select {fn timestampadd(SQL_TSI_FRAC_SECOND, 1, b)}"));
+        assertEquals("select CHR(1, 2)".replace("CHR", "char"), pg("select {fn char(1, 2)}"));
+    }
+
+    /** What PostgreSQL reads as text or as a comment holds no escape. */
+    @Test
+    void postgresLiteralsAndCommentsAreItsOwn() {
+        for (String same : new String[] {
+            "select E'it\\'s {fn now()}'", "select e'\\'{d \\'", "select 'a', E'\\'{fn now()}'",
+            "/* a /* b */ {fn now()} */ select 1", "/* open /* {fn now()} */ select",
+            "select $\u00fcber$ {fn now()} $\u00fcber$", "select $a1_$ {fn now()} $a1_$",
+            "select $$ {fn now()} $$"}) {
+            assertEquals(same, pg(same));
+        }
+        assertEquals("select '\\', CURRENT_TIMESTAMP", pg("select '\\', {fn now()}"));
+        assertEquals("select name'\\', CURRENT_TIMESTAMP", pg("select name'\\', {fn now()}"));
+        assertEquals("/* a /* b */ c */ select CURRENT_TIMESTAMP", pg("/* a /* b */ c */ select {fn now()}"));
+        assertEquals("/* a */ select CURRENT_TIMESTAMP /* b */", pg("/* a */ select {fn now()} /* b */"));
+        assertEquals("select a$b$ , CURRENT_TIMESTAMP, $b$c", pg("select a$b$ , {fn now()}, $b$c"));
+        assertEquals("/* a /* b */ select CURRENT_TIMESTAMP", ora("/* a /* b */ select {fn now()}"));
+    }
 }

@@ -69,4 +69,36 @@ class DribblingLoginTest {
             }
         }
     }
+
+    /**
+     * A server that takes the connection and says nothing: a borrower with half a second
+     * waited for the connect timeout, thirty seconds here.
+     */
+    @Test
+    void aSilentServerIsNotWaitedForBeyondTheConnectionTimeout() throws Exception {
+        try (java.net.ServerSocket silent = new java.net.ServerSocket(0, 5,
+                java.net.InetAddress.getLoopbackAddress())) {
+            SeclumeDataSource source = new SeclumeDataSource();
+            source.setHost("127.0.0.1");
+            source.setTls("prefer");
+            source.setPort(silent.getLocalPort());
+            source.setDatabase("app");
+            source.setUser("app");
+            source.setConnectTimeoutMillis(30_000);
+            source.setSecretProvider(new space.seclume.tck.StaticSecretProvider("decoy-pw"));
+            PoolSettings settings = new PoolSettings();
+            settings.setName("silent");
+            settings.setMaximumPoolSize(1);
+            settings.setMinimumIdle(0);
+            settings.setConnectionTimeout(Duration.ofMillis(500));
+            try (SeclumePool pool = new SeclumePool(source, settings)) {
+                long start = System.nanoTime();
+                org.junit.jupiter.api.Assertions.assertThrows(SQLException.class,
+                        pool::getConnection);
+                long millis = (System.nanoTime() - start) / 1_000_000;
+                assertTrue(millis < 10_000, "waited " + millis + " ms");
+                assertEquals(0, pool.statistics().total());
+            }
+        }
+    }
 }

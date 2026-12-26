@@ -15,6 +15,8 @@ import java.util.WeakHashMap;
 
 import io.nats.client.Options;
 import io.nats.client.impl.SocketDataPort;
+import space.seclume.internal.GuardedReplies;
+import space.seclume.internal.KnownHosts;
 import space.seclume.internal.TlsLayer;
 import space.seclume.internal.TlsLayers;
 import space.seclume.internal.Transport;
@@ -56,7 +58,8 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
     private NatsSettings settings;
     private volatile Transport transport;
     private volatile TlsLayer tls;
-    private volatile boolean closed;
+    /** The server's answers until the login is over, for a login with a secret in it. */
+    private volatile GuardedReplies answers;
 
     private volatile boolean handshakeDone;
     private byte[] handshakeLine = new byte[512];
@@ -83,6 +86,8 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
         if (this.settings.mode != NatsSettings.AuthMode.PASSWORD
                 && this.settings.mode != NatsSettings.AuthMode.TOKEN) {
             this.handshakeDone = true;
+        } else {
+            this.answers = new GuardedReplies(new Lines());
         }
     }
 
@@ -93,11 +98,85 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
         if (this.socket == null || this.in == null || this.out == null) {
             throw new IOException("NATS socket was not opened");
         }
-        this.transport = new SocketStreamTransport(this.socket, this.in, this.out);
-        this.closed = false;
+        if (closed) {
+            throw new IOException("the NATS data port is closed");
+        }
+        this.transport = new SocketStreamTransport(this.socket, this.in, this.out, writeTimeout());
         this.handshakeDone = settings == null
                 || (settings.mode != NatsSettings.AuthMode.PASSWORD
                     && settings.mode != NatsSettings.AuthMode.TOKEN);
+    }
+
+    /** jnats' {@code socketWriteTimeout}, which its own port has a watch for. */
+    private int writeTimeout() {
+        java.time.Duration wanted = options == null ? null : options.getSocketWriteTimeout();
+        return (int) Math.min(Integer.MAX_VALUE,
+                (wanted == null ? Options.DEFAULT_SOCKET_WRITE_TIMEOUT : wanted).toMillis());
+    }
+
+    /** INFO and what follows it: lines, of which PONG says that the login was taken. */
+    private static final class Lines implements GuardedReplies.Units {
+
+        @Override
+        public int first(MemorySegment data, int length) {
+            for (int i = 0; i < length; i++) {
+                if (data.get(JAVA_BYTE, i) == '\n') {
+                    return i + 1;
+                }
+            }
+            return -1;
+        }
+
+        @Override
+        public boolean last(MemorySegment line, int length) {
+            return length >= 4 && letter(line, 0) == 'P' && letter(line, 1) == 'O'
+                    && letter(line, 2) == 'N' && letter(line, 3) == 'G';
+        }
+
+        /** Not in PONG alone, PING, +OK and INFO, which is JSON the client reads. */
+        @Override
+        public boolean mayRepeat(MemorySegment line, int length) {
+            return !(last(line, length) && length <= 6
+                    || length <= 6 && (is(line, length, "PING") || is(line, length, "+OK"))
+                    || is(line, length, "INFO"));
+        }
+
+        private static boolean is(MemorySegment line, int length, String word) {
+            for (int i = 0; i < word.length(); i++) {
+                if (i >= length || Character.toUpperCase(line.get(JAVA_BYTE, i))
+                        != word.charAt(i)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static int letter(MemorySegment line, int at) {
+            return line.get(JAVA_BYTE, at) & 0xdf;
+        }
+    }
+
+    /**
+     * Whom the certificate has to name. A server of the cluster that {@code cluster-hosts} lists
+     * is checked by its own name, as jnats does it, and may have the credential; every other
+     * one by the URL's, which it has where the nodes share a certificate, and is refused
+     * where it has not. {@code tlsServerName} of the application's own options goes first.
+     *
+     * <p>jnats looks names up itself, and {@code host} is an address by then; {@code tlsHost}
+     * is the name it was, or that of the server that told of an address. Only where there is
+     * no name it is the address that counts: with {@code cluster-hosts=*} the URL's own
+     * server was to have a certificate for its address.
+     */
+    private String nameToCheck() {
+        if (settings == null) {
+            return tlsHost != null ? tlsHost : host;
+        }
+        if (options != null && options.getTlsServerName() != null) {
+            return tlsHost;
+        }
+        String server = tlsHost != null ? tlsHost : host;
+        return server == null || KnownHosts.same(server, settings.host)
+                || !KnownHosts.allowed(settings.clusterHosts, server) ? settings.host : server;
     }
 
     @Override
@@ -106,9 +185,20 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
             return;
         }
         ensureOpened();
+        GuardedReplies clear = answers;
+        if (clear != null && !clear.empty()) {
+            throw new IOException("the server sent more than its INFO ahead of the TLS handshake - "
+                    + "whoever is on the way can have written that");
+        }
         Transport plain = this.transport;
-        String peerHost = settings != null ? settings.host : this.host;
+        String peerHost = nameToCheck();
         TrustChoice.Choice trust = settings != null ? settings.trust : null;
+        java.net.Socket connected = this.socket;
+        int before = connected.getSoTimeout();
+        if (settings != null) {
+            // A read has no limit unless the URL sets one, and a handshake has to have one.
+            connected.setSoTimeout(Math.max(settings.connectTimeout, 1));
+        }
         try {
             this.tls = TrustChoice.using(trust, () -> {
                 try {
@@ -120,6 +210,10 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
             this.isSecure = true;
         } catch (SQLException e) {
             throw e.getCause() instanceof IOException io ? io : new IOException(e.getMessage(), e);
+        } finally {
+            if (!connected.isClosed()) {
+                connected.setSoTimeout(before);
+            }
         }
     }
 
@@ -133,16 +227,27 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
         if (closed || t == null) {
             throw new IOException("the NATS data port is closed");
         }
-        TlsLayer layer = this.tls;
         try {
-            ByteBuffer into = ByteBuffer.wrap(dst, off, len);
-            return layer != null ? layer.read(into) : t.read(into);
+            GuardedReplies login = answers;
+            if (login == null) {
+                return receive(ByteBuffer.wrap(dst, off, len));
+            }
+            int read = login.read(dst, off, len, this::receive);
+            if (login.over()) {
+                answers = null;
+            }
+            return read;
         } catch (IOException e) {
             if (!t.isOpen() && !closed) {
                 throw new SocketTimeoutException("no answer from NATS at " + host + ":" + port);
             }
             throw e;
         }
+    }
+
+    private int receive(ByteBuffer into) throws IOException {
+        TlsLayer layer = this.tls;
+        return layer != null ? layer.read(into) : this.transport.read(into);
     }
 
     @Override
@@ -213,6 +318,13 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
                 MemorySegment.copy(line, afterOffset, out, JAVA_BYTE, pos, afterLen);
                 pos += afterLen;
                 outScope.length(pos);
+                GuardedReplies login = answers;
+                if (login != null) {
+                    login.sending(seg, rawLen);
+                    if (escapedLen != rawLen) {
+                        login.sending(out.asSlice(at, escapedLen), escapedLen);
+                    }
+                }
                 sendRaw(out.asSlice(0, pos).asByteBuffer());
             }
         }
@@ -278,12 +390,17 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
         }
     }
 
+    /**
+     * Without the lock a write holds: closing is how jnats ends a write that hangs, for its
+     * reconnect as well as for the application's close.
+     */
     @Override
-    public synchronized void close() throws IOException {
-        if (closed) {
-            return;
+    public void close() throws IOException {
+        closed = true;                           // the port's own, which a connect looks at, too
+        GuardedReplies login = answers;
+        if (login != null) {
+            login.close();
         }
-        closed = true;
         TlsLayer layer = this.tls;
         if (layer != null) {
             try {

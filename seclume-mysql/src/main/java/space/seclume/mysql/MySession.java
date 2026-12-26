@@ -46,9 +46,15 @@ public final class MySession implements AutoCloseable {
     /** Asks the server to keep the rows and hand them out in blocks. */
     private static final byte CURSOR_TYPE_READ_ONLY = 0x01;
     private static final byte COM_STMT_FETCH = 0x1c;
+    private static final byte COM_INIT_DB = 0x02;
+    private static final int SERVER_STATUS_IN_TRANS = 0x0001;
     private static final int SERVER_STATUS_AUTOCOMMIT = 0x0002;
     /** The EOF flag that says this block was the last one. */
     private static final int SERVER_STATUS_LAST_ROW_SENT = 0x0080;
+    /** What the statement changed of the session stands at the end of the packet. */
+    private static final int SERVER_SESSION_STATE_CHANGED = 0x4000;
+    /** Among those changes: the database. */
+    private static final int SESSION_TRACK_SCHEMA = 1;
     private static final byte COM_STMT_CLOSE = 0x19;
     private static final byte COM_STMT_RESET = 0x1a;
     private static final byte COM_RESET_CONNECTION = 0x1f;
@@ -73,8 +79,17 @@ public final class MySession implements AutoCloseable {
         }
     }
 
-    /** The result of a {@code COM_STMT_PREPARE}. */
-    public record Prepared(int statementId, int parameterCount, List<Field> fields) {
+    /**
+     * The result of a {@code COM_STMT_PREPARE}.
+     *
+     * @param sent what each parameter has been sent as so far - see {@link MyParameters#fits}
+     */
+    public record Prepared(int statementId, int parameterCount, List<Field> fields,
+                           byte[] sent) { // seclume-allow: kinds of parameters, no value
+
+        Prepared(int statementId, int parameterCount, List<Field> fields) {
+            this(statementId, parameterCount, fields, new byte[parameterCount]); // seclume-allow: kinds of parameters, no value
+        }
     }
 
     /** Connection settings. Not the password, only its source. */
@@ -626,8 +641,11 @@ public final class MySession implements AutoCloseable {
 
     /** How many plans one connection keeps. */
     private static final int PLAN_CACHE_SIZE = 64;
+    private final space.seclume.internal.jdbc.PlanLookups lookups =
+            new space.seclume.internal.jdbc.PlanLookups(
+                    space.seclume.QueryFingerprint.Dialect.MYSQL);
     private final int capabilities;
-    private final String serverVersion;
+    private String serverVersion;
     private final long connectionId;
     private final String authenticationPlugin;
     /**
@@ -718,6 +736,9 @@ public final class MySession implements AutoCloseable {
             // to reach the same instance, and on a host list the one that
             // answered is not necessarily the first.
             opened.settings = settings;
+            opened.loginDatabase = settings.database() == null ? "" : settings.database();
+            opened.database = opened.loginDatabase;
+            opened.elsewhere = false;            // the login's own OK says where it is, too
             opened.askServerIdentity();
             return opened;
         } catch (SQLException e) {
@@ -766,6 +787,9 @@ public final class MySession implements AutoCloseable {
             }
             if (Boolean.TRUE.equals(LOCAL_DATA.get())) {
                 wanted |= MyCapabilities.LOCAL_FILES;   // loadDataLocal=true - see loadData
+            }
+            if (greeting.version().contains("MariaDB")) {
+                wanted |= MyCapabilities.SESSION_TRACK;
             }
             int clientCapabilities = wanted & greeting.capabilities();
             if (!MyCapabilities.has(clientCapabilities, MyCapabilities.PROTOCOL_41)) {
@@ -1459,6 +1483,7 @@ public final class MySession implements AutoCloseable {
 
     /** The password itself in a packet of its own - only ever inside TLS. */
     private void sendClearPassword(Settings settings) throws IOException {
+        channel.nextPacketCarriesTheCredential();
         WireBuffer out = channel.beginPacket();
         int at = out.position();
         out.putZeroes(512);
@@ -1664,15 +1689,266 @@ public final class MySession implements AutoCloseable {
 
         try {
             confirmPending();
+            running = sql;
             WireBuffer out = command(COM_QUERY);
             out.putText(sql);
             endCommand();
             channel.flush();
+            boolean moves = changesDatabase(sql);
+            if (moves) {
+                leaveDatabase();
+            }
             readResult(handler, false);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
         }
     }
+
+    /**
+     * Whether this text may put the session into another database: {@code use}, or a
+     * {@code drop database} of the one it is in. No other statement does; a procedure must
+     * not, and several statements in one text are not sent.
+     */
+    static boolean changesDatabase(String sql) {
+        int at = firstWord(sql);
+        if (at < 0) {
+            return true;                             // code for some versions, and not read here
+        }
+        if (!word(sql, at, "drop")) {
+            return word(sql, at, "use");
+        }
+        at += 4;
+        while (at < sql.length() && Character.isWhitespace(sql.charAt(at))) {
+            at++;
+        }
+        return word(sql, at, "database") || word(sql, at, "schema");
+    }
+
+    /** Where the first word is, behind comments and brackets; -1 where a comment is code. */
+    private static int firstWord(String sql) {
+        int at = 0;
+        while (at < sql.length()) {
+            char c = sql.charAt(at);
+            if (Character.isWhitespace(c) || c == '(') {
+                at++;
+            } else if (c == '#' || sql.startsWith("--", at)) {
+                int end = sql.indexOf('\n', at);
+                at = end < 0 ? sql.length() : end + 1;
+            } else if (sql.startsWith("/*!", at) || sql.startsWith("/*M!", at)) {
+                return -1;
+            } else if (sql.startsWith("/*", at)) {
+                int end = sql.indexOf("*/", at + 2);
+                at = end < 0 ? sql.length() : end + 2;
+            } else {
+                break;
+            }
+        }
+        return at;
+    }
+
+    /** With one of these a statement does what it says and runs no other. */
+    private static final List<String> BY_THEMSELVES = List.of("select", "insert", "update",
+            "delete", "replace", "with", "values", "show", "desc", "describe", "explain",
+            "commit", "rollback", "savepoint", "release", "start", "create", "alter", "truncate",
+            "lock", "unlock", "grant", "revoke", "load");
+
+    /**
+     * Whether other statements may run in this one: {@code call}, {@code execute}, and what
+     * MariaDB takes outside of a procedure - {@code begin not atomic}, {@code if}, a loop,
+     * {@code set statement ... for}. Of those one can choose another database, which
+     * {@link #changesDatabase} does not see.
+     */
+    static boolean runsOthers(String sql) {
+        int at = firstWord(sql);
+        if (at < 0) {
+            return true;
+        }
+        for (String word : BY_THEMSELVES) {
+            if (word(sql, at, word)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** What was sent last, for {@link #mayHaveMoved}: a text or a {@link Prepared}. */
+    private Object running;
+
+    /**
+     * Whether the statement that has just failed can have left the database before it did. An
+     * OK says where the session is, an error does not - and MariaDB does not say it later
+     * either: a procedure that chose another database and ended in an error left the pool's
+     * next borrower there.
+     */
+    private boolean mayHaveMoved() {
+        if (!isMariaDb()) {
+            return false;                            // MySQL refuses USE in dynamic SQL
+        }
+        String text = running instanceof String sql ? sql : null;
+        if (text == null) {
+            for (var plan : plans.entrySet()) {
+                if (plan.getValue() == running) {
+                    text = plan.getKey();
+                    break;
+                }
+            }
+        }
+        return text == null || runsOthers(text);     // not known, or of the session handed over
+    }
+
+    private static boolean word(String sql, int at, String word) {
+        int end = at + word.length();
+        return sql.regionMatches(true, at, word, 0, word.length())
+                && (end >= sql.length() || !Character.isJavaIdentifierPart(sql.charAt(end)));
+    }
+
+    /**
+     * Before the session is in another database. A plan is of the database it was prepared in:
+     * kept beyond {@code setCatalog}, the text a tenant's statement shares with the one before
+     * went on reading that one's tables.
+     */
+    private void leaveDatabase() {
+        if (staying) {
+            return;
+        }
+        database = null;
+        elsewhere = true;
+        for (Prepared plan : plans.values()) {
+            closeStatementLater(plan.statementId());
+        }
+        plans.clear();
+        for (Cursor cursor : cursors) {
+            cursor.stale = true;
+        }
+    }
+
+    /**
+     * The server says which database the session is in now. MariaDB lets dynamic SQL choose one
+     * - {@code execute immediate 'use x'}, and a procedure that does it - and no text here
+     * tells: a pool's next borrower was in the last one's database, reading and writing its
+     * tables, and the plans at hand were still those of the database before.
+     */
+    private void nowIn(String name) {
+        midway = null;
+        if (!name.equals(database)) {
+            leaveDatabase();
+            if (!staying) {
+                database = name;
+                elsewhere = !name.equals(loginDatabase);
+            }
+        }
+    }
+
+    /** The end of an OK packet: its words, and what the statement changed of the session. */
+    private void readSessionState(WireBuffer in) throws IOException {
+        MyPackets.skipLengthEncodedString(in);
+        int end = behind(in, channel.packetRemaining());
+        while (in.position() < end) {
+            int type = in.getByte();
+            int next = behind(in, end - in.position());
+            if (type == SESSION_TRACK_SCHEMA) {
+                midway = MyPackets.readLengthEncodedString(in);
+            }
+            in.position(next);
+        }
+    }
+
+    /**
+     * What was said of the database while the answer was not at its end. A procedure of another
+     * one runs there and comes back: its results name that one, the end of the call the one
+     * before. Taken at their word each such call threw the plans away twice.
+     */
+    private String midway;
+
+    /** Behind the status bits of an answer, whose last word on the database counts. */
+    private void endOfAnswer() {
+        if (midway != null && (statusFlags & SERVER_MORE_RESULTS_EXIST) == 0) {
+            nowIn(midway);
+        }
+    }
+
+    /** Behind an error, which ends an answer and says nothing of the database. */
+    private void afterFailure() {
+        midway = null;
+        if (mayHaveMoved()) {
+            leaveDatabase();
+        }
+    }
+
+    /** Where what begins here with its length ends. */
+    private static int behind(WireBuffer in, int most) throws IOException {
+        int start = in.position();
+        long length = MyPackets.readLengthEncoded(in);
+        if (length < 0 || length > most - (in.position() - start)) {
+            throw new IOException("the server's session state is longer than its packet");
+        }
+        return in.position() + (int) length;
+    }
+
+    /**
+     * Chooses a database. Where it is the one the session is in, the plans stay: a pool's
+     * tenant chosen at every borrow is, as often as not, the one of the borrow before.
+     */
+    public void useDatabase(String name) throws SQLException {
+        staying = name.equals(database);
+        try {
+            execute("use `" + name.replace("`", "``") + "`");
+        } finally {
+            staying = false;
+        }
+        database = name;
+    }
+
+    /** The database the session is in; null where it is not known. */
+    private String database;
+    private boolean staying;
+
+    /** The database of the login; empty for none, null where a hand-over did not say. */
+    private String loginDatabase = "";
+    /** Whether the session may have left it. */
+    private boolean elsewhere;
+
+    /**
+     * Whether a reset can put the session back into the login's database, which
+     * COM_RESET_CONNECTION does not: a {@code use} as text stayed for the pool's next
+     * borrower. None at all cannot be chosen again.
+     */
+    public boolean databaseCanBePutBack() {
+        return !elsewhere || loginDatabase != null && !loginDatabase.isEmpty();
+    }
+
+    /**
+     * Written behind the roles, also where the session never left. MySQL 8.0 takes the
+     * rights on the current database away with a {@code SET ROLE}, and gives them back when
+     * it is chosen: an account with rights on one database, as most are, was denied every
+     * table from a connection's second borrower on. And on MariaDB nothing but this makes
+     * certain where the next borrower is: a session can switch off what is said of it.
+     *
+     * @return whether the login's database was asked for, whose answer is owed
+     */
+    private boolean putDatabaseBack() {
+        if (!elsewhere && (loginDatabase == null || loginDatabase.isEmpty())) {
+            return false;
+        }
+        channel.beginCommand(COM_INIT_DB).putText(loginDatabase);
+        channel.end();
+        elsewhere = false;
+        database = loginDatabase;
+        return true;
+    }
+
+    /** Its answer. The name in it is the same database, however the server writes it. */
+    private void readBackInLoginDatabase() throws SQLException, IOException {
+        staying = true;
+        try {
+            readOkOrError("returning to the login's database");
+        } finally {
+            staying = false;
+        }
+    }
+
+    /** Whether the answer to that is still to be read. */
+    private boolean databaseOwed;
 
     /** Short form for statements without a result. */
     public void execute(String sql) throws SQLException {
@@ -1701,12 +1977,16 @@ public final class MySession implements AutoCloseable {
         flushPipeline();
         try {
             confirmPending();
+            running = sql;
             WireBuffer out = command(COM_QUERY);
             out.putText(sql);
             endCommand();
             channel.flush();
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
+        }
+        if (changesDatabase(sql)) {
+            leaveDatabase();
         }
         answerOwed = true;
     }
@@ -1754,6 +2034,18 @@ public final class MySession implements AutoCloseable {
 
     /** The server's status flag for another result after this one. */
     private static final int SERVER_MORE_RESULTS_EXIST = 0x0008;
+
+    /**
+     * Set while the caller's rows are read for a load. Its source may use this connection -
+     * a query on the same one reads what another writes - and that request went into the middle
+     * of the load: rows were lost, or both sides waited. It is refused.
+     */
+    private boolean loading;
+
+    private static SQLException loadUnderWay() {
+        return new SQLException("rows are being loaded over this connection, so nothing else can "
+                + "be asked on it - read them from another", "55000");
+    }
 
     private SQLException stillOwed() {
         return new SQLException("this session waits for the answer of a statement sent "
@@ -1830,12 +2122,20 @@ public final class MySession implements AutoCloseable {
             java.lang.foreign.MemorySegment view = java.lang.foreign.MemorySegment.ofArray(chunk);
             while (true) {
                 int read;
+                loading = true;
                 try {
                     read = data.read(chunk);
                 } catch (java.io.IOException failed) {
                     throw brokenConnection(new java.io.IOException("reading the data for "
                             + "LOAD DATA failed - the connection is closed so that the server "
                             + "keeps none of it: " + failed.getMessage(), failed));
+                } catch (RuntimeException | Error failed) {
+                    // The caller's own, and passed on. Left open, the server went on reading:
+                    // the next statement was data of the file, and nobody answered it.
+                    channel.close();
+                    throw failed;
+                } finally {
+                    loading = false;
                 }
                 if (read < 0) {
                     break;
@@ -1866,16 +2166,69 @@ public final class MySession implements AutoCloseable {
      * place it can be, because a plan belongs to a session.
      */
     public Prepared prepareCached(String sql) throws SQLException {
+        return prepareCached(sql, sql);
+    }
+
+    /**
+     * A plan for this statement that takes {@code parameters} as they are. Others are kept
+     * beside the first, so a statement run with a number and a text in turns is not prepared
+     * each time.
+     */
+    public Prepared prepareCached(String sql, MyParameters parameters) throws SQLException {
+        Prepared first = prepareCached(sql, sql);
+        Prepared suited = suited(sql, first, parameters);
+        if (suited != null) {
+            return suited;
+        }
+        String beside = sql + BESIDE;
+        for (int i = 2; i < PLANS_OF_A_TEXT && plans.containsKey(beside); i++) {
+            beside += BESIDE;
+        }
+        Prepared last = plans.remove(beside);
+        if (last != null) {
+            closeStatementLater(last.statementId());
+        }
+        return prepareCached(sql, beside);
+    }
+
+    /**
+     * The plan on the server that takes these values; null for none. One that has seen their
+     * like before one that has not: a number sent to the plan of the texts takes it from them,
+     * and in a batch of both in turns every other row had to be prepared for.
+     */
+    private Prepared suited(String sql, Prepared used, MyParameters parameters) {
+        if (parameters.leaves(used)) {
+            return used;
+        }
+        Prepared fits = null;
+        String key = sql;
+        for (int i = 0; i < PLANS_OF_A_TEXT; i++, key += BESIDE) {
+            Prepared plan = plans.get(key);
+            if (plan == null) {
+                break;
+            }
+            if (parameters.leaves(plan)) {
+                return plan;
+            }
+            if (fits == null && parameters.fits(plan)) {
+                fits = plan;
+            }
+        }
+        return fits;
+    }
+
+    /** Behind a statement's text in the plan cache; no statement ends with it. */
+    private static final char BESIDE = '\0';
+    /** A text, a whole number, a decimal, a double. */
+    private static final int PLANS_OF_A_TEXT = 4;
+
+    private Prepared prepareCached(String sql, String key) throws SQLException {
         settleReset();                           // the plans prepared again behind it
         if (usedSinceReset.size() < REPREPARED_AT_MOST) {
             usedSinceReset.add(sql);
         }
-        Prepared cached = plans.get(sql);
-        // Recorded by fingerprint, like everything else: a cache report that
-        // listed the statements by their text would carry every value in
-        // them, which is precisely the report nobody could then share.
-        space.seclume.jfr.Observed.statementCache(sql,
-                space.seclume.QueryFingerprint.Dialect.MYSQL, cached != null);
+        Prepared cached = plans.get(key);
+        lookups.looked(sql, cached != null);
         if (cached != null) {
             return cached;
         }
@@ -1889,7 +2242,7 @@ public final class MySession implements AutoCloseable {
                 closeStatementLater(dropped.statementId());
             }
         }
-        plans.put(sql, fresh);
+        plans.put(key, fresh);
         return fresh;
     }
 
@@ -1956,11 +2309,12 @@ public final class MySession implements AutoCloseable {
         try {
             confirmPending();
             sensitive = values;
+            running = statement;
             WireBuffer out = command(COM_STMT_EXECUTE);
             out.putIntLe(statement.statementId());
             out.putByte((byte) 0);                   // no cursor
             out.putIntLe(1);                         // iterations, always 1
-            parameters.write(out, statement.parameterCount());
+            parameters.write(out, statement);
             endCommand();
             channel.flush();
             readResult(handler, true);
@@ -2055,8 +2409,9 @@ public final class MySession implements AutoCloseable {
         } catch (SQLException failure) {
             // JDBC already reports the requested transaction modes. Retry them before
             // any later work, even if a different assignment in the same SET failed.
-            pending.keySet().retainAll(java.util.Set.of("autocommit", "session transaction_isolation",
-                    "session transaction_read_only"));
+            pending.keySet().retainAll(java.util.Set.of("autocommit",
+                    "session " + transactionVariable("isolation"),
+                    "session " + transactionVariable("read_only")));
             throw failure;
         }
     }
@@ -2130,7 +2485,7 @@ public final class MySession implements AutoCloseable {
         out.putIntLe(statement.statementId());
         out.putByte((byte) 0);                    // no cursor
         out.putIntLe(1);                          // one repetition
-        parameters.write(out, statement.parameterCount());
+        parameters.write(out, statement);
         endCommand();
         pipelineGroup++;
         pipelineSql.add(sql);
@@ -2161,6 +2516,7 @@ public final class MySession implements AutoCloseable {
             channel.flush();
             for (int i = 0; i < group; i++) {
                 try {
+                    running = pipelineSql.get(groupStart + i);
                     readResult(null, true);
                     rememberPipelineCount(affectedRows);
                 } catch (SQLException e) {
@@ -2235,6 +2591,8 @@ public final class MySession implements AutoCloseable {
         private List<Field> fields = List.of();
         private boolean more;
         private boolean lost;
+        /** Whether its plan is of a database the session has left. */
+        private boolean stale;
 
         private Cursor(Prepared statement) {
             this.statement = statement;
@@ -2291,7 +2649,7 @@ public final class MySession implements AutoCloseable {
             if (!cursors.remove(this) || text == null) {
                 return;
             }
-            if (more || plans.size() >= PLAN_CACHE_SIZE || plans.containsKey(text)) {
+            if (more || stale || plans.size() >= PLAN_CACHE_SIZE || plans.containsKey(text)) {
                 closeStatementLater(statement.statementId());
             } else {
                 plans.put(text, statement);
@@ -2330,11 +2688,12 @@ public final class MySession implements AutoCloseable {
         try {
             confirmPending();
             sensitive = values;
+            running = statement;
             WireBuffer out = command(COM_STMT_EXECUTE);
             out.putIntLe(statement.statementId());
             out.putByte(CURSOR_TYPE_READ_ONLY);
             out.putIntLe(1);                         // one repetition
-            parameters.write(out, statement.parameterCount());
+            parameters.write(out, statement);
             endCommand();
             channel.flush();
             readResult(null, true);
@@ -2350,6 +2709,9 @@ public final class MySession implements AutoCloseable {
             }
         }
         plans.remove(cursor.text);
+        if (cursor.text != null) {
+            running = cursor.text;                   // the plan is the cursor's now
+        }
         cursors.add(cursor);
         return cursor;
     }
@@ -2384,20 +2746,24 @@ public final class MySession implements AutoCloseable {
      * connection in a state the next command no longer understands. The
      * failure is kept and raised once the group has been read to the end.
      */
-    public long[] executePreparedBatch(Prepared statement, MyParameters parameters,
+    public long[] executePreparedBatch(String sql, MyParameters parameters,
                                        int count, BatchBinder binder) throws SQLException {
+        Prepared statement = prepareCached(sql);
         flushPipeline();
         long[] counts = new long[count]; // seclume-allow: update counts, not a secret
-        batchKeys = new long[count]; // seclume-allow: auto_increment values, not a secret
+        long[] keys = new long[count]; // seclume-allow: auto_increment values, not a secret
+        batchKeys = keys;
         int at = 0;
         SQLException failure = null;
         SQLException refused = null;
         try {
             // Even the first row must wait for SET autocommit=0 to succeed.
             confirmPending();
+            running = sql;
             while (at < count && refused == null) {
                 int start = at;
                 int sent = 0;
+                boolean otherPlan = false;
                 sensitive = java.util.List.of();
                 while (at < count && sent < PIPELINE_ROWS
                         && channel.pending() < PIPELINE_BYTES) {
@@ -2409,11 +2775,17 @@ public final class MySession implements AutoCloseable {
                         refused = e;
                         break;
                     }
+                    Prepared suited = suited(sql, statement, parameters);
+                    if (suited == null) {
+                        otherPlan = true;            // once the rows before it are answered
+                        break;
+                    }
+                    statement = suited;
                     WireBuffer out = command(COM_STMT_EXECUTE);
                     out.putIntLe(statement.statementId());
                     out.putByte((byte) 0);               // no cursor
                     out.putIntLe(1);                     // iterations, always 1
-                    parameters.write(out, statement.parameterCount());
+                    parameters.write(out, statement);
                     refused = dropIfTooLong();
                     if (refused != null) {
                         break;
@@ -2423,23 +2795,27 @@ public final class MySession implements AutoCloseable {
                     sent++;
                 }
                 if (sent == 0) {
+                    if (otherPlan) {
+                        statement = prepareCached(sql, parameters);
+                        continue;
+                    }
                     break;                           // refused, and nothing is in the buffer
                 }
                 channel.flush();
-                long[] keys = new long[sent]; // seclume-allow: auto_increment values, not a secret
-                for (int i = 0; i < sent; i++) {
+                for (int row = start; row < at; row++) {
                     try {
+                        channel.answersToCome(at - row);
                         readResult(null, true);
-                        counts[start + i] = affectedRows;
-                        keys[i] = lastInsertId;
+                        counts[row] = affectedRows;
+                        keys[row] = lastInsertId;
                     } catch (SQLException e) {
                         if (failure == null) {
                             failure = e;
                         }
-                        counts[start + i] = java.sql.Statement.EXECUTE_FAILED;
+                        counts[row] = java.sql.Statement.EXECUTE_FAILED;
                     }
                 }
-                System.arraycopy(keys, 0, batchKeys, start, sent);
+                channel.answersToCome(0);
             }
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
@@ -2533,6 +2909,16 @@ public final class MySession implements AutoCloseable {
      *                      connection could not be made
      */
     public void cancel() throws SQLException {
+        cancel(null);
+    }
+
+    /**
+     * The same, sent only while {@code run} is running, and with the end of that execution
+     * waiting for the server's answer to it - see
+     * {@link space.seclume.internal.jdbc.CancelGate}. The login on the second connection
+     * takes its time, and the statement it was for may be over by then.
+     */
+    public void cancel(space.seclume.internal.jdbc.CancelGate.Run run) throws SQLException {
         Settings where = settings;
         if (where == null) {
             throw new SQLException("this session was resumed rather than opened, so it does "
@@ -2564,7 +2950,11 @@ public final class MySession implements AutoCloseable {
                         + "reached another server than the one this session is on - the "
                         + "same connection id there belongs to somebody else", "0A000");
             }
-            aside.execute("kill query " + connectionId);
+            space.seclume.internal.jdbc.CancelGate.send(run, () -> {
+                if (channel.isAwaitingAnswer()) {
+                    aside.execute("kill query " + connectionId);
+                }
+            });
         }
     }
 
@@ -2593,6 +2983,9 @@ public final class MySession implements AutoCloseable {
      * ever reaches a session whose reset was not confirmed.
      */
     private WireBuffer command(byte command) throws SQLException {
+        if (loading) {
+            throw loadUnderWay();
+        }
         if (answerOwed) {
             throw stillOwed();
         }
@@ -2773,6 +3166,10 @@ public final class MySession implements AutoCloseable {
                 rolesOwed = false;
                 readOkOrError("putting the login's roles back");
             }
+            if (databaseOwed) {
+                databaseOwed = false;
+                readBackInLoginDatabase();
+            }
             if (variablesOwed) {
                 variablesOwed = false;
                 readOkOrError("setting the sessionVariables again");
@@ -2823,6 +3220,7 @@ public final class MySession implements AutoCloseable {
             command(COM_RESET_CONNECTION);
             channel.end();
             rolesOwed = putRolesBack();
+            databaseOwed = putDatabaseBack();
             variablesOwed = putVariablesBack();
             for (String sql : usedSinceReset) {
                 if (plans.containsKey(sql)) {
@@ -2965,12 +3363,19 @@ public final class MySession implements AutoCloseable {
             throw new SQLException("the login's role is not known, so a reset could not put it "
                     + "back - the connection is closed", "08006");
         }
+        if (!databaseCanBePutBack()) {
+            channel.close();
+            throw new SQLException("the session is in another database than its login's, which "
+                    + "chose none - the connection is closed", "08006");
+        }
         boolean roles;
+        boolean database;
         boolean variables;
         try {
             command(COM_RESET_CONNECTION);
             channel.end();
             roles = putRolesBack();
+            database = putDatabaseBack();
             variables = putVariablesBack();
             channel.flush();
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
@@ -2988,6 +3393,9 @@ public final class MySession implements AutoCloseable {
             readOkOrError("resetting the connection");
             if (roles) {
                 readOkOrError("putting the login's roles back");
+            }
+            if (database) {
+                readBackInLoginDatabase();
             }
             if (variables) {
                 readOkOrError("setting the sessionVariables again");
@@ -3070,6 +3478,7 @@ public final class MySession implements AutoCloseable {
         if (first == MyPackets.ERR) {
             SQLException failure = serverError(in, "the statement failed");
             channel.endPacket();
+            afterFailure();
             closeIfConnectionFailure(failure);
             throw failure;
         }
@@ -3079,7 +3488,7 @@ public final class MySession implements AutoCloseable {
             fields = List.of();
             return null;
         }
-        if (first == MyPackets.EOF && channel.packetRemaining() < 9) {
+        if (endsRows(first)) {
             // A short 0xfe packet is an EOF, not a result.
             channel.endPacket();
             fields = List.of();
@@ -3205,13 +3614,11 @@ public final class MySession implements AutoCloseable {
             if (first == MyPackets.ERR) {
                 SQLException failure = serverError(in, "the result was cut short");
                 channel.endPacket();
+                afterFailure();
                 closeIfConnectionFailure(failure);
                 throw failure;
             }
-            // A 0xfe packet under nine bytes ends the result. Longer it
-            // would be a row that happens to start with 0xfe - hence the
-            // length check and not just the first byte.
-            if (first == MyPackets.EOF && channel.packetRemaining() < 9) {
+            if (endsRows(first)) {
                 in.skip(1);
                 if (MyCapabilities.has(capabilities, MyCapabilities.DEPRECATE_EOF)) {
                     affectedRows = MyPackets.readLengthEncoded(in);
@@ -3219,6 +3626,10 @@ public final class MySession implements AutoCloseable {
                     statusFlags = in.getShortLe() & 0xffff;
                     channel.answerFinished();
                     warnings = in.getShortLe() & 0xffff;
+                    if (saysWhatChanged()) {
+                        readSessionState(in);
+                    }
+                    endOfAnswer();
                 } else {
                     warnings = in.getShortLe() & 0xffff;
                     statusFlags = in.getShortLe() & 0xffff;
@@ -3239,7 +3650,24 @@ public final class MySession implements AutoCloseable {
         }
     }
 
-    private void readOk(WireBuffer in) {
+    /**
+     * Whether a packet ends the rows. Its first byte is 0xfe, and so is that of a row whose
+     * first value has 16 MB and more: what the server says at the end is never that long, and
+     * has less than nine bytes unless it says what the statement changed of the session.
+     */
+    private boolean endsRows(int first) {
+        int length = channel.packetRemaining();
+        return first == MyPackets.EOF && (length < 9 || length < MyPackets.MAX_PAYLOAD
+                && MyCapabilities.has(capabilities, MyCapabilities.SESSION_TRACK));
+    }
+
+    /** Of the packet just read: whether its end is what {@link #readSessionState} takes. */
+    private boolean saysWhatChanged() {
+        return (statusFlags & SERVER_SESSION_STATE_CHANGED) != 0
+                && MyCapabilities.has(capabilities, MyCapabilities.SESSION_TRACK);
+    }
+
+    private void readOk(WireBuffer in) throws IOException {
         in.skip(1);
         affectedRows = MyPackets.readLengthEncoded(in);
         lastInsertId = MyPackets.readLengthEncoded(in);
@@ -3247,7 +3675,53 @@ public final class MySession implements AutoCloseable {
             statusFlags = in.getShortLe() & 0xffff;
             channel.answerFinished();
             warnings = in.getShortLe() & 0xffff;
+            insertedRows = 1;
+            if (affectedRows > 1 && lastInsertId != 0 && channel.packetRemaining() > 0) {
+                int words = in.position();
+                long length = MyPackets.readLengthEncoded(in);
+                if (length < 0 || length > channel.packetRemaining()) {
+                    in.position(words);          // the protocol's text has it without a length
+                    length = channel.packetRemaining();
+                }
+                insertedRows = insertedRows(in.readString((int) length));
+                in.position(words);
+            }
+            if (saysWhatChanged()) {
+                readSessionState(in);
+            }
+            endOfAnswer();
         }
+    }
+
+    /** The rows of an insert of several, from "Records: 3  Duplicates: 0  Warnings: 0". */
+    private static final java.util.regex.Pattern INSERT_INFO =
+            java.util.regex.Pattern.compile("\\D*(\\d{1,9})\\D+(\\d{1,9})\\D+(\\d{1,9})\\D*");
+
+    /** By its numbers, the words are in the server's language; 1 where rows were replaced. */
+    static int insertedRows(String info) {
+        java.util.regex.Matcher numbers = INSERT_INFO.matcher(info);
+        return numbers.matches() && Integer.parseInt(numbers.group(2)) == 0
+                ? Integer.parseInt(numbers.group(1)) : 1;
+    }
+
+    private int insertedRows = 1;
+
+    /** How many rows the last insert wrote, each a new one; 1 also where that is not known. */
+    public int insertedRows() {
+        return insertedRows;
+    }
+
+    /**
+     * How far the keys of one insert are apart, when {@code first} is one the server made; 0
+     * when it is not. Of ids the statement gave itself the answer names the last.
+     */
+    public long keyStep(long first) throws SQLException {
+        String[] answer = new String[2];
+        query("select last_insert_id(), @@auto_increment_increment", row -> {
+            answer[0] = row.getString(0);
+            answer[1] = row.getString(1);
+        });
+        return Long.toUnsignedString(first).equals(answer[0]) ? Long.parseLong(answer[1]) : 0;
     }
 
     private void readOkOrError(String what) throws SQLException, IOException {
@@ -3274,6 +3748,11 @@ public final class MySession implements AutoCloseable {
      * on 25.09.2026: an error packet with state 08 left the session open.
      */
     private SQLException serverError(WireBuffer in, String context) {
+        if (!autoCommits()) {
+            // An error says nothing about the transaction, and a statement that failed can have
+            // begun one: taken for none, setAutoCommit(true) left its locks standing.
+            statusFlags |= SERVER_STATUS_IN_TRANS;
+        }
         if (!sensitive.isEmpty()) {
             // Duplicate entry '...' for key ...: the value is in the message
             // itself - masked before it becomes one. See SensitiveEcho.
@@ -3411,9 +3890,55 @@ public final class MySession implements AutoCloseable {
         return authenticationPlugin;
     }
 
+    /** What a session knows from its login and its last answer, for whoever takes it over. */
+    public record Known(int statusFlags, String serverVersion, String loginRole,
+                        boolean loginRoleKnown, boolean tinyInt1isBit, String loginDatabase,
+                        boolean elsewhere) {
+
+        /** Where the giving side did not say: a transaction may be open. */
+        public static final int UNKNOWN_STATUS = SERVER_STATUS_AUTOCOMMIT
+                | SERVER_STATUS_IN_TRANS;
+    }
+
+    /**
+     * The status bits that say how the session stands: in a transaction, a read-only one, with
+     * auto-commit, without backslash escapes. The others are about the answer they came with.
+     */
+    private static final int STANDING = SERVER_STATUS_IN_TRANS | SERVER_STATUS_AUTOCOMMIT
+            | 0x0200 | 0x2000;
+
+    /** With the status bits as they are once what waits has gone out. */
+    public Known known() {
+        String autoCommit = pending.get("autocommit");
+        int flags = autoCommit == null ? statusFlags : autoCommit.equals("1")
+                ? statusFlags | SERVER_STATUS_AUTOCOMMIT : statusFlags & ~SERVER_STATUS_AUTOCOMMIT;
+        return new Known(flags & STANDING, serverVersion, loginRole, loginRoleKnown, tinyInt1isBit,
+                loginDatabase, elsewhere);
+    }
+
+    /**
+     * What the giving side knew. Without the status a commit() that had a setting waiting took
+     * the open transaction for none and sent nothing, and the work went with the connection;
+     * without the version a MariaDB was reset as a MySQL.
+     */
+    public void takenOverWith(Known known) {
+        statusFlags = known.statusFlags();
+        if (known.serverVersion() != null) {
+            serverVersion = known.serverVersion();
+        }
+        if (known.loginRole() == null || MYSQL_ROLES.matcher(known.loginRole()).matches()
+                || isMariaDb()) {                       // on MariaDB it is quoted when it is set
+            loginRole = known.loginRole();
+            loginRoleKnown = known.loginRoleKnown();
+        }
+        tinyInt1isBit = known.tinyInt1isBit();
+        loginDatabase = known.loginDatabase();
+        elsewhere = known.elsewhere();
+    }
+
     /** Whether a transaction is open - bit 0 of the status bits. */
     public boolean inTransaction() {
-        return (statusFlags & 0x0001) != 0;
+        return (statusFlags & SERVER_STATUS_IN_TRANS) != 0;
     }
 
     /**
@@ -3424,6 +3949,31 @@ public final class MySession implements AutoCloseable {
     public boolean noBackslashEscapes() {
         return (statusFlags & 0x0200) != 0;
     }
+
+    /**
+     * The variable of a transaction's {@code isolation} or {@code read_only}. MariaDB calls it
+     * what MySQL does from 11.1 on only; to the versions before it was unknown, and whatever
+     * ran behind {@code setReadOnly} or {@code setTransactionIsolation} failed.
+     */
+    public String transactionVariable(String characteristic) {
+        return (saysTx(serverVersion) ? "tx_" : "transaction_") + characteristic;
+    }
+
+    static boolean saysTx(String version) {
+        java.util.regex.Matcher mariaDb = MARIADB_VERSION.matcher(version);
+        if (!mariaDb.lookingAt()) {
+            return false;
+        }
+        int major = Integer.parseInt(mariaDb.group(1));
+        return major < 11 || major == 11 && Integer.parseInt(mariaDb.group(2)) < 1;
+    }
+
+    /**
+     * {@code 11.4.2-MariaDB}, as older ones say it, {@code 5.5.5-10.11.14-MariaDB}, and as the
+     * Enterprise server does, {@code 10.6.15-10-MariaDB-enterprise-log}.
+     */
+    private static final java.util.regex.Pattern MARIADB_VERSION = java.util.regex.Pattern.compile(
+            "(?:5\\.5\\.5-)?(\\d{1,3})\\.(\\d{1,3})\\.\\d+(?:-\\d+)?-MariaDB");
 
     public boolean isMariaDb() {
         return serverVersion.contains("MariaDB");

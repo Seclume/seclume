@@ -7,6 +7,8 @@ import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 
+import space.seclume.internal.SecretMemoryArena;
+
 /**
  * Fresh entropy for OpenSSL's random generator after a restore.
  *
@@ -142,7 +144,7 @@ public final class OpenSslRandom {
         if (!available()) {
             return;
         }
-        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+        try (java.lang.foreign.Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment fresh = arena.allocate(FRESH_BYTES);
             try {
                 space.seclume.internal.Entropy.fill(fresh);

@@ -126,16 +126,59 @@ class SecretFetchRegressionTest {
         assertThrows(IOException.class, () -> fetch("HTTP/1.1 200 OK\r\nContent-Len"));
     }
 
+    /** Every part counts, a body with the three bytes a character can take. */
     @Test
-    void aSecretHeaderThatDoesNotFitFailsBeforeAnythingIsSent() throws IOException {
+    void thereIsRoomForAllOfARequest() {
+        SecretFetch.SecretHeader token = new SecretFetch.SecretHeader("X-Token",
+                MemorySegment.NULL, 5_000);
+        assertEquals(1024 + 4 + 5, SecretFetch.room("host", "/path", Map.of(), java.util.List.of(),
+                null));
+        assertEquals(1024 + 4 + 5 + (1 + 2 + 4) + (7 + 5_000 + 4) + 3 * 3, SecretFetch.room("host",
+                "/path", Map.of("A", "bc"), java.util.List.of(token), "\u20ac12"));
+    }
+
+    /**
+     * A token with many groups is longer than 8 KiB, which was all there was for a request: the
+     * login ended in a BufferOverflowException.
+     */
+    @Test
+    void aLongTokenIsSent() throws Exception {
         ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
         try (server; Arena arena = Arena.ofConfined()) {
-            MemorySegment value = arena.allocate(16 * 1024).fill((byte) 'z');
-            assertThrows(java.nio.BufferOverflowException.class, () -> SecretFetch.sendLinkLocal(
-                    "127.0.0.1", server.getLocalPort(), 2000, "GET", "/", Map.of(),
-                    java.util.List.of(new SecretFetch.SecretHeader("X-Token", value,
-                            (int) value.byteSize())),
-                    arena.allocate(64)));
+            int length = 16 * 1024;
+            var asked = new java.util.concurrent.FutureTask<>(() -> {
+                try (java.net.Socket socket = server.accept()) {
+                    // 38 KB: read one at a time from the socket, and searched from the start for
+                    // each, they took a busy runner longer than the client waits.
+                    java.io.InputStream in = new java.io.BufferedInputStream(
+                            socket.getInputStream());
+                    StringBuilder text = new StringBuilder();
+                    while (text.indexOf("\r\n\r\n", text.length() - 4) < 0) {
+                        int next = in.read();
+                        if (next < 0) {
+                            return "ended after " + text.length();
+                        }
+                        text.append((char) next);
+                    }
+                    socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                            .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    return text.toString();
+                }
+            });
+            Thread.ofPlatform().daemon().start(asked);
+            MemorySegment value = arena.allocate(length).fill((byte) 'z');
+            String path = "/" + "p".repeat(3000);
+            String header = "h".repeat(3000);
+            assertEquals(200, SecretFetch.sendLinkLocal("127.0.0.1", server.getLocalPort(), 5000,
+                    "GET", path, Map.of("X-Long", header), java.util.List.of(
+                            new SecretFetch.SecretHeader("X-Token", value, length),
+                            new SecretFetch.SecretHeader("X-Second", value, length)),
+                    arena.allocate(64)).status());
+            String request = asked.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            org.junit.jupiter.api.Assertions.assertTrue(request.startsWith("GET " + path + " ")
+                    && request.contains("X-Long: " + header + "\r\n")
+                    && request.contains("X-Token: " + "z".repeat(length) + "\r\n")
+                    && request.endsWith("X-Second: " + "z".repeat(length) + "\r\n\r\n"));
         }
     }
 

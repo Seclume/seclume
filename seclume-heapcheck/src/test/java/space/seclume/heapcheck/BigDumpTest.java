@@ -32,12 +32,27 @@ class BigDumpTest {
             throws Exception {
         try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE_NEW,
                 StandardOpenOption.WRITE, StandardOpenOption.SPARSE)) {
+            channel.write(ByteBuffer.wrap("JAVA PROFILE 1.0.2\0".getBytes(
+                    StandardCharsets.US_ASCII)), 0);
             for (long position : positions) {
                 channel.write(ByteBuffer.wrap(at), position);
             }
-            channel.write(ByteBuffer.wrap(new byte[] {1}), size - 1);
+            channel.write(ByteBuffer.wrap(new byte[] {0x2c, 0, 0, 0, 0, 0, 0, 0, 0}), size - 9);
         }
         return file;
+    }
+
+    /** Over 2 GB nothing looked at the structure: a dump cut off was "NOT FOUND", exit 0. */
+    @Test
+    void aBigDumpWithoutItsEndIsNotSearched(@TempDir Path directory) throws Exception {
+        long size = (1L << 31) + 4096;
+        Path dump = sparse(directory.resolve("big.hprof"), size, new byte[] {1}, 100);
+        try (FileChannel channel = FileChannel.open(dump, StandardOpenOption.WRITE)) {
+            channel.truncate(size - 1);
+        }
+        Path secretFile = Files.writeString(directory.resolve("secret"), SECRET);
+        assertEquals(2, HeapCheck.run(new HeapCheck.Options(null, dump, List.of(secretFile),
+                List.of(), null, false, java.util.Set.of(), false)));
     }
 
     @Test

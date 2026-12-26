@@ -228,4 +228,48 @@ class Pkcs11ClientIdentityTest {
                     : "") + " failed: " + output.strip());
         }
     }
+
+    /**
+     * The login is the application's: one identity that closed - or was never made, for a
+     * mistyped label - logged all the others on the token out.
+     */
+    @Test
+    void anotherIdentityOfTheTokenEndsNoneButItself(@TempDir Path dir) throws Exception {
+        Path pin = Files.writeString(dir.resolve("pin"), PIN);
+        Path chain = pem(dir);
+        try (Pkcs11ClientIdentity stays = identity("client", pin, chain)) {
+            assertTrue(stays.sign(new byte[32]).length > 60);
+            identity("client", pin, chain).close();
+            assertTrue(stays.sign(new byte[32]).length > 60);
+            assertThrows(IllegalArgumentException.class, () -> identity("nobody", pin, chain));
+            assertTrue(stays.sign(new byte[32]).length > 60);
+        }
+    }
+
+    /** Pulled and back, a token knows neither session nor login - for good, that was. */
+    @Test
+    void aLostSessionIsOpenedAgain(@TempDir Path dir) throws Throwable {
+        Path pin = Files.writeString(dir.resolve("pin"), PIN);
+        try (Pkcs11ClientIdentity identity = identity("client", pin, pem(dir))) {
+            identity.loseSession();
+            assertTrue(identity.sign(new byte[32]).length > 60);
+            identity.loseSession();
+            Files.writeString(pin, "0000");
+            assertThrows(IllegalStateException.class, () -> identity.sign(new byte[32]));
+            Files.writeString(pin, PIN);
+            assertTrue(identity.sign(new byte[32]).length > 60, "and asked for again after that");
+        }
+    }
+
+    private static Pkcs11ClientIdentity identity(String label, Path pin, Path chain) {
+        return new Pkcs11ClientIdentity(module, token, label, space.seclume.secret.SecretProviders
+                .of(Map.of("provider", "file", "path", pin.toString())), chain);
+    }
+
+    private static Path pem(Path dir) throws Exception {
+        return Files.writeString(dir.resolve("chain.pem"), "-----BEGIN CERTIFICATE-----\n"
+                + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII))
+                        .encodeToString(client.certificate().getEncoded())
+                + "\n-----END CERTIFICATE-----\n");
+    }
 }

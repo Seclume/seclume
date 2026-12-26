@@ -206,7 +206,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         }
         // The active roles survive COM_RESET_CONNECTION; where they cannot be
         // put back, the connection is closed rather than lent with them.
-        if (!session.rolesCanBePutBack()) {
+        if (!session.rolesCanBePutBack() || !session.databaseCanBePutBack()) {
             return false;
         }
         int wantedIsolation = isolation;
@@ -274,6 +274,17 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
                 : Integer.parseInt(level);
         connection.isolationSet = "true".equals(facts.option(ISOLATION_SET));
         connection.savepointCounter = facts.savepoints();
+        connection.serverCommitsByHand = "true".equals(facts.option(COMMITS_BY_HAND));
+        String status = facts.option(STATUS);
+        session.takenOverWith(new MySession.Known(
+                status == null ? MySession.Known.UNKNOWN_STATUS : Integer.parseInt(status),
+                facts.option(VERSION), facts.option(ROLE),
+                "true".equals(facts.option(ROLE_KNOWN)),
+                !"false".equals(facts.option("tinyInt1isBit")), facts.option(LOGIN_DATABASE),
+                "true".equals(facts.option(ELSEWHERE))));
+        if (facts.limit().isSet()) {
+            session.setResultLimit(facts.limit());
+        }
         // What it was configured with, which the server session does not
         // keep - read as the URL reads it, and refused as the URL refuses it.
         try {
@@ -325,6 +336,20 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         if (session.sessionVariables() != null) {
             options.put("sessionVariables", session.sessionVariables());
         }
+        MySession.Known known = session.known();
+        options.put(STATUS, Integer.toString(known.statusFlags()));
+        options.put(VERSION, known.serverVersion());
+        options.put(ROLE_KNOWN, Boolean.toString(known.loginRoleKnown()));
+        if (known.loginRole() != null) {
+            options.put(ROLE, known.loginRole());
+        }
+        if (known.loginDatabase() != null) {
+            options.put(LOGIN_DATABASE, known.loginDatabase());
+        }
+        options.put(ELSEWHERE, Boolean.toString(known.elsewhere()));
+        options.put("tinyInt1isBit", Boolean.toString(known.tinyInt1isBit()));
+        options.put(COMMITS_BY_HAND, Boolean.toString(serverCommitsByHand));
+        space.seclume.internal.jdbc.ConnectionFacts.limit(options, session.resultLimit());
         return new space.seclume.internal.jdbc.ConnectionFacts(autoCommit, readOnly, isolation,
                 0, savepointCounter, options);
     }
@@ -332,6 +357,15 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
     /** Among the facts: {@link #defaultIsolation}. */
     private static final String DEFAULT_ISOLATION = "defaultIsolation";
     private static final String ISOLATION_SET = "isolationSet";
+    /** And what the session knows - see {@link MySession.Known}. */
+    private static final String STATUS = "serverStatus";
+    private static final String VERSION = "serverVersion";
+    private static final String ROLE = "loginRole";
+    private static final String ROLE_KNOWN = "loginRoleKnown";
+    private static final String LOGIN_DATABASE = "loginDatabase";
+    private static final String ELSEWHERE = "inAnotherDatabase";
+    /** {@link #serverCommitsByHand}: every reset leaves the session without auto-commit. */
+    private static final String COMMITS_BY_HAND = "serverCommitsByHand";
 
     MyConnection(MySession session, String url) {
         this.session = session;
@@ -660,18 +694,32 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
 
     /** The first time only. */
     private void askIsolation() throws SQLException {
-        if (defaultIsolation != TRANSACTION_NONE || isolationSet) {
-            return;
+        if (defaultIsolation == TRANSACTION_NONE && !isolationSet) {
+            isolation = askedLevel("session");
+            defaultIsolation = isolation;
         }
+    }
+
+    /**
+     * What a session begins with. Where nobody has asked and another was set already, what the
+     * server gives a new one. A pool that takes a connection in goes back to this at every
+     * return: guessed, all of its borrowers were on REPEATABLE READ on a server that is told
+     * to use READ COMMITTED.
+     */
+    int defaultIsolation() throws SQLException {
+        askIsolation();
+        return defaultIsolation != TRANSACTION_NONE ? defaultIsolation : askedLevel("global");
+    }
+
+    private int askedLevel(String scope) throws SQLException {
         try {
-            isolation = levelFrom("select @@session.transaction_isolation");
+            return levelFrom("select @@" + scope + "." + session.transactionVariable("isolation"));
         } catch (SQLException unknownVariable) {
             if (unknownVariable.getErrorCode() != UNKNOWN_SYSTEM_VARIABLE) {
                 throw unknownVariable;
             }
-            isolation = levelFrom("select @@session.tx_isolation");
+            return levelFrom("select @@" + scope + ".tx_isolation");
         }
-        defaultIsolation = isolation;
     }
 
     private int levelFrom(String question) throws SQLException {
@@ -686,7 +734,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         }
     }
 
-    /** An older MariaDB, which calls it {@code tx_isolation}. */
+    /** An older server that does not say so, a proxy ahead of it perhaps. */
     private static final int UNKNOWN_SYSTEM_VARIABLE = 1193;
 
     @Override
@@ -703,7 +751,7 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
             case TRANSACTION_SERIALIZABLE -> "serializable";
             default -> throw new SQLException("unknown transaction isolation level: " + level);
         };
-        session.runLater("session transaction_isolation",
+        session.runLater("session " + session.transactionVariable("isolation"),
                 "'" + name.toUpperCase(java.util.Locale.ROOT).replace(' ', '-') + "'");
         isolation = level;
         isolationSet = defaultIsolation == TRANSACTION_NONE;
@@ -719,7 +767,8 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
     public void setReadOnly(boolean value) throws SQLException {
         checkOpen();
         if (value != readOnly) {
-            session.runLater("session transaction_read_only", value ? "1" : "0");
+            session.runLater("session " + session.transactionVariable("read_only"),
+                    value ? "1" : "0");
             readOnly = value;
         }
     }
@@ -794,10 +843,10 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
     @Override
     public void setCatalog(String catalog) throws SQLException {
         checkOpen();
-        if (catalog == null || !catalog.matches("[A-Za-z0-9_$]+")) {
-            throw new SQLException("not a plain database name: " + catalog);
+        if (catalog == null || catalog.isEmpty() || catalog.indexOf('\0') >= 0) {
+            throw new SQLException("not a database name", "3D000");
         }
-        session.execute("use `" + catalog + "`");
+        session.useDatabase(catalog);
     }
 
     @Override
@@ -842,12 +891,8 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         if (closed || !session.isOpen()) {
             return false;
         }
-        try {
-            session.ping();
-            return true;
-        } catch (SQLException e) {
-            return false;
-        }
+        return space.seclume.internal.jdbc.Validation.answers(session.transport(), timeout,
+                session::ping);
     }
 
     /**
@@ -1002,16 +1047,12 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         } catch (java.io.IOException unsupported) {
             throw new SQLFeatureNotSupportedException(unsupported.getMessage());
         }
-        networkTimeout = milliseconds;
     }
-
-    /** What {@link #setNetworkTimeout} set; 0 waits for ever. */
-    private int networkTimeout;
 
     @Override
     public int getNetworkTimeout() throws SQLException {
         checkNotClosed();
-        return networkTimeout;
+        return session.transport().networkTimeoutMillis();   // it goes along when handed over
     }
 
     /**

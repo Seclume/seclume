@@ -138,6 +138,45 @@ class HttpCredentialRewriterTest {
         assertEquals(written.replace("Bearer " + placeholder, "Bearer " + SECRET), sent.text());
     }
 
+    /** Written at once it goes at once: each chunk was three records, and each head one. */
+    @Test
+    void whatPassesAsItIsGoesInOneRecord(@TempDir Path dir) throws IOException {
+        String chunked = "PUT /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"
+                + "3\r\nyou\r\n0\r\n\r\n";
+        Sent sent = run(chunked.getBytes(StandardCharsets.ISO_8859_1), new int[] {1 << 20});
+        assertEquals(chunked, sent.text());
+        assertEquals(1, sent.records());
+        String placeholder = placeholder(dir);
+        String asked = chunked.replace("Transfer", "X-Api-Key: " + placeholder + "\r\nTransfer");
+        sent = run(asked.getBytes(StandardCharsets.ISO_8859_1), new int[] {1 << 20});
+        assertEquals(asked.replace(placeholder, SECRET), sent.text());
+        assertEquals(2, sent.records(), "the head with its secret, and the body");
+        String large = "PUT /a HTTP/1.1\r\nContent-Length: 40000\r\n\r\n" + "x".repeat(40000);
+        sent = run(large.getBytes(StandardCharsets.ISO_8859_1), new int[] {1 << 20});
+        assertEquals(large, sent.text());
+        assertEquals(3, sent.records(), "16 KB each");
+    }
+
+    /** After a 101 the connection is no HTTP: a WebSocket's frames were held for a blank line. */
+    @Test
+    void afterAnUpgradeEverythingPasses() throws IOException {
+        String upgrade = "GET /exec HTTP/1.1\r\nConnection: upgrade\r\nUPGRADE: websocket\r\n\r\n";
+        for (String[] of : new String[][] {{"HTTP/1.1 101 Switching Protocols\r\n\r\n", "4"},
+            {"HTTP/1.1 403 Forbidden\r\n\r\n", "held"}, {"", "held"}}) {
+            HttpCredentialRewriter rewriter = new HttpCredentialRewriter("es:9200");
+            ByteBuffer asked = ByteBuffer.wrap(upgrade.getBytes(StandardCharsets.ISO_8859_1));
+            assertEquals(asked.remaining(), rewriter.next(asked).unchanged());
+            assertFalse(rewriter.guarding());
+            byte[] answer = ("  " + of[0]).getBytes(StandardCharsets.ISO_8859_1);
+            for (int at = 2; at < answer.length; at += 7) {
+                rewriter.passed(ByteBuffer.wrap(answer), at, Math.min(7, answer.length - at));
+            }
+            SeclumeSslEngine.Outgoing.Step step = rewriter.next(
+                    ByteBuffer.wrap(new byte[] {(byte) 0x81, 2, 'h', 'i'}));
+            assertEquals(of[1], step.replacement() != null ? "held" : "" + step.unchanged());
+        }
+    }
+
     @Test
     void aPlaceholderThisProcessDidNotHandOutIsRefused() {
         String forged = CredentialPlaceholders.PREFIX + "000000000000000000000000-1";

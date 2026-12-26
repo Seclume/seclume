@@ -6,6 +6,7 @@ import java.lang.foreign.ValueLayout;
 
 import space.seclume.crypto.Digest;
 import space.seclume.crypto.HashAlgorithm;
+import space.seclume.internal.SecretMemoryArena;
 
 /**
  * {@code mysql_native_password} - the old method, in place since MySQL 4.1.
@@ -49,7 +50,7 @@ public final class NativePassword {
         if (passwordLength == 0) {
             return 0;
         }
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = SecretMemoryArena.ofScratch()) {
             MemorySegment stage1 = arena.allocate(RESPONSE_LENGTH);
             MemorySegment stage2 = arena.allocate(RESPONSE_LENGTH);
             MemorySegment combined = arena.allocate(SCRAMBLE_LENGTH + RESPONSE_LENGTH);

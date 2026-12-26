@@ -46,7 +46,23 @@ final class TransportSocket extends Socket {
             int n = receive(ByteBuffer.wrap(target, offset, length));
             return n;
         }
+
+        /**
+         * Asked by Jedis ahead of an answer out of its own cache: whether the server has said
+         * meanwhile that a value is another one now. At zero for good it never looked.
+         */
+        @Override
+        public int available() {
+            return waiting();
+        }
     };
+
+    private int waiting() {
+        if (closed) {
+            return 0;
+        }
+        return Math.max(0, tls != null ? tls.decrypted() : transport.bytesWaiting());
+    }
 
     private final OutputStream out = new OutputStream() {
         @Override
@@ -64,6 +80,11 @@ final class TransportSocket extends Socket {
         this.transport = transport;
         this.tls = tls;
         this.remote = InetSocketAddress.createUnresolved(host, port);
+    }
+
+    /** Protocol and cipher suite as they were negotiated; null in the clear. */
+    String encryption() {
+        return tls == null ? null : tls.description();
     }
 
     /** Writes everything in {@code bytes}, encrypted when the connection is. */

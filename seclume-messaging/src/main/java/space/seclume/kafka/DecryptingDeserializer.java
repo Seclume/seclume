@@ -60,11 +60,11 @@ public class DecryptingDeserializer<T> implements Deserializer<T> {
         if (configs != null) {
             Object bind = configs.get(EncryptingSerializer.BIND_TO_KEY);
             if (bind != null) {
-                bindToKey = Boolean.parseBoolean(bind.toString().strip());
+                bindToKey = EncryptingSerializer.flag(EncryptingSerializer.BIND_TO_KEY, bind);
             }
             Object unbound = configs.get(READ_UNBOUND);
             if (unbound != null) {
-                readUnbound = Boolean.parseBoolean(unbound.toString().strip());
+                readUnbound = EncryptingSerializer.flag(READ_UNBOUND, unbound);
             }
         }
         inner.configure(configs, isKey);

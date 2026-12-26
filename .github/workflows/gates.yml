@@ -33,7 +33,9 @@ jobs:
           SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -euo pipefail
-          gh api --paginate "repos/$REPO/pulls/$NUMBER/files" --jq '.[].filename' > changed.txt
+          # A renamed file under both its names: moved away, a gate is as gone as deleted.
+          gh api --paginate "repos/$REPO/pulls/$NUMBER/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)' > changed.txt
           # What the gate is made of. Kept in step with .github/CODEOWNERS.
           pattern='^(\.github/|\.mvn/|mvnw$|mvnw\.cmd$|(.*/)?pom\.xml$|SECURITY\.md$'
           pattern+='|(.*/)?(ForbiddenApiTest|ErrorMessageTest|OutwardMessageTest|CheckpointCoverageGateTest)\.java$)'

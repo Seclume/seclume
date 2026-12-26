@@ -142,6 +142,13 @@ public final class JdbcUrl {
 
         space.seclume.internal.jdbc.DriverOptions.warnOfMisspelt(options.keySet());
 
+        // jdbc:sqlserver://host:1433;databaseName=db;password=... is how another driver's URL
+        // looks. Taken apart as ours, the password was part of a port or of the database.
+        int semicolon = rest.indexOf(';');
+        if (semicolon != -1 && rest.indexOf('=', semicolon) != -1) {
+            throw new IllegalArgumentException("a seclume URL has its options behind a ?, with & "
+                    + "between them, and not behind a ;: " + redact(url));
+        }
         String hostPort = rest;
         String database = "";
         int slash = rest.indexOf('/');
@@ -258,6 +265,62 @@ public final class JdbcUrl {
         return URLDecoder.decode(text, StandardCharsets.UTF_8);
     }
 
+    /**
+     * What {@code properties} say of an option, however its name is spelt: {@code tls-pin} is
+     * {@code tlsPin}, as in {@link #parse}. For who reads one option before a URL is parsed.
+     *
+     * @return null where it is not there at all, and an empty text where it is there and empty
+     */
+    public static String given(Properties properties, String name) {
+        if (properties == null) {
+            return null;
+        }
+        String wanted = normalize(name);
+        for (String key : properties.stringPropertyNames()) {
+            if (normalize(key.trim()).equals(wanted)) {
+                return properties.getProperty(key).trim();
+            }
+        }
+        return null;
+    }
+
+    /** One option of either, the properties first; null where it is empty as well. */
+    public static String option(String url, Properties properties, String name) {
+        String value = given(properties, name);
+        if (value == null || value.isEmpty()) {
+            value = written(url, name);
+        }
+        return value == null || value.isEmpty() ? null : value;
+    }
+
+    /**
+     * The same from the URL's query: the value as it is written, not decoded, and an empty text
+     * for a name with no {@code =} behind it.
+     */
+    public static String written(String url, String name) {
+        int query = url == null ? -1 : url.indexOf('?');
+        if (query < 0) {
+            return null;
+        }
+        String wanted = normalize(name);
+        for (String pair : url.substring(query + 1).split("[&;]")) {
+            String[] parts = pair.split("=", 2);
+            if (normalize(plain(parts[0])).equals(wanted)) {
+                return parts.length < 2 ? "" : parts[1].trim();
+            }
+        }
+        return null;
+    }
+
+    /** A name without its %-escapes; as it stands where they are broken - it is not ours then. */
+    private static String plain(String name) {
+        try {
+            return decode(name).trim();
+        } catch (IllegalArgumentException broken) {
+            return name.trim();
+        }
+    }
+
     /** Lower case without locale surprises - for comparing keys. */
     public static String normalize(String key) {
         return key.replace("-", "").toLowerCase(Locale.ROOT);
@@ -285,9 +348,10 @@ public final class JdbcUrl {
      * which is the only reason to print one.
      *
      * <p>Not a parser: this runs on strings that are malformed by definition,
-     * so it does textual things that hold for any input. One it cannot know:
-     * a {@code user:password@} whose password has a {@code ?} in it that is
-     * not %-encoded - no URL may have one there.
+     * so it does textual things that hold for any input - and where a
+     * character can be the password's or the URL's, takes it for the
+     * password's: too much hidden is a line less clear, too little a password
+     * in a log.
      */
     public static String redact(String url) {
         if (url == null) {
@@ -314,8 +378,7 @@ public final class JdbcUrl {
     /**
      * {@code //app:hunter2@db} and Oracle's {@code thin:scott/tiger@db}: the
      * password between the {@code :} or {@code /} and the {@code @}. For the
-     * first, the authority ends where RFC 3986 ends it - at the first
-     * {@code / ? #} - and its last {@code @} ends the login; for Oracle the
+     * first, the last {@code @} ahead of the options ends the login; for Oracle the
      * first {@code @} outside quotes does, before any {@code //}, as its
      * password may be quoted and have one.
      */
@@ -347,22 +410,47 @@ public final class JdbcUrl {
     }
 
     private static void hideAuthorityLogin(String url, boolean[] hidden, int authority) {
-        if (authority < 0) {
-            return;
-        }
-        int end = url.length();
-        for (int i = authority + 2; i < url.length(); i++) {
-            if ("/?#".indexOf(url.charAt(i)) >= 0) {
-                end = i;
-                break;
-            }
-        }
-        int at = url.lastIndexOf('@', end - 1);
-        int colon = url.indexOf(':', authority + 2);
-        if (at > authority && colon >= 0 && colon < at) {
-            java.util.Arrays.fill(hidden, colon + 1, at, true);
+        int[] password = authority < 0 ? null : loginPassword(url, authority);
+        if (password != null) {
+            java.util.Arrays.fill(hidden, password[0], password[1], true);
         }
     }
+
+    /**
+     * Where the password of a {@code user:password@} behind the {@code //} at {@code authority}
+     * begins and ends, or null. RFC 3986 ends the authority at the first {@code / ? #}, and a
+     * password with one of them in it is to be %-encoded; written as it is - {@code
+     * //app:a/b@db} - the rule found no login at all, and all of it was shown. So the login
+     * ends at the last {@code @} before the options, which begin at a {@code ?} that no
+     * {@code @} follows ahead of an {@code =}. Where what stands ahead of the first {@code ?}
+     * is no server - {@code //app:a?b=c@db}, and {@code a} is no port - it is a password still,
+     * and all of it up to the last {@code @} is hidden: too much rather than too little.
+     */
+    public static int[] loginPassword(String url, int authority) {
+        int options = url.indexOf('?', authority + 2);
+        if (options != -1 && !AHEAD_OF_OPTIONS.matcher(url.substring(authority + 2, options))
+                .matches()) {
+            options = -1;
+        }
+        while (options != -1) {
+            int at = url.indexOf('@', options);
+            int equals = url.indexOf('=', options);
+            if (at == -1 || equals != -1 && equals < at) { // mutation-equivalent: (<= for <) two characters are not in one place
+                break;
+            }
+            options = url.indexOf('?', options + 1);
+        }
+        int at = url.lastIndexOf('@', options == -1 ? url.length() : options);
+        int colon = url.indexOf(':', authority + 2);
+        return colon != -1 && colon < at ? new int[] {colon + 1, at} : null; // mutation-equivalent: (<= for <) two characters are not in one place
+    }
+
+    /**
+     * What may stand ahead of the options: no colon at all, a login that is over, an address in
+     * brackets, or a port behind the last colon. Anything else is the beginning of a password.
+     */
+    private static final java.util.regex.Pattern AHEAD_OF_OPTIONS = java.util.regex.Pattern
+            .compile("(?s)[^:]*|.*@.*|\\[.*|.*:\\d+(?:[/;,\\\\][^:]*)?");
 
     private static int firstOutsideQuotes(String text, String wanted) {
         boolean quoted = false;

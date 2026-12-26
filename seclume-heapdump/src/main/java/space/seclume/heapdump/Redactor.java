@@ -58,6 +58,8 @@ import java.util.Set;
 public final class Redactor {
 
     private static final int WINDOW = 8 * 1024 * 1024;
+    /** The same where the window is an array: of a heap that may just have run out. */
+    private static final int HEAP_WINDOW = 1024 * 1024;
 
     /** What the name of a partial copy begins with. */
     private static final String PARTIAL_PREFIX = ".seclume-redact-";
@@ -153,11 +155,8 @@ public final class Redactor {
         }
 
         static Fill of(String encoding) {
-            return switch (encoding) {
-                case "UTF-16BE" -> UTF16_BE;
-                case "UTF-16LE" -> UTF16_LE;
-                default -> ASCII;
-            };
+            return encoding.endsWith("UTF-16BE") ? UTF16_BE
+                    : encoding.endsWith("UTF-16LE") ? UTF16_LE : ASCII;
         }
     }
 
@@ -192,11 +191,7 @@ public final class Redactor {
             // is why a Needle is built by a caller that is not the application.
             List<Pattern> patterns = new ArrayList<>();
             Encodings.ofText(secret).forEach((encoding, bytes) ->
-                    patterns.add(new Pattern(encoding, bytes, switch (encoding) {
-                        case "UTF-16BE" -> Fill.UTF16_BE;
-                        case "UTF-16LE" -> Fill.UTF16_LE;
-                        default -> Fill.ASCII;
-                    })));
+                    patterns.add(new Pattern(encoding, bytes, Fill.of(encoding))));
             byte[] recorded = Encodings.recordedChars(secret);
             if (recorded != null) {
                 patterns.add(new Pattern("Flight Recorder characters", recorded,
@@ -213,7 +208,7 @@ public final class Redactor {
             List<Pattern> patterns = new ArrayList<>();
             Encodings.ofBytes(secret).forEach((encoding, bytes) ->
                     patterns.add(new Pattern(encoding, bytes,
-                            encoding.equals("bytes") ? Fill.ZERO : Fill.ASCII)));
+                            encoding.equals("bytes") ? Fill.ZERO : Fill.of(encoding))));
             return new Needle(label, List.copyOf(patterns));
         }
     }
@@ -227,9 +222,23 @@ public final class Redactor {
      * @param echoes       of those, copies or parts of a discovered value
      *                     found elsewhere, outside anything discovery matched
      * @param stringHashes {@code String} hash fields cleared
+     * @param notLookedFor settings of a recording that say secret and are too short to be
+     *                     looked for ({@link Recordings#notLookedFor}): they are in the copy
      */
     public record Report(Map<String, Long> named, Discovery.Result discovered, long regions,
-            long echoes, long stringHashes) {
+            long echoes, long stringHashes, List<String> notLookedFor) {
+
+        public Report(Map<String, Long> named, Discovery.Result discovered, long regions,
+                long echoes, long stringHashes) {
+            this(named, discovered, regions, echoes, stringHashes, List.of());
+        }
+
+        /** What a line that says that it is redacted has to say as well; mostly nothing. */
+        String stays() {
+            return notLookedFor.isEmpty() ? "" : "; NOT LOOKED FOR, and still in it: "
+                    + String.join(", ", notLookedFor).replaceAll("[^\\x20-\\x7e]", "?")
+                    + " - too short to be told from other text";
+        }
 
         /** Whether there was anything to overwrite. */
         public boolean changed() {
@@ -337,7 +346,7 @@ public final class Redactor {
                 event.commit();
             }
             return report;
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Error e) {
             event.end();
             if (event.shouldCommit()) {
                 event.dump = name;
@@ -375,6 +384,7 @@ public final class Redactor {
             }
             // All parsers (including JFR) now see the same private snapshot.
             boolean recording = Recordings.isRecording(partial);
+            List<String> notLookedFor = recording ? Recordings.notLookedFor(partial) : List.of();
             if (recording) {
                 // A Flight Recorder file carries the environment, the system
                 // properties and the command line in events of their own: a value
@@ -388,11 +398,10 @@ public final class Redactor {
             }
             List<Region> regions = new ArrayList<>();
             Map<String, Long> named = new LinkedHashMap<>();
-            for (Needle needle : needles) {
-                named.put(needle.label(), find(partial, needle, regions));
-            }
-            for (OffHeapSecrets.Needle needle : offHeap) {
-                named.merge(needle.label(), find(partial, needle, regions, WINDOW), Long::sum);
+            long[] places = find(partial, needles, offHeap, regions, WINDOW);
+            for (int i = 0; i < places.length; i++) {
+                named.merge(i < needles.size() ? needles.get(i).label()
+                        : offHeap.get(i - needles.size()).label(), places[i], Long::sum);
             }
             Discovery.Result discovered = null;
             Echoes echoes = null;
@@ -406,7 +415,7 @@ public final class Redactor {
                 if (echoes != null) {
                     Covered covered = new Covered(found);
                     List<Region> elsewhere = new ArrayList<>();
-                    echoes.find(partial, elsewhere, WINDOW);
+                    echoes.find(partial, elsewhere, HEAP_WINDOW);
                     for (Region region : elsewhere) {
                         if (!covered.covers(region)) {
                             add(regions, region);
@@ -453,7 +462,7 @@ public final class Redactor {
             publish(partial, out);
             done = true;
             return new Report(Map.copyOf(named), discovered, regions.size(), echoed,
-                    hashes.size());
+                    hashes.size(), notLookedFor);
         } finally {
             if (!done) {
                 Files.deleteIfExists(partial);
@@ -638,7 +647,11 @@ public final class Redactor {
         for (Region region : sorted) {
             long end = region.position() + region.length();
             if (end > reach) {
-                places++;
+                // In "00 61 00 62 00" the text lies in one byte order from the first byte on
+                // and in the other from the second: that is one place.
+                boolean otherOrder = region.position() < reach && end == reach + 1
+                        && (region.fill() == Fill.UTF16_BE || region.fill() == Fill.UTF16_LE);
+                places += otherOrder ? 0 : 1;
                 reach = end;
             }
         }
@@ -647,10 +660,14 @@ public final class Redactor {
 
     private static void add(List<Region> regions, Region region) {
         if (regions.size() >= MOST_REGIONS) {
-            throw new IllegalStateException("more than " + MOST_REGIONS + " places to "
-                    + "overwrite - a dump that is mostly secret is not one to hand on");
+            throw tooMany();
         }
         regions.add(region);
+    }
+
+    private static IllegalStateException tooMany() {
+        return new IllegalStateException("more than " + MOST_REGIONS + " places to "
+                + "overwrite - a dump that is mostly secret is not one to hand on");
     }
 
     /** The redacted copy, searched as the original was. Anything found is a failure. */
@@ -664,17 +681,14 @@ public final class Redactor {
             Echoes echoes, List<Region> written) throws IOException {
         List<Region> left = new ArrayList<>();
         List<String> where = new ArrayList<>();
-        for (Needle needle : needles) {
-            if (find(copy, needle, left) > 0) {
-                where.add(needle.label());
+        long[] places = find(copy, needles, offHeap, left, WINDOW);
+        for (int i = 0; i < places.length; i++) {
+            if (places[i] > 0) {
+                where.add(i < needles.size() ? needles.get(i).label()
+                        : offHeap.get(i - needles.size()).label());
             }
         }
-        for (OffHeapSecrets.Needle needle : offHeap) {
-            if (find(copy, needle, left, WINDOW) > 0) {
-                where.add(needle.label());
-            }
-        }
-        if (echoes != null && echoes.find(copy, left, WINDOW) > 0) {
+        if (echoes != null && echoes.find(copy, left, HEAP_WINDOW) > 0) {
             where.add("copies or parts of a discovered credential");
         }
         if (discover) {
@@ -801,42 +815,62 @@ public final class Redactor {
     /** The same over an open channel. */
     static long find(FileChannel dump, Needle needle, List<Region> regions, int windowSize)
             throws IOException {
-        int longest = needle.patterns().stream().mapToInt(p -> p.bytes().length).max()
-                .orElse(1);
-        int first = regions.size();
-        windows(dump, longest, windowSize, (window, length, acceptBelow, start) -> {
-            for (Needle.Pattern pattern : needle.patterns()) {
-                byte[] p = pattern.bytes();
-                byte[] over = pattern.fill() == Fill.VARINT_CHARS ? pattern.fill().over(p) : null;
-                for (int i = indexOf(window, length, p, 0); i >= 0 && i < acceptBelow;
-                        i = indexOf(window, length, p, i + 1)) {
-                    add(regions, new Region(start + i, p.length, pattern.fill(), over));
-                }
-            }
-        });
-        return places(regions, first);
+        return find(dump, List.of(needle), List.of(), regions, windowSize)[0];
     }
 
-    /**
-     * Every occurrence of a secret held in native memory - searched in native
-     * windows of the file, so that neither the pattern nor what matches it is
-     * copied to the heap. The windows are zeroed before they are let go.
-     */
+    /** The same for a secret held in native memory. */
     static long find(Path dump, OffHeapSecrets.Needle needle, List<Region> regions,
             int windowSize) throws IOException {
-        try (FileChannel channel = FileChannel.open(dump, StandardOpenOption.READ,
-                java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            return find(channel, needle, regions, windowSize);
-        }
+        return find(dump, List.of(), List.of(needle), regions, windowSize)[0];
     }
 
     /** The same over an open channel. */
     static long find(FileChannel channel, OffHeapSecrets.Needle needle, List<Region> regions,
             int windowSize) throws IOException {
-        int longest = needle.longest();
-        int known = regions.size();
+        return find(channel, List.of(), List.of(needle), regions, windowSize)[0];
+    }
+
+    /** See {@link #find(FileChannel, List, List, List, int)}. */
+    private static long[] find(Path dump, List<Needle> needles,
+            List<OffHeapSecrets.Needle> offHeap, List<Region> regions, int windowSize)
+            throws IOException {
+        try (FileChannel channel = FileChannel.open(dump, StandardOpenOption.READ,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return find(channel, needles, offHeap, regions, windowSize);
+        }
+    }
+
+    /**
+     * Every occurrence of every pattern of every secret, added to {@code regions}, in one
+     * reading of the file: a gigabyte took a minute for each secret, and each was read for
+     * twice. The file is read in native windows, so that nothing of what matches is copied to
+     * the heap - which may be full: that is when a dump is written. They are zeroed before
+     * they are let go.
+     *
+     * @return how many places each secret was found in, those of {@code needles} first
+     */
+    private static long[] find(FileChannel channel, List<Needle> needles,
+            List<OffHeapSecrets.Needle> offHeap, List<Region> regions, int windowSize)
+            throws IOException {
+        long[] places = new long[needles.size() + offHeap.size()];
+        if (places.length == 0) {
+            return places;
+        }
         try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+            Search search = new Search(places.length, regions);
+            for (int i = 0; i < needles.size(); i++) {
+                for (Needle.Pattern pattern : needles.get(i).patterns()) {
+                    search.lookFor(i, java.lang.foreign.MemorySegment.ofArray(pattern.bytes()),
+                            pattern.fill());
+                }
+            }
+            for (int i = 0; i < offHeap.size(); i++) {
+                for (OffHeapSecrets.Pattern pattern : offHeap.get(i).patterns()) {
+                    search.lookFor(needles.size() + i, pattern.bytes(), pattern.fill());
+                }
+            }
             long size = channel.size();
+            int longest = search.longest;
             java.lang.foreign.MemorySegment window = arena.allocate(
                     Math.min((long) windowSize + longest, Math.max(size, 1)));
             try {
@@ -853,20 +887,7 @@ public final class Redactor {
                     }
                     boolean last = start + length >= size;
                     int acceptBelow = last ? length : length - longest + 1;
-                    for (OffHeapSecrets.Pattern pattern : needle.patterns()) {
-                        java.lang.foreign.MemorySegment p = pattern.bytes();
-                        int n = (int) p.byteSize();
-                        byte[] over = pattern.fill() == Fill.VARINT_CHARS
-                                ? pattern.fill().over(p) : null;
-                        byte first = p.get(java.lang.foreign.ValueLayout.JAVA_BYTE, 0);
-                        for (int i = 0; i < acceptBelow && i + n <= length; i++) {
-                            if (window.get(java.lang.foreign.ValueLayout.JAVA_BYTE, i) == first
-                                    && java.lang.foreign.MemorySegment.mismatch(window, i,
-                                            i + n, p, 0, n) == -1) {
-                                add(regions, new Region(start + i, n, pattern.fill(), over));
-                            }
-                        }
-                    }
+                    search.window(window, length, acceptBelow, start);
                     if (last) {
                         break;
                     }
@@ -875,8 +896,89 @@ public final class Redactor {
             } finally {
                 window.fill((byte) 0);
             }
+            for (int i = 0; i < places.length; i++) {
+                places[i] = places(search.found.get(i), 0);
+                regions.addAll(search.found.get(i));
+            }
         }
-        return places(regions, known);
+        return places;
+    }
+
+    /** The patterns of one reading, by the two bytes they begin with. */
+    private static final class Search {
+
+        /** One pattern of the secret number {@code secret}. */
+        private record Candidate(int secret, java.lang.foreign.MemorySegment bytes, Fill fill,
+                byte[] over) {
+        }
+
+        /** For every two bytes, where in {@link #candidates} their patterns are; 0 for none. */
+        private final char[] beginning = new char[1 << 16]; // seclume-allow: indexes, no character of a secret
+        private final List<List<Candidate>> candidates = new ArrayList<>(List.of(List.of()));
+        private final List<List<Region>> found = new ArrayList<>();
+        private int regions;
+        private int longest = 1;
+
+        Search(int secrets, List<Region> known) {
+            for (int i = 0; i < secrets; i++) {
+                found.add(new ArrayList<>());
+            }
+            regions = known.size();
+        }
+
+        void lookFor(int secret, java.lang.foreign.MemorySegment bytes, Fill fill) {
+            Candidate one = new Candidate(secret, bytes, fill,
+                    fill == Fill.VARINT_CHARS ? fill.over(bytes) : null);
+            longest = Math.max(longest, (int) bytes.byteSize());
+            int first = (bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, 0) & 0xff) << 8;
+            if (bytes.byteSize() > 1) {
+                add(first | bytes.get(java.lang.foreign.ValueLayout.JAVA_BYTE, 1) & 0xff, one);
+                return;
+            }
+            for (int second = 0; second < 256; second++) {
+                add(first | second, one);
+            }
+        }
+
+        private void add(int two, Candidate one) {
+            if (beginning[two] == 0) {
+                beginning[two] = (char) candidates.size();
+                candidates.add(new ArrayList<>(2));
+            }
+            candidates.get(beginning[two]).add(one);
+        }
+
+        /** @param acceptBelow a match is taken only if it begins below this */
+        void window(java.lang.foreign.MemorySegment window, int length, int acceptBelow,
+                long start) {
+            int here = window.get(java.lang.foreign.ValueLayout.JAVA_BYTE, 0) & 0xff;
+            for (int i = 0; i < acceptBelow; i++) {
+                // The file's last byte stands alone; a pattern of one byte is found at it too.
+                int next = i + 1 < length
+                        ? window.get(java.lang.foreign.ValueLayout.JAVA_BYTE, i + 1) & 0xff : 0;
+                int at = beginning[here << 8 | next];
+                here = next;
+                if (at != 0) {
+                    compare(candidates.get(at), window, length, i, start);
+                }
+            }
+        }
+
+        private void compare(List<Candidate> possible, java.lang.foreign.MemorySegment window,
+                int length, int at, long start) {
+            for (int c = 0; c < possible.size(); c++) {
+                Candidate one = possible.get(c);
+                int size = (int) one.bytes().byteSize();
+                if (at + size <= length && java.lang.foreign.MemorySegment.mismatch(window, at,
+                        at + size, one.bytes(), 0, size) == -1) {
+                    if (++regions > MOST_REGIONS) {
+                        throw tooMany();
+                    }
+                    found.get(one.secret()).add(new Region(start + at, size, one.fill(),
+                            one.over()));
+                }
+            }
+        }
     }
 
     /** What is done with one window of the file. */
@@ -945,24 +1047,6 @@ public final class Redactor {
         return total;
     }
 
-    private static int indexOf(byte[] data, int length, byte[] needle, int from) {
-        byte first = needle[0];
-        int last = length - needle.length;
-        outer:
-        for (int i = from; i <= last; i++) {
-            if (data[i] != first) {
-                continue;
-            }
-            for (int j = 1; j < needle.length; j++) {
-                if (data[i + j] != needle[j]) {
-                    continue outer;
-                }
-            }
-            return i;
-        }
-        return -1;
-    }
-
     /**
      * What discovery found, as patterns to find it again where it has no
      * shape: the whole value (as text in each encoding and as Base64) and its
@@ -998,7 +1082,7 @@ public final class Redactor {
                         continue;                          // the plain forms: addText's
                     }
                     most = Math.max(most, register(new Needle.Pattern(label, pattern,
-                            Fill.ASCII)));
+                            Fill.of(label))));
                 }
             }
             for (ByteBuffer piece : pieces) {

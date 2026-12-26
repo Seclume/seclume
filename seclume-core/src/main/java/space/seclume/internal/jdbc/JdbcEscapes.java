@@ -86,8 +86,7 @@ public final class JdbcEscapes {
                 } else if (c == '-' && next('-')) {
                     copyTo(out, sql.indexOf('\n', at));
                 } else if (c == '/' && next('*')) {
-                    int end = sql.indexOf("*/", at + 2);
-                    copyTo(out, end < 0 ? -1 : end + 2); // mutation-equivalent: (< to <=) the close is searched from at + 2, never found at 0
+                    copyTo(out, commentEnd());
                 } else if (c == '$' && dialect == Dialect.POSTGRESQL && copyDollarQuoted(out)) {
                     // copied
                 } else if (c == '{') {
@@ -105,6 +104,27 @@ public final class JdbcEscapes {
             }
         }
 
+        /** Behind the comment that begins here, or -1; PostgreSQL's hold others. */
+        private int commentEnd() {
+            int depth = 1;
+            int from = at + 2;
+            while (true) {
+                int end = sql.indexOf("*/", from);
+                if (end < 0) { // mutation-equivalent: (< to <=) it is searched from at + 2, never found at 0
+                    return -1;
+                }
+                int inner = dialect == Dialect.POSTGRESQL ? sql.indexOf("/*", from) : -1;
+                if (inner >= 0 && inner < end) { // mutation-equivalent: neither can be 0, nor both at one place
+                    depth++;
+                    from = inner + 2;
+                } else if (--depth == 0) {
+                    return end + 2;
+                } else {
+                    from = end + 2;
+                }
+            }
+        }
+
         private boolean next(char c) {
             return at + 1 < sql.length() && sql.charAt(at + 1) == c;
         }
@@ -118,9 +138,11 @@ public final class JdbcEscapes {
         /** A literal or quoted identifier, doubled quotes included. */
         private void copyQuoted(StringBuilder out, char quote) {
             int i = at + 1;
+            boolean backslash = quote == '\'' && (dialect == Dialect.MYSQL ? backslashEscapes
+                    : dialect == Dialect.POSTGRESQL && escapeString());
             while (i < sql.length()) {
                 char c = sql.charAt(i);
-                if (c == '\\' && quote == '\'' && dialect == Dialect.MYSQL && backslashEscapes // mutation-equivalent: at the text's last character, skipping one or two ends the loop alike
+                if (c == '\\' && backslash // mutation-equivalent: at the text's last character, skipping one or two ends the loop alike
                         && i + 1 < sql.length()) { // mutation-equivalent: at the text's last character, skipping one or two ends the loop alike
                     i += 2;
                     continue;
@@ -139,6 +161,16 @@ public final class JdbcEscapes {
             at = i;
         }
 
+        /** Whether the literal that begins here is PostgreSQL's {@code E'...'}. */
+        private boolean escapeString() {
+            return at > 0 && (sql.charAt(at - 1) == 'E' || sql.charAt(at - 1) == 'e')
+                    && (at == 1 || !identifierPart(sql.charAt(at - 2)));
+        }
+
+        private static boolean identifierPart(char c) {
+            return Character.isLetterOrDigit(c) || c == '_' || c == '$';
+        }
+
         /** {@code $$ ... $$} or {@code $tag$ ... $tag$}. */
         private boolean copyDollarQuoted(StringBuilder out) {
             int close = sql.indexOf('$', at + 1);
@@ -146,7 +178,8 @@ public final class JdbcEscapes {
                 return false;
             }
             String tag = sql.substring(at, close + 1);
-            if (!tag.matches("\\$[A-Za-z_]?[A-Za-z0-9_]*\\$")) {
+            if (!tag.matches("\\$([\\p{L}_][\\p{L}\\p{Nd}_]*)?\\$")
+                    || at > 0 && identifierPart(sql.charAt(at - 1))) {
                 return false;
             }
             int end = sql.indexOf(tag, close + 1);
@@ -206,6 +239,12 @@ public final class JdbcEscapes {
             }
             String name = call.substring(0, open).strip().toLowerCase(Locale.ROOT);
             List<String> args = arguments(call.substring(open + 1, call.length() - 1));
+            if (dialect == Dialect.POSTGRESQL) {
+                String translated = postgres(name, args);
+                if (translated != null) {
+                    return translated;
+                }
+            }
             boolean oracle = dialect == Dialect.ORACLE;
             return switch (name) {
                 case "ucase" -> "UPPER(" + join(args) + ")";
@@ -232,6 +271,68 @@ public final class JdbcEscapes {
                 case "dayofmonth" -> "EXTRACT(DAY FROM " + join(args) + ")";
                 default -> call;          // the same name on the server, as pgjdbc does
             };
+        }
+
+        /** The functions PostgreSQL has under another name, or null. */
+        private static String postgres(String name, List<String> args) {
+            String all = join(args);
+            return switch (name + "/" + args.size()) {
+                case "char/1" -> "CHR(" + all + ")";
+                case "space/1" -> "REPEAT(' ', " + all + ")";
+                // JDBC counts without the blanks at the end.
+                case "length/1" -> "LENGTH(RTRIM(" + all + "))";
+                case "insert/4" -> "OVERLAY(" + args.get(0) + " PLACING " + args.get(3) + " FROM "
+                        + args.get(1) + " FOR " + args.get(2) + ")";
+                case "truncate/2" -> "TRUNC(" + all + ")";
+                case "rand/0" -> "RANDOM()";
+                case "dayname/1" -> "TO_CHAR(" + all + ", 'Day')";
+                case "monthname/1" -> "TO_CHAR(" + all + ", 'Month')";
+                case "dayofweek/1" -> "EXTRACT(DOW FROM " + all + ") + 1";
+                case "dayofyear/1" -> "EXTRACT(DOY FROM " + all + ")";
+                case "week/1" -> "EXTRACT(WEEK FROM " + all + ")";
+                case "quarter/1" -> "EXTRACT(QUARTER FROM " + all + ")";
+                case "timestampadd/3" -> interval(args.get(0)) == null ? null
+                        : "(" + args.get(2) + " + (" + args.get(1) + ") * INTERVAL '"
+                                + interval(args.get(0)) + "')";
+                case "timestampdiff/3" -> between(args.get(0), args.get(1), args.get(2));
+                default -> null;
+            };
+        }
+
+        /** One unit of JDBC's {@code SQL_TSI_...}, as an interval; null for one there is not. */
+        private static String interval(String unit) {
+            return switch (unit.toUpperCase(Locale.ROOT)) {
+                case "SQL_TSI_SECOND" -> "1 second";
+                case "SQL_TSI_MINUTE" -> "1 minute";
+                case "SQL_TSI_HOUR" -> "1 hour";
+                case "SQL_TSI_DAY" -> "1 day";
+                case "SQL_TSI_WEEK" -> "7 days";
+                case "SQL_TSI_MONTH" -> "1 month";
+                case "SQL_TSI_QUARTER" -> "3 months";
+                case "SQL_TSI_YEAR" -> "1 year";
+                default -> null;
+            };
+        }
+
+        /** How many whole units lie between two points in time. */
+        private static String between(String unit, String from, String to) {
+            String start = "CAST(" + from + " AS TIMESTAMP)";
+            String end = "CAST(" + to + " AS TIMESTAMP)";
+            String months = "(EXTRACT(YEAR FROM AGE(" + end + ", " + start + ")) * 12 + "
+                    + "EXTRACT(MONTH FROM AGE(" + end + ", " + start + ")))";
+            String seconds = "EXTRACT(EPOCH FROM " + end + " - " + start + ")";
+            String units = switch (unit.toUpperCase(Locale.ROOT)) {
+                case "SQL_TSI_SECOND" -> seconds;
+                case "SQL_TSI_MINUTE" -> seconds + " / 60";
+                case "SQL_TSI_HOUR" -> seconds + " / 3600";
+                case "SQL_TSI_DAY" -> seconds + " / 86400";
+                case "SQL_TSI_WEEK" -> seconds + " / 604800";
+                case "SQL_TSI_MONTH" -> months;
+                case "SQL_TSI_QUARTER" -> months + " / 3";
+                case "SQL_TSI_YEAR" -> months + " / 12";
+                default -> null;
+            };
+            return units == null ? null : "CAST(TRUNC(" + units + ") AS BIGINT)";
         }
 
         private static String join(List<String> args) {

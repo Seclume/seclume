@@ -585,6 +585,9 @@ public final class TdsSession implements AutoCloseable {
                     "0A000");
         }
         drainPending();                      // a paused answer is read in first
+        if (transactionLost != null) {
+            throw transactionLost;           // the application is to hear of it, and it is here
+        }
         if (!channel.isIdle()) {
             throw new SQLException("this session has work in flight - a stream can only be "
                     + "handed over at a quiescent point (" + channel.inFlight() + ")", "25000");
@@ -619,6 +622,7 @@ public final class TdsSession implements AutoCloseable {
     public void resetBeforeNextRequest() {
         channel.resetBeforeNextRequest();
         resetAsked = true;
+        transactionLost = null;              // the one before's
     }
 
     /**
@@ -1546,6 +1550,8 @@ public final class TdsSession implements AutoCloseable {
 
         private int handle;
         private String[] types;
+        /** The database it was compiled in. */
+        private String in;
 
         public int handle() {
             return handle;
@@ -1568,9 +1574,13 @@ public final class TdsSession implements AutoCloseable {
          * kept and compared, and the statement is compiled again when it
          * changes. A null is the one exception - it has nothing to truncate;
          * see {@link TdsParameters#fit}.
+         *
+         * <p>And it is compiled in a database. Run from another one it goes on reading and
+         * writing the tables of the first: behind {@code setCatalog} for a tenant with a
+         * database of its own, a statement went to the tenant before.
          */
-        boolean fits(TdsParameters wanted) throws SQLException {
-            return handle != 0 && wanted.fit(types);
+        boolean fits(TdsParameters wanted, String database) throws SQLException {
+            return handle != 0 && java.util.Objects.equals(in, database) && wanted.fit(types);
         }
     }
 
@@ -1611,6 +1621,7 @@ public final class TdsSession implements AutoCloseable {
             }
             prepared.handle = handle;
             prepared.types = parameters.types();
+            prepared.in = database;
             handlesHeld++;
             // updateCount(), not updateCounts(): the latter is only filled
             // when a number of answers was announced in advance, which is the
@@ -1706,7 +1717,7 @@ public final class TdsSession implements AutoCloseable {
         int count = counts.length;
         int at = 0;
         binder.bind(0);
-        if (!prepared.fits(parameters)) {
+        if (!prepared.fits(parameters, database)) {
             // The first row compiles the statement and brings the handle back.
             // It costs a round trip of its own - once per statement, not once
             // per batch - and every row after it travels as a handle and its
@@ -1733,7 +1744,7 @@ public final class TdsSession implements AutoCloseable {
                     int before = out.position();
                     try {
                         binder.bind(at);
-                        if (!prepared.fits(parameters)) {
+                        if (!prepared.fits(parameters, database)) {
                             // This row needs other types than the handle was
                             // compiled with - a longer string, a value where the
                             // last row had a null. Send what is gathered, then
@@ -1764,7 +1775,7 @@ public final class TdsSession implements AutoCloseable {
                     // The very next row already needs another shape.
                     unprepare(prepared.handle());
                     prepared.handle = 0;
-                    counts[at] = prepExec(prepared, sql, parameters);
+                    counts[start] = prepExec(prepared, sql, parameters);
                     at++;
                     batchAnswered = at;
                     flushPending();
@@ -1953,7 +1964,7 @@ public final class TdsSession implements AutoCloseable {
      */
     public long pipelineExecute(Prepared prepared, String sql, TdsParameters parameters)
             throws SQLException {
-        if (!prepared.fits(parameters)) {
+        if (!prepared.fits(parameters, database)) {
             // Either never compiled, or compiled for other types than these
             // values need. Both mean: send what is gathered, then compile.
             flushPipeline();
@@ -1969,6 +1980,9 @@ public final class TdsSession implements AutoCloseable {
         // fail, and the only call that can - flushPipeline, at the bound
         // below - reports for itself.
         WireBuffer out;
+        if (loading) {
+            throw loadUnderWay();
+        }
         if (answerOwed) {
             throw stillOwed();
         }
@@ -1977,6 +1991,7 @@ public final class TdsSession implements AutoCloseable {
         int before = 0;
         if (!pipelineOpen) {
             drainPending();                  // or its rows are read as this block's answers
+            tellTransactionLost();
             flushPending();
             out = channel.begin();
             putAllHeaders(out);
@@ -2105,10 +2120,14 @@ public final class TdsSession implements AutoCloseable {
      * built differently. A single entry point cannot be missed that way.
      */
     private WireBuffer beginMessage() throws SQLException {
+        if (loading) {
+            throw loadUnderWay();
+        }
         if (answerOwed) {
             throw stillOwed();
         }
         drainPending();                      // a paused answer first - see resume
+        tellTransactionLost();
         flushPipeline();
         closeCursorsLeft();
         recoverIfGone();
@@ -2143,17 +2162,21 @@ public final class TdsSession implements AutoCloseable {
             long number = 0;
             while (true) {
                 Object[] row;
+                loading = true;
                 try {
                     if (!rows.hasNext()) {
                         break;
                     }
                     row = rows.next();
-                } catch (RuntimeException failed) {
+                } catch (RuntimeException | Error failed) {
                     // The caller's rows broke off: the message is ended and
                     // dropped as for a refused row, or the session would be
                     // left in the middle of one.
+                    loading = false;
                     abandonBulk(out);
                     throw failed;
+                } finally {
+                    loading = false;
                 }
                 number++;
                 try {
@@ -2280,6 +2303,18 @@ public final class TdsSession implements AutoCloseable {
         }
     }
 
+    /**
+     * Set while the caller's rows are read for a load. Its source may use this connection -
+     * a query on the same one reads what another writes - and that request went into the middle
+     * of the load: rows were lost, or both sides waited. It is refused.
+     */
+    private boolean loading;
+
+    private static SQLException loadUnderWay() {
+        return new SQLException("rows are being loaded over this connection, so nothing else can "
+                + "be asked on it - read them from another", "55000");
+    }
+
     private SQLException stillOwed() {
         return new SQLException("this session waits for the answer of a statement sent "
                 + "earlier - read it with readLaterAnswer() first", "55000");
@@ -2383,6 +2418,7 @@ public final class TdsSession implements AutoCloseable {
             return;
         }
         TokenStream.RowHandler reader = pendingHandler;
+        boolean inTransaction = transactionDescriptor != 0;
         try {
             pump(pendingTokens, reader, false);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
@@ -2396,10 +2432,33 @@ public final class TdsSession implements AutoCloseable {
             if (reader == null || !reader.keepFailure(failure)) {
                 throw failure;
             }
+            if (inTransaction && transactionDescriptor == 0) {
+                // It took the transaction with it - a deadlock's victim - and whoever closed
+                // that result early, or never read on, would not hear of it: the next statement
+                // ran on its own, and commit() returned as if the ones before were safe.
+                transactionLost = failure;
+            }
         } finally {
             pendingTokens = null;
             pendingHandler = null;
         }
+    }
+
+    /** The error that ended the transaction while nobody was asking; told to the next request. */
+    private SQLException transactionLost;
+
+    private void tellTransactionLost() throws SQLException {
+        SQLException lost = transactionLost;
+        if (lost != null) {
+            transactionLost = null;
+            throw lost;
+        }
+    }
+
+    /** Before a rollback: a transaction the server has rolled back is what is asked for. */
+    public void rollingBack() throws SQLException {
+        drainPending();
+        transactionLost = null;
     }
 
     /** What the end of an answer settles: counts, database, transaction, errors. */
@@ -2441,11 +2500,10 @@ public final class TdsSession implements AutoCloseable {
         // are not the same thing: the ATTENTION bit says the server stopped
         // mid-answer, the drain says an ATTENTION was written at all, and a
         // cancellation that arrived just as the statement finished shows only
-        // the second. Both mean the caller asked for this to stop.
-        boolean cancelled = tokens.wasCancelled();
-        if (channel.drainAttention()) {
-            cancelled = true;
-        }
+        // the second. Both mean the caller asked for this to stop - but a write that was done
+        // by then is not said to have been stopped: the caller would do it again.
+        boolean late = channel.drainAttention() && !tokens.wroteToTheEnd();
+        boolean cancelled = tokens.wasCancelled() || late;
         // What a handler refused comes behind all of that and not ahead of it: the answer that
         // held one row too many was also the one that began the transaction, and the requests
         // after it quoted none.
@@ -2480,12 +2538,19 @@ public final class TdsSession implements AutoCloseable {
      * @throws SQLException if the ATTENTION could not be written
      */
     public void cancel() throws SQLException {
-        try {
-            channel.sendAttention();
-        } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
-            throw new SQLNonTransientConnectionException(
-                    "the cancellation could not be sent: " + e.getMessage(), "08006", e);
-        }
+        cancel(null);
+    }
+
+    /** The same for one execution: a late one is not sent into the next. */
+    public void cancel(space.seclume.internal.jdbc.CancelGate.Run run) throws SQLException {
+        space.seclume.internal.jdbc.CancelGate.send(run, () -> {
+            try {
+                channel.sendAttention();
+            } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
+                throw new SQLNonTransientConnectionException(
+                        "the cancellation could not be sent: " + e.getMessage(), "08006", e);
+            }
+        });
     }
 
     /**

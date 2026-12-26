@@ -80,7 +80,7 @@ public final class VaultTransitSecretProvider implements SecretProvider {
         this.body = "{\"ciphertext\":\"" + ciphertext + "\""
                 + (context == null || context.isBlank() ? ""
                         : ",\"context\":\"" + context.trim() + "\"") + "}";
-        this.token = SecretProviders.vaultToken(settings);
+        this.token = SecretProviders.vaultToken(VaultLogin.at(settings, host, port));
         this.maxLength = maxLength;
     }
 

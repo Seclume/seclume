@@ -148,14 +148,61 @@ final class HttpWire implements AutoCloseable {
         return n;
     }
 
+    /** When what is being read has to be there, if {@link #limited}. */
+    private long until;
+    private boolean limited;
+
+    /**
+     * From now on what is read has to be there within {@code millis} altogether; 0 for no such
+     * limit. The socket's own timeout is one of silence: a server that sent a byte now and
+     * then, or one interim answer after the other, held its caller for good.
+     */
+    void allWithin(int millis) throws IOException {
+        if (limited && millis <= 0) {
+            transport.networkTimeout(settings.timeout());
+        }
+        limited = millis > 0;
+        until = System.nanoTime() + millis * 1_000_000L;
+    }
+
     private boolean fill() throws IOException {
+        if (limited) {
+            // What is left, and not the whole again: silent from here on, a server that had
+            // sent something just in time was waited for twice as long as was said.
+            long left = (until - System.nanoTime()) / 1_000_000L;
+            if (left <= 0) {
+                throw late(null);
+            }
+            transport.networkTimeout((int) left);
+        }
         incoming.clear();
-        int n = tls.read(incoming);
+        int n;
+        try {
+            n = tls.read(incoming);
+        } catch (java.net.SocketTimeoutException e) {
+            throw limited ? late(e) : e;
+        }
         incoming.flip();
         if (n < 0) {
             ended = true;
         }
         return n >= 0;
+    }
+
+    private java.net.SocketTimeoutException late(java.net.SocketTimeoutException cause) {
+        java.net.SocketTimeoutException late = new java.net.SocketTimeoutException("the answer of "
+                + settings.host() + " did not come within " + settings.timeout() + " ms");
+        late.initCause(cause);
+        return late;
+    }
+
+    /**
+     * Whether nothing has come on it since the last answer: not the server's close, and not an
+     * answer nobody asked for - which would have been taken for the one to the next request,
+     * and every one after it for the one before.
+     */
+    boolean quiet() {
+        return drained() && tls.bytesWaiting() <= 0 && !transport.goneWhileQuiet(0);
     }
 
     /** Nothing of a previous response left over - the precondition for reuse. */

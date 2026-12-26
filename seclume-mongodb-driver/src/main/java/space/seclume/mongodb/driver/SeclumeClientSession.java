@@ -159,7 +159,8 @@ final class SeclumeClientSession implements ClientSession {
             T result;
             try {
                 result = body.execute();
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
+                // An Error too: left open, the transaction held its locks for a minute.
                 if (session.inTransaction()) {
                     abortTransaction();
                 }

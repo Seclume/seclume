@@ -13,7 +13,8 @@ import org.junit.jupiter.api.Test;
 class PgSqlRewriterEscapeStringTest {
 
     private static String rewritten(String sql) throws Exception {
-        return PgSqlRewriter.rewrite(sql).toString();
+        PgSqlRewriter.Rewritten rewritten = PgSqlRewriter.rewrite(sql);
+        return "Rewritten[sql=" + rewritten.sql() + ", parameters=" + rewritten.parameters() + "]";
     }
 
     @Test

@@ -66,7 +66,10 @@ public abstract class EncryptedStringConverter implements AttributeConverter<Str
     private final String column;
     private final Mode mode;
     private final FieldKeys keys;
-    private volatile EncryptedColumn resolved;
+    private volatile Resolved resolved;
+
+    private record Resolved(FieldKeys ring, EncryptedColumn column) {
+    }
 
     /** With the {@link FieldKeys#installed() installed} ring. */
     protected EncryptedStringConverter(String column, Mode mode) {
@@ -84,14 +87,18 @@ public abstract class EncryptedStringConverter implements AttributeConverter<Str
         this.mode = mode;
     }
 
-    /** The column: made on first use, from the ring given or installed. */
+    /**
+     * The column: made on first use, from the ring given or installed - and again when another
+     * ring is installed. Kept for good, every conversion failed once the first was closed.
+     */
     protected final EncryptedColumn column() {
-        EncryptedColumn now = resolved;
-        if (now == null) {
-            now = (keys != null ? keys : FieldKeys.installed()).column(column, mode);
+        FieldKeys ring = keys != null ? keys : FieldKeys.installed();
+        Resolved now = resolved;
+        if (now == null || now.ring() != ring) {
+            now = new Resolved(ring, ring.column(column, mode));
             resolved = now;
         }
-        return now;
+        return now.column();
     }
 
     @Override

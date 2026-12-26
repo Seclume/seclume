@@ -136,4 +136,144 @@ class MyChannelCloseTest {
             channel.close();
         }
     }
+
+    private static WireBuffer sending(MyChannel channel) {
+        try {
+            Field out = MyChannel.class.getDeclaredField("out");
+            out.setAccessible(true);
+            return (WireBuffer) out.get(channel);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static boolean isSecret(WireBuffer buffer) {
+        try {
+            Field secret = WireBuffer.class.getDeclaredField("secret");
+            secret.setAccessible(true);
+            return secret.getBoolean(buffer);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** Keeps what is written, and whether it lay in secret memory at that moment. */
+    private static final class Sent implements space.seclume.internal.Transport {
+        final java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        MyChannel channel;
+        boolean secretWhileWriting;
+
+        @Override
+        public int read(ByteBuffer into) {
+            return -1;
+        }
+
+        @Override
+        public int write(ByteBuffer from) {
+            if (channel != null) {
+                secretWhileWriting = isSecret(sending(channel));
+            }
+            int length = from.remaining();
+            while (from.hasRemaining()) {
+                bytes.write(from.get());
+            }
+            return length;
+        }
+
+        @Override
+        public boolean isOpen() {
+            return true;
+        }
+
+        @Override
+        public void close() {
+        }
+    }
+
+    /**
+     * The packet with the password in it is written in secret memory, which is gone once it is
+     * sent; whatever comes behind goes through the ordinary buffer again.
+     */
+    @Test
+    void thePacketWithTheCredentialIsNeverInOrdinaryMemory() throws Exception {
+        Sent sent = new Sent();
+        MyChannel channel = MyChannel.over(sent);
+        sent.channel = channel;
+        try {
+            WireBuffer ordinary = channel.beginPacket();
+            ordinary.putByte((byte) 1);
+            channel.end();
+            channel.flush();
+            assertFalse(sent.secretWhileWriting);
+
+            channel.nextPacketCarriesTheCredential();
+            channel.nextPacketCarriesTheCredential();
+            assertEquals(3, buffers(channel).size(), "one more, although asked twice");
+            WireBuffer secret = channel.beginPacket();
+            org.junit.jupiter.api.Assertions.assertNotSame(ordinary, secret);
+            for (int i = 0; i < 3000; i++) {
+                secret.putByte((byte) 'p');            // longer than the buffer begins with
+            }
+            channel.end();
+            channel.flush();
+            assertTrue(sent.secretWhileWriting);
+            assertEquals(2, buffers(channel).size());
+            assertThrows(IllegalStateException.class, () -> secret.segment().get(
+                    java.lang.foreign.ValueLayout.JAVA_BYTE, 0));
+
+            org.junit.jupiter.api.Assertions.assertSame(ordinary, channel.beginPacket());
+            channel.end();
+            channel.flush();
+            byte[] all = sent.bytes.toByteArray();
+            assertEquals(5 + 4 + 3000 + 4, all.length);
+            assertEquals(3000, (all[5] & 0xFF) | (all[6] & 0xFF) << 8);
+            for (int i = 9; i < 3009; i++) {
+                assertEquals('p', all[i]);
+            }
+        } finally {
+            channel.close();
+        }
+    }
+
+    /** A login broken off half way leaves neither buffer behind, however the channel ends. */
+    @Test
+    void aCredentialNeverSentIsFreedWithTheChannel() throws Exception {
+        for (boolean release : new boolean[] {false, true}) {
+            MyChannel channel = MyChannel.over(new Sent());
+            channel.nextPacketCarriesTheCredential();
+            channel.beginPacket().putZeroes(20);
+            List<WireBuffer> buffers = buffers(channel);
+            assertEquals(3, buffers.size(), "the two of a channel and the one in secret memory");
+            if (release) {
+                channel.release();
+            } else {
+                channel.close();
+            }
+            for (WireBuffer buffer : buffers) {
+                assertThrows(IllegalStateException.class, () -> buffer.segment().get(
+                        java.lang.foreign.ValueLayout.JAVA_BYTE, 0), "a buffer outlived it");
+            }
+        }
+    }
+
+    /** A buffer that already holds something is not exchanged: the packets would change places. */
+    @Test
+    void whatWaitsToBeSentGoesFirst() throws Exception {
+        Sent sent = new Sent();
+        MyChannel channel = MyChannel.over(sent);
+        try {
+            channel.beginPacket().putByte((byte) 7);
+            channel.end();
+            channel.nextPacketCarriesTheCredential();
+            channel.beginPacket().putByte((byte) 8);
+            channel.end();
+            channel.flush();
+            byte[] all = sent.bytes.toByteArray();
+            assertEquals(10, all.length);
+            assertEquals(7, all[4]);
+            assertEquals(8, all[9]);
+        } finally {
+            channel.close();
+        }
+    }
 }

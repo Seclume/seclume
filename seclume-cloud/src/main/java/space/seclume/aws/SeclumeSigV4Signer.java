@@ -345,7 +345,10 @@ final class SeclumeSigV4Signer implements HttpSigner<AwsCredentialsIdentity> {
         String path = encodedPath == null || encodedPath.isEmpty() ? "/" : encodedPath;
         if (normalize) {
             boolean trailing = path.endsWith("/") && path.length() > 1;
-            path = URI.create(path).normalize().getRawPath();
+            // With a host in front: alone, a path that begins with two slashes has its first
+            // part taken for one, and another path was signed than the one that is sent.
+            path = URI.create("https://host" + (path.startsWith("/") ? "" : "/") + path)
+                    .normalize().getRawPath();
             if (trailing && !path.endsWith("/")) {
                 path = path + "/";
             }
