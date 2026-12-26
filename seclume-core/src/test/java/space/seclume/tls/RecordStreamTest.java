@@ -391,6 +391,29 @@ class RecordStreamTest {
         }
     }
 
+    /** What a secret manager answers is a secret: opened into memory no other process can read. */
+    @Test
+    void theAnswersOfASecretManagerAreOpenedInSecretMemory() throws Exception {
+        for (boolean secrets : new boolean[] {false, true}) {
+            Script script = new Script();
+            Transport transport = (Transport) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] {Transport.class},
+                    (proxy, method, args) -> method.getName().equals("carriesSecrets") ? secrets
+                            : method.invoke(script, args));
+            try (RecordStream stream = new RecordStream(transport);
+                 Arena arena = Arena.ofConfined()) {
+                java.lang.reflect.Field field = RecordStream.class.getDeclaredField("opened");
+                field.setAccessible(true);
+                MemorySegment opened = (MemorySegment) field.get(stream);
+                opened.set(ValueLayout.JAVA_BYTE, 0, (byte) 1);
+                if (space.seclume.internal.SecretMemory.inUse()) {
+                    assertEquals(secrets ? 0 : 1, space.seclume.internal.OwnMemory.read(
+                            opened.address(), arena.allocate(1)), "secrets " + secrets);
+                }
+            }
+        }
+    }
+
     @Test
     void closeClosesBothKeysAndFreesTheBuffers() throws IOException {
         RecordProtection read = protection();

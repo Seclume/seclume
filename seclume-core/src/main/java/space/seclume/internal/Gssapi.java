@@ -142,7 +142,7 @@ public final class Gssapi {
                         "the service name " + principal + " was refused");
                 name = out.get(ADDRESS, 0);
             } catch (RuntimeException | Error refused) {
-                arena.close();                         // nobody gets this context to close it
+                arena.close(); // mutation-equivalent: nobody gets this context to close it, nor to see that it is not
                 throw refused;
             }
         }
