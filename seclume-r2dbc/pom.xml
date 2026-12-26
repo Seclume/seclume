@@ -20,7 +20,7 @@
 
   <properties>
     <r2dbc.version>1.0.0.RELEASE</r2dbc.version>
-    <reactor.version>3.9.0</reactor.version>
+    <reactor.version>3.9.1</reactor.version>
   </properties>
 
   <dependencies>
@@ -92,7 +92,7 @@
     <dependency>
       <groupId>org.springframework</groupId>
       <artifactId>spring-jdbc</artifactId>
-      <version>7.1.0</version>
+      <version>7.1.1</version>
       <scope>test</scope>
     </dependency>
     <!-- Spring's DatabaseClient over the pool, as WebFlux uses it
@@ -100,7 +100,7 @@
     <dependency>
       <groupId>org.springframework</groupId>
       <artifactId>spring-r2dbc</artifactId>
-      <version>7.1.0</version>
+      <version>7.1.1</version>
       <scope>test</scope>
     </dependency>
     <dependency>

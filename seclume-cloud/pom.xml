@@ -24,8 +24,8 @@
     module.</description>
 
   <properties>
-    <aws.sdk.version>2.61.1</aws.sdk.version>
-    <google-auth.version>1.60.0</google-auth.version>
+    <aws.sdk.version>2.61.6</aws.sdk.version>
+    <google-auth.version>1.61.0</google-auth.version>
   </properties>
 
   <dependencyManagement>

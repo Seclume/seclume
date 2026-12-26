@@ -18,7 +18,7 @@
     in the configuration.</description>
 
   <properties>
-    <micronaut.version>4.10.26</micronaut.version>
+    <micronaut.version>4.10.28</micronaut.version>
   </properties>
 
   <dependencyManagement>

@@ -26,11 +26,11 @@
 
   <properties>
     <kafka.version>4.4.0</kafka.version>
-    <amqp-client.version>5.38.0</amqp-client.version>
+    <amqp-client.version>5.39.0</amqp-client.version>
     <jnats.version>2.27.0</jnats.version>
     <jedis.version>8.1.0</jedis.version>
     <lettuce.version>7.9.0.RELEASE</lettuce.version>
-    <spring.boot.version>4.2.0</spring.boot.version>
+    <spring.boot.version>4.2.1</spring.boot.version>
   </properties>
 
   <dependencyManagement>
