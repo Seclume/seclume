@@ -372,7 +372,7 @@ class LocalR2dbcFourDatabasesTest {
             List<Long> counts = new java.util.ArrayList<>();
             for (String sql : all) {
                 io.r2dbc.spi.Statement statement = c.createStatement(sql);
-                if (sql == insert) {
+                if (sql.equals(insert)) {
                     statement.returnGeneratedValues("id");
                 }
                 counts.add(Flux.from(statement.execute()).concatMap(Result::getRowsUpdated)

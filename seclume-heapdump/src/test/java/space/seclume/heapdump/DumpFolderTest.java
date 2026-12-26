@@ -401,10 +401,11 @@ class DumpFolderTest {
                             : new IllegalArgumentException("mine");
                 })) {
             assertEquals(0, watch.checkNow());
-            for (int i = 1; i <= 2; i++) {
-                Files.write(folder.resolve("java_pid" + i + ".hprof"), dump("ghp_" + alnum(36), true));
+            for (long left = 1; left >= 0; left--) {
+                Files.write(folder.resolve("java_pid" + left + ".hprof"),
+                        dump("ghp_" + alnum(36), true));
                 long until = System.nanoTime() + 20_000_000_000L;
-                while (told.getCount() > 2 - i && System.nanoTime() < until) {
+                while (told.getCount() > left && System.nanoTime() < until) {
                     Thread.sleep(20);
                 }
             }

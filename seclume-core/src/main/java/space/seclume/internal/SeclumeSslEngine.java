@@ -419,7 +419,7 @@ public final class SeclumeSslEngine extends SSLEngine {
             int from = dst.position();
             boolean guarded = outgoing instanceof Incoming guard && guard.guarding();
             int read = guarded || several
-                    ? readAside(dsts, offset, length, holds, guarded) : held.layer.read(dst);
+                    ? readAside(dsts, offset, holds, guarded) : held.layer.read(dst);
             if (read < 0) {
                 inboundDone = true;
                 return new SSLEngineResult(Status.CLOSED, HandshakeStatus.NOT_HANDSHAKING,
@@ -444,7 +444,7 @@ public final class SeclumeSslEngine extends SSLEngine {
      * that has to be masked first, as they may be arrays on the heap, or one that does not fit
      * into the first of them.
      */
-    private int readAside(ByteBuffer[] dsts, int offset, int length, int holds, boolean guarded)
+    private int readAside(ByteBuffer[] dsts, int offset, int holds, boolean guarded)
             throws IOException {
         try (SecretScope landing = SecretScope.allocateConfined(Math.max(1, holds))) {
             ByteBuffer into = landing.segment().asSlice(0, Math.max(1, holds)).asByteBuffer();

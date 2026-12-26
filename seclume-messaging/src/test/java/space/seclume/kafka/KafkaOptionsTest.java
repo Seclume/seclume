@@ -20,8 +20,8 @@ class KafkaOptionsTest {
     private static Map<String, String> options(String... namesAndValues) {
         Map<String, String> options = new HashMap<>(Map.of("provider", "file", "path",
                 "/run/secrets/kafka"));
-        for (int i = 0; i < namesAndValues.length; i += 2) {
-            options.put(namesAndValues[i], namesAndValues[i + 1]);
+        for (int i = 1; i < namesAndValues.length; i += 2) {
+            options.put(namesAndValues[i - 1], namesAndValues[i]);
         }
         return options;
     }

@@ -25,17 +25,17 @@ public final class UrlOptions extends LinkedHashMap<String, String> {
     private static final long serialVersionUID = 1L;
 
     /** The names that were asked for, as they are written here. */
-    private final transient Set<String> asked;
+    private final transient Set<String> asked = new HashSet<>();
     /** Which option of the URL a name is, counted from one. */
-    private final transient Map<String, Integer> places;
+    private final transient Map<String, Integer> places = new HashMap<>();
 
     private UrlOptions() {
-        this(new HashSet<>(), new HashMap<>());
     }
 
-    private UrlOptions(Set<String> asked, Map<String, Integer> places) {
-        this.asked = asked;
-        this.places = places;
+    /** The same options: whoever reads from the one has read from the other. */
+    @Override
+    public UrlOptions clone() {
+        return (UrlOptions) super.clone();
     }
 
     /** Of {@code name=value&...}, percent-decoded; a {@code +} is a blank, as in a form. */
@@ -126,8 +126,7 @@ public final class UrlOptions extends LinkedHashMap<String, String> {
      */
     public static Map<String, String> with(Map<String, String> options, String name, String value) {
         Map<String, String> same = options instanceof UrlOptions watched
-                ? new UrlOptions(watched.asked, watched.places) : new LinkedHashMap<>();
-        same.putAll(options);
+                ? watched.clone() : new LinkedHashMap<>(options);
         same.put(name, value);
         return same;
     }

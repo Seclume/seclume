@@ -1775,7 +1775,7 @@ public final class TdsSession implements AutoCloseable {
                     // The very next row already needs another shape.
                     unprepare(prepared.handle());
                     prepared.handle = 0;
-                    counts[at] = prepExec(prepared, sql, parameters);
+                    counts[start] = prepExec(prepared, sql, parameters);
                     at++;
                     batchAnswered = at;
                     flushPending();

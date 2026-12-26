@@ -2751,7 +2751,8 @@ public final class MySession implements AutoCloseable {
         Prepared statement = prepareCached(sql);
         flushPipeline();
         long[] counts = new long[count]; // seclume-allow: update counts, not a secret
-        batchKeys = new long[count]; // seclume-allow: auto_increment values, not a secret
+        long[] keys = new long[count]; // seclume-allow: auto_increment values, not a secret
+        batchKeys = keys;
         int at = 0;
         SQLException failure = null;
         SQLException refused = null;
@@ -2801,22 +2802,20 @@ public final class MySession implements AutoCloseable {
                     break;                           // refused, and nothing is in the buffer
                 }
                 channel.flush();
-                long[] keys = new long[sent]; // seclume-allow: auto_increment values, not a secret
-                for (int i = 0; i < sent; i++) {
+                for (int row = start; row < at; row++) {
                     try {
-                        channel.answersToCome(sent - i);
+                        channel.answersToCome(at - row);
                         readResult(null, true);
-                        counts[start + i] = affectedRows;
-                        keys[i] = lastInsertId;
+                        counts[row] = affectedRows;
+                        keys[row] = lastInsertId;
                     } catch (SQLException e) {
                         if (failure == null) {
                             failure = e;
                         }
-                        counts[start + i] = java.sql.Statement.EXECUTE_FAILED;
+                        counts[row] = java.sql.Statement.EXECUTE_FAILED;
                     }
                 }
                 channel.answersToCome(0);
-                System.arraycopy(keys, 0, batchKeys, start, sent);
             }
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);

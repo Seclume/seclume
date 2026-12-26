@@ -48,8 +48,8 @@ class TrustChoicePinTest {
 
     private static TrustChoice.Choice of(String url, String... properties) throws SQLException {
         Properties given = new Properties();
-        for (int i = 0; i < properties.length; i += 2) {
-            given.setProperty(properties[i], properties[i + 1]);
+        for (int i = 1; i < properties.length; i += 2) {
+            given.setProperty(properties[i - 1], properties[i]);
         }
         return TrustChoice.of(url, given);
     }
