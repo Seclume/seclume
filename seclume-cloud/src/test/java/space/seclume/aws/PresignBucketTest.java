@@ -33,7 +33,7 @@ class PresignBucketTest {
     void aPresignedUrlCannotBePointedElsewhereThroughTheBucket(@TempDir Path directory)
             throws Exception {
         SeclumeS3Presigner presigner = SeclumeS3Presigner.of(SecretKeyFile.spec("AKIAEXAMPLE",
-                SecretKeyFile.make(directory)) + "&region=eu-central-1");
+                SecretKeyFile.make(directory)));
         assertThrows(IllegalArgumentException.class,
                 () -> presigner.presignGet("evil.example#", "report.pdf", Duration.ofMinutes(5)));
     }
@@ -42,7 +42,7 @@ class PresignBucketTest {
     @Test
     void aBucketWithADotGoesIntoThePath(@TempDir Path directory) throws Exception {
         SeclumeS3Presigner presigner = SeclumeS3Presigner.of(SecretKeyFile.spec("AKIAEXAMPLE",
-                SecretKeyFile.make(directory)) + "&region=eu-central-1");
+                SecretKeyFile.make(directory)));
         java.net.URL dotted = presigner.presignGet("my.reports", "a/b.pdf", Duration.ofMinutes(5));
         assertEquals("s3.eu-central-1.amazonaws.com", dotted.getHost());
         assertEquals("/my.reports/a/b.pdf", dotted.getPath());

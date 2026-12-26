@@ -433,10 +433,13 @@ public final class SecretMasker implements AutoCloseable {
         }
         retiring.keySet().retainAll(kept.keySet());
         byLabel = kept;
-        incomplete = missing;
+        if (missing) {
+            incomplete = true;                      // and complete only once what was read is used
+        }
         // Longest first: where two overlap, the longer one wins.
         next.sort(Comparator.comparingInt(Form::length).reversed());
         if (index != Index.FORGOTTEN && sameForms(index.forms(), next)) {
+            incomplete = missing;
             return;                                 // as nearly always: nothing was rotated
         }
         Index made = Index.of(next, base(), form -> cover(form.tag()));
@@ -449,6 +452,7 @@ public final class SecretMasker implements AutoCloseable {
         } finally {
             wiping.unlockWrite(stamp);
         }
+        incomplete = missing;
     }
 
     /** The secret's forms - itself as UTF-16, its Base64 - kept as fingerprints and tags. */

@@ -68,14 +68,14 @@ class JdbcUrlRedactEdgeTest {
         redacts("jdbc:x://app:zl?Question@db/x?user=y", "jdbc:x://app:?@db/x?user=?");
         // Where the password ends is a guess then: at the last @ there is.
         redacts("jdbc:x://app:zl?a?b/c@db?user=y@z", "jdbc:x://app:?");
-        redacts("jdbc:x://app:zl?hun=2@db:5432/x?user=a", "jdbc:x://app:?@db:5432/x?user=?");
-        redacts("jdbc:x://app:zl?a=b?c=d@db/x", "jdbc:x://app:?@db/x");
+        redacts("jdbc:x://app:zl?hun=2@db:5432/x?user=a", "jdbc:x://app:?");
+        redacts("jdbc:x://app:zl?a=b?c=d@db/x", "jdbc:x://app:?");
         redacts("jdbc:x://u:5432/@x", "jdbc:x://u:?@x");
         // A server with its port is none, and neither is an address.
         redacts("jdbc:x://db:5432/x?user=a@b", "jdbc:x://db:5432/x?user=?");
         redacts("jdbc:x://db:5432?user=a@b", "jdbc:x://db:5432?user=?");
         redacts("jdbc:x://a:1,b:2/x?user=a@b", "jdbc:x://a:1,b:2/x?user=?");
-        redacts("jdbc:x://db:1433;x=y?user=a@b", "jdbc:x://db:1433;x=??user=?");
+        redacts("jdbc:x://db:1433;x=y?user=a@b", "jdbc:x://db:1433;x=?");
         redacts("jdbc:x://[::1]?user=a@b", "jdbc:x://[::1]?user=?");
         redacts("jdbc:x://db?user=a@b", "jdbc:x://db?user=?");
         redacts("jdbc:x://db/path:a@b", "jdbc:x://db/path:?@b");
