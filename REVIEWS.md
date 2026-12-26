@@ -1298,7 +1298,7 @@ real ones in CI only. Windows and macOS paths were read and not run.
 - `Indexes`, `Bsons`, `SeclumeDatabase` and `EncryptedFields` of the MongoDB driver, and the changes
   of #433.
 
-## Round 24 - 24 and 25 December 2026
+## Round 24 - 24 to 26 December 2026
 
 The changes of round 23 were read again, and with them the whole repository in six parts, each by a
 reader of its own: the core with round 23's changes, PostgreSQL beside pgjdbc, the other drivers with
@@ -1310,6 +1310,11 @@ The fixes were then read by three more, one for the drivers beside pgjdbc and th
 for the rest of the changes with field encryption and R2DBC, and one for the modules read least, the
 platform code and the workflows. What they found is numbered 41 to 69. Seven of those came in
 with the first fixes and were never released: 41, 42, 43, 45, 46, 53 and 57.
+
+Four more read what had not been read, and the fixes again: the algorithms and the key exchange
+against other implementations, messaging with mail and SSH, the TLS engine with the HTTP parts and the
+tools, and the drivers with the hand-over. What they found is numbered 70 to 101. 74 came in with
+this round and was never released.
 
 All are fixed in [#436](https://github.com/Seclume/seclume/pull/436), each with a test; 68 and 69 are a
 workflow and a text.
@@ -1385,10 +1390,43 @@ workflow and a text.
 | 67 | Keys in PEM files | A key behind another block, as `openssl ecparam -genkey` writes it, was refused as encrypted. | low |
 | 68 | CI | A gate that was renamed was not named as changed. | process |
 | 69 | Admission chart | That a chart rendered without the cluster makes a new CA each time was written nowhere. | low |
+| 70 | Secrets | The blocks an algorithm works in, the pads of an HMAC key, the packet of a login and a record before its encryption lay in ordinary native memory for a moment. Root could read a password there although it was kept in secret pages; the crash job did, in one run of many. All of it is secret memory now. | medium |
+| 71 | Trust | An empty `tlsPin` or `tlsRootCert`, as a placeholder that resolved to nothing leaves it, counted as not given: with `tls=require` the server was not authenticated. It is refused. | medium |
+| 72 | HTTP, Redis, Kafka, NATS, RabbitMQ, mail | A misspelt option was dropped without a word. With `tls-pin=` a request with its token went to any server with a public certificate, `redis://` with a pin sent the password in the clear, and with `token-url` misspelt Kafka's broker got the client secret. Unknown, empty and repeated options are refused now, by their place and never by what was written. | medium |
+| 73 | TLS | With a pin the client's certificate and a signature of its key went out before the pin was compared. It is compared at the server's certificate now. | low |
+| 74 | PostgreSQL | A batch with generated keys behind a session context read its keys with the column of the `set_config` before it and lost the connection. | high |
+| 75 | MariaDB | A change of database by dynamic SQL was not noticed. The pool's next borrower was in the other tenant's database, and kept plans went on in the one before. | high |
+| 76 | Hand-over | A connection adopted from a server with `autocommit=0` committed nothing after its first return to the pool. An empty pool took the level of the first session it adopted for its default. On PostgreSQL the taker could not choose a level when auto-commit was off, and did not know its database. | high |
+| 77 | PostgreSQL | After a rollback to a savepoint of the transaction before, the work that followed committed by itself with auto-commit off. | medium |
+| 78 | PostgreSQL | Notifications a borrower had listened for were there for the next one. | medium |
+| 79 | Read-write split | With `readYourWrites` and auto-commit off, `commit()` left a new transaction open. | medium |
+| 80 | HTTP | A token endpoint that took connections and said nothing stopped every request, though the token in hand was good; number 55 did not cover it. | medium |
+| 81 | RabbitMQ, NATS | An idle RabbitMQ connection was closed after 15 seconds, a quarter of the heartbeat, and a quiet NATS connection after a minute. Closing a NATS connection waited for a write nobody took. | high |
+| 82 | NATS, RabbitMQ, Lettuce | A password the server repeats in its error reached the heap, the exception and the log. With Lettuce the password stayed in a buffer that Netty used again. | medium |
+| 83 | Messaging, HTTP | TLS 1.2 was taken where only 1.3 was allowed, and the socket said 1.3. | medium |
+| 84 | Redis, NATS, RabbitMQ, mail | A host completed from the search list got no password, as in Kubernetes. NATS did not go on to a server with a certificate of its own. RabbitMQ and the mail stores ignored the address the application named. With Jedis' client-side cache changed values were still served. | medium |
+| 85 | SSH | With Bouncy Castle on the class path no login through Apache SSHD worked. | medium |
+| 86 | Log masking | The number the fingerprints of the secrets are made with lay on the heap beside them, so a guess could be checked against a heap dump. Both are in native memory. | medium |
+| 87 | Flight recordings | A redacted copy still held secrets made of digits only, the second value of an argument given twice, and `--name value` with a blank, and was said to hold none. | medium |
+| 88 | TLS engine | An engine nobody closed kept its keys and 50 KB for good. Clients rely on the garbage collector there, the JDK's own among them. | medium |
+| 89 | seclume-verify | A password behind `;`, or with a `/` in it, was printed in the first line of the report. | medium |
+| 90 | HTTP | A secret with a line break went into the head of a request as it was. A WebSocket hung after the upgrade. A chunked body was cut into a record for each piece, and waited 45 ms for the last. | medium |
+| 91 | MySQL | A server could send an RSA key of any size: encrypting the password with it took 40 seconds. | low |
+| 92 | Secret memory | A Diffie-Hellman exchange held 270 KB of it where 2 KB do. A block was lost when its arena refused, and free chunks of one size were of no use to another, so that `seclume.secretmem=required` could refuse with room left. | low |
+| 93 | TLS engine | An answer that is no TLS was waited on until the time-out, the alert for a refused certificate never left, and only the first of several buffers was filled. | low |
+| 94 | SCRAM, JWT, keys | SCRAM answered a mandatory extension it did not know. The JWT check took a name twice, a name with escapes and text behind the token. A client key as `openssl ecparam -genkey` writes it was refused. The client's certificate went to servers that asked for another authority's. | low |
+| 95 | Drivers | `MariaDB Enterprise` was not known as MariaDB. A `COPY` in a prepared batch cost the PostgreSQL connection. After a failure in a transaction begun as text, the reason was hidden behind `25P02`. | low |
+| 96 | Pool | An `Error` out of a listener left the connection borrowed for good. | low |
+| 97 | TLS | Closing a connection that had been handed on waited for a reader. | low |
+| 98 | Field encryption | A rotation took the padding off where the column no longer named it, and with it hid nothing of the length. | low |
+| 99 | Kubernetes, Kafka | The path of the API server's address was dropped, and a password in it kept. A `client.id` beginning with `seclume-kafka-` failed every login. | low |
+| 100 | Heap dumps, logs | The search for unknown secrets cut long tokens and passed over letters outside ASCII. Log4j's `%wEx` was judged as unmasked. A very long line was withheld where secret memory was short. | low |
+| 101 | Frameworks, tools | A misspelt setting of a key ring was dropped in Helidon, Micronaut and Quarkus. `--audit-verify` said of an empty log that it holds. The Kerberos client left memory behind after a failure. | low |
 
-Two causes stand out. In the drivers, something that depends on more than the statement's text - the
-types bound, the database, the schema, the role - was kept under the text alone. And in the tools and
-switches, "not looked at" was reported as "nothing found".
+Three causes stand out. In the drivers, something that depends on more than the statement's text - the
+types bound, the database, the schema, the role - was kept under the text alone. In the tools,
+"not looked at" was reported as "nothing found". And an option nobody knew was dropped without a
+word, so that what it should have protected went without.
 
 ### Speed
 
@@ -1404,6 +1442,15 @@ One run each on a machine with two cores:
 | MySQL, choosing the database it is in already, 20 times with five statements | 220 round trips | 120 |
 | PostgreSQL, allocated for 10 000 rows with a timestamp | 3.4 MB | 2.0 MB |
 | MySQL, the same | 3.0 MB | 1.8 MB |
+| MySQL batch of 1000 rows over TLS on the same machine | 22.8 ms | 12.4 ms |
+| PostgreSQL, the same, allocated | 979 KB | 890 KB |
+| HTTP, a chunked body of two pieces written at once | 46 ms | 0.6 ms |
+| Memory held by 200 TLS engines that were dropped | 10 MB | none |
+
+Everything else was measured against the state before the round, seven runs in turns: login, a
+prepared statement with and without its preparation, a plain statement, 5000 rows by typed getters
+and by `getObject`. PostgreSQL and MySQL are level or faster in all of them. A login
+allocates a quarter less, although what it works in is secret memory now.
 
 The third and the fourth closed a shared arena for each call, which makes every thread of the process
 stop for a moment. The batch of 1000 rows took 58 ms before this round: the fix of number 1 made it slow.
@@ -1419,8 +1466,13 @@ stop for a moment. The batch of 1000 rows took 58 ms before this round: the fix 
   exception that is no `SQLException`.
 - R2DBC: `$1` used twice in a statement goes as two parameters, and `declare @n` is taken for one.
 - MySQL: the keys of an insert of several rows are asked for before another insert, or there is one only.
-- PostgreSQL allocates 700 bytes more for each execution than before this round, for the types of the
+- PostgreSQL allocates 300 to 400 bytes more for each execution than before this round, for the types of the
   parameters. No difference in time could be measured.
+- A secret that is written to the log in two calls, a half with each, is not masked.
+- A JDBC URL's unknown options are warned of and not refused, as pools and frameworks put their own
+  beside them. A client's URL is strict.
+- TLS keys inside OpenSSL's own structures are in ordinary memory, as before
+  ([THREAT-MODEL.md](THREAT-MODEL.md), A5).
 - The TLS stack reads the header and the body of a record with a call each. Reading ahead took ten
   thousand rows from 180 calls to 37 and little off the time; a hand-over would have to know what was
   read ahead.
@@ -1434,7 +1486,7 @@ stop for a moment. The batch of 1000 rows took 58 ms before this round: the fix 
 
 ### Reviewed, nothing found
 
-The first six readers did not write down what they found sound. The three after them did. Run, not
+The first six readers did not write down what they found sound. The ones after them did. Run, not
 only read:
 
 - PostgreSQL beside pgjdbc: 84 forms of statements and 1922 combinations of `setObject`, results with a
@@ -1446,6 +1498,18 @@ only read:
   forms of 20 000 secrets.
 - `seclume-keys` with a certificate and a key exchanged in either order, and with half a file.
 - The admission server at the size of the chart, with 10 000 connections that say nothing.
+- The algorithms beside the JDK, Bouncy Castle and OpenSSL: 500 000 comparisons, no difference. The
+  key exchange against a scripted server that is no part of seclume: 374 cases of versions,
+  groups, key shares, order and repetition of messages, signatures and records, none accepted
+  that had to be refused. 4.9 million records with writers, readers and hand-overs at once: no nonce twice.
+- Certificate chains beside `openssl verify` and JSSE, host names beside the JDK's check.
+- Hand-overs: 31 000 random operations on two connections, one of them moved 6000 times, on
+  PostgreSQL, MySQL and MariaDB. What differed is fixed above.
+- Session contexts: 845 random walks with commits and rollbacks in every form, compared with the server.
+- Heap and memory after logins with Jedis, Lettuce, NATS, RabbitMQ, IMAP and POP3: none of eight
+  passwords in the heap dump or in the 311 MB of the process that can be read, but for Lettuce's (82).
+- 15 000 SSH signatures and 5400 tokens checked by the JDK; 24 certificate rotations under load.
+- 6000 random values through the field encryption, altered and moved to other columns and contexts.
 
 By reading: confined scopes and their 37 callers, the access log, PKCS#11, the MongoDB changes, field
 encryption in documents and JPA, LDAP and the mail logins, the Kafka, Redis, NATS and RabbitMQ parts,
@@ -1456,8 +1520,10 @@ workflows.
 
 - Windows and macOS were not run here. SQL Server, Oracle and MongoDB were checked against scripted
   servers, and against real ones in CI only; so were the starter's and the metrics' changes.
-- No broker was run. Several classes of the messaging module, the stores for IMAP and POP3,
-  `SeclumeSslEngine`, `SecretMasker` and the detectors were not read again.
+- No broker was run: the messaging clients, the mail stores and SSH spoke to scripts and to
+  SSHD's own server. Kafka's client was not built here; its login modules were driven directly.
+- PKCS#11, the certificate store and the kernel's AES were read. OkHttp, gRPC, JGit, Logback,
+  Quarkus and Micronaut run in CI only.
 - The long workflows were searched for the points above, not read line by line.
 
 ## The next review

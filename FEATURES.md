@@ -1219,7 +1219,9 @@ sasl.jaas.config=space.seclume.kafka.SeclumeOAuthBearerLoginModule required \
 - **The engine factory**, `SeclumeSslEngineFactory`, always checks the broker's certificate and
   host name. It trusts `ssl.truststore.location` (PEM, JKS or PKCS12) or
   `ssl.truststore.certificates` if one is set, and otherwise the JVM's store;
-  `seclume.tls.pin=sha256/...` pins the broker's key. It speaks TLS 1.3 only.
+  `seclume.tls.pin=sha256/...` pins the broker's key. It speaks TLS 1.3, and TLS 1.2 with a
+  broker that has nothing newer; `ssl.enabled.protocols=TLSv1.3` keeps it to the first, and
+  `ssl.cipher.suites` is kept to as well.
   - Turning host name verification off (`ssl.endpoint.identification.algorithm=`) is refused.
   - Client certificates (`ssl.keystore.*`) are refused.
   - SCRAM also works over this engine.
@@ -1256,8 +1258,8 @@ from a heap buffer at every connect. Here Jedis gets no password. The factory op
 connection, sends `AUTH user password` from native memory, reads `+OK` and hands Jedis the
 socket. `rediss://` encrypts with seclume's own TLS 1.3 stack, with the certificate and host
 name checked (`tlsRootCert=`, `tlsPin=`). It does not use the JDK's TLS, because `AUTH` would
-then pass through JSSE's heap buffers. A server without TLS 1.3 cannot be reached this way, and
-a password in the URL is refused.
+then pass through JSSE's heap buffers. A server without TLS 1.3 gets the small TLS 1.2 profile
+([TLS.md](TLS.md)); `-Dseclume.tls.tls12=false` refuses it. A password in the URL is refused.
 
 Shown against Redis 8 (`LocalRedisTest`, server from `seclume-messaging/proof/redis/redis.sh`): an ACL
 user over plain TCP and over TLS 1.3 with a CA of its own, one connection and a pool, a wrong
@@ -1593,6 +1595,10 @@ that follow from it, are written from native memory. Everything after the login 
 client's own, so channels, confirms, consumers and automatic recovery work as usual, and every
 recovery is logged in the same way. A password set on the client is refused before it is
 sent. `amqps://` only. The token of RabbitMQ's OAuth 2 plugin goes in the same place.
+Brokers of a cluster that are given to `newConnection(List<Address>)` or to Spring's
+`addresses` are named in the URL, `cluster-hosts=mq-2.example.com,mq-3.example.com` (a host, a
+`.suffix` or `*`): each is checked by its own name. An address that is not named there is
+refused, and gets no password.
 `RabbitBrokerTest` runs against a real broker in CI: publish and receive, Spring AMQP, a wrong
 password, recovery after the broker drops the connection, and the heap proof with its control.
 
@@ -1797,6 +1803,8 @@ SshClient client = SeclumeSsh.withIdentity(SshClient.setUpDefaultClient(),
 
 - **Keys with SSHD:** RSA (`rsa-sha2-256/512`) and ECDSA on P-256, P-384 and P-521, in any
   of the formats above, including OpenSSH's.
+- **Bouncy Castle** may be on the class path. SSHD prefers it for every algorithm; with a key of
+  seclume's it uses seclume's provider.
 - **Ed25519, and JSch:** SSHD signs Ed25519 only with the key classes of `net.i2p` or Bouncy
   Castle, which cannot stand in for a key held by OpenSSL. JSch (the maintained fork, also used
   by Apache Camel's SFTP) takes an identity that signs by itself: `SeclumeJschIdentity.add(jsch,
@@ -1829,6 +1837,11 @@ try (Connection nc = SeclumeNats.connect(
   `SeclumeNats.authHandler(...)` gives the same as an `AuthHandler` for your own `Options`.
 - **Password and token** (`user=`, `auth=token`): the client is given a placeholder, and the
   secret is written into the `CONNECT` line from native memory on its way into seclume's TLS 1.3.
+- **A cluster:** the client learns its servers from the first one. Each needs a certificate for the
+  URL's host, or is named in `cluster-hosts=` (a host, a `.suffix` or `*`) and is then checked by
+  its own name.
+- **Time limits:** `connectTimeout`, and `timeout` for a read, none by default: the client's pings
+  find a dead server.
 - The official client keeps the seed as `byte[]`/`char[]` and the password in its `Options` for
   the life of the connection. A heap-dump test shows neither here. Tested against a stand-in NATS
   server; not yet against a live one in CI.

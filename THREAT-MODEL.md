@@ -106,7 +106,10 @@ answers seclume.
     settings. Where the kernel has none, that is said once, and the next two points apply.
     A secret file on a file system that cannot read into such pages (9p as in Docker Desktop's
     bind mounts, FUSE, NFS with direct I/O) passes through a page of ordinary memory, wiped
-    after the copy; anywhere else it does not.
+    after the copy; anywhere else it does not. What a login works in is there as well: the
+    blocks of a hash, the pads of an HMAC key, the packet with the password and the TLS record
+    before its encryption. The crash job reads the process forty times during logins and looks
+    for the password: as it is, as SQL Server is sent it, and in an HMAC's pads.
   - Otherwise secret pages are locked (`mlock`/`VirtualLock`) so they do not go to swap, and
     marked `MADV_DONTDUMP` so they stay out of core dumps.
   - By default, before its first secret, the process is closed to other processes of the same

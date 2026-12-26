@@ -405,11 +405,13 @@ not its name - and a recording needs no secret named:
 - **The recording names its own.** A value whose name says secret - `password`, `passwd`,
   `pwd`, `passphrase`, `secret`, `token`, `credential`, `authorization`, `bearer`, an API,
   access, private, client, signing, encryption or master key - is looked for as a named
-  secret. That covers the environment, the system properties and `-Dname=value`/`--name=value`
-  arguments; the check reports it as `environment variable DB_PASSWORD (in the recording)`,
+  secret. That covers the environment, the system properties and the arguments `-Dname=value`,
+  `--name=value` and `--name value`, each value of one given twice; the check reports it as `environment variable DB_PASSWORD (in the recording)`,
   never with its value. A name that says where a secret is (`..._FILE`, `..._PATH`, `..._DIR`,
-  `..._URL`, `..._NAME`, ...) is not one, nor are `PWD` and `OLDPWD`; a value that is
-  shorter than 4 characters, a number, `true`, `false`, `none` or masked already is not taken.
+  `..._URL`, `..._NAME`, ...) is not one, nor are `PWD` and `OLDPWD`, nor is
+  a value `true`, `false`, `none` or masked already. A value shorter than 4 characters, or a number
+  shorter than 6 digits, would be found all over the file: it is not looked for, and is named as
+  `NOT LOOKED FOR` - it stays in a redacted copy too.
 - **Everything else as in a dump.** Named secrets and `--discover` find what an event recorded
   - a token in an exception's message, a password in a JDBC URL - anywhere in the file.
 - **In place.** Each occurrence becomes `*` of the same length, so every chunk keeps its size
@@ -536,9 +538,9 @@ seclume.logging.refresh-interval=5m
 **To look for a secret, the masker does not keep it.** A filter configured with the password
 holds the password - a `String` on the heap for as long as the application runs. Here each
 secret is read once into locked native memory and kept as two numbers: a rolling fingerprint
-of its characters and an HMAC-SHA-256 tag, both keyed with 32 random bytes that never leave
-locked native memory. A heap dump of the process holds neither the secret nor a hash anybody
-could guess against; the tests prove the first with a heap dump. A log line is scanned with the
+of its characters and an HMAC-SHA-256 tag, both keyed with 32 random bytes. All of it, the
+fingerprints included, stays in locked native memory. A heap dump of the process holds neither
+the secret nor a hash anybody could guess against; the tests prove the first with a heap dump. A log line is scanned with the
 fingerprint over every window as long as a secret, and a window that matches is confirmed by
 its tag.
 
@@ -548,7 +550,8 @@ its tag.
   base64(user:password)` whatever the user, the one or two characters the password shares with
   its neighbours left; percent-encoded, as in a JDBC URL or a form; JSON-escaped; with XML's
   and HTML's character references, as an XML formatter or layout writes it. Secrets
-  shorter than six characters are not looked for: they would mask ordinary words.
+  shorter than six characters are not looked for: they would mask ordinary words. Nor is a
+  secret found that is written in parts, one half with this call and the other with the next.
 - **What it costs:** a line is scanned once as it stands, and once more decoded for each
   encoding it shows a sign of - a `%` or `+`, a backslash, an `&`. Each reading is linear in
   the line, and none is free: warmed up, a line of 200,000 `&` takes about 3.6 ms where one of

@@ -24,8 +24,10 @@ others need none.
 | **Batches of mixed kinds**: PostgreSQL announces the widest number type, MySQL keeps a plan for each kind (four at most). | `LocalParameterTypesTest`, `LocalKeysAndCallsTest`, `LocalParameterKindsTest` (MySQL). |
 | **Session context** on PostgreSQL ends with the transaction it was set in, however that ends (`PgSession.ready`). | `LocalSettingsAndCopyTest`; its test fails on the first version of this pull request. |
 | **MariaDB** before 11.1 and after a deadlock in an XA branch. | `XaRefusalTest`, `LocalMyXaTest`; run against 10.11 here, 11.4 and later in CI. |
-| **Points in time** by arithmetic (`LocalStamps`), the JDK's way near a change of the offset. | `LocalStampsTest`: every eleven hours from 1969 to 2101 in 14 zones. |
-| **Hand-over**: transaction status, limits, options, roles, database. | `DetachSeamTest`, `LocalSessionStateTest`, `AdoptRefusalTest`. |
+| **Points in time** by arithmetic (`LocalStamps`), the JDK's way near a change of the offset. | `StampsByArithmeticTest`: every eleven hours from 1969 to 2101 in 14 zones. |
+| **Hand-over**: transaction status, limits, options, roles, database, a transaction that has not begun, the server's auto-commit. | `DetachSeamTest`, `LocalSessionStateTest`, `AdoptRefusalTest`; random work on two connections, one of them handed over again and again, by hand. |
+| **MariaDB** says when the database of a session changes (`CLIENT_SESSION_TRACK`); the answers of a batch are read together. | `ChangesDatabaseTest`, `MySqlAnswersTest`, `ChannelMechanicsTest`, `TransportsTest`. |
+| **PostgreSQL**: a prepared text is rewritten once, keys behind a session context, savepoints that are gone, notifications. | `PlanLookupsTest`, `LocalKeysAndCallsTest`, `LocalNotificationTest`. |
 
 ## Security and what surrounds the drivers
 
@@ -40,6 +42,13 @@ others need none.
 | R2DBC: options, failed commits, lock wait limits, late results, placeholders. | `ProviderTest`, `PlaceholdersTest`, `LocalR2dbcFourDatabasesTest`. |
 | Field encryption: `Padding.formerly`; JPA converters follow the ring. | `PaddingTest`, `ConvertersTest`. |
 | Mail, metrics, PEM files, DPAPI. | `SmtpConnectionTest`, `PemKeysTest`, `DpapiEntropyTest`, `SeclumeMetricsTest` and `QueryMetricsTest` (CI). |
+| Secret memory for what hashes, HMACs, login packets and records work in; blocks that are given back. | `WorkingValuesInSecretMemoryTest` reads the process while each algorithm runs; `KeyMaterialInSecretMemoryTest`, `SecretMemoryTest`, `SecretMemoryArenaTest`, the crash job. |
+| Trust: pins at the server's certificate, empty ones refused, limits for a server's RSA key, SCRAM's `m=`. | `MutualTlsTest`, `TrustChoicePinTest`, `ServerKeyLimitsTest`, `ScramNonceTest`. |
+| Options of client URLs that nobody knows are refused (`UrlOptions`, `KnownHosts`, `DriverOptions`). | `UrlOptionsTest`, `KnownHostsTest`, `RedisUrlTest`, `KafkaOptionsTest`, `HttpSettingsTest`, `MailSettingsTest`. |
+| Messaging: idle connections, blocked writes, addresses, echoed passwords. | `NatsPortTest`, `AmqpStartOkTest`, `GuardedRepliesTest`, `RespReplyHandlerTest`, `RespPasswordSlotTest`. |
+| TLS engine and HTTP sockets: contract, versions, upgrades, one record for what was written at once. | `SeclumeSslEngineTest`, `CredentialSocketTest`, `HttpCredentialRewriterTest`, `SessionTokenFramingTest`. |
+| Masker and recordings: fingerprints in native memory, digits, second values. | `SecretMaskerTest`, `RecordingRedactionTest`, `DiscoveryTest`. |
+| JWT, keys, SSH with Bouncy Castle, Kubernetes. | `StrictTokenTest`, `ServerKeyTest`, `OneProviderTest`, `KubernetesClientTest` (CI). |
 | MongoDB. | `LostAnswerTest` (CI); the sharded and the removed server were run against a scripted topology by hand. |
 | Tools and switches: exit codes and refusals. | `AuditVerifyTest`, `PolicyTest`, `StrictLogRedactionTest`, `ConnectionDetailsTest`, `ClientAuthTrustTest` (CI). |
 
@@ -58,3 +67,9 @@ others need none.
 - `Transports.within`: a borrower waits a second at least for a server that is silent, also when its
   own time is over. A login that answers may finish late, so that a pool whose logins are slower than
   its timeout still fills.
+- `UrlOptions` refuses what was dropped before: a client URL with a stray option stops the start of an
+  application that ran with it. JDBC URLs only warn, as pools put options of their own there.
+- `SeclumeSslEngine` holds what it is made of by a `Cleaner` when nobody closes it; the action has no
+  reference to the engine.
+- The masker's fingerprints are in native memory, and a line is masked under a read that a refresh
+  invalidates: a line that was overtaken twice takes the lock.
