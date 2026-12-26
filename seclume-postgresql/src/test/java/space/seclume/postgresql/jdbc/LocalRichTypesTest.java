@@ -80,6 +80,31 @@ class LocalRichTypesTest {
     // ---- arrays -----------------------------------------------------------
 
     @Test
+    void slicedNumericArrayRejectsOverflowAndPreservesTheNextRow() throws SQLException {
+        try (Connection connection = connect();
+             Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery(
+                     "select array[0, 18446744073709551621, -3.75]::numeric[]")) {
+            assertTrue(rows.next());
+            Array array = rows.getArray(1);
+            BigDecimal large = new BigDecimal("18446744073709551621");
+            assertArrayEquals(new BigDecimal[] {large, new BigDecimal("-3.75")},
+                    (BigDecimal[]) array.getArray(2, Integer.MAX_VALUE));
+            try (ResultSet elements = array.getResultSet(2, Integer.MAX_VALUE)) {
+                assertTrue(elements.next());
+                assertEquals("22003", assertThrows(SQLException.class,
+                        () -> elements.getObject("VALUE", Long.class)).getSQLState());
+                assertEquals(large, elements.getBigDecimal(2));
+                assertTrue(elements.next());
+                assertEquals(-3, elements.getLong(2));
+                assertFalse(elements.next());
+            } finally {
+                array.free();
+            }
+        }
+    }
+
+    @Test
     void readsAnArrayOfEveryElementTypeItClaims() throws Exception {
         try (Connection connection = connect();
              Statement statement = connection.createStatement();

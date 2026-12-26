@@ -37,6 +37,23 @@ public final class TextNumber {
     private TextNumber() {
     }
 
+    /** Truncate towards zero, then check the range before narrowing to a long. */
+    static long whole(BigDecimal value) {
+        // Avoid expanding a large exponent just to discard the fraction or reject it.
+        long digits = (long) value.precision() - value.scale();
+        if (value.signum() == 0 || digits <= 0) {
+            return 0;
+        }
+        if (digits <= 19) {
+            try {
+                return value.setScale(0, java.math.RoundingMode.DOWN).longValueExact();
+            } catch (ArithmeticException tooLarge) {
+                // A nineteen-digit integer can still exceed either limit.
+            }
+        }
+        throw new NumberOutOfRange("out of range for a long");
+    }
+
     /**
      * The decimal integer written at {@code offset}, with an optional leading
      * minus.

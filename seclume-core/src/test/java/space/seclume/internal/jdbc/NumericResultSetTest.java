@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLDataException;
@@ -15,6 +17,29 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class NumericResultSetTest {
+    @Test
+    void checksTheWholePartBeforeNarrowingEvenAtExtremeScales() throws SQLException {
+        List<Object[]> values = List.of(new Object[] {new BigInteger("18446744073709551621")},
+                new Object[] {new BigDecimal("1E+2147483647")},
+                new Object[] {new BigDecimal("1E-2147483647")},
+                new Object[] {new BigDecimal("0E+2147483647")},
+                new Object[] {new BigDecimal("9223372036854775807.9")},
+                new Object[] {new BigDecimal("-9223372036854775808.9")});
+        try (var rows = new ListResultSet(new String[] {"n"}, new int[] {Types.NUMERIC},
+                new String[] {"numeric"}, values)) {
+            for (int i = 0; i < 2; i++) {
+                assertTrue(rows.next());
+                assertEquals("22003", assertThrows(SQLDataException.class,
+                        () -> rows.getLong(1)).getSQLState());
+            }
+            for (long expected : new long[] {0, 0, Long.MAX_VALUE, Long.MIN_VALUE}) {
+                assertTrue(rows.next());
+                assertEquals(expected, rows.getLong(1));
+                assertFalse(rows.wasNull());
+            }
+        }
+    }
+
     @Test
     void failedStringAndObjectConversionsLeaveTheCursorUsable() throws Exception {
         try (NumericRows rows = new NumericRows()) {

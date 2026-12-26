@@ -72,6 +72,12 @@ public final class ListResultSet extends ReadOnlyResultSet {
     @Override
     protected long longAt(int column) throws SQLException {
         Object value = current[column];
+        if (value instanceof BigDecimal decimal) {
+            return TextNumber.whole(decimal);
+        }
+        if (value instanceof java.math.BigInteger integer) {
+            return TextNumber.whole(new BigDecimal(integer));
+        }
         if (value instanceof Number number) {
             return number.longValue();
         }

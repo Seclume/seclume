@@ -71,7 +71,7 @@ final class PgArray implements java.sql.Array {
     public Object getArray(long index, int count) throws SQLException {
         List<Object> all = elements();
         int from = checkedStart(index, all.size());
-        return build(all, from, Math.min(from + Math.max(count, 0), all.size()));
+        return build(all, from, endOfSlice(from, count, all.size()));
     }
 
     @Override
@@ -94,7 +94,7 @@ final class PgArray implements java.sql.Array {
     public ResultSet getResultSet(long index, int count) throws SQLException {
         List<Object> all = elements();
         int from = checkedStart(index, all.size());
-        return resultSet(all, from, Math.min(from + Math.max(count, 0), all.size()));
+        return resultSet(all, from, endOfSlice(from, count, all.size()));
     }
 
     @Override
@@ -257,6 +257,10 @@ final class PgArray implements java.sql.Array {
         int length = (int) text.byteSize();
         return value.startsWith("\\x") ? ByteaText.hex(text, 2, length - 2)
                 : ByteaText.escaped(text, 0, length);
+    }
+
+    private static int endOfSlice(int from, int count, int size) {
+        return from + Math.clamp(count, 0, size - from);
     }
 
     private static int checkedStart(long index, int size) throws SQLException {

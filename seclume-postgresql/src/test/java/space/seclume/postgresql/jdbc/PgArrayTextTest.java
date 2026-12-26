@@ -2,9 +2,13 @@ package space.seclume.postgresql.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigDecimal;
+import java.sql.SQLDataException;
 import java.sql.SQLException;
 import java.util.List;
 
@@ -134,6 +138,40 @@ class PgArrayTextTest {
         assertArrayEquals(new byte[] {(byte) 0xab, (byte) 0xcd}, decoded[0]);
         assertArrayEquals(new byte[] {0}, decoded[1]);
         assertArrayEquals(new byte[] {'a', 0}, decoded[2]);      // bytea_output=escape
+    }
+
+    @Test
+    void largeSliceCountsStopAtTheLastElementWithoutWrapping() throws SQLException {
+        PgArray array = new PgArray(PgOids.INT4_ARRAY, "{42,NULL,-7}");
+        assertArrayEquals(new Integer[] {null, -7}, (Integer[]) array.getArray(2, Integer.MAX_VALUE));
+        assertArrayEquals(new Integer[0], (Integer[]) array.getArray(4, Integer.MAX_VALUE));
+        try (var rows = array.getResultSet(2, Integer.MAX_VALUE)) {
+            assertTrue(rows.next());
+            assertEquals(2, rows.getInt("INDEX"));
+            assertNull(rows.getObject("VALUE"));
+            assertTrue(rows.next());
+            assertEquals(-7, rows.getInt("VALUE"));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void numericElementsOutsideLongRangeRemainReadableAsDecimals() throws SQLException {
+        var values = List.of("18446744073709551621", "9223372036854775808", "-9223372036854775809");
+        PgArray array = new PgArray(PgOids.NUMERIC_ARRAY, "{" + String.join(",", values) + ",NULL}");
+        try (var rows = array.getResultSet()) {
+            for (String value : values) {
+                assertTrue(rows.next());
+                assertEquals("22003", assertThrows(SQLDataException.class,
+                        () -> rows.getLong(2)).getSQLState());
+                assertEquals("22003", assertThrows(SQLDataException.class,
+                        () -> rows.getObject("VALUE", Integer.class)).getSQLState());
+                assertEquals(new BigDecimal(value), rows.getBigDecimal(2));
+            }
+            assertTrue(rows.next());
+            assertEquals(0, rows.getLong(2));
+            assertTrue(rows.wasNull());
+        }
     }
 
     @Test
