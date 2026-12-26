@@ -62,7 +62,7 @@ public final class Hkdf {
                 if (counter > 1) {
                     hmac.update(block);
                 }
-                if (info != null && info.byteSize() > 0) {
+                if (info != null && info.byteSize() > 0) { // mutation-equivalent: (>= for >) hashing nothing changes nothing
                     hmac.update(info);
                 }
                 hmac.update((byte) counter);

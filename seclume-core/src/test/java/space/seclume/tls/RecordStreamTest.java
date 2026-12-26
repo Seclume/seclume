@@ -394,6 +394,7 @@ class RecordStreamTest {
     /** What a secret manager answers is a secret: opened into memory no other process can read. */
     @Test
     void theAnswersOfASecretManagerAreOpenedInSecretMemory() throws Exception {
+        assertEquals(false, new Script().carriesSecrets(), "a transport that says nothing of it");
         for (boolean secrets : new boolean[] {false, true}) {
             Script script = new Script();
             Transport transport = (Transport) java.lang.reflect.Proxy.newProxyInstance(
