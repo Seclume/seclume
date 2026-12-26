@@ -9,7 +9,10 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-
+import java.util.zip.Deflater;
+import java.util.zip.DeflaterOutputStream;
+import java.util.zip.Inflater;
+import java.util.zip.InflaterInputStream;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLServerSocket;
@@ -143,6 +146,12 @@ abstract class FakeLineServer implements AutoCloseable {
             in = new BufferedInputStream(secure.getInputStream());
             out = secure.getOutputStream();
             encrypted = true;
+        }
+
+        /** COMPRESS=DEFLATE (RFC 4978), after the reply that agreed to it. */
+        void compress() throws IOException {
+            in = new InflaterInputStream(in, new Inflater(true));
+            out = new DeflaterOutputStream(out, new Deflater(Deflater.BEST_SPEED, true), true);
         }
 
         @Override

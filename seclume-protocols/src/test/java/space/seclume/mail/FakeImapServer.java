@@ -37,6 +37,8 @@ final class FakeImapServer extends FakeLineServer {
     boolean offerStartTls = true;
     boolean injectAfterStartTls;
     boolean preauth;
+    /** Behind the login: {@code COMPRESS=DEFLATE}, {@code UTF8=ACCEPT}. */
+    String extensions = "";
     final List<String> messages = new CopyOnWriteArrayList<>();
 
     // what it saw
@@ -59,6 +61,7 @@ final class FakeImapServer extends FakeLineServer {
             if (saslIr) {
                 all.append(" SASL-IR");
             }
+            all.append(extensions);
         }
         if (!encrypted || loginDisabled) {
             all.append(" LOGINDISABLED");
@@ -135,6 +138,19 @@ final class FakeImapServer extends FakeLineServer {
                         continue;
                     }
                     switch (verb) {
+                        case "PROXYAUTH" -> {
+                            commands.set(commands.size() - 1, "PROXYAUTH " + rest.replace("\"", ""));
+                            c.line(tag + (rest.contains("nobody") ? " NO not for you"
+                                    : " OK you are " + rest));
+                        }
+                        case "ENABLE" -> {
+                            c.line("* ENABLED " + rest);
+                            c.line(tag + " OK ENABLE completed");
+                        }
+                        case "COMPRESS" -> {
+                            c.line(tag + " OK DEFLATE active");
+                            c.compress();
+                        }
                         case "LIST" -> {
                             c.line("* LIST (\\HasNoChildren) \"/\" INBOX");
                             c.line(tag + " OK LIST completed");

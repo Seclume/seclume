@@ -146,6 +146,20 @@ class SeclumeTransportTest {
     }
 
     @Test
+    void anotherServerThanTheUrlsIsRefused() throws Exception {
+        try (FakeSmtpServer server = new FakeSmtpServer(pki.serverContext(), false)) {
+            Transport transport = session(server).getTransport("smtp");
+            assertThrows(jakarta.mail.MessagingException.class,
+                    () -> transport.connect("other.example.com", -1, null, null));
+            assertThrows(jakarta.mail.MessagingException.class,
+                    () -> transport.connect(null, -1, "somebody", null));
+            assertTrue(server.commands.isEmpty(), "nothing reached the server");
+            transport.connect("localhost", server.port(), "reports", null);
+            transport.close();
+        }
+    }
+
+    @Test
     void aPartialDeliveryIsASendFailedExceptionAfterTheRestGotIt() throws Exception {
         try (FakeSmtpServer server = new FakeSmtpServer(pki.serverContext(), false)) {
             Session session = session(server);

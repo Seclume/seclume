@@ -32,7 +32,8 @@ import jakarta.mail.internet.MimeMessage;
  * of this very transport - so the only credential that never reaches the heap
  * is the one it never gets. The URL names a secret provider; the transport
  * logs in itself, the way {@link SmtpConnection} describes. The host and port
- * Jakarta Mail would pass are the URL's, and are not asked for again.
+ * Jakarta Mail passes are the URL's; another server or user named at {@code connect} is
+ * refused.
  *
  * <p>The envelope sender is {@code mail.smtp.from} (or {@code mail.smtps.from})
  * when set, the message's first From address otherwise; the recipients are the
@@ -62,6 +63,7 @@ public final class SeclumeTransport extends Transport {
                     + "SeclumeMail.session (provider=...)");
         }
         MailSettings settings = SeclumeMail.settings(session, protocol);
+        SeclumeMail.refuseOther(settings, host, port, user);
         try {
             connection = SmtpConnection.open(settings);
             return true;

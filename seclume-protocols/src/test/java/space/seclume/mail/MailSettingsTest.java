@@ -31,6 +31,29 @@ class MailSettingsTest {
         assertEquals(null, relay.secret, "no login, no provider");
     }
 
+    /** A pin on a connection without TLS checks nobody, and was taken without a word. */
+    @Test
+    void aPinWithoutTlsIsRefused() {
+        for (String trust : new String[] {"tlsPin=sha256/" + "A".repeat(43) + "=",
+            "tlsRootCert=/ca.pem"}) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> MailSettings.of("smtp://relay:25?tls=none&" + trust));
+            assertTrue(refused.getMessage().contains("nobody to check"), refused.getMessage());
+            assertTrue(MailSettings.of("smtp://relay:25?" + trust).startTls);
+        }
+    }
+
+    @Test
+    void whatNobodyReadsIsRefused() {
+        for (String wrong : new String[] {"smtp://relay:25?tls=none&timout=5",
+            "smtp://relay:25?tls=none&provider=file&path=/p", "smtps://mail?user=r&tlsPin" + SECRET,
+            "smtps://mail?user=r&ehlo=a&ehlo=b" + SECRET, "imaps://mail?user=r&tmeout=5" + SECRET}) {
+            assertThrows(IllegalArgumentException.class, () -> MailSettings.of(wrong), wrong);
+        }
+        assertEquals("inbox+orders@example.com", MailSettings.of(
+                "imaps://mail?user=inbox+orders@example.com" + SECRET).user);
+    }
+
     @Test
     void aPasswordInTheUrlIsRefused() {
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,

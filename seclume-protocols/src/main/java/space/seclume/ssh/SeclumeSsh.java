@@ -6,6 +6,7 @@ import java.util.List;
 import org.apache.sshd.client.SshClient;
 import org.apache.sshd.client.session.ClientSession;
 import org.apache.sshd.common.keyprovider.KeyIdentityProvider;
+import org.apache.sshd.common.signature.SignatureFactoriesManager;
 
 import space.seclume.keys.SeclumeKeys;
 
@@ -16,7 +17,8 @@ import space.seclume.keys.SeclumeKeys;
  * logs in with a {@link KeyPair}, and a key read the usual way is a set of
  * {@code BigInteger}s on the heap for as long as the client lives. Here the
  * private half is an {@code OpenSslPrivateKey}: SSHD asks the JCA for a
- * signature, the JCA hands it to seclume's provider, and OpenSSL signs.
+ * signature, the JCA hands it to seclume's provider, and OpenSSL signs. With
+ * Bouncy Castle on the class path, which SSHD prefers by name, too.
  *
  * <pre>
  * SshClient client = SshClient.setUpDefaultClient();
@@ -50,16 +52,24 @@ public final class SeclumeSsh {
     /** The key as SSHD's identity provider - for a client, or one session. */
     public static KeyIdentityProvider identity(String keySpec) {
         List<KeyPair> keys = List.of(keyPair(keySpec));
-        return session -> keys;
+        return session -> {
+            // Asked for the keys as the login begins, before SSHD looks for who signs with them.
+            if (session instanceof SignatureFactoriesManager signing) {
+                OpenSslSignatures.use(signing);
+            }
+            return keys;
+        };
     }
 
     /** Adds the key to one session, before {@code session.auth()}. */
     public static void addIdentity(ClientSession session, String keySpec) {
+        OpenSslSignatures.use(session);
         session.addPublicKeyIdentity(keyPair(keySpec));
     }
 
     /** Sets the key on a client, for all its sessions. */
     public static SshClient withIdentity(SshClient client, String keySpec) {
+        OpenSslSignatures.use(client);
         client.setKeyIdentityProvider(identity(keySpec));
         return client;
     }

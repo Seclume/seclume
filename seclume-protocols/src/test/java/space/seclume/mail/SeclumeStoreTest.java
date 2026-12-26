@@ -23,6 +23,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.function.Executable;
 
 /**
  * Reading as Jakarta Mail sees it: {@code imap(s)} and {@code pop3(s)} in a
@@ -185,6 +186,93 @@ class SeclumeStoreTest {
             }
             assertTrue(imap.commands.isEmpty(), imap.commands.toString());
             assertTrue(pop3.commands.isEmpty(), pop3.commands.toString());
+        }
+    }
+
+    /**
+     * Asked for another server or login the store read the URL's, and called itself by the names
+     * it had been given: somebody looked at another mailbox than he thought.
+     */
+    @Test
+    void anotherServerOrUserThanTheUrlsIsRefused() throws Exception {
+        try (FakeImapServer imap = new FakeImapServer(pki.serverContext(), true);
+             FakePop3Server pop3 = new FakePop3Server(pki.serverContext(), true)) {
+            Session session = SeclumeMail.session(url("imaps", imap.port()),
+                    url("pop3s", pop3.port()));
+            for (int port : new int[] {imap.port(), pop3.port()}) {
+                Store store = session.getStore(port == imap.port() ? "imaps" : "pop3s");
+                for (Executable other : new Executable[] {
+                    () -> store.connect("other.example.com", null, null),
+                    () -> store.connect("localhost", port + 1, null, null),
+                    () -> store.connect("boss", null)}) {
+                    MessagingException refused = assertThrows(MessagingException.class, other);
+                    assertTrue(refused.getMessage().contains("of its own"), refused.getMessage());
+                }
+                store.connect("LOCALHOST", port, "reports", null);
+                assertTrue(store.isConnected());
+                store.close();
+            }
+            assertEquals(1, imap.logins.size());
+            assertEquals(1, pop3.logins.size());
+        }
+    }
+
+    /** Angus leaves the end of its login out after PREAUTH; here it takes place all the same. */
+    @Test
+    void whatAngusDoesAfterItsLoginIsDone() throws Exception {
+        try (FakeImapServer server = new FakeImapServer(pki.serverContext(), true)) {
+            server.messages.add(FIRST);
+            server.extensions = " COMPRESS=DEFLATE ENABLE UTF8=ACCEPT";
+            Properties of = new Properties();
+            of.setProperty("mail.imaps.proxyauth.user", "boss");
+            of.setProperty("mail.imaps.compress.enable", "true");
+            Store store = SeclumeMail.session(of, url("imaps", server.port())).getStore();
+            store.connect();
+            Folder inbox = store.getFolder("INBOX");
+            inbox.open(Folder.READ_ONLY);
+            assertEquals(FIRST, raw(inbox.getMessage(1)));
+            inbox.close(false);
+            store.close();
+            assertEquals(java.util.List.of("PROXYAUTH boss", "COMPRESS", "ENABLE", "EXAMINE"),
+                    server.commands.subList(server.commands.indexOf("PROXYAUTH boss"),
+                            server.commands.indexOf("EXAMINE") + 1));
+        }
+    }
+
+    @Test
+    void nothingIsAskedForThatTheServerOrTheCallerDoesNotWant() throws Exception {
+        try (FakeImapServer server = new FakeImapServer(pki.serverContext(), true)) {
+            server.extensions = " COMPRESS=DEFLATE";
+            Store store = SeclumeMail.session(url("imaps", server.port())).getStore();
+            store.connect();
+            store.close();
+            server.extensions = "";
+            Properties of = new Properties();
+            of.setProperty("mail.imaps.compress.enable", "true");
+            store = SeclumeMail.session(of, url("imaps", server.port())).getStore();
+            store.connect();
+            store.close();
+            assertFalse(server.commands.contains("COMPRESS"), server.commands.toString());
+            assertFalse(server.commands.contains("ENABLE"), server.commands.toString());
+        }
+    }
+
+    /** A refused PROXYAUTH must not leave the login's own mailbox behind. */
+    @Test
+    void aUserThatMayNotBeActedForIsAFailure() throws Exception {
+        try (FakeImapServer server = new FakeImapServer(pki.serverContext(), true)) {
+            Properties of = new Properties();
+            of.setProperty("mail.imaps.proxyauth.user", "nobody");
+            Store store = SeclumeMail.session(of, url("imaps", server.port())).getStore();
+            assertThrows(MessagingException.class, store::connect);
+            assertFalse(store.isConnected());
+        }
+        for (String protocol : new String[] {"imaps", "pop3s"}) {
+            Properties of = new Properties();
+            of.setProperty("mail." + protocol + ".sasl.authorizationid", "boss");
+            Store store = SeclumeMail.session(of, url(protocol, 1)).getStore();
+            MessagingException refused = assertThrows(MessagingException.class, store::connect);
+            assertTrue(refused.getMessage().contains("sasl.authorizationid"), refused.getMessage());
         }
     }
 

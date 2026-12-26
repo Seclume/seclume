@@ -40,6 +40,8 @@ public final class SeclumePop3Store extends POP3Store {
             String password) throws MessagingException {
         SeclumeMail.refusePassword(password);
         MailSettings settings = SeclumeMail.settings(session, protocol);
+        SeclumeMail.refuseOther(settings, host, port, user);
+        SeclumeMail.refuseAuthorization(session, protocol);
         return super.protocolConnect(settings.host, settings.port, settings.user,
                 SeclumeMail.PLACEHOLDER);
     }

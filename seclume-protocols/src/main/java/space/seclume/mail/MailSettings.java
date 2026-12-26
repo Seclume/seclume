@@ -4,11 +4,11 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 
 import space.seclume.internal.TrustChoice;
+import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
 
@@ -119,17 +119,7 @@ final class MailSettings {
         if (uri.getHost() == null) {
             throw new IllegalArgumentException("no host in the mail URL");
         }
-        Map<String, String> options = new LinkedHashMap<>();
-        String query = uri.getRawQuery();
-        if (query != null) {
-            for (String pair : query.split("&")) {
-                int equals = pair.indexOf('=');
-                if (equals > 0) {
-                    options.put(decode(pair.substring(0, equals)),
-                            decode(pair.substring(equals + 1)));
-                }
-            }
-        }
+        Map<String, String> options = UrlOptions.keepingPlus(uri.getRawQuery());
         String user = options.remove("user");
         if (user != null && (user.indexOf('\r') >= 0 || user.indexOf('\n') >= 0
                 || user.indexOf('\0') >= 0)) {
@@ -197,7 +187,15 @@ final class MailSettings {
         }
 
         TrustChoice.Choice trust = TrustChoice.take(options, "");
+        if (trust != null && !encrypted) {
+            throw new IllegalArgumentException("tlsPin and tlsRootCert say whom to trust, and "
+                    + "tls=none has nobody to check - leave tls= out for STARTTLS, or write "
+                    + protocol.scheme(true) + "://");
+        }
         SecretProvider secret = auth == Auth.NONE ? null : SecretProviders.of(options);
+        if (secret == null) {
+            UrlOptions.refuseUnknown(options);
+        }
         int port = uri.getPort() >= 0 ? uri.getPort()
                 : implicitTls ? protocol.tlsPort : protocol.plainPort;
         return new MailSettings(protocol, uri.getHost(), port, implicitTls, startTls, user, auth, trust,

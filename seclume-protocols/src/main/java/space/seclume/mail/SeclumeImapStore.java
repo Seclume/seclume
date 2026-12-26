@@ -1,10 +1,14 @@
 package space.seclume.mail;
 
+import java.io.IOException;
+
 import jakarta.mail.MessagingException;
 import jakarta.mail.Session;
 import jakarta.mail.URLName;
 
+import org.eclipse.angus.mail.iap.ProtocolException;
 import org.eclipse.angus.mail.imap.IMAPStore;
+import org.eclipse.angus.mail.imap.protocol.IMAPProtocol;
 
 /**
  * Reading over IMAP, as Jakarta Mail sees it: Angus Mail's {@link IMAPStore},
@@ -35,7 +39,39 @@ public final class SeclumeImapStore extends IMAPStore {
             String password) throws MessagingException {
         SeclumeMail.refusePassword(password);
         MailSettings settings = SeclumeMail.settings(session, name);
+        SeclumeMail.refuseOther(settings, host, port, user);
+        SeclumeMail.refuseAuthorization(session, name);
         return super.protocolConnect(settings.host, settings.port, settings.user,
                 SeclumeMail.PLACEHOLDER);
+    }
+
+    /**
+     * A connection for the store or one of its folders, logged in - and with what Angus does at
+     * the end of its own login, which it leaves out after PREAUTH: act for another user
+     * ({@code proxyauth.user} - without it the caller read the login's own mailbox and was told
+     * nothing), compress, and take mailbox names in UTF-8 where the server does.
+     */
+    @Override
+    protected IMAPProtocol newIMAPProtocol(String host, int port)
+            throws IOException, ProtocolException {
+        IMAPProtocol connection = super.newIMAPProtocol(host, port);
+        try {
+            if (getProxyAuthUser() != null) {
+                connection.proxyauth(getProxyAuthUser());
+            }
+            if (Boolean.parseBoolean(String.valueOf(session.getProperties().get(
+                    "mail." + name + ".compress.enable")))
+                    && connection.hasCapability("COMPRESS=DEFLATE")) {
+                connection.compress();
+            }
+            if (connection.hasCapability("ENABLE") && (connection.hasCapability("UTF8=ACCEPT")
+                    || connection.hasCapability("UTF8=ONLY"))) {
+                connection.enable("UTF8=ACCEPT");
+            }
+            return connection;
+        } catch (ProtocolException | RuntimeException refused) {
+            connection.disconnect();
+            throw refused;
+        }
     }
 }
