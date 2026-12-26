@@ -75,7 +75,7 @@ public final class ListResultSet extends ReadOnlyResultSet {
         if (value instanceof BigDecimal decimal) {
             return TextNumber.whole(decimal);
         }
-        if (value instanceof java.math.BigInteger integer) {
+        if (value instanceof java.math.BigInteger integer) { // seclume-allow: an already decoded JDBC array element
             return TextNumber.whole(new BigDecimal(integer));
         }
         if (value instanceof Number number) {
