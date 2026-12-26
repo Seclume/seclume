@@ -82,6 +82,9 @@ class UrlOptionsTest {
                 unknown(options));
         assertEquals("9", options.remove("hartbeat"));
         assertDoesNotThrow(() -> UrlOptions.refuseUnknown(options));
+        UrlOptions role = UrlOptions.of("Credentials=static");
+        assertNull(space.seclume.secret.AwsInstanceRole.of(role), "no role, but the option is one");
+        assertDoesNotThrow(() -> UrlOptions.refuseUnknown(role));
     }
 
     /** The parts of an option group are watched by their own names. */

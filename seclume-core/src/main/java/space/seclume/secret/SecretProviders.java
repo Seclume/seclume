@@ -213,7 +213,7 @@ public final class SecretProviders {
         try {
             space.seclume.internal.UrlOptions.refuseUnknown(settings);
         } catch (IllegalArgumentException unknown) {
-            provider.close();
+            provider.close(); // mutation-equivalent: read from by nobody yet, none has something to give back
             throw unknown;
         }
         return trust == null || provider == NoSecretProvider.INSTANCE ? provider

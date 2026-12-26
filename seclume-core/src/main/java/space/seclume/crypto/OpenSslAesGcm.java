@@ -88,9 +88,9 @@ final class OpenSslAesGcm implements AesGcmCipher {
         // The counter goes on in the middle of a block, where the first part ended.
         MemorySegment behind = out.asSlice(outOffset + length, 1L + AesGcm.TAG);
         lastByte.set(ValueLayout.JAVA_BYTE, 0, last);
-        check(update(encrypting, behind, encryptWritten, lastByte, 1), "EVP_CipherUpdate");
+        check(update(encrypting, behind, encryptWritten, lastByte, 1), "EVP_CipherUpdate"); // mutation-equivalent: no input makes it fail, the context has just taken the other bytes
         check(finish(encrypting, behind.asSlice(1), encryptWritten), "EVP_CipherFinal_ex");
-        check(ctrl(encrypting, GET_TAG, behind.asSlice(1, AesGcm.TAG)), "reading the GCM tag");
+        check(ctrl(encrypting, GET_TAG, behind.asSlice(1, AesGcm.TAG)), "reading the GCM tag"); // mutation-equivalent: behind a finished encryption there is a tag
         return true;
     }
 

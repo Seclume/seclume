@@ -814,16 +814,12 @@ public final class TlsConnection implements Transport {
     }
 
     /**
-     * Frees the cipher state. A reader may still be waiting on the socket of a frozen
-     * connection, which stays open for whoever continues it: waited for, a close did not
-     * return until the peer sent something. It frees it on its way out, as after
-     * {@link #abort}.
+     * Frees the cipher state. That of a frozen connection is freed by the freeze already, or
+     * by a reader that still waits on the socket, which stays open for whoever continues it, on
+     * its way out: waited for, a close did not return until the peer sent something.
      */
     private void release(boolean handedOn) {
-        if (handedOn) {
-            releaseDue = true;
-            releaseIfDue();
-        } else {
+        if (!handedOn) {
             releaseWhenIdle();
         }
     }

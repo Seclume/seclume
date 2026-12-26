@@ -56,6 +56,16 @@ class JdbcUrlRedactEdgeTest {
         redacts("jdbc:x://db:5432/x", "jdbc:x://db:5432/x");
     }
 
+    /** What stands ahead of the {@code //} is no part of the login. */
+    @Test
+    void theLoginBeginsBehindTheSlashes() {
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[] {8, 10},
+                JdbcUrl.loginPassword("x?//app:zl@h", 2));
+        org.junit.jupiter.api.Assertions.assertNull(JdbcUrl.loginPassword("//app:zl", 0));
+        assertEquals("1", JdbcUrl.written("?a=1&b", "a"));
+        assertEquals("", JdbcUrl.written("?a=1&b", "b"));
+    }
+
     /**
      * A password with a / ? or # that nobody %-encoded: by RFC 3986 the authority ends in the
      * middle of it, and {@code //app:zl/Slash@db} was shown whole.
@@ -80,6 +90,7 @@ class JdbcUrlRedactEdgeTest {
         redacts("jdbc:x://db?user=a@b", "jdbc:x://db?user=?");
         redacts("jdbc:x://db?a=b:c@d", "jdbc:x://db?a=?");
         redacts("jdbc:x://app:zl@db?user=a@b", "jdbc:x://app:?@db?user=?");
+        redacts("jdbc:x://app:zl@9?zl@db/x", "jdbc:x://app:?@db/x");
         redacts("jdbc:x://app:zl9?h=1@db", "jdbc:x://app:?");
         redacts("jdbc:x://app:9zl?h=1@db", "jdbc:x://app:?");
         redacts("jdbc:x://app:?zlh=1@db", "jdbc:x://app:?");

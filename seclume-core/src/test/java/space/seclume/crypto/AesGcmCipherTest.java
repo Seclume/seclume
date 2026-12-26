@@ -256,6 +256,13 @@ class AesGcmCipherTest {
                         () -> cipher.encrypt(nonce, 0, data, 0, 0, data, 0, 16, data, 0), which);
                 assertThrows(IllegalStateException.class,
                         () -> cipher.decrypt(nonce, 0, data, 0, 0, data, 0, 16, data, 0), which);
+                try {
+                    // With the byte behind it, as a record has: the Java one leaves that to its caller.
+                    assertFalse(cipher.encrypt(nonce, 0, data, 0, 0, data, 0, 15, (byte) 23,
+                            data, 0), which);
+                } catch (IllegalStateException closed) {
+                    assertTrue(closed.getMessage().contains("closed"), closed.getMessage());
+                }
             }
         }
     }

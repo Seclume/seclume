@@ -99,7 +99,7 @@ class MySqlAnswersTest {
     @Test
     void anEndThatSaysWhatChangedIsOne() {
         int track = 0x0080_0000;
-        for (int length : new int[] {9, 32, 33, 511, 512, 40_000}) {
+        for (int length : new int[] {9, 32, 33, 511, 512, 40_000, 70_000}) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             packet(out, 1, new byte[] {0x01});
             packet(out, 2, columnDefinition());

@@ -21,7 +21,28 @@ class GssapiTest {
                 failed.getMessage());
         assertEquals(false, context.complete());
         context.close();
+        assertEquals(false, alive(context), "what it holds is freed");
         context.close();
         assertThrows(IllegalStateException.class, () -> context.step(null, 0, 0));
+    }
+
+    private static boolean alive(Gssapi.Context context) {
+        try {
+            java.lang.reflect.Field arena = context.getClass().getDeclaredField("arena");
+            arena.setAccessible(true);
+            return ((java.lang.foreign.Arena) arena.get(context)).scope().isAlive();
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** Of what is given for a name the library refuses an empty one alone. */
+    @Test
+    void aNameThatIsNoneIsRefused() {
+        assumeTrue(Platform.isLinux() && Gssapi.available(), "no libgssapi_krb5 here");
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> Gssapi.initiatePrincipal(""));
+        assertTrue(refused.getMessage().contains("the service name  was refused"),
+                refused.getMessage());
     }
 }

@@ -276,13 +276,14 @@ public final class KmsSigningKey implements PrivateSigningKey {
         while (endpoint.endsWith("/")) {
             endpoint = endpoint.substring(0, endpoint.length() - 1);
         }
-        int colon = endpoint.lastIndexOf(':');
-        // The colons of an IPv6 address are none of a port's: [::1], and 2001:db8::1 as it is.
-        boolean port = colon > endpoint.lastIndexOf(']')
-                && (endpoint.startsWith("[") || endpoint.indexOf(':') == colon);
-        return colon > 0 && port ? new String[] {endpoint.substring(0, colon),
-            endpoint.substring(colon + 1)} : new String[] {endpoint, "443"};
+        java.util.regex.Matcher port = WITH_PORT.matcher(endpoint);
+        return port.matches() ? new String[] {port.group(1), port.group(2)}
+                : new String[] {endpoint, "443"};
     }
+
+    /** The colons of an IPv6 address are none of a port's: {@code [::1]}, and 2001:db8::1 as it is. */
+    private static final java.util.regex.Pattern WITH_PORT =
+            java.util.regex.Pattern.compile("(\\[.*]|[^:\\[]+):([^:]*)");
 
     /** A positive whole-number setting, {@code fallback} when it is left out. */
     static int positive(Map<String, String> settings, String name, int fallback) {

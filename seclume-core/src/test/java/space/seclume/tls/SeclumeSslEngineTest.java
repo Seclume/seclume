@@ -266,7 +266,7 @@ class SeclumeSslEngineTest {
     @Test
     void whatIsNoTlsIsRefusedAtOnce() throws Exception {
         byte[] http = "HTTP/1.1 400 Bad Request".getBytes(StandardCharsets.US_ASCII);
-        byte[] endless = {23, 3, 3, 0x41, 1, 0};
+        byte[] endless = {23, 3, 3, 0x41, 1};
         byte[] longest = {23, 3, 3, 0x41, 0, 0};
         for (boolean open : new boolean[] {false, true}) {
             for (byte[] wrong : new byte[][] {http, {'H'}, {24, 3}, {19}, endless}) {
@@ -284,6 +284,10 @@ class SeclumeSslEngineTest {
                 SSLException refused = assertThrows(SSLException.class,
                         () -> pair.client.unwrap(ByteBuffer.wrap(wrong), pair.clientApp));
                 assertTrue(refused.getMessage().contains("no TLS record"), refused.getMessage());
+                // A handshake waits for more in a thread of its own, and is told; what is
+                // connected stays so until it is closed.
+                assertEquals(!open, field(field(pair.client, "pipe"), "closed"));
+                pair.client.closeOutbound();
             }
         }
     }
@@ -347,6 +351,44 @@ class SeclumeSslEngineTest {
         }
     }
 
+    /** As much room as the record can hold is enough, one byte less is not, and nor is none. */
+    @Test
+    void theRoomThatIsAskedForIsWhatARecordCanHold() throws Exception {
+        Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, trust, null));
+        pair.handshake();
+        pair.serverToClient("tickets first".getBytes(StandardCharsets.US_ASCII));
+        byte[] data = new byte[700];
+        java.util.Arrays.fill(data, (byte) 'd');
+        for (int first : new int[] {0, 350, 700}) {
+            pair.toClient.clear();
+            pair.server.wrap(ByteBuffer.wrap(data), pair.toClient);
+            pair.toClient.flip();
+            // All behind the header and ahead of the tag: the data, its type, and padding.
+            int holds = pair.toClient.remaining() - 5 - 16;
+            assertEquals(SSLEngineResult.Status.BUFFER_OVERFLOW,
+                    pair.client.unwrap(pair.toClient, ByteBuffer.allocate(0)).getStatus());
+            for (int less : new int[] {1, 0}) {
+                ByteBuffer[] into = {ByteBuffer.allocate(first),
+                    ByteBuffer.allocate(holds - first - less)};
+                SSLEngineResult result = pair.client.unwrap(pair.toClient, into);
+                assertEquals(less == 0 ? SSLEngineResult.Status.OK
+                        : SSLEngineResult.Status.BUFFER_OVERFLOW, result.getStatus());
+                assertEquals(less == 0 ? 700 : 0, result.bytesProduced());
+            }
+        }
+    }
+
+    /** One dropped before its handshake was done: the thread that waits in it is let go. */
+    @Test
+    void whatIsLeftOfADroppedEngineIsEnded() throws Exception {
+        Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, trust, null));
+        pair.client.beginHandshake();
+        pair.client.wrap(ByteBuffer.allocate(0), pair.toServer);
+        assertEquals(false, field(field(pair.client, "pipe"), "closed"));
+        ((Runnable) field(pair.client, "held")).run();              // as the collector does
+        assertEquals(true, field(field(pair.client, "pipe"), "closed"));
+    }
+
     /** The connection of an engine, and whether its keys are freed. */
     private static Object connectionOf(SSLEngine engine) throws Exception {
         Object held = field(engine, "held");
@@ -396,9 +438,31 @@ class SeclumeSslEngineTest {
         engine.setEnabledProtocols(new String[] {"TLSv1.3"});
         assertArrayEquals(new String[] {"TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256"},
                 engine.getEnabledCipherSuites());
-        assertEquals(6, engine.getSupportedCipherSuites().length);
+        assertArrayEquals(new String[] {"TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256",
+            "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+            "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"},
+                engine.getSupportedCipherSuites());
         assertThrows(IllegalArgumentException.class,
                 () -> engine.setEnabledProtocols(new String[] {"TLSv1.2"}));
+        engine.setEnabledProtocols(new String[] {"TLSv1.2", "TLSv1.3"});
+        assertEquals(6, engine.getEnabledCipherSuites().length);
+        assertEquals(2, engine.getEnabledProtocols().length);
+    }
+
+    /** A name a client can look up, whatever the connection knows of its suite. */
+    @Test
+    void theSuiteIsReadFromTheDescription() {
+        for (String[] of : new String[][] {
+            {"TLSv1.3 / TLS_AES_128_GCM_SHA256 (seclume)", "TLS_AES_128_GCM_SHA256"},
+            {"TLSv1.2 / TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"},
+            {"TLSv1.2 / TLS_ECDHE_*_WITH_AES_128_GCM_SHA256 (seclume)", "TLS_AES_256_GCM_SHA384"},
+            {"TLSv1.2", "TLS_AES_256_GCM_SHA384"}}) {
+            space.seclume.internal.TlsLayer layer = (space.seclume.internal.TlsLayer)
+                    java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                            new Class<?>[] {space.seclume.internal.TlsLayer.class},
+                            (proxy, method, args) -> of[0]);
+            assertEquals(of[1], SeclumeSslEngine.suiteOf(layer), of[0]);
+        }
     }
 
     @Test

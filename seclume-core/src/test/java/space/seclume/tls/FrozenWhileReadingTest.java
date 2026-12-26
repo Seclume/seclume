@@ -152,6 +152,23 @@ class FrozenWhileReadingTest {
         }
     }
 
+    /** With no reader in it, a connection's keys go as it is frozen, and not at a close to come. */
+    @Test
+    void aFrozenConnectionHasNoKeysLeft() throws Exception {
+        ScriptedTlsServer server = new ScriptedTlsServer(ScriptedTlsServer.COMPLETE, leaf, key,
+                false, null, List.of());
+        TlsConnection connection = ClientHandshake.connectWithoutAuthenticating(new Gate(server),
+                HOSTNAME);
+        try (SecretScope frozen = SecretScope.allocate(512)) {
+            connection.freeze(frozen.segment(), 0);
+            java.lang.reflect.Field released = TlsConnection.class.getDeclaredField("released");
+            released.setAccessible(true);
+            assertEquals(true, released.get(connection), "the keys are kept");
+            connection.close();
+            assertTrue(server.isOpen(), "the socket belongs to whoever goes on");
+        }
+    }
+
     /**
      * A transport that gives up waiting, as a client's SO_TIMEOUT has it, does so in the middle
      * of a record as well: the next read goes on there. A freeze would lose that half.

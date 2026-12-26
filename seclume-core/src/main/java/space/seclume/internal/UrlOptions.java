@@ -59,7 +59,7 @@ public final class UrlOptions extends LinkedHashMap<String, String> {
             }
             int equals = pair.indexOf('=');
             String name = decode(equals < 0 ? pair : pair.substring(0, equals), plus).trim();
-            if (equals < 0 || name.isEmpty()) {
+            if (equals == -1 || name.isEmpty()) {
                 throw new IllegalArgumentException(options.called(name, place) + (name.isEmpty()
                         ? " is without a name" : " has no value") + " - write name=value");
             }

@@ -143,8 +143,10 @@ class GuardedRepliesTest {
                     readAll(replies, pieces(line, 1500), 8192));
         }
         try (GuardedReplies replies = new GuardedReplies(new Lines())) {
+            int[] taken = new int[1];
             GuardedReplies.Source endless = into -> {
                 int n = into.remaining();
+                taken[0] += n;
                 while (into.hasRemaining()) {
                     into.put((byte) 'x');
                 }
@@ -153,6 +155,27 @@ class GuardedRepliesTest {
             assertTrue(assertThrows(IOException.class,
                     () -> replies.read(new byte[10], 0, 10, endless)).getMessage()
                     .contains("longer than 1048576 bytes"));
+            assertEquals(1 << 20, taken[0], "and no more of it is taken in");
+        }
+    }
+
+    /** One answer behind another in a buffer that is full, and a read that brings nothing. */
+    @Test
+    void whatIsBehindAnAnswerMovesToTheFront() throws Exception {
+        String first = "a".repeat(2_999) + "\n";
+        String second = "b".repeat(2_000) + SECRET + "b".repeat(3_000) + "\n";
+        try (GuardedReplies replies = new GuardedReplies(new Lines())) {
+            sending(replies, SECRET);
+            sending(replies, "");
+            assertEquals(1, copies(replies).length, "nothing is no secret");
+            GuardedReplies.Source full = pieces(first + second + "POONG\n", 1 << 20);
+            boolean[] empty = {true};
+            GuardedReplies.Source source = into -> {
+                empty[0] = !empty[0];
+                return empty[0] ? full.read(into) : 0;
+            };
+            assertEquals((first + second).replace(SECRET, "*".repeat(SECRET.length()))
+                    + "POONG\n", readAll(replies, source, 8192));
         }
     }
 

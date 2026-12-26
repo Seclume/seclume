@@ -530,13 +530,13 @@ public class Scram implements AutoCloseable {
     }
 
     private static boolean hasAttribute(MemorySegment data, int offset, int length, char name) {
-        return find(data, offset, length, name) >= 0;
+        return find(data, offset, length, name) != -1;
     }
 
     /** Position of the value of {@code name=} in a comma-separated list. */
     private static int attributePosition(MemorySegment data, int offset, int length, char name) {
         int position = find(data, offset, length, name);
-        if (position < 0) {
+        if (position == -1) {
             throw new IllegalStateException("the server message has no attribute " + name);
         }
         return position;

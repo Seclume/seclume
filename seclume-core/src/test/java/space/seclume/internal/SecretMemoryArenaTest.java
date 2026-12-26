@@ -32,6 +32,9 @@ class SecretMemoryArenaTest {
                 segment.fill((byte) 7);
                 assertEquals(7, segment.get(ValueLayout.JAVA_BYTE, 23));
             }
+            // Behind an odd size too, in the same block.
+            arena.allocate(3, 1);
+            assertEquals(0, arena.allocate(8, 8).address() % 8);
             assertEquals(0, arena.allocate(0, 1).byteSize());
             assertEquals(16, arena.allocate(16).byteSize());
             assertSame(arena.scope(), arena.allocate(1).scope());

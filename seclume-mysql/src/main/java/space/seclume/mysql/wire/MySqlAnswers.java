@@ -111,9 +111,7 @@ public final class MySqlAnswers implements AnswerBoundary {
             remaining = announced;
             // A packet that carries the tail of a 16 MB value starts with data,
             // so its first byte says nothing about phases.
-            payload = !wasContinuation && announced > 0 && announced < CONTINUES
-                    ? new byte[Math.min(announced, 32)]
-                    : new byte[0];
+            payload = new byte[wasContinuation || continuation ? 0 : Math.min(announced, 32)];
             payloadFilled = 0;
             if (announced == 0) {
                 continue;

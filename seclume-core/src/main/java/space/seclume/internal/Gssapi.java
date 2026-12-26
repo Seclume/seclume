@@ -134,11 +134,9 @@ public final class Gssapi {
             try (Arena call = Arena.ofConfined()) {
                 MemorySegment minor = call.allocate(JAVA_INT);
                 MemorySegment input = call.allocate(BUFFER);
-                byte[] text = principal.getBytes(StandardCharsets.UTF_8); // seclume-allow: a service name, not a secret
-                MemorySegment bytes = call.allocate(Math.max(1, text.length));
-                MemorySegment.copy(text, 0, bytes, JAVA_BYTE, 0, text.length);
-                input.set(JAVA_LONG, 0, text.length);
-                input.set(ADDRESS, 8, bytes);
+                MemorySegment text = call.allocateFrom(principal);  // UTF-8, and a zero behind it
+                input.set(JAVA_LONG, 0, text.byteSize() - 1);
+                input.set(ADDRESS, 8, text);
                 MemorySegment out = call.allocate(ADDRESS);
                 check((int) Native.call(Native.IMPORT_NAME, minor, input, nameType, out), minor,
                         "the service name " + principal + " was refused");

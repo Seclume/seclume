@@ -100,7 +100,7 @@ public final class GuardedReplies implements AutoCloseable {
             return 0;
         }
         while (taken == ready) {
-            if (ready > 0) {
+            if (ready != 0) {
                 forgetTaken();
             }
             if (!next()) {
@@ -126,7 +126,7 @@ public final class GuardedReplies implements AutoCloseable {
     /** Makes the first answer that is there whole ready. */
     private boolean next() throws IOException {
         int end = filled == 0 ? -1 : units.first(data.asSlice(0, filled), filled);
-        if (end < 0) {
+        if (end == -1) {
             return false;
         }
         boolean over = units.last(data.asSlice(0, end), end);

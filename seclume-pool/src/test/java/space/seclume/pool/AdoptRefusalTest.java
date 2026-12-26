@@ -105,6 +105,40 @@ class AdoptRefusalTest {
         return settings;
     }
 
+    /** From a driver that does not say what its sessions begin with, the level that came is kept. */
+    @Test
+    void theLevelThatCameIsKeptWhereTheDriverSaysNothing() throws Exception {
+        java.util.List<Object> set = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Connection plain = connection(false);
+        int[] level = {Connection.TRANSACTION_SERIALIZABLE};
+        Connection silent = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "getMetaData":
+                            throw new SQLException("no metadata here");
+                        case "getTransactionIsolation":
+                            return level[0];
+                        case "setTransactionIsolation":
+                            level[0] = (Integer) args[0];
+                            set.add(args[0]);
+                            return null;
+                        case "equals":
+                            return proxy == args[0];
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        default:
+                            return method.invoke(plain, args);
+                    }
+                });
+        try (SeclumePool pool = new SeclumePool(noDatabase(), settings(1))) {
+            Connection handle = pool.adopt(silent);
+            handle.setTransactionIsolation(Connection.TRANSACTION_READ_UNCOMMITTED);
+            handle.close();
+            assertEquals(java.util.List.of(Connection.TRANSACTION_READ_UNCOMMITTED,
+                    Connection.TRANSACTION_SERIALIZABLE), set);
+        }
+    }
+
     /** A data source the pool must not need here. */
     private static DataSource noDatabase() {
         return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(),

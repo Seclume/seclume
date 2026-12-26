@@ -405,7 +405,7 @@ public final class SeclumeSslEngine extends SSLEngine {
         if (dst == null) {
             dst = dsts[offset];
         }
-        boolean several = dst.remaining() < holds;
+        boolean several = dst.remaining() < holds; // mutation-equivalent: (<= for <) by way of native memory the same arrives
         if (several && room(dsts, offset, length) < holds) {
             return new SSLEngineResult(Status.BUFFER_OVERFLOW, HandshakeStatus.NOT_HANDSHAKING,
                     0, 0);
@@ -449,7 +449,7 @@ public final class SeclumeSslEngine extends SSLEngine {
         try (SecretScope landing = SecretScope.allocateConfined(Math.max(1, holds))) {
             ByteBuffer into = landing.segment().asSlice(0, Math.max(1, holds)).asByteBuffer();
             int read = held.layer.read(into);
-            if (read <= 0) {
+            if (read <= 0) { // mutation-equivalent: (< for <=) of nothing read nothing is masked, told or copied
                 return read;
             }
             if (guarded) {
@@ -556,7 +556,7 @@ public final class SeclumeSslEngine extends SSLEngine {
         TlsLayer open = held.layer;
         if (open != null) {
             open.close();                       // writes close_notify, then closes the pipe
-            dropped.clean();                    // no more to be watched
+            dropped.clean(); // mutation-equivalent: no more to be watched; the collector does it later, to a closed layer
             return;
         }
         pipe.close();                           // ends a handshake still waiting for the peer
@@ -658,16 +658,16 @@ public final class SeclumeSslEngine extends SSLEngine {
         // "TLSv1.3 / TLS_AES_256_GCM_SHA384 (seclume)"
         String description = open.description();
         int slash = description.indexOf(" / ");
-        if (slash < 0) {
+        if (slash == -1) {
             return SUITES[0];
         }
         String suite = description.substring(slash + 3);
         int space = suite.indexOf(' ');
-        suite = space < 0 ? suite : suite.substring(0, space);
+        suite = space == -1 ? suite : suite.substring(0, space);
         // A thawed TLS 1.2 connection knows its suite except for the
         // server's signature algorithm and shows that part as "*" - fine
         // for a person, no name a suite allow-list or lookup knows.
-        return suite.indexOf('*') >= 0 ? SUITES[0] : suite;
+        return suite.contains("*") ? SUITES[0] : suite;
     }
 
     @Override

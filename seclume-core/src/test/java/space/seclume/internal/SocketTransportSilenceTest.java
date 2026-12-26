@@ -38,6 +38,8 @@ class SocketTransportSilenceTest {
              Socket accepted = server.accept()) {
             assertTrue(accepted.isConnected());
             assertTrue(transport.keepsAlive(), "no keepalive on a driver's connection");
+            assertEquals(false, transport.carriesSecrets());
+            assertEquals(true, transport.forSecrets().carriesSecrets(), "to a secret manager");
         }
     }
 

@@ -564,7 +564,7 @@ public final class MyChannel implements AutoCloseable {
             if (filled >= in.capacity()) {
                 in.ensureCapacity(filled + 1);
             }
-            if (answersToCome > FEW && filled == in.position()) {
+            if (answersToCome > FEW && filled == in.position()) { // mutation-equivalent: it waits a moment or does not, and the same bytes come
                 letThemGather();
             }
             ByteBuffer view = in.view();

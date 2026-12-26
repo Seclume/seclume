@@ -89,6 +89,23 @@ class StampsByArithmeticTest {
         }
     }
 
+    /** Where a zone does not change it is arithmetic: the JDK's own way is six times as slow. */
+    @Test
+    void mostOfAYearIsReckoned() throws Exception {
+        java.lang.reflect.Method offset = LocalStamps.class.getDeclaredMethod("offsetIn", long.class);
+        offset.setAccessible(true);
+        TimeZone before = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("Europe/Vienna"));
+            LocalStamps vienna = LocalStamps.here();
+            assertEquals(3_600, offset.invoke(vienna, 1_768_435_200L), "January 2026");
+            assertEquals(7_200, offset.invoke(vienna, 1_784_073_600L), "July 2026");
+            assertEquals(Integer.MAX_VALUE, offset.invoke(vienna, 1_774_700_000L), "March 2026");
+        } finally {
+            TimeZone.setDefault(before);
+        }
+    }
+
     /** The zone of the JVM can be set: what is kept is kept for the one it was found in. */
     @Test
     void anotherZoneIsAnotherTable() {

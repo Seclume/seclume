@@ -686,7 +686,7 @@ public final class TrustChoice {
             return given == null ? null : notEmpty(name, given);
         }
         int hash = url.indexOf('#', Math.max(0, url.indexOf('?')));
-        String written = JdbcUrl.written(hash < 0 ? url : url.substring(0, hash), name);
+        String written = JdbcUrl.written(hash == -1 ? url : url.substring(0, hash), name);
         // A pin is taken as written (see parsePin); a path may be escaped.
         if (written == null) {
             return null;

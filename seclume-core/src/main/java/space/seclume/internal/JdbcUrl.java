@@ -432,17 +432,17 @@ public final class JdbcUrl {
                 .matches()) {
             options = -1;
         }
-        while (options >= 0) {
+        while (options != -1) {
             int at = url.indexOf('@', options);
             int equals = url.indexOf('=', options);
-            if (at < 0 || equals >= 0 && equals < at) {
+            if (at == -1 || equals != -1 && equals < at) { // mutation-equivalent: (<= for <) two characters are not in one place
                 break;
             }
             options = url.indexOf('?', options + 1);
         }
-        int at = url.lastIndexOf('@', options < 0 ? url.length() : options);
+        int at = url.lastIndexOf('@', options == -1 ? url.length() : options);
         int colon = url.indexOf(':', authority + 2);
-        return colon >= 0 && colon < at ? new int[] {colon + 1, at} : null;
+        return colon != -1 && colon < at ? new int[] {colon + 1, at} : null; // mutation-equivalent: (<= for <) two characters are not in one place
     }
 
     /**

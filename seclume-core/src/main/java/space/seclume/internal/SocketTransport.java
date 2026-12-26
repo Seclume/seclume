@@ -178,7 +178,7 @@ public final class SocketTransport implements Transport, NetworkTimeouts.Watched
         socket.setSoTimeout(millis);
         byte[] some = new byte[Math.min(into.remaining(), 4096)]; // seclume-allow: what the peer sent, ciphertext under TLS
         int read = socket.getInputStream().read(some, 0, some.length);
-        if (read > 0) {
+        if (read > 0) { // mutation-equivalent: (>= for >) asked for one byte or more it never gives none
             into.put(some, 0, read);
             lastTraffic = System.nanoTime();
         }

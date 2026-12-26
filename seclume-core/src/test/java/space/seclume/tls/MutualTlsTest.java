@@ -1,6 +1,7 @@
 package space.seclume.tls;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -328,6 +329,14 @@ class MutualTlsTest {
                     byte[] sent = "select 1".getBytes(StandardCharsets.US_ASCII);
                     tls.write(ByteBuffer.wrap(sent));
                     assertArrayEquals(sent, readExactly(tls, sent.length), "the right one");
+                    assertEquals(Boolean.TRUE, tls.serverAuthenticated());
+                }
+                // Neither pinned nor verified: encrypted to whoever answers, and it says so.
+                try (EchoServer any = EchoServer.start(serverContext, asks);
+                        Transport third = connectTo(any);
+                        space.seclume.internal.TlsLayer tls = layer(tds74, third, any.port(),
+                                identity)) {
+                    assertEquals(Boolean.FALSE, tls.serverAuthenticated());
                 }
             }
         }
