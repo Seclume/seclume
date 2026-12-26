@@ -500,6 +500,16 @@ class KmsKeyTest {
             both.put("provider", "file");
             assertThrows(IllegalArgumentException.class,
                     () -> SeclumeKeys.privateKey(spec(both)));
+            // What nothing reads: a misspelt name, and a pin that is not the service's.
+            for (String[] idle : new String[][] {{"key-verison", "key-version"},
+                {"tlsPin", "tlsPin"}}) {
+                Map<String, String> more = settings(kms, "orders");
+                more.put(idle[0], "1");
+                IllegalArgumentException typo = assertThrows(IllegalArgumentException.class,
+                        () -> SeclumeKeys.privateKey(spec(more)), idle[0]);
+                assertTrue(typo.getMessage().contains("(is it " + idle[1] + "?)"),
+                        typo.getMessage());
+            }
             assertThrows(IllegalArgumentException.class, () -> SeclumeKeys.keyManager(
                     directory.resolve("ca.pem"), spec(settings(kms, "orders")),
                     java.time.Duration.ofMinutes(1)));

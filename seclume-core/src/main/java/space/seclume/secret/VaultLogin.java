@@ -387,9 +387,8 @@ public final class VaultLogin implements SecretProvider, ExpiringCredentials {
      * after it at 443.
      */
     static Map<String, String> at(Map<String, String> settings, String host, int port) {
-        Map<String, String> same = new LinkedHashMap<>(settings);
-        same.put("address", "https://" + host + ":" + port);
-        return same;
+        return space.seclume.internal.UrlOptions.with(settings, "address",
+                "https://" + host + ":" + port);
     }
 
     private static String stripSlashes(String path) {

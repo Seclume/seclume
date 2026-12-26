@@ -251,6 +251,24 @@ class SpiffeTest {
         }
     }
 
+    /** {@code peer-id=} was read by nobody, and the whole trust domain was let in. */
+    @Test
+    void aMisspeltOptionIsRefused() {
+        String near = "socket=unix:///nowhere&timeout-millis=100&name=a&stream=false&";
+        for (String wrong : new String[] {"peer-id=spiffe://example.org/a", "peerids=x"}) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> SeclumeKeys.spiffe(near + wrong), wrong);
+            assertTrue(refused.getMessage().contains("is it peer-ids?"), refused.getMessage());
+            assertFalse(refused.getMessage().contains("example.org"), refused.getMessage());
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> SeclumeKeys.spiffeKeyManager(near + "peer-ids=spiffe://example.org/a"),
+                "a key manager alone trusts nobody, and looks at no peer");
+        assertThrows(IllegalStateException.class,
+                () -> SeclumeKeys.spiffe(near + "peer-ids=spiffe://example.org/a").getClass(),
+                "there is no agent, and nothing else is wrong");
+    }
+
     /** The SVID as a database connection's client certificate, with seclume's own TLS. */
     @Test
     void theSvidLogsADatabaseConnectionIn() throws Exception {

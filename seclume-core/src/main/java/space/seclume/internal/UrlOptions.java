@@ -25,11 +25,17 @@ public final class UrlOptions extends LinkedHashMap<String, String> {
     private static final long serialVersionUID = 1L;
 
     /** The names that were asked for, as they are written here. */
-    private final transient Set<String> asked = new HashSet<>();
+    private final transient Set<String> asked;
     /** Which option of the URL a name is, counted from one. */
-    private final transient Map<String, Integer> places = new HashMap<>();
+    private final transient Map<String, Integer> places;
 
     private UrlOptions() {
+        this(new HashSet<>(), new HashMap<>());
+    }
+
+    private UrlOptions(Set<String> asked, Map<String, Integer> places) {
+        this.asked = asked;
+        this.places = places;
     }
 
     /** Of {@code name=value&...}, percent-decoded; a {@code +} is a blank, as in a form. */
@@ -112,6 +118,18 @@ public final class UrlOptions extends LinkedHashMap<String, String> {
             return under(watched, "");
         }
         return new LinkedHashMap<>(options);
+    }
+
+    /**
+     * {@code options} with one of them another - the address a part asks at, say. Whoever reads
+     * from it has read from {@code options}: a part's own names are known there as well.
+     */
+    public static Map<String, String> with(Map<String, String> options, String name, String value) {
+        Map<String, String> same = options instanceof UrlOptions watched
+                ? new UrlOptions(watched.asked, watched.places) : new LinkedHashMap<>();
+        same.putAll(options);
+        same.put(name, value);
+        return same;
     }
 
     /** Said by who found an option by going through all of them, for another spelling of it. */

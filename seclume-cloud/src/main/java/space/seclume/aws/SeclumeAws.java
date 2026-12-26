@@ -250,8 +250,9 @@ public final class SeclumeAws {
                         + "name it with provider= (provider=file&path=..., provider=vault&...)");
             }
             if (kind != null && !kind.equals("static")) {
-                return new Settings(null, region, null,
-                        CredentialSources.of(kind, options, trust, region), trust);
+                TemporaryCredentials source = CredentialSources.of(kind, options, trust, region);
+                UrlOptions.refuseUnknown(options);
+                return new Settings(null, region, null, source, trust);
             }
             String accessKeyId = options.remove("access-key-id");
             if (accessKeyId == null || accessKeyId.isBlank()) {

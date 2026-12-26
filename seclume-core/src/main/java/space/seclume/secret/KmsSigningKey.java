@@ -136,13 +136,15 @@ public final class KmsSigningKey implements PrivateSigningKey {
             default -> throw new IllegalArgumentException("kms is vault-transit, aws-kms, "
                     + "gcp-kms or azure-key-vault, not '" + kms + "'");
         };
-        return open(service, trust);
+        return open(service, trust, settings);
     }
 
     /** Reads the public half of {@code service}'s key and proves that it signs as that key. */
     private static KmsSigningKey open(Service service,
-            space.seclume.internal.TrustChoice.Choice trust) {
+            space.seclume.internal.TrustChoice.Choice trust, Map<String, String> settings) {
         try {
+            // Once the service has read what it knows.
+            space.seclume.internal.UrlOptions.refuseUnknown(settings);
             KmsSigningKey key = new KmsSigningKey(service, trust,
                     space.seclume.internal.TrustChoice.forSecrets(trust, service::publicKey));
             key.selfTest();

@@ -128,6 +128,24 @@ class UrlOptionsTest {
         assertFalse(copy instanceof UrlOptions);
     }
 
+    /** Settings with one more beside them: what one part reads there, the other need not. */
+    @Test
+    void aMapWithOneMoreSharesWhatWasAskedFor() {
+        UrlOptions options = UrlOptions.of("address=a&auth-role=r&verfy=x");
+        Map<String, String> more = UrlOptions.with(options, "auth-method", "aws");
+        assertEquals("aws", more.get("auth-method"));
+        assertNull(options.get("auth-method"));
+        more.get("address");
+        assertThrows(IllegalArgumentException.class, () -> UrlOptions.refuseUnknown(options));
+        more.get("auth-role");
+        assertTrue(unknown(options).startsWith("option 3 of the URL"), unknown(options));
+        more.get("verfy");
+        assertDoesNotThrow(() -> UrlOptions.refuseUnknown(options));
+        Map<String, String> plain = UrlOptions.with(Map.of("a", "1"), "b", "2");
+        assertEquals(Map.of("a", "1", "b", "2"), plain);
+        assertFalse(plain instanceof UrlOptions);
+    }
+
     /** The secret provider is the last to take something, and says what is left. */
     @Test
     void aSecretProviderRefusesWhatNobodyTook() {
@@ -143,5 +161,25 @@ class UrlOptionsTest {
                 "Vault's, and no file has one");
         Map<String, String> plain = new HashMap<>(Map.of("provider", "file", "path", "/p", "x", "1"));
         assertDoesNotThrow(() -> SecretProviders.of(plain).close());
+    }
+
+    /**
+     * The login of a Vault whose transit engine decrypts is read from settings with one more in
+     * them, and every client URL with it was refused for the token's own options.
+     */
+    @Test
+    void theLoginOfADecryptingProviderIsKnown() {
+        String key = "&address=https://127.0.0.1:1&key-name=k&ciphertext=vault:v1:8SDd3WHDOjf7mq69"
+                + "CyCqYjBXAiQQAVZRkFM13ok481zoCmHnSeDX9vyf7w%3D%3D";
+        for (String provider : new String[] {"provider=vault-transit",
+            "provider=kms-decrypt&kms=vault-transit"}) {
+            for (String login : new String[] {"&token-provider=file&token-path=/p",
+                "&auth-method=jwt&auth-role=r&jwt-provider=file&jwt-path=/p"}) {
+                String spec = provider + key + login;
+                assertDoesNotThrow(() -> SecretProviders.of(UrlOptions.of(spec)).close(), spec);
+                assertThrows(IllegalArgumentException.class,
+                        () -> SecretProviders.of(UrlOptions.of(spec + "&key-nmae=x")), spec);
+            }
+        }
     }
 }

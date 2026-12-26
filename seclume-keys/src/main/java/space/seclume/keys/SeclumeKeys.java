@@ -236,9 +236,16 @@ public final class SeclumeKeys {
      */
     public static X509ExtendedKeyManager spiffeKeyManager(String spec) {
         SeclumeKeyProvider.install();
-        Map<String, String> options = options(spec);
-        return new SpiffeKeyManager(workloadApi(options), options.get("name"),
-                java.time.Clock.systemUTC(), streams(options));
+        return spiffeKeyManager(options(spec));
+    }
+
+    /** Once every option has been read: a {@code peer-id=} let the whole trust domain in. */
+    private static SpiffeKeyManager spiffeKeyManager(Map<String, String> options) {
+        var api = workloadApi(options);
+        String name = options.get("name");
+        boolean stream = streams(options);
+        UrlOptions.refuseUnknown(options);
+        return new SpiffeKeyManager(api, name, java.time.Clock.systemUTC(), stream);
     }
 
     /**
@@ -271,10 +278,9 @@ public final class SeclumeKeys {
     public static Spiffe spiffe(String spec) {
         Map<String, String> options = options(spec);
         SeclumeKeyProvider.install();
-        SpiffeKeyManager keys = new SpiffeKeyManager(workloadApi(options), options.get("name"),
-                java.time.Clock.systemUTC(), streams(options));
         java.util.Set<String> peers = new java.util.LinkedHashSet<>();
         String named = options.get("peer-ids");
+        SpiffeKeyManager keys = spiffeKeyManager(options);
         if (named != null) {
             for (String id : named.split(",")) {
                 if (!id.isBlank()) {

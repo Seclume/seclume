@@ -151,6 +151,18 @@ class SessionCredentialsTest {
         assertEquals(List.of(), rejected());
     }
 
+    /** {@code sts-endpiont=} went to Amazon's own, and nobody was told. */
+    @Test
+    void anOptionNobodyReadsIsRefused() {
+        for (String[] typo : new String[][] {{container() + "&container-ulr=x", "container-uri"},
+            {webIdentity() + "&role-sesion-name=x", "role-session-name"}}) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> SeclumeAws.configure(S3Client.builder(), typo[0]), typo[0]);
+            assertTrue(refused.getMessage().contains("(is it " + typo[1] + "?)"),
+                    refused.getMessage());
+        }
+    }
+
     @Test
     void anAsyncClientIsRefusedWithTemporaryCredentials() {
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,

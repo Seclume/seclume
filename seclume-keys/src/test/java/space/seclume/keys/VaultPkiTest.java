@@ -385,6 +385,8 @@ class VaultPkiTest {
             {base.replace("&common-name=a", ""), "common-name"},
             {base + "&renew-at=0.99", "renew-at"},
             {base + "&pki-mount=pki%20int", "path names"},
+            {base + "&verfy=true", "is it verify?"},
+            {base + "&pki-mount", "has no value"},
         }) {
             IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
                     () -> SeclumeKeys.vaultPkiKeyManager(bad[0]), bad[0]);
