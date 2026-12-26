@@ -95,6 +95,40 @@ class ValidationTest {
         assertEquals(List.of(1_000), line.set);
     }
 
+    /** One that has no time limit is asked all the same, and what it says counts. */
+    @Test
+    void aTransportWithoutATimeoutIsAskedWithoutOne() {
+        boolean[] asked = new boolean[1];
+        boolean[] open = {true};
+        Transport carried = new Transport() {
+            @Override
+            public int read(ByteBuffer into) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public int write(ByteBuffer from) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean isOpen() {
+                return open[0];
+            }
+
+            @Override
+            public void close() {
+                open[0] = false;
+            }
+        };
+        assertTrue(Validation.answers(carried, 5, () -> asked[0] = true));
+        assertTrue(asked[0]);
+        assertTrue(open[0], "closed for want of a timeout");
+        assertFalse(Validation.answers(carried, 5, () -> {
+            throw new SQLException("gone");
+        }));
+    }
+
     @Test
     void oneThatCannotHaveItsTimeoutBackIsNotKept() {
         Line line = new Line(5_000);
