@@ -203,6 +203,50 @@ abstract class SpringJdbcOnSeclumeTest {
         assertFalse(after, "and it came back to the pool read-only");
     }
 
+    /** Spring checks the current isolation before deciding whether to call the setter. */
+    @Test
+    void readCommittedThroughTheSplitReachesTheSelectedSession() {
+        // Use the fixture for both roles. The counters tell us which route was taken.
+        space.seclume.pool.ReadWriteSplit split =
+                new space.seclume.pool.ReadWriteSplit(dataSource, dataSource);
+        JdbcTemplate routed = new JdbcTemplate(split);
+        TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(split));
+        tx.setReadOnly(true);
+        tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        tx.executeWithoutResult(status -> {
+            String actual = serverIsolation(routed);
+            if (actual != null) {
+                assertEquals(expectedServerIsolation(Connection.TRANSACTION_READ_COMMITTED), actual);
+            }
+            int level = routed.execute((ConnectionCallback<Integer>) Connection::getTransactionIsolation);
+            assertEquals(Connection.TRANSACTION_READ_COMMITTED, level);
+        });
+        assertArrayEquals(new long[] {0, 1, 0}, split.counts());
+    }
+
+    /** The wider SQL scale makes a missing JDBC conversion visible in the result. */
+    @Test
+    void decimalScaleAndPrimitiveGettersSurviveTheRoundTrip() {
+        String sql = "select cast(? as decimal(12,4)), 7, cast(null as decimal(5,0))"
+                + (isOracle() ? " from dual" : "");
+        jdbc.execute((ConnectionCallback<Void>) connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                for (Object value : List.of("1.235", new BigDecimal("1.235"))) {
+                    statement.setObject(1, value, java.sql.Types.DECIMAL, 2);
+                    try (java.sql.ResultSet rows = statement.executeQuery()) {
+                        assertTrue(rows.next());
+                        assertEquals(0, new BigDecimal("1.24").compareTo(rows.getBigDecimal(1)));
+                        assertEquals(Integer.valueOf(7), rows.getObject(2, int.class));
+                        assertFalse(rows.wasNull());
+                        assertNull(rows.getObject(3, int.class));
+                        assertTrue(rows.wasNull());
+                    }
+                }
+            }
+            return null;
+        });
+    }
+
     /** An isolation level reaches the server - and is reset for the next borrower. */
     @Test
     void anIsolationLevelReachesTheServerAndIsResetAfterwards() {
@@ -216,7 +260,7 @@ abstract class SpringJdbcOnSeclumeTest {
                 int reported = jdbc.execute((ConnectionCallback<Integer>)
                         Connection::getTransactionIsolation);
                 assertEquals(level, reported, "the driver's own answer");
-                String server = serverIsolation();
+                String server = serverIsolation(jdbc);
                 if (server != null) {
                     assertEquals(expectedServerIsolation(level), server,
                             "what " + product + " itself says it is running");
@@ -492,7 +536,7 @@ abstract class SpringJdbcOnSeclumeTest {
     }
 
     /** What the server says the running transaction's isolation is, or null where it cannot be asked. */
-    private String serverIsolation() {
+    private String serverIsolation(JdbcTemplate jdbc) {
         if (isPostgres()) {
             return jdbc.queryForObject("show transaction_isolation", String.class);
         }
