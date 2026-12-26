@@ -19,6 +19,15 @@ final class SqlTypes {
     private SqlTypes() {
     }
 
+    static int of(io.r2dbc.spi.R2dbcType type) {
+        return switch (type) {
+            case TIME_WITH_TIME_ZONE -> Types.TIME_WITH_TIMEZONE;
+            case TIMESTAMP_WITH_TIME_ZONE -> Types.TIMESTAMP_WITH_TIMEZONE;
+            case COLLECTION -> Types.ARRAY;
+            default -> java.sql.JDBCType.valueOf(type.name()).getVendorTypeNumber();
+        };
+    }
+
     /** The {@code java.sql.Types} for a null bound with this Java type. */
     static int of(Class<?> type) {
         if (type == String.class || type == Character.class || type == UUID.class) {

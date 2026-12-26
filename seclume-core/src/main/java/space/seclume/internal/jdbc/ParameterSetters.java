@@ -188,14 +188,35 @@ public interface ParameterSetters extends PreparedStatement {
         if (value == null) {
             setNull(index, targetSqlType);
         } else {
-            setParameter(index, value);
+            setParameter(index, decimalValue(value, targetSqlType));
         }
+    }
+
+    /** Convert a numeric input before applying a requested scale, including text bindings. */
+    private static Object decimalValue(Object value, int type) throws SQLException {
+        if ((type != java.sql.Types.DECIMAL && type != java.sql.Types.NUMERIC)
+                || value == null || value instanceof BigDecimal) {
+            return value;
+        }
+        if (value instanceof Boolean flag) {
+            return flag ? BigDecimal.ONE : BigDecimal.ZERO;
+        }
+        if (value instanceof Number || value instanceof String || value instanceof Character) {
+            try {
+                return new BigDecimal(value.toString().strip());
+            } catch (NumberFormatException invalid) {
+                // A parameter may be sensitive, including in an exception's cause.
+                throw new java.sql.SQLDataException("invalid decimal parameter", "22018");
+            }
+        }
+        return value;
     }
 
     @Override
     default void setObject(int index, Object value, int targetSqlType, int scale)
             throws SQLException {
-        setObject(index, scaled(value, targetSqlType, scale), targetSqlType);
+        Object converted = decimalValue(value, targetSqlType);
+        setObject(index, scaled(converted, targetSqlType, scale), targetSqlType);
     }
 
     /**

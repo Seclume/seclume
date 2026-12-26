@@ -1165,7 +1165,16 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         } catch (java.time.DateTimeException | IllegalArgumentException unreadable) {
             throw unreadable(columnIndex, type.getSimpleName(), unreadable);
         }
-        return wasNull() ? null : type.cast(value);
+        if (wasNull()) {
+            return null;
+        }
+        if (type.isPrimitive()) {
+            // converted() boxes each primitive. A primitive Class cannot cast its wrapper.
+            @SuppressWarnings("unchecked")
+            T boxed = (T) value;
+            return boxed;
+        }
+        return type.cast(value);
     }
 
     /** {@link #getObject(int, Class)}'s value, before its null check and cast. */

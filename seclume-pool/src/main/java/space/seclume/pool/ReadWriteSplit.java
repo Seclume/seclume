@@ -27,14 +27,14 @@ import javax.sql.DataSource;
 
 /**
  * One data source for a primary and a read replica: a connection that is
- * read-only when its first statement runs goes to the replica, every other one
+ * read-only when it first needs a physical connection goes to the replica, every other one
  * to the primary.
  *
  * <p>What every Spring application builds by hand today out of an
  * {@code AbstractRoutingDataSource} and a {@code LazyConnectionDataSourceProxy},
- * in one piece. The choice waits for the first statement because that is when
- * it is known: Spring's {@code @Transactional(readOnly = true)} calls
- * {@code setReadOnly(true)} after taking the connection, before using it.
+ * in one piece. Spring's {@code @Transactional(readOnly = true)} calls
+ * {@code setReadOnly(true)} before checking isolation. Asking for an unset
+ * isolation level selects the server, as does running the first statement.
  *
  * <p>Run replicas with read-only permissions. Once routed to one, a connection
  * stays read-only. Resetting the flag during cleanup is allowed, but further
@@ -223,10 +223,12 @@ public final class ReadWriteSplit implements DataSource {
 
         @Override
         public int getTransactionIsolation() throws SQLException {
-            if (target == null) {
-                return isolation != null ? isolation : TRANSACTION_READ_COMMITTED;
+            // Spring skips the setter if this already matches the requested level.
+            // Only the chosen session knows its default.
+            if (target == null && isolation != null && !closed) {
+                return isolation;
             }
-            return target.getTransactionIsolation();
+            return target().getTransactionIsolation();
         }
 
         @Override

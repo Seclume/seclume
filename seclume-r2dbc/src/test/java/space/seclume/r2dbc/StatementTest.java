@@ -86,8 +86,24 @@ class StatementTest {
                 .bind("c", Parameters.in(R2dbcType.TIMESTAMP))
                 .bind(3, Parameters.in(R2dbcType.INTEGER, 7)));
         assertTrue(jdbc.calls.containsAll(List.of("setNull 1 " + Types.INTEGER,
-                "setNull 2 " + Types.VARCHAR, "setNull 3 " + Types.TIMESTAMP, "setObject 4 7")),
+                "setNull 2 " + Types.VARCHAR, "setNull 3 " + Types.TIMESTAMP, "setObject 4 7 type " + Types.INTEGER)),
                 jdbc.calls.toString());
+    }
+
+    @Test
+    void explicitTypesSurviveSharedJavaClassesAndRepeatedBindings() {
+        jdbc.answer(1L);
+        counts(statement("insert into t values ($1, $2, $1, $3, $4, $5)",
+                Placeholders.Dialect.POSTGRESQL)
+                .bind(0, Parameters.in(R2dbcType.NVARCHAR, "n"))
+                .bind(1, Parameters.in(R2dbcType.VARCHAR, "v"))
+                .bind(2, Parameters.in(R2dbcType.DECIMAL))
+                .bind(3, Parameters.in(R2dbcType.TIMESTAMP_WITH_TIME_ZONE))
+                .bind(4, Parameters.in("plain")));
+        assertTrue(jdbc.calls.containsAll(List.of("setObject 1 n type " + Types.NVARCHAR,
+                "setObject 2 v type " + Types.VARCHAR, "setObject 3 n type " + Types.NVARCHAR,
+                "setNull 4 " + Types.DECIMAL, "setNull 5 " + Types.TIMESTAMP_WITH_TIMEZONE,
+                "setObject 6 plain")), jdbc.calls.toString());
     }
 
     @Test

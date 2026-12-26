@@ -88,6 +88,26 @@ class ParameterSettersContractTest {
     }
 
     @Test
+    void convertToDecimalBeforeRounding() throws SQLException {
+        Bound bound = new Bound();
+        ParameterSetters set = setters(bound);
+        set.setObject(1, " 1.235 ", JDBCType.DECIMAL, 2);
+        set.setObject(2, "-1.235", java.sql.Types.NUMERIC, 2);
+        set.setObject(3, 1.235d, JDBCType.NUMERIC, 2);
+        set.setObject(4, "1.235", JDBCType.VARCHAR, 2);
+        set.setObject(5, "1.235", JDBCType.DECIMAL);
+        assertEquals(new BigDecimal("1.24"), bound.values.get(1));
+        assertEquals(new BigDecimal("-1.24"), bound.values.get(2));
+        assertEquals(new BigDecimal("1.24"), bound.values.get(3));
+        assertEquals("1.235", bound.values.get(4));
+        assertEquals(new BigDecimal("1.235"), bound.values.get(5));
+        SQLException error = assertThrows(SQLException.class,
+                () -> set.setObject(6, "invalid", JDBCType.NUMERIC, 2));
+        assertEquals("22018", error.getSQLState());
+        assertEquals(5, bound.order.size());
+    }
+
+    @Test
     void valuesAreBoundAsGiven() throws SQLException {
         Bound bound = new Bound();
         ParameterSetters set = setters(bound);
