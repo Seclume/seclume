@@ -4,6 +4,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Upgrading
 
+- **R2DBC keeps the active transaction on a second begin.** A new isolation level, a different
+  read-only setting or a lock wait timeout is refused with `25001` before any setting changes.
+  A rejected begin used to roll back earlier work and turn auto-commit on.
+
 - **PostgreSQL: numbers, booleans, `bytea` and UUIDs are sent with their types.** `where text_column = ?` with
   `setInt` is refused by the server now (`42883`), as in SQL; cast, bind a text, or go back with
   `parameterTypes=unspecified` in the URL.
@@ -175,6 +179,12 @@ Everything merged since the last release, in full - each pull request adds its e
   withholds every line.
 
 ## Fixes
+
+- **Sensitive parameters with a shared prefix are masked together.** A server error quoting one
+  value could retain its suffix when a different value matched the beginning. All matches are
+  now recorded before the receive buffer is masked. `SensitiveEchoTest`.
+- **Reading with `Sensitive.of(rows)` keeps the pooled connection reusable.** The reader is valid
+  only for the lifetime of the result and its borrow. `ResultSetsNameTheViewTest`.
 
 - **Security: heap dumps.**
   - After an `OutOfMemoryError` the starter's redaction thread could die of the next one, and the dump stayed as it

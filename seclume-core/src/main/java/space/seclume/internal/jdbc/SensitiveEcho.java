@@ -2,6 +2,7 @@ package space.seclume.internal.jdbc;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.BitSet;
 import java.util.List;
 
 /**
@@ -31,10 +32,22 @@ public final class SensitiveEcho {
     }
 
     /**
+     * A short quote of one value may be the beginning of another. Finish comparing
+     * all values before overwriting any bytes. Only positions in the wire buffer
+     * are recorded, including just the low bytes for UTF-16LE.
+     */
+    private static void overwrite(MemorySegment buffer, long from, BitSet positions) {
+        for (int i = positions.nextSetBit(0); i >= 0; i = positions.nextSetBit(i + 1)) {
+            buffer.set(ValueLayout.JAVA_BYTE, from + i, (byte) '*');
+        }
+    }
+
+    /**
      * Overwrites, in {@code buffer} from {@code from} to {@code to}, every
      * occurrence of each of {@code values} with {@code *}; returns how many.
      */
     public static int mask(MemorySegment buffer, long from, long to, List<NativeValue> values) {
+        BitSet positions = new BitSet();
         int masked = 0;
         for (NativeValue value : values) {
             MemorySegment needle;
@@ -64,12 +77,13 @@ public final class SensitiveEcho {
                     same = most;
                 }
                 if (same == length || same >= CUT_SHORT) {
-                    buffer.asSlice(at, same).fill((byte) '*');
+                    positions.set(Math.toIntExact(at - from), Math.toIntExact(at - from + same));
                     masked++;
                     at += same - 1;
                 }
             }
         }
+        overwrite(buffer, from, positions);
         return masked;
     }
 
@@ -78,6 +92,7 @@ public final class SensitiveEcho {
      * each byte of a value is looked for as a character, its high byte zero.
      */
     public static int maskWide(MemorySegment buffer, long from, long to, List<NativeValue> values) {
+        BitSet positions = new BitSet();
         int masked = 0;
         for (NativeValue value : values) {
             MemorySegment needle;
@@ -105,12 +120,13 @@ public final class SensitiveEcho {
                     continue;
                 }
                 for (long i = 0; i < same; i++) {
-                    buffer.set(ValueLayout.JAVA_BYTE, at + 2 * i, (byte) '*');
+                    positions.set(Math.toIntExact(at - from + 2 * i));
                 }
                 masked++;
                 at += same * 2 - 1;
             }
         }
+        overwrite(buffer, from, positions);
         return masked;
     }
 }

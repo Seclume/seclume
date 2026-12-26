@@ -35,6 +35,28 @@ class SensitiveEchoTest {
     }
 
     @Test
+    void aPartialMatchCannotHideAnotherValuesFullMatch() {
+        String prefix = "unit_test_record_";
+        String first = prefix + "first_row";
+        String second = prefix + "second_row";
+        for (List<String> order : List.of(List.of(first, second), List.of(second, first))) {
+            both(order, "(" + second + ") " + prefix + "...",
+                    "(" + "*".repeat(second.length()) + ") " + "*".repeat(prefix.length()) + "...");
+        }
+        both(List.of("abcd", "cdef"), "(abcdef)", "(******)");
+        both(List.of("abcd", "abcdef"), "(abcdef)", "(******)");
+        try (Arena arena = Arena.ofConfined()) {
+            var value = new NativeValue(in(arena, "abcd", StandardCharsets.UTF_8));
+            MemorySegment narrow = in(arena, "abcdabcd", StandardCharsets.UTF_8);
+            MemorySegment wide = in(arena, "abcdabcd", StandardCharsets.UTF_16LE);
+            assertEquals(1, SensitiveEcho.mask(narrow, 4, 8, List.of(value)));
+            assertEquals(1, SensitiveEcho.maskWide(wide, 8, 16, List.of(value)));
+            assertEquals("abcd****", read(narrow, StandardCharsets.UTF_8));
+            assertEquals("abcd****", read(wide, StandardCharsets.UTF_16LE));
+        }
+    }
+
+    @Test
     void valuesOfSeveralRowsAreAllLookedFor() {
         try (Arena arena = Arena.ofConfined()) {
             List<NativeValue> values = List.of();
@@ -65,9 +87,13 @@ class SensitiveEchoTest {
     }
 
     private static void both(String value, String message, String masked) {
+        both(List.of(value), message, masked);
+    }
+
+    private static void both(List<String> inputs, String message, String masked) {
         try (Arena arena = Arena.ofConfined()) {
-            List<NativeValue> values =
-                    List.of(new NativeValue(in(arena, value, StandardCharsets.UTF_8)));
+            List<NativeValue> values = inputs.stream()
+                    .map(value -> new NativeValue(in(arena, value, StandardCharsets.UTF_8))).toList();
             MemorySegment narrow = in(arena, message, StandardCharsets.UTF_8);
             SensitiveEcho.mask(narrow, 0, narrow.byteSize(), values);
             assertEquals(masked, read(narrow, StandardCharsets.UTF_8));

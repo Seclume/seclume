@@ -257,6 +257,33 @@ class ConnectionTest {
         }
     }
 
+    @Test
+    void aSecondBeginCannotRollBackTheExistingTransaction() throws Exception {
+        SeclumeConnection connection = connection();
+        connection.beginTransaction(definition(Map.of(TransactionDefinition.READ_ONLY, true))).block(WAIT);
+        connection.createSavepoint("active").block(WAIT);
+        jdbc.calls.clear();
+        jdbc.failOnce.put("setTransactionIsolation " + java.sql.Connection.TRANSACTION_SERIALIZABLE,
+                new SQLException("already active", "25001"));
+        for (TransactionDefinition change : List.of(
+                definition(Map.of(TransactionDefinition.ISOLATION_LEVEL, IsolationLevel.SERIALIZABLE)),
+                definition(Map.of(TransactionDefinition.READ_ONLY, false)),
+                definition(Map.of(TransactionDefinition.LOCK_WAIT_TIMEOUT, Duration.ofSeconds(1))))) {
+            var refused = assertInstanceOf(R2dbcException.class, failure(connection.beginTransaction(change)));
+            assertEquals("25001", refused.getSqlState());
+        }
+        connection.beginTransaction(definition(Map.of(TransactionDefinition.READ_ONLY, true))).block(WAIT);
+        assertFalse(connection.isAutoCommit());
+        assertFalse(jdbc.autoCommit);
+        assertTrue(jdbc.readOnly);
+        assertEquals(List.of(), jdbc.calls, "even a setter may affect the open transaction");
+        connection.rollbackTransactionToSavepoint("active").block(WAIT);
+        connection.commitTransaction().block(WAIT);
+        assertEquals(List.of("rollback active", "commit", "setAutoCommit true", "setReadOnly false"),
+                jdbc.calls);
+        connection.close().block(WAIT);
+    }
+
     /** And where putting it back fails too, the connection is closed rather than lent on. */
     @Test
     void aBeginWhoseUndoFailsClosesTheConnection() throws Exception {
