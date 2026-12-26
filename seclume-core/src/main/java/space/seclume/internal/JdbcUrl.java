@@ -345,9 +345,10 @@ public final class JdbcUrl {
      * which is the only reason to print one.
      *
      * <p>Not a parser: this runs on strings that are malformed by definition,
-     * so it does textual things that hold for any input. One it cannot know:
-     * a {@code user:password@} whose password has a {@code ?} in it that is
-     * not %-encoded - no URL may have one there.
+     * so it does textual things that hold for any input - and where a
+     * character can be the password's or the URL's, takes it for the
+     * password's: too much hidden is a line less clear, too little a password
+     * in a log.
      */
     public static String redact(String url) {
         if (url == null) {
@@ -374,8 +375,7 @@ public final class JdbcUrl {
     /**
      * {@code //app:hunter2@db} and Oracle's {@code thin:scott/tiger@db}: the
      * password between the {@code :} or {@code /} and the {@code @}. For the
-     * first, the authority ends where RFC 3986 ends it - at the first
-     * {@code / ? #} - and its last {@code @} ends the login; for Oracle the
+     * first, the last {@code @} ahead of the options ends the login; for Oracle the
      * first {@code @} outside quotes does, before any {@code //}, as its
      * password may be quoted and have one.
      */
@@ -407,21 +407,33 @@ public final class JdbcUrl {
     }
 
     private static void hideAuthorityLogin(String url, boolean[] hidden, int authority) {
-        if (authority < 0) {
-            return;
+        int[] password = authority < 0 ? null : loginPassword(url, authority);
+        if (password != null) {
+            java.util.Arrays.fill(hidden, password[0], password[1], true);
         }
-        int end = url.length();
-        for (int i = authority + 2; i < url.length(); i++) {
-            if ("/?#".indexOf(url.charAt(i)) >= 0) {
-                end = i;
+    }
+
+    /**
+     * Where the password of a {@code user:password@} behind the {@code //} at {@code authority}
+     * begins and ends, or null. RFC 3986 ends the authority at the first {@code / ? #}, and a
+     * password with one of them in it is to be %-encoded; written as it is - {@code
+     * //app:a/b@db} - the rule found no login at all, and all of it was shown. So the login
+     * ends at the last {@code @} before the options, which begin at a {@code ?} that no
+     * {@code @} follows ahead of an {@code =}.
+     */
+    public static int[] loginPassword(String url, int authority) {
+        int options = url.indexOf('?', authority + 2);
+        while (options >= 0) {
+            int at = url.indexOf('@', options);
+            int equals = url.indexOf('=', options);
+            if (at < 0 || equals >= 0 && equals < at) {
                 break;
             }
+            options = url.indexOf('?', options + 1);
         }
-        int at = url.lastIndexOf('@', end - 1);
+        int at = url.lastIndexOf('@', options < 0 ? url.length() : options);
         int colon = url.indexOf(':', authority + 2);
-        if (at > authority && colon >= 0 && colon < at) {
-            java.util.Arrays.fill(hidden, colon + 1, at, true);
-        }
+        return colon >= 0 && colon < at ? new int[] {colon + 1, at} : null;
     }
 
     private static int firstOutsideQuotes(String text, String wanted) {

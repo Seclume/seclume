@@ -126,7 +126,11 @@ public final class Discovery {
     private static final String NOT_BASE64URL = "(?![A-Za-z0-9_-])";
     private static final String NOT_AFTER_WORD = "(?<![A-Za-z0-9])";
 
-    /** The shapes looked for. Ids are stable; names and advice are for reading. */
+    /**
+     * The shapes looked for. Ids are stable; names and advice are for reading. What has no
+     * length of its own - a JWT with all of somebody's groups in it, a bearer token - is taken
+     * to its end: with a limit it was not found above it, or its rest was left standing.
+     */
     static final List<Detector> DETECTORS = List.of(
             new Detector("private-key", "private key (PEM)",
                     "A private key read into a String or byte[] - a TLS setup, a signing key, an "
@@ -139,8 +143,8 @@ public final class Discovery {
                     "A bearer token: whoever holds it is its subject until it expires. Usually "
                             + "an access token or a Kubernetes service-account token cached by a "
                             + "client library.",
-                    NOT_AFTER_WORD + "(eyJ[A-Za-z0-9_-]{8,4096}\\.eyJ[A-Za-z0-9_-]{8,8192}\\."
-                            + "[A-Za-z0-9_-]{16,2048})" + NOT_BASE64URL),
+                    NOT_AFTER_WORD + "(eyJ[A-Za-z0-9_-]{8,}+\\.eyJ[A-Za-z0-9_-]{8,}+\\."
+                            + "[A-Za-z0-9_-]{16,}+)"),
             new Detector("aws-access-key-id", "AWS access key id",
                     "Not a secret by itself, but its secret access key is rarely far away - "
                             + "the AWS SDK keeps both in a credentials object.",
@@ -153,7 +157,7 @@ public final class Discovery {
             new Detector("vault-token", "HashiCorp Vault / OpenBao token",
                     "A Vault token can read whatever its policies allow. seclume's vault "
                             + "provider and VaultLogin keep it in native memory.",
-                    NOT_AFTER_WORD + "(hv[sbr]\\.[A-Za-z0-9_-]{24,512})" + NOT_BASE64URL),
+                    NOT_AFTER_WORD + "(hv[sbr]\\.[A-Za-z0-9_-]{24,}+)"),
             new Detector("github-token", "GitHub token",
                     "A personal access, OAuth, app or refresh token for GitHub.",
                     NOT_AFTER_WORD + "(gh[pousr]_[A-Za-z0-9]{36,251}|github_pat_[A-Za-z0-9_]"
@@ -201,13 +205,13 @@ public final class Discovery {
                     "A Basic password or bearer token as it is sent - a request object or a "
                             + "buffer of an HTTP client that was kept.",
                     "(?i:authorization:[ \\t]*(?:basic|bearer)[ \\t]+)"
-                            + "([A-Za-z0-9._~+/=-]{16,4096})"),
+                            + "([A-Za-z0-9._~+/=-]{16,}+)"),
             new Detector("http-credential-value", "HTTP credential without its header name",
                     "A Basic password or bearer token held as the header's value alone - "
                             + "Apache's BasicHeader, the JDK's HttpClient and Spring's "
                             + "HttpHeaders keep it without \"Authorization:\".",
                     "(?<!(?i:authorization):[ \\t]{0,8})(?<![A-Za-z0-9])"
-                            + "(?i:(basic)|bearer)[ \\t]+([A-Za-z0-9._~+/=-]{16,4096})"));
+                            + "(?i:(basic)|bearer)[ \\t]+([A-Za-z0-9._~+/=-]{16,}+)"));
 
     /**
      * What a value has to look like to be no example: templates, masks and
@@ -256,7 +260,9 @@ public final class Discovery {
                     "basic\t", "bearer\t"), true, 0)));
 
     /** Longest a match runs past its anchor; well inside {@link #OVERLAP}. */
-    private static final int MAX_MATCH = 16 * 1024;
+    private static final int MAX_MATCH = 60 * 1024;
+    /** As many bytes above 0x7f in a row are one character inside a text: UTF-8's longest. */
+    private static final int LETTER = 4;
 
     /** An anchor literal and the detector it belongs to. */
     private record Hook(String literal, boolean ignoreCase, int lookback, int detector) {
@@ -498,13 +504,22 @@ public final class Discovery {
     private void scanWindow(byte[] data, int length, long base, long acceptFrom, long acceptTo) {
         // Single bytes.
         int run = -1;
+        int high = 0;
         for (int i = 0; i <= length; i++) {
             boolean text = i < length && printable(data[i] & 0xff);
+            // A letter that is not ASCII, in Latin-1 or UTF-8, ends no text: a password with an
+            // umlaut in a URL was two texts, and neither of them had the shape of one.
+            high = text || i == length ? 0 : data[i] < 0 ? high + 1 : LETTER + 1;
+            text |= run >= 0 && high > 0 && high <= LETTER;
             if (text && run < 0) {
                 run = i;
             } else if (!text && run >= 0) {
-                if (i - run >= MIN_RUN) {
-                    match(new Ascii(data, run, i), "ASCII", base + run, 1, acceptFrom,
+                int end = i;
+                while (data[end - 1] < 0) {
+                    end--;                       // of what follows the text, more likely than not
+                }
+                if (end - run >= MIN_RUN) {
+                    match(new Ascii(data, run, end), "ASCII", base + run, 1, acceptFrom,
                             acceptTo);
                 }
                 run = -1;
@@ -516,12 +531,18 @@ public final class Discovery {
             for (int align = 0; align < 2; align++) {
                 run = -1;
                 for (int i = align; i <= length; i += 2) {
-                    boolean text = i + 1 < length && utf16(data, i, bigEndian);
+                    // As above: a letter that is not ASCII begins and ends no text.
+                    boolean text = i + 1 < length && utf16(data, i, bigEndian)
+                            && (run >= 0 || data[bigEndian ? i + 1 : i] > 0);
                     if (text && run < 0) {
                         run = i;
                     } else if (!text && run >= 0) {
-                        if ((i - run) / 2 >= MIN_RUN) {
-                            runs.add(new Utf16(data, run, i, bigEndian));
+                        int end = i;
+                        while (data[bigEndian ? end - 1 : end - 2] < 0) {
+                            end -= 2;
+                        }
+                        if ((end - run) / 2 >= MIN_RUN) {
+                            runs.add(new Utf16(data, run, end, bigEndian));
                         }
                         run = -1;
                     }
@@ -595,7 +616,7 @@ public final class Discovery {
     private static boolean utf16(byte[] data, int i, boolean bigEndian) {
         int high = data[bigEndian ? i : i + 1] & 0xff;
         int low = data[bigEndian ? i + 1 : i] & 0xff;
-        return high == 0 && printable(low);
+        return high == 0 && (printable(low) || low >= 0xa0);
     }
 
     private void match(CharSequence text, String encoding, long offset, int width,
@@ -674,8 +695,8 @@ public final class Discovery {
 
     /**
      * Whether a value after a bare Basic or Bearer is a credential: Basic only
-     * where it decodes to printable text with a colon between a user and a
-     * password, Bearer from twenty characters - shorter ones and words are
+     * where it decodes to text - with a few letters that are not ASCII - and a
+     * colon between a user and a password, Bearer from twenty characters - shorter ones and words are
      * what prose and logs hold.
      */
     static boolean credentialValue(boolean basic, String value) {
@@ -689,10 +710,13 @@ public final class Discovery {
             return false;
         }
         int colon = -1;
+        int letters = 0;
         boolean printable = true;
         for (int i = 0; i < decoded.length; i++) {
             int b = decoded[i] & 0xff;
-            if (b < 0x20 || b > 0x7e) {
+            if (b >= 0x80) {
+                letters++;
+            } else if (b < 0x20 || b == 0x7f) {
                 printable = false;
             } else if (b == ':' && colon < 0) {
                 colon = i;
@@ -700,7 +724,7 @@ public final class Discovery {
         }
         int length = decoded.length;
         java.util.Arrays.fill(decoded, (byte) 0);
-        return printable && colon > 0 && colon < length - 1;
+        return printable && letters * 3 <= length && colon > 0 && colon < length - 1;
     }
 
     /** The run of text being matched - a Matcher does not hand its input out. */
@@ -811,7 +835,7 @@ public final class Discovery {
         }
     }
 
-    /** A run of two-byte characters, every one of them printable ASCII. */
+    /** A run of two-byte characters, every one of them printable and in Latin-1. */
     private record Utf16(byte[] data, int from, int to, boolean bigEndian) implements CharSequence {
 
         @Override

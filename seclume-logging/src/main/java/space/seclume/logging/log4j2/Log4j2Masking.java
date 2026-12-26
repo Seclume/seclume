@@ -22,11 +22,14 @@ import org.apache.logging.log4j.core.layout.PatternLayout;
  */
 public final class Log4j2Masking {
 
+    /** The stack trace words: Log4j's own, and with a w Spring Boot's, which end its pattern. */
+    private static final String TRACE = "ex|exception|throwable|xEx|xException|xThrowable|rEx"
+            + "|rException|rThrowable|wEx|wException|wThrowable|xwEx|xwException|xwThrowable";
     /** A message or stack trace word, with its format modifiers. */
-    private static final Pattern WORD = Pattern.compile("%[-.0-9]*(m|msg|message|ex|exception|throwable"
-            + "|xEx|xException|xThrowable|rEx|rException|rThrowable)(?![A-Za-z])");
-    private static final Pattern THROWABLE = Pattern.compile("%[-.0-9]*(ex|exception|throwable"
-            + "|xEx|xException|xThrowable|rEx|rException|rThrowable)(?![A-Za-z])");
+    private static final Pattern WORD =
+            Pattern.compile("%[-.0-9]*(m|msg|message|" + TRACE + ")(?![A-Za-z])");
+    private static final Pattern THROWABLE =
+            Pattern.compile("%[-.0-9]*(" + TRACE + ")(?![A-Za-z])");
     private static final Pattern REDACT = Pattern.compile("%[-.0-9]*redact\\{");
 
     private Log4j2Masking() {

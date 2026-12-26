@@ -68,7 +68,7 @@ final class AuditVerify {
                         + "the file");
                 return 1;
             }
-            if (key != null && result.entries() == 0) {
+            if (result.entries() == 0) {
                 out.println("  the log is empty: nothing is vouched for, and one that was emptied "
                         + "looks no different - exit 3, not 0");
                 return 3;

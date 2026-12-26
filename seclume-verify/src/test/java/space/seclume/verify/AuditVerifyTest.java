@@ -186,6 +186,9 @@ class AuditVerifyTest {
                     out.toString(StandardCharsets.UTF_8));
             assertTrue(out.toString(StandardCharsets.UTF_8).contains("the log is empty"),
                     out.toString(StandardCharsets.UTF_8));
+            // Without the key as well: there it held, with exit 0.
+            assertEquals(3, AuditVerify.run(List.of(emptied.toString()), print, print),
+                    out.toString(StandardCharsets.UTF_8));
         }
     }
 }

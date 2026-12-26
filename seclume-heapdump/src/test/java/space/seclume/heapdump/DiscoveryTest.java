@@ -276,6 +276,73 @@ class DiscoveryTest {
         }
     }
 
+    /**
+     * A token has no length of its own: one with all of somebody's groups in it was not found,
+     * and of a long bearer token the first 4096 characters were - redacted, the rest stood there.
+     */
+    @Test
+    void aLongTokenIsTakenToItsEnd() {
+        String jwt = "eyJhbGciOiJSUzI1NiJ9." + "eyJ" + base64url(15_000) + "." + base64url(256);
+        for (Map.Entry<String, String> of : Map.of("jwt", jwt, "vault-token",
+                "hvb." + base64url(1_500), "http-authorization",
+                "Authorization: Bearer " + alnum(20_000), "http-credential-value",
+                "Bearer " + alnum(20_000)).entrySet()) {
+            for (String encoding : List.of("ASCII", "UTF-16LE")) {
+                Discovery.Result result = Discovery.scan(dump(encoding, of.getValue()), Set.of(),
+                        Discovery.CHUNK);
+                assertEquals(Set.of(of.getKey()), detectors(result), of.getKey() + result.found());
+                Discovery.Occurrence at = result.found().get(0).occurrences().get(0);
+                int width = encoding.equals("ASCII") ? 1 : 2;
+                assertEquals(of.getValue().substring(of.getValue().lastIndexOf(' ') + 1).length()
+                        * width, at.valueLength(), of.getKey());
+            }
+        }
+    }
+
+    /** With a letter that is not ASCII in it a password in a URL was none, in any encoding. */
+    @Test
+    void aPasswordWithAnUmlautIsFoundWhole() {
+        for (String password : List.of("gr\u00fcn-Haus7", "\u00e4\u00f6-Haus", "Haus-\u00fc\u00df")) {
+            for (var charset : List.of(StandardCharsets.UTF_8, StandardCharsets.ISO_8859_1,
+                    StandardCharsets.UTF_16BE, StandardCharsets.UTF_16LE)) {
+                int length = password.getBytes(charset).length;
+                for (Map.Entry<String, String> of : Map.of(
+                        "url-password", "postgresql://app:" + password + "@db.internal:5432/app",
+                        "url-password-parameter", "jdbc:mysql://db/app?user=a&password=" + password
+                                + "&x=1").entrySet()) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    out.writeBytes(new byte[] {0, 0, 7});
+                    out.writeBytes(of.getValue().getBytes(charset));
+                    out.writeBytes(new byte[] {0, 0, 7});
+                    Discovery.Result result = Discovery.scan(out.toByteArray(), Set.of());
+                    assertEquals(Set.of(of.getKey()), detectors(result), password + charset);
+                    assertEquals(1, result.found().get(0).count(), password + charset);
+                    assertEquals(length, result.found().get(0).occurrences().get(0).valueLength(),
+                            password + " in " + charset);
+                }
+            }
+            for (var charset : List.of(StandardCharsets.UTF_8, StandardCharsets.ISO_8859_1)) {
+                String basic = "Basic " + Base64.getEncoder().encodeToString(
+                        ("svc-user:" + password).getBytes(charset));
+                assertEquals(Set.of("http-credential-value"),
+                        detectors(Discovery.scan(dump("ASCII", basic), Set.of())), basic);
+            }
+        }
+        // Mostly letters that are none: what any sixteen characters decode to.
+        assertFalse(Discovery.credentialValue(true, Base64.getEncoder().encodeToString(
+                new byte[] {'a', ':', -1, -2, -3, -4, -5, -6, -7, -8, -9, -10})));
+    }
+
+    /** More than a character's worth of bytes above ASCII is no text, and ends one. */
+    @Test
+    void bytesThatAreNoLetterStillEndAText() {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.writeBytes("postgresql://app:grun".getBytes(StandardCharsets.US_ASCII));
+        out.writeBytes(new byte[] {-1, -2, -3, -4, -5});
+        out.writeBytes("haus@db.internal/app".getBytes(StandardCharsets.US_ASCII));
+        assertTrue(Discovery.scan(out.toByteArray(), Set.of()).clean());
+    }
+
     @Test
     void anIgnoredDetectorIsLeftOut() {
         byte[] data = dump("ASCII", SAMPLES.get("jwt"), SAMPLES.get("vault-token"));

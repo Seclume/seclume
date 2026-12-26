@@ -21,12 +21,12 @@ class VerifyTest {
      */
     @Test
     void aPasswordInTheUrlIsTakenOutOfTheReport() {
-        String url = "jdbc:seclume:postgresql://db:5432/app?user=app&password=hunter2&x=1";
+        String url = "jdbc:seclume:postgresql://db:5432/app?user=app&password=hunter2&tls=require";
         String shown = Verify.withoutSecrets(url);
         assertFalse(shown.contains("hunter2"), shown);
         assertTrue(shown.contains("password=***"), shown);
         assertTrue(shown.contains("user=app"), shown);
-        assertTrue(shown.contains("x=1"), shown);
+        assertTrue(shown.contains("tls=require"), shown);
     }
 
     /**
@@ -176,6 +176,12 @@ class VerifyTest {
             "jdbc:seclume:sqlserver://db:1433;password=hunter2?tls=require",
             "jdbc:seclume:oracle:thin:scott/hunter2@db:1521/app",
             "jdbc:seclume:mysql://(host=db,password=hunter2)/app",
+            "jdbc:seclume:sqlserver://db:1433/app?user=app;password=hunter2",
+            "jdbc:seclume:sqlserver://db:1433/app?user=app;hunter2;tls=require",
+            "jdbc:seclume:postgresql://app:hunter2/x@db/app", "jdbc:seclume:postgresql://db/app"
+                    + "?user=app&pass=hunter2", "jdbc:seclume:postgresql://db/app?api-key=hunter2",
+            "jdbc:seclume:postgresql://db/app?api%zz=hunter2",
+            "jdbc:seclume:postgresql://app:x?hunter2#/@db/app?user=app",
             "jdbc:seclume:postgresql://app:hunter2@db/app?user=app"}) {
             String shown = Verify.withoutSecrets(url);
             assertFalse(shown.contains("hunter2"), shown);

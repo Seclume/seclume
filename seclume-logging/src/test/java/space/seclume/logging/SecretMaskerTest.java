@@ -66,6 +66,113 @@ class SecretMaskerTest {
         }
     }
 
+    /**
+     * A fingerprint beside the multiplier it is computed with is a hash like any other: whoever
+     * has a heap dump tries passwords against the two until one fits. Both are in native memory
+     * now, and what is beside a tag on the heap is covered.
+     */
+    @Test
+    void noTwoNumbersOnTheHeapLetAGuessBeTested() throws Exception {
+        String secret = "s3cr3t-Pa55word";
+        try (SecretMasker masker = new SecretMasker(Map.of("db", new StaticSecretProvider(secret),
+                "api", new StaticSecretProvider("another-secret-77")))) {
+            masker.mask("a line with " + secret);
+            java.util.Set<Long> numbers = new java.util.HashSet<>();
+            numbersIn(masker, numbers, java.util.Collections.newSetFromMap(
+                    new java.util.IdentityHashMap<>()));
+            assertTrue(numbers.size() >= masker.forms(), "the forms were not even looked at");
+            for (long base : numbers) {
+                long fingerprint = 0;
+                for (int i = 0; i < secret.length(); i++) {
+                    fingerprint = fingerprint * base + secret.charAt(i);
+                }
+                assertFalse(base != 0 && base != 1 && numbers.contains(fingerprint),
+                        "the secret's own fingerprint, and what it is computed with");
+            }
+        }
+    }
+
+    /** Every long that is reachable in objects of the masker's own classes and in collections. */
+    private static void numbersIn(Object of, java.util.Set<Long> numbers,
+            java.util.Set<Object> seen) throws Exception {
+        if (of == null || !seen.add(of)) {
+            return;
+        }
+        if (of instanceof long[] several) {
+            for (long one : several) {
+                numbers.add(one);
+            }
+        } else if (of instanceof Object[] several) {
+            for (Object one : several) {
+                numbersIn(one, numbers, seen);
+            }
+        } else if (of instanceof java.util.Collection<?> several) {
+            numbersIn(several.toArray(), numbers, seen);
+        } else if (of instanceof Map<?, ?> map) {
+            numbersIn(map.values().toArray(), numbers, seen);
+        } else if (of.getClass().getName().startsWith("space.seclume.logging.")
+                && !of.getClass().isHidden()) {
+            for (java.lang.reflect.Field field : of.getClass().getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+                    continue;
+                }
+                field.setAccessible(true);
+                if (field.getType() == long.class) {
+                    numbers.add(field.getLong(of));
+                } else if (!field.getType().isPrimitive()) {
+                    numbersIn(field.get(of), numbers, seen);
+                }
+            }
+        }
+    }
+
+    /**
+     * A line of some megabytes with one escape in it needed more secret memory than a process
+     * may lock, and was withheld with a reason that was not the one.
+     */
+    @Test
+    void aVeryLongLineIsMaskedAndNotWithheld() {
+        try (SecretMasker masker = new SecretMasker(Map.of("db",
+                new StaticSecretProvider("s3cr3t-Pa55 word")))) {
+            String filler = "x".repeat(6_000_000);
+            String masked = masker.mask(filler + "%41 s3cr3t-Pa55%20word " + "s3cr3t-Pa55\\u0020word");
+            assertTrue(masked.endsWith("x%41 [redacted:db] [redacted:db]"),
+                    masked.substring(Math.max(0, masked.length() - 200)));
+        }
+    }
+
+    /** Lines masked while the secrets are read again and again are masked all the same. */
+    @Test
+    void aLineOvertakenByARefreshIsMasked() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger turn =
+                new java.util.concurrent.atomic.AtomicInteger();
+        // Another secret beside it each time, so that every refresh has something to replace.
+        try (SecretMasker masker = new SecretMasker(() -> Map.of("db",
+                new StaticSecretProvider("s3cr3t-Pa55word"), "other",
+                new StaticSecretProvider("rotated-" + turn.incrementAndGet())))) {
+            java.util.concurrent.atomic.AtomicBoolean stop =
+                    new java.util.concurrent.atomic.AtomicBoolean();
+            Thread refreshing = Thread.ofPlatform().start(() -> {
+                while (!stop.get()) {
+                    masker.refresh();
+                    java.util.concurrent.locks.LockSupport.parkNanos(200_000);
+                }
+            });
+            try {
+                String clean = "nothing at all to be seen ".repeat(200);
+                for (int i = 0; i < 4000; i++) {
+                    assertEquals(clean + "[redacted:db]", masker.mask(clean + "s3cr3t-Pa55word"));
+                    assertSame(clean, masker.mask(clean));
+                    assertFalse(Thread.currentThread().isInterrupted(),
+                            "the refresh interrupted the thread that logs");
+                }
+            } finally {
+                stop.set(true);
+                refreshing.join();
+            }
+        }
+    }
+
     @Test
     void textBeyondAsciiAndSecretsTooShortAreHandled() {
         Map<String, SecretProvider> secrets = new LinkedHashMap<>();

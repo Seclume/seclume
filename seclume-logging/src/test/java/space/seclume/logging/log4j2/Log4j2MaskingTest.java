@@ -89,6 +89,12 @@ class Log4j2MaskingTest {
         assertNotNull(Log4j2Masking.patternProblem("%d %redact{%msg}%n"), "the layout appends the stack trace");
         assertNotNull(Log4j2Masking.patternProblem("%d %redact{%msg%n} %ex"));
         assertNotNull(Log4j2Masking.patternProblem("%highlight{%msg} %redact{%throwable}"));
+        // Spring Boot's words, which end the pattern it sets when nobody sets one.
+        for (String word : new String[] {"xwEx", "wEx", "xwThrowable", "wThrowable", "xwException",
+            "wException"}) {
+            assertNotNull(Log4j2Masking.patternProblem("%d %redact{%msg%n%throwable}%" + word), word);
+            assertNull(Log4j2Masking.patternProblem("%d %redact{%msg%n%" + word + "}"), word);
+        }
         assertNotNull(Log4j2Masking.patternProblem("%-30.30message %redact{%ex}"));
         assertNotNull(Log4j2Masking.patternProblem("%d %m%n"));
     }

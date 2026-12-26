@@ -49,12 +49,27 @@ class JdbcUrlRedactEdgeTest {
         redacts("jdbc:oracle:thin:scott/zlEz4@//db:1521/svc", "jdbc:oracle:thin:scott/?@//db:1521/svc");
     }
 
-    /** RFC 3986: the authority ends at the first / ? or # - an @ after it is not a login's. */
+    /** An @ behind an option's = is that option's. */
     @Test
-    void anAtSignAfterTheAuthorityEndsNoLogin() {
-        redacts("jdbc:x://db/path:a@b", "jdbc:x://db/path:a@b");
-        redacts("jdbc:x://u:5432/@x", "jdbc:x://u:5432/@x");
-        redacts("jdbc:mysql://u:p@db#frag:z@w", "jdbc:mysql://u:?@db#frag:z@w");
+    void anAtSignAmongTheOptionsEndsNoLogin() {
+        redacts("jdbc:x://db:5432/x?a=b@c", "jdbc:x://db:5432/x?a=?");
+        redacts("jdbc:x://db:5432/x", "jdbc:x://db:5432/x");
+    }
+
+    /**
+     * A password with a / ? or # that nobody %-encoded: by RFC 3986 the authority ends in the
+     * middle of it, and {@code //app:zl/Slash@db} was shown whole.
+     */
+    @Test
+    void aPasswordThatEndsTheAuthorityIsHiddenWhole() {
+        redacts("jdbc:x://app:zl/Slash@db/x", "jdbc:x://app:?@db/x");
+        redacts("jdbc:x://app:zl/Sl@sh/2@db/x?user=y", "jdbc:x://app:?@db/x?user=?");
+        redacts("jdbc:x://app:zl#Hash@db/x", "jdbc:x://app:?@db/x");
+        redacts("jdbc:x://app:zl?Question@db/x?user=y", "jdbc:x://app:?@db/x?user=?");
+        redacts("jdbc:x://app:zl?a?b/c@db?user=y@z", "jdbc:x://app:?@db?user=?");
+        redacts("jdbc:x://u:5432/@x", "jdbc:x://u:?@x");
+        redacts("jdbc:x://db/path:a@b", "jdbc:x://db/path:?@b");
+        redacts("jdbc:mysql://u:p@db#frag:z@w", "jdbc:mysql://u:?@w");
     }
 
     @Test

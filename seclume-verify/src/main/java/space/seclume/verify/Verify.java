@@ -605,28 +605,60 @@ public final class Verify {
             return place;
         }
         StringBuilder text = new StringBuilder(place + "?"); // seclume-allow: a URL, and the secret is taken out of it here
-        String[] options = masked.substring(question + 1).split("&");
-        for (int i = 0; i < options.length; i++) {
-            if (i > 0) {
-                text.append('&');
+        String options = masked.substring(question + 1);
+        // At a ; too, as SQL Server's own driver has it: "user=app;password=..." is one option
+        // for this driver, and was shown as the user it is.
+        for (int from = 0; from <= options.length(); ) {
+            int to = from;
+            while (to < options.length() && "&;".indexOf(options.charAt(to)) < 0) {
+                to++;
             }
-            int equals = options[i].indexOf('=');
-            String key = equals < 0 ? options[i] : options[i].substring(0, equals);
-            // A password has no business being in a URL at all, and if somebody
-            // put one there anyway it does not go into a report.
-            if (equals >= 0 && isSecretKey(key)) {
-                text.append(key).append("=***");
+            String option = options.substring(from, to);
+            int equals = option.indexOf('=');
+            String key = equals < 0 ? option : option.substring(0, equals);
+            boolean behindSemicolon = from > 0 && options.charAt(from - 1) == ';';
+            if (equals >= 0 ? !shown(key) : behindSemicolon && !option.isEmpty()) {
+                text.append(equals < 0 ? "" : key + "=").append("***");
             } else {
-                text.append(options[i]);
+                text.append(option);
             }
+            if (to < options.length()) {
+                text.append(options.charAt(to));
+            }
+            from = to + 1;
         }
         return text.toString();
     }
 
+    /** What a secret provider is told that says where a secret is and not what it is. */
+    private static final java.util.Set<String> HARMLESS = java.util.Set.of("provider", "path",
+            "file", "url", "uri", "host", "port", "region", "role", "mount", "field", "version",
+            "project", "namespace", "vault", "profile", "address", "socket", "endpoint", "length",
+            "scope", "audience", "resource", "id", "name", "user", "username", "auth", "method",
+            "timeout");
+
+    /**
+     * Whether an option's value goes into the report: one that a driver or a secret provider is
+     * known to take, and no secret by its name. {@code pass=} and {@code api-key=} are neither.
+     */
+    static boolean shown(String key) {
+        if (isSecretKey(key)) {
+            return false;
+        }
+        String[] parts = key.toLowerCase(java.util.Locale.ROOT).split("[-._]");
+        return space.seclume.internal.jdbc.DriverOptions.known(key)
+                || parts.length > 0 && HARMLESS.contains(parts[parts.length - 1]);
+    }
+
     /** {@code password}, {@code token-value}, {@code share.2.secret}, {@code dbPassword} - and their %-encodings. */
     static boolean isSecretKey(String key) {
-        String lower = java.net.URLDecoder.decode(key.replace("+", "%2B"),
-                java.nio.charset.StandardCharsets.UTF_8).toLowerCase(java.util.Locale.ROOT);
+        String lower;
+        try {
+            lower = java.net.URLDecoder.decode(key.replace("+", "%2B"),
+                    java.nio.charset.StandardCharsets.UTF_8).toLowerCase(java.util.Locale.ROOT);
+        } catch (IllegalArgumentException noEscape) {
+            return true;                            // nobody knows what that is
+        }
         if (lower.endsWith("password") || lower.endsWith("passwd")) {
             return true;
         }
@@ -644,22 +676,9 @@ public final class Verify {
         if (start < 0) {
             return url;
         }
-        int end = url.length();
-        for (char stop : List.of('/', '?', '#')) {
-            int at = url.indexOf(stop, start + 2);
-            if (at >= 0 && at < end) {
-                end = at;
-            }
-        }
-        int at = url.lastIndexOf('@', end - 1);
-        if (at < start + 2) {
-            return url;
-        }
-        int colon = url.indexOf(':', start + 2);
-        if (colon < 0 || colon > at) {
-            return url;
-        }
-        return url.substring(0, colon + 1) + "***" + url.substring(at);
+        int[] password = space.seclume.internal.JdbcUrl.loginPassword(url, start);
+        return password == null ? url
+                : url.substring(0, password[0]) + "***" + url.substring(password[1]);
     }
 
     private static String option(String url, String key) {

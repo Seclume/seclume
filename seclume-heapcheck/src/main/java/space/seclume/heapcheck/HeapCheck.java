@@ -725,6 +725,13 @@ public final class HeapCheck {
                 Recordings.secretSettings(dump).forEach((label, value) -> recorded.add(
                         new Secret(space.seclume.internal.ServerText.printable(label)
                                 + " (in the recording)", value.strip(), null)));
+                for (String label : Recordings.notLookedFor(dump)) {
+                    System.err.println("NOT LOOKED FOR: "
+                            + space.seclume.internal.ServerText.printable(label)
+                            + " - its name says secret, and its value is so short that it would "
+                            + "be found everywhere" + (options.redact() == null ? ""
+                                    : "; it stays in the redacted copy"));
+                }
             }
             if (secrets.isEmpty() && recorded.isEmpty() && !options.discover()) {
                 // Nothing to look for: "not found" would be true of anything, and
