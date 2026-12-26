@@ -183,10 +183,15 @@ class PgPreparedStatement extends PgStatement
     private int[] typesOf(List<Object[]> rows) {
         int[] types = new int[expectedParameters];
         java.util.Arrays.fill(types, PgParameters.ANY);
+        // The type is the class's, and a column has the same one all the way down as a rule.
+        Class<?>[] before = new Class<?>[types.length];
         for (Object[] row : rows) {
-            for (int i = 0; i < types.length; i++) {
-                types[i] = PgParameters.common(types[i],
-                        i < row.length ? PgParameters.typeOf(row[i]) : PgParameters.ANY);
+            for (int i = 0; i < Math.min(types.length, row.length); i++) {
+                Object value = row[i];
+                if (value != null && value.getClass() != before[i]) {
+                    before[i] = value.getClass();
+                    types[i] = PgParameters.common(types[i], PgParameters.typeOf(value));
+                }
             }
         }
         return said(types);
@@ -457,13 +462,7 @@ class PgPreparedStatement extends PgStatement
         // are the application's, and after the batch they are what it set
         // last - not the batch's last row, sent again by the next execute.
         PgParameters sending = new PgParameters(Math.max(parameters.count(), 8));
-        PgSession.BatchBinder binder = index -> {
-            Object[] values = rows.get(index);
-            sending.clear();
-            for (int p = 0; p < values.length; p++) {
-                sending.set(p + 1, values[p]);
-            }
-        };
+        PgSession.BatchBinder binder = index -> sending.take(rows.get(index));
         long[] counts;
         PgSession session = connection.session();
         if (wantsGeneratedKeys()) {

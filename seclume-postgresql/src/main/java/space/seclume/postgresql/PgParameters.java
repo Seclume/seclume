@@ -78,6 +78,15 @@ public final class PgParameters {
     }
 
     /**
+     * A batch's row as it was added: its values were accepted one by one then, by
+     * {@link #set}. Read from here and never written to.
+     */
+    public void take(Object[] row) {
+        values = row;
+        count = row.length;
+    }
+
+    /**
      * Whether {@link #encode} has a form for it. Asked when the value is bound: refused
      * only while the message is being written, it left half of one in the send buffer.
      */
@@ -219,7 +228,9 @@ public final class PgParameters {
      */
     private static byte[] encode(Object value) {
         String text;
-        if (value instanceof Boolean flag) {
+        if (value instanceof String || value instanceof Integer || value instanceof Long) {
+            text = value.toString();                    // most of them, asked for first
+        } else if (value instanceof Boolean flag) {
             text = flag ? "true" : "false";
         } else if (value instanceof BigDecimal decimal) {
             text = decimal.toPlainString();

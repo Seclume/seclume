@@ -56,6 +56,48 @@ class LocalKeysAndCallsTest {
         return all;
     }
 
+    /** The same answer twice in a row is read once, another one is not taken for it. */
+    @Test
+    void aBatchCountsEachRowByItself() throws Exception {
+        try (Connection c = connect("create temp table counted as select n, n % 7 as g from "
+                + "generate_series(1, 100) n", "create temp table filled (v text)")) {
+            try (PreparedStatement update = c.prepareStatement(
+                    "update counted set n = n where n <= ?")) {
+                int[] rows = {3, 3, 12, 12, 0, 2, 2, 99, 100, 100, 3};
+                for (int round = 0; round < 2; round++) {
+                    for (int row : rows) {
+                        update.setInt(1, row);
+                        update.addBatch();
+                    }
+                    assertArrayEquals(rows, update.executeBatch());
+                }
+            }
+            try (PreparedStatement insert = c.prepareStatement("insert into filled values (?)")) {
+                insert.setString(1, "a");
+                insert.addBatch();
+                insert.setNull(1, Types.VARCHAR);
+                insert.addBatch();
+                insert.setString(1, "c");
+                insert.addBatch();
+                insert.setString(1, "the statement's own");
+                assertArrayEquals(new int[] {1, 1, 1}, insert.executeBatch());
+                assertEquals(1, insert.executeUpdate());
+            }
+            assertEquals(List.of("a", "null", "c", "the statement's own"),
+                    texts(c.createStatement().executeQuery("select coalesce(v, 'null') from filled")));
+            // Said twice, and each time every statement at the server is gone.
+            try (PreparedStatement kept = c.prepareStatement("select ?::int");
+                 PreparedStatement drop = c.prepareStatement("deallocate all")) {
+                for (int i = 0; i < 3; i++) {
+                    kept.setInt(1, i);
+                    assertEquals(List.of("" + i), texts(kept.executeQuery()));
+                    drop.addBatch();
+                    drop.executeBatch();
+                }
+            }
+        }
+    }
+
     /** One key for each row of a batch, on the first execution of the plan and later ones. */
     @Test
     void aBatchReportsTheKeyOfEveryRow() throws Exception {

@@ -417,6 +417,9 @@ public final class PgSession implements AutoCloseable {
         }
     }
     private String lastCommandTag = "";
+    /** The tag of a batch's last row, as it came, and as a text. */
+    private MemorySegment tagSent = MemorySegment.NULL;
+    private String tagRead;
     /** Which login method the server demanded - for diagnosis and tests. */
     private String authenticationMethod = "trust";
 
@@ -2998,7 +3001,7 @@ public final class PgSession implements AutoCloseable {
                     channel.endMessage();
                 }
                 case PgProtocol.COMMAND_COMPLETE -> {
-                    lastCommandTag = commandComplete();
+                    lastCommandTag = repeatedCommandComplete();
                     if (index < from + expected && index < counts.length) {
                         counts[index++] = affectedRowsOf(lastCommandTag);
                     }
@@ -3538,6 +3541,30 @@ public final class PgSession implements AutoCloseable {
         // DEALLOCATE PREPARE ALL answers DEALLOCATE ALL as well.
         if (tag.equals("DISCARD ALL") || tag.equals("DEALLOCATE ALL")) {
             deallocations++;
+        }
+        return tag;
+    }
+
+    /**
+     * {@link #commandComplete} for one of many: the rows of a batch are answered alike,
+     * {@code INSERT 0 1} a thousand times, and one text does for all of them. Where the same
+     * answer means that something was done once more it is read anew.
+     */
+    private String repeatedCommandComplete() {
+        WireBuffer in = channel.message();
+        int at = in.position();
+        long length = tagSent.byteSize();
+        if (length > 0 && in.remaining() == length
+                && MemorySegment.mismatch(in.segment(), at, at + length, tagSent, 0, length) < 0) {
+            in.position(in.limit());
+            return tagRead;
+        }
+        long before = deallocations;
+        String tag = commandComplete();
+        if (deallocations == before) {
+            tagSent = MemorySegment.ofArray(in.segment().asSlice(at, in.position() - at)
+                    .toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
+            tagRead = tag;
         }
         return tag;
     }
