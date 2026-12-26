@@ -148,9 +148,17 @@ class SecretFetchRegressionTest {
             int length = 16 * 1024;
             var asked = new java.util.concurrent.FutureTask<>(() -> {
                 try (java.net.Socket socket = server.accept()) {
+                    // 38 KB: read one at a time from the socket, and searched from the start for
+                    // each, they took a busy runner longer than the client waits.
+                    java.io.InputStream in = new java.io.BufferedInputStream(
+                            socket.getInputStream());
                     StringBuilder text = new StringBuilder();
-                    while (text.indexOf("\r\n\r\n") < 0) {
-                        text.append((char) socket.getInputStream().read());
+                    while (text.indexOf("\r\n\r\n", text.length() - 4) < 0) {
+                        int next = in.read();
+                        if (next < 0) {
+                            return "ended after " + text.length();
+                        }
+                        text.append((char) next);
                     }
                     socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
                             .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
