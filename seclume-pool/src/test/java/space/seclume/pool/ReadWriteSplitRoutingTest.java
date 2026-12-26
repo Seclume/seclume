@@ -52,6 +52,7 @@ class ReadWriteSplitRoutingTest {
         String gtids = "";
         int waitAnswer;
         final List<String> calls = new ArrayList<>();
+        int defaultIsolation = Connection.TRANSACTION_READ_COMMITTED;
         int opened;
         int closed;
         /** Thrown once by the next setAutoCommit - a transient failure. */
@@ -102,6 +103,7 @@ class ReadWriteSplitRoutingTest {
                         default -> null;
                     });
             boolean[] autoCommit = {true};
+            int[] isolation = {defaultIsolation};
             return (Connection) Proxy.newProxyInstance(getClass().getClassLoader(),
                     new Class<?>[] {Connection.class}, (proxy, method, arguments) -> {
                         if (!Set.of("getMetaData", "getAutoCommit", "close")
@@ -138,6 +140,11 @@ class ReadWriteSplitRoutingTest {
                             case "close":
                                 closed++;
                                 break;
+                            case "getTransactionIsolation":
+                                return isolation[0];
+                            case "setTransactionIsolation":
+                                isolation[0] = (Integer) Objects.requireNonNull(arguments)[0];
+                                return null;
                             case "getAutoCommit":
                                 return autoCommit[0];
                             case "setAutoCommit":
@@ -217,8 +224,6 @@ class ReadWriteSplitRoutingTest {
         try (Connection connection = split.getConnection()) {
             assertTrue(connection.getAutoCommit());
             assertFalse(connection.isReadOnly());
-            assertEquals(Connection.TRANSACTION_READ_COMMITTED,
-                    connection.getTransactionIsolation());
             connection.setAutoCommit(false);
             connection.setReadOnly(true);
             connection.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
@@ -235,6 +240,24 @@ class ReadWriteSplitRoutingTest {
         }
         assertEquals(0, primary.opened + replica.opened);
         assertArrayEquals(new long[] {0, 0, 0}, split.counts());
+    }
+
+    @Test
+    void aSpringIsolationCheckUsesTheSelectedSessionsDefault() throws SQLException {
+        replica.defaultIsolation = Connection.TRANSACTION_REPEATABLE_READ;
+        try (Connection connection = split.getConnection()) {
+            connection.setReadOnly(true);
+            int previous = connection.getTransactionIsolation();
+            assertEquals(Connection.TRANSACTION_REPEATABLE_READ, previous);
+            connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            assertEquals(Connection.TRANSACTION_READ_COMMITTED, connection.getTransactionIsolation());
+            assertEquals(0, primary.opened);
+            assertEquals(1, replica.opened);
+        }
+        try (Connection connection = split.getConnection()) {
+            assertEquals(Connection.TRANSACTION_READ_COMMITTED, connection.getTransactionIsolation());
+            assertEquals(1, primary.opened);
+        }
     }
 
     @Test

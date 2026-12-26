@@ -24,8 +24,8 @@ import reactor.core.publisher.Flux;
  */
 final class SeclumeStatement implements Statement {
 
-    /** A bound null and its type, which JDBC's setNull wants as a SQL type. */
-    private record Null(Class<?> type) {
+    /** Keep an explicit SQL type even when several types share one Java class. */
+    private record Typed(int sqlType, Object value) {
     }
 
     private final Connection connection;
@@ -83,12 +83,12 @@ final class SeclumeStatement implements Statement {
 
     @Override
     public Statement bindNull(int index, Class<?> type) {
-        return bind(parsed.nameOf(index), new Null(requireType(type)), true);
+        return bind(parsed.nameOf(index), new Typed(SqlTypes.of(requireType(type)), null), true);
     }
 
     @Override
     public Statement bindNull(String name, Class<?> type) {
-        return bind(name, new Null(requireType(type)), false);
+        return bind(name, new Typed(SqlTypes.of(requireType(type)), null), false);
     }
 
     private static Class<?> requireType(Class<?> type) {
@@ -106,7 +106,7 @@ final class SeclumeStatement implements Statement {
             throw new IllegalArgumentException("bind(..., null) - R2DBC binds a null with bindNull");
         }
         Object plain = value instanceof Parameter parameter ? parameter.getValue() : value;
-        if (plain != null && !(value instanceof Null) && !SqlTypes.bindable(plain)) {
+        if (plain != null && !(value instanceof Typed) && !SqlTypes.bindable(plain)) {
             throw new IllegalArgumentException("a " + plain.getClass().getName()
                     + " cannot be bound - convert it to a type the database has");
         }
@@ -116,10 +116,15 @@ final class SeclumeStatement implements Statement {
             throw new java.util.NoSuchElementException("no parameter '" + name + "' in this statement - "
                     + "it has " + parsed.positions().keySet());
         }
-        current.put(key, value instanceof Parameter parameter && parameter.getValue() != null
-                ? parameter.getValue()
-                : value instanceof Parameter parameter ? new Null(parameter.getType().getJavaType())
-                : value);
+        if (value instanceof Parameter parameter) {
+            io.r2dbc.spi.Type type = parameter.getType();
+            if (type instanceof io.r2dbc.spi.R2dbcType standard) {
+                plain = new Typed(SqlTypes.of(standard), plain);
+            } else if (plain == null) {
+                plain = new Typed(SqlTypes.of(type.getJavaType()), null);
+            }
+        }
+        current.put(key, plain);
         return this;
     }
 
@@ -308,8 +313,13 @@ final class SeclumeStatement implements Statement {
             for (Map.Entry<String, int[]> parameter : parsed.positions().entrySet()) {
                 Object value = set.get(parameter.getKey());
                 for (int position : parameter.getValue()) {
-                    if (value instanceof Null bound) {
-                        statement.setNull(position, SqlTypes.of(bound.type()));
+                    if (value instanceof Typed bound) {
+                        if (bound.value() == null) {
+                            statement.setNull(position, bound.sqlType());
+                        } else {
+                            statement.setObject(position, SqlTypes.jdbcValue(bound.value()),
+                                    bound.sqlType());
+                        }
                     } else {
                         statement.setObject(position, SqlTypes.jdbcValue(value));
                     }

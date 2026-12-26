@@ -297,7 +297,8 @@ final class FakeJdbc {
                         case "setObject":
                             Object value = args[1];
                             calls.add("setObject " + args[0] + " " + (value instanceof byte[] bytes
-                                    ? "bytes" + java.util.Arrays.toString(bytes) : value));
+                                    ? "bytes" + java.util.Arrays.toString(bytes) : value)
+                                    + (args.length > 2 ? " type " + args[2] : ""));
                             return null;
                         case "setNull":
                             calls.add("setNull " + args[0] + " " + args[1]);

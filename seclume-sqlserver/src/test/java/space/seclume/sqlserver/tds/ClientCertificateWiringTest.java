@@ -47,6 +47,21 @@ import space.seclume.tls.ClientIdentity;
 @Timeout(60)
 class ClientCertificateWiringTest {
 
+    @Test
+    void jsseRefusesAClientIdentityBeforeConnecting() {
+        for (TdsVersion version : TdsVersion.values()) {
+            TdsSession.Settings settings = new TdsSession.Settings("127.0.0.1", 1433,
+                    "master", "sa", SecretProviders.of(Map.of("provider", "file",
+                            "path", "/run/secrets/db")), "seclume", 1_000, false,
+                    HostList.of("127.0.0.1", 1433), ResultLimit.NONE,
+                    version, TlsStack.JSSE, new Carried());
+            SQLException failure = assertThrows(java.sql.SQLNonTransientConnectionException.class,
+                    () -> TdsSession.open(settings));
+            assertEquals("08001", failure.getSQLState());
+            assertTrue(failure.getMessage().contains("tlsStack=seclume"));
+        }
+    }
+
     /** Enough of an identity to be carried, and nothing more. */
     private static final class Carried implements ClientIdentity {
         @Override

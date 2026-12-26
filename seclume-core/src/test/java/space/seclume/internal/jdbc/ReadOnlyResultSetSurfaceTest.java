@@ -189,6 +189,23 @@ class ReadOnlyResultSetSurfaceTest {
     // ---- values ----------------------------------------------------------
 
     @Test
+    void primitiveClassTokensReadTheirBoxedValuesAndNulls() throws SQLException {
+        try (Grid grid = on(null, List.of(Column.text("n"), Column.text("flag"),
+                Column.text("missing")), new String[] {"7", "t", null})) {
+            for (Class<?> primitive : List.of(byte.class, short.class, int.class, long.class,
+                    float.class, double.class, boolean.class)) {
+                Class<?> wrapper = java.lang.invoke.MethodType.methodType(primitive)
+                        .wrap().returnType();
+                int column = primitive == boolean.class ? 2 : 1;
+                assertEquals(grid.getObject(column, wrapper), grid.getObject(column, primitive));
+                assertFalse(grid.wasNull());
+                assertNull(grid.getObject("missing", primitive));
+                assertTrue(grid.wasNull());
+            }
+        }
+    }
+
+    @Test
     @SuppressWarnings("deprecation") // getBigDecimal(int, int), which is still to answer
     void eachNumberGetterReadsItsOwnColumn() throws Exception {
         try (Grid grid = on(null, List.of(Column.text("a"), Column.text("b"),

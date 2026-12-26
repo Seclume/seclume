@@ -861,6 +861,11 @@ public final class TdsSession implements AutoCloseable {
     public static TdsSession open(Settings settings, byte[] recoveryData) throws SQLException {
         // Before any server is dialled: a login that would be refused after
         // the handshake has no business making one.
+        if (settings.identity() != null
+                && settings.tlsStack() == space.seclume.internal.jdbc.TlsStack.JSSE) {
+            throw new SQLNonTransientConnectionException(
+                    "a client certificate requires tlsStack=seclume, not JSSE", "08001");
+        }
         if (!AccessToken.is(settings.secret()) && !Kerberos.is(settings.secret())) {
             refuseUncheckedPassword(settings);
         }
@@ -1205,10 +1210,8 @@ public final class TdsSession implements AutoCloseable {
      * {@code tds/8.0}, and a server that does not select it is refused by
      * the handshake rather than talked to.
      *
-     * <p>This is also the only route by which SQL Server reaches seclume's
-     * own TLS stack, and therefore the only route to a client certificate
-     * whose private key never becomes a Java object. The nesting 7.4 uses is
-     * TLS 1.2 by construction and can never carry a 1.3 client.
+     * <p>Both TDS versions can use seclume's TLS stack with a client
+     * certificate. Only this route can negotiate TLS 1.3.
      */
     private static void startStrictEncryption(TdsChannel channel, Settings settings)
             throws IOException {
