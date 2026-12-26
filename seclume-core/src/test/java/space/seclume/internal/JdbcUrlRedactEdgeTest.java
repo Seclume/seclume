@@ -78,6 +78,12 @@ class JdbcUrlRedactEdgeTest {
         redacts("jdbc:x://db:1433;x=y?user=a@b", "jdbc:x://db:1433;x=?");
         redacts("jdbc:x://[::1]?user=a@b", "jdbc:x://[::1]?user=?");
         redacts("jdbc:x://db?user=a@b", "jdbc:x://db?user=?");
+        redacts("jdbc:x://db?a=b:c@d", "jdbc:x://db?a=?");
+        redacts("jdbc:x://app:zl@db?user=a@b", "jdbc:x://app:?@db?user=?");
+        redacts("jdbc:x://app:zl9?h=1@db", "jdbc:x://app:?");
+        redacts("jdbc:x://app:9zl?h=1@db", "jdbc:x://app:?");
+        redacts("jdbc:x://app:?zlh=1@db", "jdbc:x://app:?");
+        redacts("jdbc:x://db:9090?user=a@b", "jdbc:x://db:9090?user=?");
         redacts("jdbc:x://db/path:a@b", "jdbc:x://db/path:?@b");
         redacts("jdbc:mysql://u:p@db#frag:z@w", "jdbc:mysql://u:?@w");
     }

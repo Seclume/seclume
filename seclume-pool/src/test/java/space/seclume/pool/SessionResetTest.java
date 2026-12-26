@@ -289,12 +289,6 @@ class SessionResetTest {
     }
 
     /**
-     * MySQL: what COM_RESET_CONNECTION is relied on to put back - the active
-     * roles, sql_mode and the connection's character set - is put back for
-     * the next borrower. A role is set only where the test user has one to
-     * set; the rest everywhere.
-     */
-    /**
      * The level a pool goes back to is what the server gives a session. Where the pool had no
      * connection of its own yet and nobody had asked, the driver's guess was taken: behind an
      * adoption every borrower was on REPEATABLE READ, on a server told to use READ COMMITTED.
@@ -352,6 +346,12 @@ class SessionResetTest {
         };
     }
 
+    /**
+     * MySQL: what COM_RESET_CONNECTION is relied on to put back - the active
+     * roles, sql_mode and the connection's character set - is put back for
+     * the next borrower. A role is set only where the test user has one to
+     * set; the rest everywhere.
+     */
     @Test
     void mysqlRolesModeAndCharsetDoNotReachTheNextBorrower() throws Exception {
         Db db = databases().get(1);

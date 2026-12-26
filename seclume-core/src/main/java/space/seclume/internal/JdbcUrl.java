@@ -304,10 +304,9 @@ public final class JdbcUrl {
         }
         String wanted = normalize(name);
         for (String pair : url.substring(query + 1).split("[&;]")) {
-            int equals = pair.indexOf('=');
-            String key = equals < 0 ? pair : pair.substring(0, equals);
-            if (normalize(plain(key)).equals(wanted)) {
-                return equals < 0 ? "" : pair.substring(equals + 1).trim();
+            String[] parts = pair.split("=", 2);
+            if (normalize(plain(parts[0])).equals(wanted)) {
+                return parts.length < 2 ? "" : parts[1].trim();
             }
         }
         return null;
@@ -429,7 +428,8 @@ public final class JdbcUrl {
      */
     public static int[] loginPassword(String url, int authority) {
         int options = url.indexOf('?', authority + 2);
-        if (options >= 0 && midPassword(url, authority + 2, options)) {
+        if (options != -1 && !AHEAD_OF_OPTIONS.matcher(url.substring(authority + 2, options))
+                .matches()) {
             options = -1;
         }
         while (options >= 0) {
@@ -445,20 +445,12 @@ public final class JdbcUrl {
         return colon >= 0 && colon < at ? new int[] {colon + 1, at} : null;
     }
 
-    /** Whether the text up to a {@code ?} is a user and the beginning of a password. */
-    private static boolean midPassword(String url, int from, int to) {
-        int colon = url.lastIndexOf(':', to);
-        int at = url.lastIndexOf('@', to);
-        if (colon < from || at >= from || url.charAt(from) == '[') {
-            return false;                            // no login, one that is over, or an address
-        }
-        int end = colon + 1;
-        while (end < to && url.charAt(end) >= '0' && url.charAt(end) <= '9') {
-            end++;
-        }
-        boolean port = end > colon + 1 && (end == to || "/;,\\".indexOf(url.charAt(end)) >= 0);
-        return !port;
-    }
+    /**
+     * What may stand ahead of the options: no colon at all, a login that is over, an address in
+     * brackets, or a port behind the last colon. Anything else is the beginning of a password.
+     */
+    private static final java.util.regex.Pattern AHEAD_OF_OPTIONS = java.util.regex.Pattern
+            .compile("(?s)[^:]*|.*@.*|\\[.*|.*:\\d+(?:[/;,\\\\][^:]*)?");
 
     private static int firstOutsideQuotes(String text, String wanted) {
         boolean quoted = false;
