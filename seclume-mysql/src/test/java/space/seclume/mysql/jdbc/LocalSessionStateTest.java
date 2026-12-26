@@ -139,6 +139,125 @@ class LocalSessionStateTest {
     }
 
     /**
+     * An error says nothing of the database, so a procedure that chose another one and then
+     * failed left the plans of the one before and, behind the pool's reset, the next borrower
+     * in the other tenant's tables.
+     */
+    @Test
+    void theDatabaseIsFollowedBehindAnErrorToo() throws Exception {
+        String text = "select database() where 1 = ?";
+        try (Connection c = connect()) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(c.getMetaData()
+                    .getDatabaseProductVersion().contains("MariaDB"),
+                    "MySQL refuses USE in a prepared statement");
+            try (Statement s = c.createStatement()) {
+                s.execute("create or replace procedure moves_and_fails(n int) begin if n > 0 then "
+                        + "execute immediate 'use information_schema'; "
+                        + "signal sqlstate '45000'; end if; end");
+            }
+            for (String how : new String[] {"text", "prepared", "batch", "block"}) {
+                try (PreparedStatement kept = c.prepareStatement(text)) {
+                    kept.setInt(1, 1);
+                    assertEquals(List.of("seclume_test"), texts(kept.executeQuery()));
+                    assertThrows(SQLException.class, () -> fail(c, how));
+                    assertEquals(List.of("information_schema"), texts(kept.executeQuery()), how);
+                }
+                SessionReset session = c.unwrap(SessionReset.class);
+                assertTrue(session.resetSessionState());
+                session.settleReset();
+                assertEquals(List.of("seclume_test"), all(c, "select database()"),
+                        "after the reset behind a " + how + " that failed");
+            }
+            // One that says what it does has not been anywhere: its plan stays.
+            try (PreparedStatement kept = c.prepareStatement(text)) {
+                kept.setInt(1, 1);
+                texts(kept.executeQuery());
+                assertThrows(SQLException.class, () -> all(c, "select no_such_column"));
+                long before = c.unwrap(space.seclume.RoundTrips.class).roundTrips();
+                assertEquals(List.of("seclume_test"), texts(kept.executeQuery()));
+                assertEquals(1, c.unwrap(space.seclume.RoundTrips.class).roundTrips() - before);
+            }
+            all(c, "select 1");
+            try (Statement s = c.createStatement()) {
+                s.execute("drop procedure moves_and_fails");
+            }
+        }
+        // No database to go back to: not lent again.
+        try (Connection c = DriverManager.getConnection(url.replace("/seclume_test?", "/?"));
+             Statement s = c.createStatement()) {
+            assertThrows(SQLException.class, () -> s.execute("begin not atomic "
+                    + "execute immediate 'use information_schema'; signal sqlstate '45000'; end"));
+            assertFalse(c.unwrap(SessionReset.class).resetSessionState());
+        }
+    }
+
+    private static void fail(Connection c, String how) throws SQLException {
+        if (how.equals("text") || how.equals("block")) {
+            try (Statement s = c.createStatement()) {
+                s.execute(how.equals("text") ? "call moves_and_fails(1)" : "begin not atomic "
+                        + "execute immediate 'use information_schema'; "
+                        + "signal sqlstate '45000'; end");
+            }
+            return;
+        }
+        try (PreparedStatement p = c.prepareStatement("call seclume_test.moves_and_fails(?)")) {
+            if (how.equals("prepared")) {
+                p.setInt(1, 1);
+                p.execute();
+            }
+            for (int i = 0; i < 700; i++) {              // more than go out together
+                p.setInt(1, i == 3 ? 1 : 0);
+                p.addBatch();
+            }
+            try {
+                p.executeBatch();
+            } catch (java.sql.BatchUpdateException e) {
+                assertEquals("45000", e.getSQLState());
+                int[] counts = e.getUpdateCounts();
+                assertEquals(1, java.util.Arrays.stream(counts)
+                        .filter(n -> n == Statement.EXECUTE_FAILED).count());
+                throw e;
+            }
+        }
+    }
+
+    /**
+     * A procedure of another database runs there and comes back. What it says while its results
+     * arrive was taken for a change: the plans went at every call, and behind a login without a
+     * database the pool closed the connection.
+     */
+    @Test
+    void aProcedureOfAnotherDatabaseComesBack() throws Exception {
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(c.getMetaData()
+                    .getDatabaseProductVersion().contains("MariaDB"), "MySQL says nothing here");
+            try {
+                s.execute("create or replace procedure seclume_spring.reads() begin "
+                        + "select 'one'; select 'two'; end");
+            } catch (SQLException denied) {
+                org.junit.jupiter.api.Assumptions.abort("no other database here: " + denied);
+            }
+            try (PreparedStatement kept = c.prepareStatement("select database() where 1 = ?")) {
+                kept.setInt(1, 1);
+                texts(kept.executeQuery());
+                s.execute("call seclume_spring.reads()");
+                long before = c.unwrap(space.seclume.RoundTrips.class).roundTrips();
+                assertEquals(List.of("seclume_test"), texts(kept.executeQuery()));
+                assertEquals(1, c.unwrap(space.seclume.RoundTrips.class).roundTrips() - before,
+                        "prepared again");
+            }
+            try (Connection none = DriverManager.getConnection(
+                    url.replace("/seclume_test?", "/?")); Statement t = none.createStatement()) {
+                t.execute("call seclume_spring.reads()");
+                assertTrue(none.unwrap(SessionReset.class).resetSessionState(), "closed by the pool");
+                none.unwrap(SessionReset.class).settleReset();
+            } finally {
+                s.execute("drop procedure seclume_spring.reads");
+            }
+        }
+    }
+
+    /**
      * MariaDB lets dynamic SQL choose the database. No text says so: the plans at hand went on
      * reading the tables of the one before, and after the reset the next borrower was where
      * the last one had gone.

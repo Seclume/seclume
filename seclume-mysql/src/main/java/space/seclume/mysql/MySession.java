@@ -1689,6 +1689,7 @@ public final class MySession implements AutoCloseable {
 
         try {
             confirmPending();
+            running = sql;
             WireBuffer out = command(COM_QUERY);
             out.putText(sql);
             endCommand();
@@ -1709,22 +1710,9 @@ public final class MySession implements AutoCloseable {
      * not, and several statements in one text are not sent.
      */
     static boolean changesDatabase(String sql) {
-        int at = 0;
-        while (at < sql.length()) {
-            char c = sql.charAt(at);
-            if (Character.isWhitespace(c) || c == '(') {
-                at++;
-            } else if (c == '#' || sql.startsWith("--", at)) {
-                int end = sql.indexOf('\n', at);
-                at = end < 0 ? sql.length() : end + 1;
-            } else if (sql.startsWith("/*!", at) || sql.startsWith("/*M!", at)) {
-                return true;                         // code for some versions, and not read here
-            } else if (sql.startsWith("/*", at)) {
-                int end = sql.indexOf("*/", at + 2);
-                at = end < 0 ? sql.length() : end + 2;
-            } else {
-                break;
-            }
+        int at = firstWord(sql);
+        if (at < 0) {
+            return true;                             // code for some versions, and not read here
         }
         if (!word(sql, at, "drop")) {
             return word(sql, at, "use");
@@ -1734,6 +1722,78 @@ public final class MySession implements AutoCloseable {
             at++;
         }
         return word(sql, at, "database") || word(sql, at, "schema");
+    }
+
+    /** Where the first word is, behind comments and brackets; -1 where a comment is code. */
+    private static int firstWord(String sql) {
+        int at = 0;
+        while (at < sql.length()) {
+            char c = sql.charAt(at);
+            if (Character.isWhitespace(c) || c == '(') {
+                at++;
+            } else if (c == '#' || sql.startsWith("--", at)) {
+                int end = sql.indexOf('\n', at);
+                at = end < 0 ? sql.length() : end + 1;
+            } else if (sql.startsWith("/*!", at) || sql.startsWith("/*M!", at)) {
+                return -1;
+            } else if (sql.startsWith("/*", at)) {
+                int end = sql.indexOf("*/", at + 2);
+                at = end < 0 ? sql.length() : end + 2;
+            } else {
+                break;
+            }
+        }
+        return at;
+    }
+
+    /** With one of these a statement does what it says and runs no other. */
+    private static final List<String> BY_THEMSELVES = List.of("select", "insert", "update",
+            "delete", "replace", "with", "values", "show", "desc", "describe", "explain",
+            "commit", "rollback", "savepoint", "release", "start", "create", "alter", "truncate",
+            "lock", "unlock", "grant", "revoke", "load");
+
+    /**
+     * Whether other statements may run in this one: {@code call}, {@code execute}, and what
+     * MariaDB takes outside of a procedure - {@code begin not atomic}, {@code if}, a loop,
+     * {@code set statement ... for}. Of those one can choose another database, which
+     * {@link #changesDatabase} does not see.
+     */
+    static boolean runsOthers(String sql) {
+        int at = firstWord(sql);
+        if (at < 0) {
+            return true;
+        }
+        for (String word : BY_THEMSELVES) {
+            if (word(sql, at, word)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** What was sent last, for {@link #mayHaveMoved}: a text or a {@link Prepared}. */
+    private Object running;
+
+    /**
+     * Whether the statement that has just failed can have left the database before it did. An
+     * OK says where the session is, an error does not - and MariaDB does not say it later
+     * either: a procedure that chose another database and ended in an error left the pool's
+     * next borrower there.
+     */
+    private boolean mayHaveMoved() {
+        if (!isMariaDb()) {
+            return false;                            // MySQL refuses USE in dynamic SQL
+        }
+        String text = running instanceof String sql ? sql : null;
+        if (text == null) {
+            for (var plan : plans.entrySet()) {
+                if (plan.getValue() == running) {
+                    text = plan.getKey();
+                    break;
+                }
+            }
+        }
+        return text == null || runsOthers(text);     // not known, or of the session handed over
     }
 
     private static boolean word(String sql, int at, String word) {
@@ -1769,10 +1829,12 @@ public final class MySession implements AutoCloseable {
      * tables, and the plans at hand were still those of the database before.
      */
     private void nowIn(String name) {
+        midway = null;
         if (!name.equals(database)) {
             leaveDatabase();
             if (!staying) {
                 database = name;
+                elsewhere = !name.equals(loginDatabase);
             }
         }
     }
@@ -1785,9 +1847,31 @@ public final class MySession implements AutoCloseable {
             int type = in.getByte();
             int next = behind(in, end - in.position());
             if (type == SESSION_TRACK_SCHEMA) {
-                nowIn(MyPackets.readLengthEncodedString(in));
+                midway = MyPackets.readLengthEncodedString(in);
             }
             in.position(next);
+        }
+    }
+
+    /**
+     * What was said of the database while the answer was not at its end. A procedure of another
+     * one runs there and comes back: its results name that one, the end of the call the one
+     * before. Taken at their word each such call threw the plans away twice.
+     */
+    private String midway;
+
+    /** Behind the status bits of an answer, whose last word on the database counts. */
+    private void endOfAnswer() {
+        if (midway != null && (statusFlags & SERVER_MORE_RESULTS_EXIST) == 0) {
+            nowIn(midway);
+        }
+    }
+
+    /** Behind an error, which ends an answer and says nothing of the database. */
+    private void afterFailure() {
+        midway = null;
+        if (mayHaveMoved()) {
+            leaveDatabase();
         }
     }
 
@@ -1834,15 +1918,16 @@ public final class MySession implements AutoCloseable {
     }
 
     /**
-     * Written behind the roles, and on MySQL also where the session never left: 8.0 takes the
+     * Written behind the roles, also where the session never left. MySQL 8.0 takes the
      * rights on the current database away with a {@code SET ROLE}, and gives them back when
-     * it is chosen. An account with rights on one database, as most are, was denied every
-     * table from a connection's second borrower on.
+     * it is chosen: an account with rights on one database, as most are, was denied every
+     * table from a connection's second borrower on. And on MariaDB nothing but this makes
+     * certain where the next borrower is: a session can switch off what is said of it.
      *
      * @return whether the login's database was asked for, whose answer is owed
      */
     private boolean putDatabaseBack() {
-        if (!elsewhere && (isMariaDb() || loginDatabase == null || loginDatabase.isEmpty())) {
+        if (!elsewhere && (loginDatabase == null || loginDatabase.isEmpty())) {
             return false;
         }
         channel.beginCommand(COM_INIT_DB).putText(loginDatabase);
@@ -1892,6 +1977,7 @@ public final class MySession implements AutoCloseable {
         flushPipeline();
         try {
             confirmPending();
+            running = sql;
             WireBuffer out = command(COM_QUERY);
             out.putText(sql);
             endCommand();
@@ -2223,6 +2309,7 @@ public final class MySession implements AutoCloseable {
         try {
             confirmPending();
             sensitive = values;
+            running = statement;
             WireBuffer out = command(COM_STMT_EXECUTE);
             out.putIntLe(statement.statementId());
             out.putByte((byte) 0);                   // no cursor
@@ -2429,6 +2516,7 @@ public final class MySession implements AutoCloseable {
             channel.flush();
             for (int i = 0; i < group; i++) {
                 try {
+                    running = pipelineSql.get(groupStart + i);
                     readResult(null, true);
                     rememberPipelineCount(affectedRows);
                 } catch (SQLException e) {
@@ -2600,6 +2688,7 @@ public final class MySession implements AutoCloseable {
         try {
             confirmPending();
             sensitive = values;
+            running = statement;
             WireBuffer out = command(COM_STMT_EXECUTE);
             out.putIntLe(statement.statementId());
             out.putByte(CURSOR_TYPE_READ_ONLY);
@@ -2620,6 +2709,9 @@ public final class MySession implements AutoCloseable {
             }
         }
         plans.remove(cursor.text);
+        if (cursor.text != null) {
+            running = cursor.text;                   // the plan is the cursor's now
+        }
         cursors.add(cursor);
         return cursor;
     }
@@ -2666,6 +2758,7 @@ public final class MySession implements AutoCloseable {
         try {
             // Even the first row must wait for SET autocommit=0 to succeed.
             confirmPending();
+            running = sql;
             while (at < count && refused == null) {
                 int start = at;
                 int sent = 0;
@@ -3386,6 +3479,7 @@ public final class MySession implements AutoCloseable {
         if (first == MyPackets.ERR) {
             SQLException failure = serverError(in, "the statement failed");
             channel.endPacket();
+            afterFailure();
             closeIfConnectionFailure(failure);
             throw failure;
         }
@@ -3521,6 +3615,7 @@ public final class MySession implements AutoCloseable {
             if (first == MyPackets.ERR) {
                 SQLException failure = serverError(in, "the result was cut short");
                 channel.endPacket();
+                afterFailure();
                 closeIfConnectionFailure(failure);
                 throw failure;
             }
@@ -3535,6 +3630,7 @@ public final class MySession implements AutoCloseable {
                     if (saysWhatChanged()) {
                         readSessionState(in);
                     }
+                    endOfAnswer();
                 } else {
                     warnings = in.getShortLe() & 0xffff;
                     statusFlags = in.getShortLe() & 0xffff;
@@ -3594,6 +3690,7 @@ public final class MySession implements AutoCloseable {
             if (saysWhatChanged()) {
                 readSessionState(in);
             }
+            endOfAnswer();
         }
     }
 

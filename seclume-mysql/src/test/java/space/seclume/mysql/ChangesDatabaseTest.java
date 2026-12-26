@@ -28,6 +28,23 @@ class ChangesDatabaseTest {
         }
     }
 
+    /** What can run another statement, and with it one that chooses a database. */
+    @Test
+    void whatRunsOtherStatementsIsKnownByWhatDoesNot() {
+        for (String runs : new String[] {"call p()", "/* x */ CALL p()", "execute immediate 'use x'",
+            "execute s", "begin not atomic use x; end", "if 1 then call p(); end if", "",
+            "set statement max_statement_time=1 for call p()", "/*!50000 select 1 */",
+            "while 1 do call p(); end while", "selected"}) {
+            assertTrue(MySession.runsOthers(runs), runs);
+        }
+        for (String itself : new String[] {"select 1", "(select 1) union (select 2)",
+            "INSERT into t values (1)", "-- call\nupdate t set a = 1", "delete from t",
+            "replace into t values (1)", "with x as (select 1) select * from x", "commit",
+            "create table t (a int)", "load data local infile 'x' into table t"}) {
+            assertFalse(MySession.runsOthers(itself), itself);
+        }
+    }
+
     @Test
     void theRowsOfAnInsertAreReadByTheirNumbers() {
         assertEquals(3, MySession.insertedRows("Records: 3  Duplicates: 0  Warnings: 0"));
