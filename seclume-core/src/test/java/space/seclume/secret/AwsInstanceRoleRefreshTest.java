@@ -162,6 +162,62 @@ class AwsInstanceRoleRefreshTest {
     }
 
     @Test
+    void expiredAnswersAreWipedAndDoNotReplaceAValidKey() {
+        validFor = 0;
+        assertThrows(SecretUnavailableException.class, this::current);
+        assertThrows(IllegalStateException.class, answered.secretKey()::segment);
+        assertThrows(IllegalStateException.class, answered.sessionToken()::segment);
+        validFor = 3600;
+        assertEquals("ASIA2/key-2", current());
+        clock.later(3500);
+        validFor = -1;
+        assertEquals("ASIA2/key-2", current());
+        assertThrows(IllegalStateException.class, answered.secretKey()::segment);
+        assertThrows(IllegalStateException.class, answered.sessionToken()::segment);
+    }
+
+    @Test
+    void aSlowRefreshCannotReplaceTheNewerSetFetchedAtExpiry() throws Exception {
+        var asking = new java.util.concurrent.CountDownLatch(1);
+        var answer = new java.util.concurrent.CountDownLatch(1);
+        var times = new java.util.concurrent.atomic.AtomicInteger();
+        var slow = new AwsInstanceRole(() -> {
+            int time = times.incrementAndGet();
+            if (time == 2) {
+                asking.countDown();
+                try {
+                    if (!answer.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                        throw new AssertionError("no response");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
+            return new AwsInstanceRole.Fetched("ASIA" + time, clock.instant().plusSeconds(3600),
+                    secret("key-" + time), secret("token-" + time));
+        }, clock);
+        try {
+            assertEquals("ASIA1", slow.use((id, key, token) -> id));
+            clock.later(3599);
+            var pending = new java.util.concurrent.FutureTask<>(
+                    () -> slow.use((id, key, token) -> id));
+            Thread.ofPlatform().start(pending);
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    asking.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            clock.later(1);
+            assertEquals("ASIA3", slow.use((id, key, token) -> id));
+            answer.countDown();
+            assertEquals("ASIA3", pending.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals("ASIA3", slow.use((id, key, token) -> id));
+            assertEquals(3, times.get());
+        } finally {
+            answer.countDown();
+            slow.close();
+        }
+    }
+
+    @Test
     void expiredCredentialsAreNotUsedWhenTheSourceCannotBeReached() {
         assertEquals("ASIA1/key-1", current());
         clock.later(3601);

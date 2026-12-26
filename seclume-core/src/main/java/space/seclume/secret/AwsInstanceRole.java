@@ -50,8 +50,8 @@ import space.seclume.internal.TrustChoice;
  * the role may call. Every token on the way (IMDSv2, container authorization,
  * web identity JWT) travels the same way.
  *
- * <p>Kept until five minutes before they expire, then fetched again - but a
- * source is not asked more often than every {@value #RETRY_SECONDS} seconds.
+ * <p>Kept until five minutes before they expire, then fetched again. While the
+ * credentials are still valid, retries wait {@value #RETRY_SECONDS} seconds.
  * The metadata service may hand out the old credentials until it has the
  * next, already inside those five minutes: asked for every use, that was a
  * round trip to it under this object's lock each time. And when the source
@@ -95,7 +95,7 @@ public final class AwsInstanceRole {
     private SecretScope secretKey;
     private SecretScope sessionToken;
     private Instant expires = Instant.EPOCH;
-    /** The source is not asked again before this, whatever it answered. */
+    /** The earliest retry while the current credentials are valid. */
     private Instant askAgain = Instant.MIN;
     /** Whether somebody asks for the next set, outside the lock; guarded by this. */
     private boolean fetching;
@@ -329,9 +329,9 @@ public final class AwsInstanceRole {
     }
 
     private Held current() {
-        Instant now = clock.instant();
         int before;
         synchronized (this) {
+            Instant now = clock.instant();
             if (secretKey == null || !now.isBefore(expires)) {
                 refresh(fetch(), now);              // no valid credentials, even during backoff
                 return held();
@@ -343,9 +343,19 @@ public final class AwsInstanceRole {
                 return held();
             }
             fetching = true;
-            before = wipes;
+            before = generation;
         }
         // One asks for the next set, outside the lock; the others go on with the one at hand.
+        try {
+            return renew(before);
+        } finally {
+            synchronized (this) {
+                fetching = false;               // whatever came, an Error too
+            }
+        }
+    }
+
+    private Held renew(int before) {
         Fetched fetched;
         try {
             fetched = fetch();
@@ -354,22 +364,19 @@ public final class AwsInstanceRole {
                 if (secretKey == null || !clock.instant().isBefore(expires)) {
                     throw failure;
                 }
-                askAgain = now.plusSeconds(RETRY_SECONDS);
+                askAgain = clock.instant().plusSeconds(RETRY_SECONDS);
                 LOG.log(System.Logger.Level.WARNING, "the next AWS credentials could not be "
                         + "fetched; the current ones are used until " + expires + ": "
                         + failure.getClass().getSimpleName());
                 return held();
             }
-        } finally {
-            synchronized (this) {
-                fetching = false;               // whatever came, an Error too
-            }
         }
         synchronized (this) {
-            if (wipes != before) {
-                // Asked for before a checkpoint, and not to be in its image.
+            Instant now = clock.instant();
+            if (generation != before) {
+                // A checkpoint or a newer set obtained at expiry overtook this request.
                 fetched.wipe();
-                if (secretKey == null) {
+                if (secretKey == null || !now.isBefore(expires)) {
                     refresh(fetch(), now);
                 }
             } else {
@@ -383,6 +390,10 @@ public final class AwsInstanceRole {
         Fetched fetched = source.fetch();
         if (fetched == null) {
             throw new SecretUnavailableException("the AWS credential source returned no credentials");
+        }
+        if (!clock.instant().isBefore(fetched.expires())) {
+            fetched.wipe();
+            throw new SecretUnavailableException("the AWS credential source returned expired credentials");
         }
         return fetched;
     }
@@ -436,6 +447,7 @@ public final class AwsInstanceRole {
 
     /** Takes {@code fetched} on; under the lock. */
     private void refresh(Fetched fetched, Instant now) {
+        generation++;
         askAgain = now.plusSeconds(RETRY_SECONDS);
         wipe();
         accessKeyId = fetched.accessKeyId();
@@ -658,12 +670,12 @@ public final class AwsInstanceRole {
         return text.toString();
     }
 
-    /** How often what is kept was wiped: one who asks for the next set may hear of it so. */
-    private int wipes;
+    /** Changes whenever the cached credentials are replaced or wiped. */
+    private int generation;
 
     /** Wipes what is kept. */
     synchronized void close() {
-        wipes++; // mutation-equivalent: (++ to --) another number is all that counts
+        generation++;
         wipe();
     }
 

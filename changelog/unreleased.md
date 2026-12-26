@@ -181,7 +181,8 @@ Everything merged since the last release, in full - each pull request adds its e
 ## Fixes
 
 - A failed AWS role refresh can reuse cached credentials only until they expire, even
-  during the retry delay. A source returning no credentials reports `SecretUnavailableException`.
+  during the retry delay. Empty or expired answers cannot replace a valid key, and a
+  delayed refresh cannot overwrite newer credentials. `AwsInstanceRoleRefreshTest`.
 - A malformed result limit stops a connection handover without quoting its value. MySQL
   reports an unreadable generated-key increment as a `SQLException` with state `22018`.
 - **Sensitive parameters with a shared prefix are masked together.** A server error quoting one
