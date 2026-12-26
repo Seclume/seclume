@@ -130,18 +130,23 @@ public final class Gssapi {
         private boolean complete;
 
         private Mit(String principal, MemorySegment nameType) {
-            MemorySegment minor = arena.allocate(JAVA_INT);
-            MemorySegment input = arena.allocate(BUFFER);
-            byte[] text = principal.getBytes(StandardCharsets.UTF_8); // seclume-allow: a service name, not a secret
-            MemorySegment bytes = arena.allocate(text.length);
-            MemorySegment.copy(text, 0, bytes, JAVA_BYTE, 0, text.length);
-            input.set(JAVA_LONG, 0, text.length);
-            input.set(ADDRESS, 8, bytes);
-            MemorySegment out = arena.allocate(ADDRESS);
-            check((int) Native.call(Native.IMPORT_NAME, minor, input, nameType, out), minor,
-                    "the service name " + principal + " was refused");
-            name = out.get(ADDRESS, 0);
             handle = arena.allocate(ADDRESS);          // GSS_C_NO_CONTEXT to begin with
+            try (Arena call = Arena.ofConfined()) {
+                MemorySegment minor = call.allocate(JAVA_INT);
+                MemorySegment input = call.allocate(BUFFER);
+                byte[] text = principal.getBytes(StandardCharsets.UTF_8); // seclume-allow: a service name, not a secret
+                MemorySegment bytes = call.allocate(Math.max(1, text.length));
+                MemorySegment.copy(text, 0, bytes, JAVA_BYTE, 0, text.length);
+                input.set(JAVA_LONG, 0, text.length);
+                input.set(ADDRESS, 8, bytes);
+                MemorySegment out = call.allocate(ADDRESS);
+                check((int) Native.call(Native.IMPORT_NAME, minor, input, nameType, out), minor,
+                        "the service name " + principal + " was refused");
+                name = out.get(ADDRESS, 0);
+            } catch (RuntimeException | Error refused) {
+                arena.close();                         // nobody gets this context to close it
+                throw refused;
+            }
         }
 
         @Override
@@ -158,15 +163,16 @@ public final class Gssapi {
                 MemorySegment flags = call.allocate(JAVA_INT);
                 int major = (int) Native.call(Native.INIT_SEC_CONTEXT, minor, NULL, handle, name,
                         NULL, MUTUAL_FLAG | INTEG_FLAG, 0, NULL, input, NULL, output, flags, NULL);
-                check(major, minor, "the Kerberos exchange failed");
-                complete = (major & 0xffff) == COMPLETE;
                 long size = output.get(JAVA_LONG, 0);
                 byte[] token = new byte[(int) size]; // seclume-allow: a GSSAPI token, protocol data and not the key
                 if (size > 0) {
+                    // With a failure too: the library may answer it with an error token.
                     MemorySegment.copy(output.get(ADDRESS, 8).reinterpret(size), JAVA_BYTE, 0,
                             token, 0, (int) size);
-                    Native.call(Native.RELEASE_BUFFER, minor, output);
+                    Native.call(Native.RELEASE_BUFFER, call.allocate(JAVA_INT), output);
                 }
+                check(major, minor, "the Kerberos exchange failed");
+                complete = (major & 0xffff) == COMPLETE;
                 return token;
             }
         }
@@ -233,6 +239,9 @@ public final class Gssapi {
 
         @Override
         public void close() {
+            if (!arena.scope().isAlive()) {
+                return;
+            }
             try (Arena call = Arena.ofConfined()) {
                 MemorySegment minor = call.allocate(JAVA_INT);
                 if (!handle.get(ADDRESS, 0).equals(NULL)) {

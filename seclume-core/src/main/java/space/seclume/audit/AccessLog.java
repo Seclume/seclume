@@ -296,8 +296,12 @@ public final class AccessLog implements AutoCloseable {
         return write(time, event, fields);
     }
 
-    private Entry write(Instant time, String event, Map<String, String> fields)
+    private Entry write(Instant time, String event, Map<String, String> given)
             throws IOException {
+        // Nothing said is an empty text, for the file and for the sinks: Map.copyOf takes no null,
+        // and the line was written by then, with no sink ever told.
+        Map<String, String> fields = new LinkedHashMap<>(given);
+        fields.replaceAll((name, value) -> value == null ? "" : value);
         long next = seq + 1;
         String prev = head;
         StringBuilder body = new StringBuilder(256).append("{\"seq\":").append(next)
@@ -305,7 +309,7 @@ public final class AccessLog implements AutoCloseable {
                 .append(",\"event\":").append(string(event));
         for (Map.Entry<String, String> field : fields.entrySet()) {
             body.append(',').append(string(field.getKey())).append(':')
-                    .append(string(field.getValue() == null ? "" : field.getValue()));
+                    .append(string(field.getValue()));
         }
         body.append(",\"prev\":").append(string(prev));
         String hash = sha256(body + "}");

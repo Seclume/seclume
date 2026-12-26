@@ -71,6 +71,35 @@ class SecretMemoryArenaTest {
         assertThrows(IllegalStateException.class, () -> arena.allocate(8));
     }
 
+    /**
+     * Refused, and still the owner's to close: the flag was set first, and the owner's close
+     * then did nothing - what was in it was neither wiped nor given back.
+     */
+    @Test
+    void anotherThreadCannotCloseAConfinedOneAndTheOwnerStillCan() throws Exception {
+        for (SecretMemoryArena one : new SecretMemoryArena[] {SecretMemoryArena.ofConfined(),
+            SecretMemoryArena.ofScratch()}) {
+            MemorySegment segment = one.allocate(16);
+            Throwable[] thrown = {null};
+            Thread other = Thread.ofPlatform().start(() -> {
+                try {
+                    one.close();
+                } catch (Throwable refused) {
+                    thrown[0] = refused;
+                }
+            });
+            other.join();
+            assertTrue(thrown[0] instanceof WrongThreadException, String.valueOf(thrown[0]));
+            assertTrue(segment.scope().isAlive());
+            one.close();
+            assertFalse(segment.scope().isAlive());
+        }
+        SecretMemoryArena shared = SecretMemoryArena.ofShared();
+        MemorySegment segment = shared.allocate(16);
+        Thread.ofPlatform().start(shared::close).join();
+        assertFalse(segment.scope().isAlive());
+    }
+
     @Test
     void whatIsCutFromOnePieceIsZeroAndApart() {
         for (SecretMemoryArena one : new SecretMemoryArena[] {SecretMemoryArena.ofConfined(),
@@ -126,7 +155,7 @@ class SecretMemoryArenaTest {
                                     == 0));
                     ordinary.close();
                 }
-            }, true);
+            }, true, null);
             arena.allocate(64).fill((byte) 9);
             arena.allocate(1000).fill((byte) 9);
             assertEquals(2, given.size());

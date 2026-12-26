@@ -178,7 +178,6 @@ class SecretMemoryTest {
         }
     }
 
-    /** The secret mappings the kernel lists for this process. */
     /** An arena that takes nothing any more gives nothing back either: the block goes back at once. */
     @Test
     void aBlockAnArenaRefusesIsNotLost() throws Exception {
@@ -207,6 +206,7 @@ class SecretMemoryTest {
         assertEquals(lent, SecretMemory.lent());
     }
 
+    /** The secret mappings the kernel lists for this process. */
     private static long secretMappings() {
         try {
             return java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/self/maps"))
@@ -438,6 +438,46 @@ class SecretMemoryTest {
                 assertEquals(1, SecretMemory.chunks());
             }
             next.close();
+        } finally {
+            SecretMemory.useForTests(null);
+        }
+    }
+
+    /**
+     * At the limit, with every page free but cut into small blocks: a larger secret went to
+     * ordinary locked pages, or was refused where secret ones are required.
+     */
+    @Test
+    void idleChunksMakeRoomForALargerSecret() {
+        Pages pages = new Pages();
+        // Two chunks and no more, until one is given back.
+        SecretMemory.useForTests(length -> {
+            pages.full = SecretMemory.chunks() * SecretMemory.CHUNK + length
+                    > 2 * SecretMemory.CHUNK;
+            return pages.applyAsLong(length);
+        });
+        try {
+            List<Arena> small = new ArrayList<>();
+            int each = (int) SecretMemory.CHUNK / 4;
+            for (int i = 0; i < 8; i++) {
+                small.add(Arena.ofConfined());
+                assertTrue(SecretMemory.allocate(each, small.get(i)) != null, "block " + i);
+            }
+            assertEquals(2, SecretMemory.chunks());
+            try (Arena arena = Arena.ofConfined()) {
+                assertNull(SecretMemory.allocate(SecretMemory.CHUNK, arena), "nothing is idle");
+            }
+            small.subList(0, 4).forEach(Arena::close);
+            try (Arena arena = Arena.ofConfined()) {
+                assertTrue(SecretMemory.allocate(SecretMemory.CHUNK, arena) != null,
+                        "a whole chunk was free, and not used");
+            }
+            small.subList(4, 8).forEach(Arena::close);
+            try (Arena arena = Arena.ofConfined()) {
+                assertTrue(SecretMemory.allocate(2 * SecretMemory.CHUNK, arena) != null,
+                        "a mapping of its own, larger than a chunk");
+            }
+            assertEquals(0, SecretMemory.lent());
         } finally {
             SecretMemory.useForTests(null);
         }

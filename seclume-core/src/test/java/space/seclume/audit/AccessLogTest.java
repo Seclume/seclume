@@ -762,6 +762,20 @@ class AccessLogTest {
         }
     }
 
+    /** The line was written, and the sinks never heard of it: Map.copyOf takes no null. */
+    @Test
+    void aValueThatIsNullIsAnEmptyOneForEveryone() throws IOException {
+        Path file = directory.resolve("null.jsonl");
+        List<AccessLog.Entry> seen = new ArrayList<>();
+        try (AccessLog log = AccessLog.open(file, null, null)) {
+            log.addSink(seen::add);
+            log.append("written", java.util.Collections.singletonMap("value", null));
+        }
+        assertEquals(Map.of("value", ""), seen.get(0).fields());
+        assertEquals(lines(file).get(1), seen.get(0).line());
+        assertTrue(AccessLogVerifier.verify(file, null).holds());
+    }
+
     @Test
     void whatComesAfterTheCloseIsRefusedAndChangesNothing() throws IOException {
         try (PrivateSigningKey key = key()) {

@@ -46,6 +46,8 @@ public final class SecretMemory {
 
     /** memfd_secret's number in the generic syscall table, which x86-64 and arm64 share. */
     private static final long SYS_MEMFD_SECRET = 447;
+    /** The one flag it takes: a program started in that moment does not inherit the pages. */
+    private static final long O_CLOEXEC = 0x80000;
     private static final int PROT_READ_WRITE = 0x1 | 0x2;
     private static final int MAP_SHARED = 0x01;
     /** A chunk of secret pages: sixteen of them. */
@@ -247,7 +249,7 @@ public final class SecretMemory {
         synchronized (LOCK) {
             if (capacity > CHUNK) {
                 size = (capacity + CHUNK - 1) / CHUNK * CHUNK;
-                base = map(size);
+                base = mapOrMakeRoom(size);
                 if (base < 0) { // mutation-equivalent: no mapping is at address 0
                     return refusedOrNull(-base); // mutation-equivalent: null either way where not required; with required, a refusal either way - the errno is in its words only
                 }
@@ -258,7 +260,7 @@ public final class SecretMemory {
                 Long block = FREE.get(index).poll();
                 if (block == null) {
                     if (!split(index)) {
-                        long chunk = map(CHUNK);
+                        long chunk = mapOrMakeRoom(CHUNK);
                         if (chunk < 0) { // mutation-equivalent: no mapping is at address 0
                             return refusedOrNull(-chunk); // mutation-equivalent: null either way where not required; with required, a refusal either way - the errno is in its words only
                         }
@@ -285,6 +287,16 @@ public final class SecretMemory {
             giveBack(taken, length);
             throw refused;
         }
+    }
+
+    /**
+     * New pages, and where the limit leaves none, those of the chunks nothing is lent from
+     * first: they were kept, cut into blocks of a size that is not the one asked for, and the
+     * secret went to ordinary locked pages, or was refused, with all of them free.
+     */
+    private static long mapOrMakeRoom(long length) {
+        long base = map(length);
+        return base < 0 && releaseIdle() > 0 ? map(length) : base; // mutation-equivalent: no mapping is at address 0
     }
 
     /** A chunk could not be mapped now, though the kernel has secret pages - the memlock limit. */
@@ -503,7 +515,7 @@ public final class SecretMemory {
         }
         try (Arena call = Arena.ofConfined()) {
             MemorySegment state = call.allocate(ERRNO_SIZE);
-            long fd = (long) SYSCALL.invokeExact(state, SYS_MEMFD_SECRET, 0L);
+            long fd = (long) SYSCALL.invokeExact(state, SYS_MEMFD_SECRET, O_CLOEXEC);
             if (fd < 0) { // mutation-equivalent: descriptor 0 is stdin, never a new one
                 failedAt = "memfd_secret";
                 return -errno(state);

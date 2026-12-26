@@ -38,21 +38,24 @@ public final class SecretMemoryArena implements Arena {
     private MemorySegment left = MemorySegment.NULL;
     private long last;
     private boolean closed;
+    /** The one thread that can close it, or null for any. */
+    private final Thread owner;
 
     /** Not private for the test, which looks at the memory when {@code arena} is closed. */
-    SecretMemoryArena(Arena arena, boolean scratch) {
+    SecretMemoryArena(Arena arena, boolean scratch, Thread owner) {
         this.arena = arena;
         this.scratch = scratch;
+        this.owner = owner;
     }
 
     /** For one thread: a computation, a step of a login. */
     public static SecretMemoryArena ofConfined() {
-        return new SecretMemoryArena(Arena.ofConfined(), false);
+        return new SecretMemoryArena(Arena.ofConfined(), false, Thread.currentThread());
     }
 
     /** For what a connection keeps, used and closed on any thread. */
     public static SecretMemoryArena ofShared() {
-        return new SecretMemoryArena(Arena.ofShared(), false);
+        return new SecretMemoryArena(Arena.ofShared(), false, null);
     }
 
     /**
@@ -62,7 +65,7 @@ public final class SecretMemoryArena implements Arena {
      * would cost more than the computation, for each packet of a connection.
      */
     public static SecretMemoryArena ofScratch() {
-        return new SecretMemoryArena(Arena.ofConfined(), true);
+        return new SecretMemoryArena(Arena.ofConfined(), true, Thread.currentThread());
     }
 
     /**
@@ -123,6 +126,12 @@ public final class SecretMemoryArena implements Arena {
         synchronized (scopes) {
             if (closed) {
                 return;
+            }
+            // Before the flag, as SecretScope has it: set by a thread that then could not wipe
+            // anything, it made every later close a no-op, the owner's included.
+            if (owner != null && owner != Thread.currentThread()) {
+                throw new WrongThreadException("this memory belongs to another thread, and only "
+                        + "that thread can wipe it - it is still open");
             }
             closed = true;
         }

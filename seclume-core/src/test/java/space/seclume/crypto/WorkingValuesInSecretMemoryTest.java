@@ -13,6 +13,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -44,11 +45,20 @@ class WorkingValuesInSecretMemoryTest {
 
     /** Whether {@code looked} turned up in ordinary memory while {@code work} ran. */
     private static boolean seen(MemorySegment looked, Work work) throws Exception {
+        return seen(looked, work, READS);
+    }
+
+    private static boolean seen(MemorySegment looked, Work work, int reads) throws Exception {
         assumeTrue(SecretMemory.inUse(), "no secret pages here: nothing to be in or out of");
         AtomicBoolean stop = new AtomicBoolean();
         AtomicReference<Throwable> failure = new AtomicReference<>();
+        // Where the C library gives this thread its memory: looked at whatever its size.
+        CompletableFuture<Long> its = new CompletableFuture<>();
         Thread worker = Thread.ofPlatform().start(() -> {
             try {
+                try (Arena arena = Arena.ofConfined()) {
+                    its.complete(arena.allocate(24).address());
+                }
                 while (!stop.get()) {
                     try (Arena arena = Arena.ofConfined()) {
                         work.once(arena);
@@ -59,8 +69,8 @@ class WorkingValuesInSecretMemoryTest {
             }
         });
         try {
-            for (int i = 0; i < READS; i++) {
-                if (inMemory(looked)) {
+            for (int i = 0; i < reads; i++) {
+                if (inMemory(looked, its.join())) {
                     return true;
                 }
             }
@@ -75,7 +85,7 @@ class WorkingValuesInSecretMemoryTest {
     }
 
     /** One pass over what this process has allocated outside the Java heap. */
-    private static boolean inMemory(MemorySegment looked) throws IOException {
+    private static boolean inMemory(MemorySegment looked, long its) throws IOException {
         long first = looked.get(ValueLayout.JAVA_LONG_UNALIGNED, 0);
         int length = (int) looked.byteSize();
         // The copy read is in secret memory as well, or the search would find itself.
@@ -88,7 +98,8 @@ class WorkingValuesInSecretMemoryTest {
                 String[] range = parts[0].split("-");
                 long at = Long.parseUnsignedLong(range[0], 16);
                 long end = Long.parseUnsignedLong(range[1], 16);
-                if (!parts[1].startsWith("rw") || !parts[4].equals("0") || end - at > 16 << 20) {
+                if (!parts[1].startsWith("rw") || !parts[4].equals("0")
+                        || end - at > 16 << 20 && (its < at || its >= end)) {
                     continue;                       // no data of ours, a file's, or the heap
                 }
                 while (at < end) {
@@ -133,7 +144,7 @@ class WorkingValuesInSecretMemoryTest {
                 MemorySegment.copy(secret.segment(), 0, copy, 0, 24);
                 java.util.concurrent.locks.LockSupport.parkNanos(200_000);
                 copy.fill((byte) 0);
-            }));
+            }, 100 * READS));
         }
     }
 
