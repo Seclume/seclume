@@ -251,12 +251,6 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
      * once per session, for the first who wants to know it.
      */
     private int defaultIsolation = TRANSACTION_NONE;
-    /** That, or what MySQL has out of the box: for who asks and must not wait for the server. */
-    int knownDefaultIsolation() {
-        return defaultIsolation == TRANSACTION_NONE ? TRANSACTION_REPEATABLE_READ
-                : defaultIsolation;
-    }
-
     /** Whether {@link #isolation} was set here, with the server's own level not known. */
     private boolean isolationSet;
     private int savepointCounter;
@@ -700,19 +694,32 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
 
     /** The first time only. */
     private void askIsolation() throws SQLException {
-        if (defaultIsolation != TRANSACTION_NONE || isolationSet) {
-            return;
+        if (defaultIsolation == TRANSACTION_NONE && !isolationSet) {
+            isolation = askedLevel("session");
+            defaultIsolation = isolation;
         }
+    }
+
+    /**
+     * What a session begins with. Where nobody has asked and another was set already, what the
+     * server gives a new one. A pool that takes a connection in goes back to this at every
+     * return: guessed, all of its borrowers were on REPEATABLE READ on a server that is told
+     * to use READ COMMITTED.
+     */
+    int defaultIsolation() throws SQLException {
+        askIsolation();
+        return defaultIsolation != TRANSACTION_NONE ? defaultIsolation : askedLevel("global");
+    }
+
+    private int askedLevel(String scope) throws SQLException {
         try {
-            isolation = levelFrom("select @@session."
-                    + session.transactionVariable("isolation"));
+            return levelFrom("select @@" + scope + "." + session.transactionVariable("isolation"));
         } catch (SQLException unknownVariable) {
             if (unknownVariable.getErrorCode() != UNKNOWN_SYSTEM_VARIABLE) {
                 throw unknownVariable;
             }
-            isolation = levelFrom("select @@session.tx_isolation");
+            return levelFrom("select @@" + scope + ".tx_isolation");
         }
-        defaultIsolation = isolation;
     }
 
     private int levelFrom(String question) throws SQLException {

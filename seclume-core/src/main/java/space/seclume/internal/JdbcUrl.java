@@ -293,7 +293,10 @@ public final class JdbcUrl {
         return value == null || value.isEmpty() ? null : value;
     }
 
-    /** The same from the URL's query: the value as it is written, not decoded. */
+    /**
+     * The same from the URL's query: the value as it is written, not decoded, and an empty text
+     * for a name with no {@code =} behind it.
+     */
     public static String written(String url, String name) {
         int query = url == null ? -1 : url.indexOf('?');
         if (query < 0) {
@@ -302,8 +305,9 @@ public final class JdbcUrl {
         String wanted = normalize(name);
         for (String pair : url.substring(query + 1).split("[&;]")) {
             int equals = pair.indexOf('=');
-            if (equals > 0 && normalize(plain(pair.substring(0, equals))).equals(wanted)) {
-                return pair.substring(equals + 1).trim();
+            String key = equals < 0 ? pair : pair.substring(0, equals);
+            if (normalize(plain(key)).equals(wanted)) {
+                return equals < 0 ? "" : pair.substring(equals + 1).trim();
             }
         }
         return null;
@@ -419,10 +423,15 @@ public final class JdbcUrl {
      * password with one of them in it is to be %-encoded; written as it is - {@code
      * //app:a/b@db} - the rule found no login at all, and all of it was shown. So the login
      * ends at the last {@code @} before the options, which begin at a {@code ?} that no
-     * {@code @} follows ahead of an {@code =}.
+     * {@code @} follows ahead of an {@code =}. Where what stands ahead of the first {@code ?}
+     * is no server - {@code //app:a?b=c@db}, and {@code a} is no port - it is a password still,
+     * and all of it up to the last {@code @} is hidden: too much rather than too little.
      */
     public static int[] loginPassword(String url, int authority) {
         int options = url.indexOf('?', authority + 2);
+        if (options >= 0 && midPassword(url, authority + 2, options)) {
+            options = -1;
+        }
         while (options >= 0) {
             int at = url.indexOf('@', options);
             int equals = url.indexOf('=', options);
@@ -434,6 +443,21 @@ public final class JdbcUrl {
         int at = url.lastIndexOf('@', options < 0 ? url.length() : options);
         int colon = url.indexOf(':', authority + 2);
         return colon >= 0 && colon < at ? new int[] {colon + 1, at} : null;
+    }
+
+    /** Whether the text up to a {@code ?} is a user and the beginning of a password. */
+    private static boolean midPassword(String url, int from, int to) {
+        int colon = url.lastIndexOf(':', to);
+        int at = url.lastIndexOf('@', to);
+        if (colon < from || at >= from || url.charAt(from) == '[') {
+            return false;                            // no login, one that is over, or an address
+        }
+        int end = colon + 1;
+        while (end < to && url.charAt(end) >= '0' && url.charAt(end) <= '9') {
+            end++;
+        }
+        boolean port = end > colon + 1 && (end == to || "/;,\\".indexOf(url.charAt(end)) >= 0);
+        return !port;
     }
 
     private static int firstOutsideQuotes(String text, String wanted) {

@@ -1451,7 +1451,8 @@ public final class PgSession implements AutoCloseable {
 
     // ---- COPY -----------------------------------------------------------
 
-    private static SQLException notACopy() {
+    /** For a {@code COPY} that is run as if it were a statement like any other. */
+    public static SQLException notACopy() {
         return new SQLException("COPY ... FROM STDIN and TO STDOUT need a stream of data - use "
                 + "connection.unwrap(PgConnection.class).copyIn or copyOut", "0A000");
     }
@@ -2262,6 +2263,19 @@ public final class PgSession implements AutoCloseable {
                 pending.add("BEGIN");
             }
         }
+    }
+
+    /**
+     * An empty statement, which the server answers and runs nothing for: a transaction in which
+     * nothing has run is one still, and its isolation level may be chosen.
+     */
+    public void askNothing() throws SQLException {
+        boolean before = untouched;
+        aheadOfTransaction(() -> {
+            execute("");
+            return null;
+        });
+        untouched = before && transactionStatus == 'T';
     }
 
     /** Whether any setting or plan close is pending. */

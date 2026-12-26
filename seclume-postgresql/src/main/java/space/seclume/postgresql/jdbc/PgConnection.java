@@ -333,6 +333,11 @@ public final class PgConnection
         // keep. proxyMode above all: without it a connection behind a
         // transaction pooler would set session state the next client sees.
         connection.transactionPooler("transaction".equals(facts.option("proxyMode")));
+        if (connection.transactionPooler) {
+            // There the level and read-only are in each BEGIN and nowhere else: from the second
+            // transaction on they were gone, and the connection went on naming them.
+            session.setBeginStatement(connection.beginStatement());
+        }
         connection.rewriteBatchedInserts(Boolean.parseBoolean(
                 facts.option("rewriteBatchedInserts")));
         connection.typedParameters(!"unspecified".equals(facts.option("parameterTypes")));
@@ -1202,10 +1207,7 @@ public final class PgConnection
         // An empty statement: the server answers it in a failed transaction as well, where
         // "select 1" is refused and the connection was called invalid.
         return space.seclume.internal.jdbc.Validation.answers(session.transport(), timeout,
-                () -> session.aheadOfTransaction(() -> {
-                    session.execute("");
-                    return null;
-                }));
+                session::askNothing);
     }
 
     /**

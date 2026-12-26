@@ -102,6 +102,39 @@ class TrustChoicePinTest {
         }
     }
 
+    /** Neither is one whose value is missing altogether, or is no text. */
+    @Test
+    void oneWithoutAValueIsRefusedToo() throws Exception {
+        for (String name : new String[] {"tlsPin", "tls-pin", "tls%50in", "tlsRootCert"}) {
+            for (String url : new String[] {URL + "&" + name, URL + "&" + name + "&user=a",
+                URL + ";" + name + "#x"}) {
+                assertTrue(assertThrows(SQLException.class, () -> of(url)).getMessage()
+                        .contains("is empty"), url);
+            }
+        }
+        assertNull(of(URL + "&tlsPins&path"));
+        for (String name : new String[] {"tlsPin", "tls-root-cert"}) {
+            java.util.Properties properties = new java.util.Properties();
+            properties.put(name, new StringBuilder(SOME));
+            assertTrue(assertThrows(SQLException.class, () -> TrustChoice.of(URL, properties))
+                    .getMessage().contains("is no String"));
+        }
+        java.util.Properties others = new java.util.Properties();
+        others.put("pool", 7);
+        others.put(8, "tlsPin");
+        assertNull(TrustChoice.of(URL, others));
+    }
+
+    /** What names the connection's CA is known beside the secret manager's own, and counts not. */
+    @Test
+    void theConnectionsCaIsKnownBesideTheSecretManagers() {
+        UrlOptions options = UrlOptions.of("tlsRootCert=/db.pem&secret-tlsRootCert=/vault.pem");
+        assertEquals("/vault.pem", TrustChoice.ofSecrets(options).rootCert());
+        UrlOptions.refuseUnknown(options);
+        UrlOptions alone = UrlOptions.of("tlsRootCert=/db.pem");
+        assertEquals("/db.pem", TrustChoice.ofSecrets(alone).rootCert());
+    }
+
     /** Out of the options of a URL whose others are a secret provider's. */
     @Test
     void theOptionsAreTakenOutAndWhatOnlyLooksLikeOneIsRefused() {

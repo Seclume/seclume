@@ -237,8 +237,8 @@ public final class TrustChoice {
     public static Choice ofSecrets(java.util.Map<String, String> settings) {
         String root = mapOption(settings, SECRET_ROOT_CERT.replace("-", ""));
         String pin = mapOption(settings, SECRET_PIN.replace("-", ""));
+        String shared = mapOption(settings, ROOT_CERT);     // known, also where another counts
         if (root == null && pin == null) {
-            String shared = mapOption(settings, ROOT_CERT);
             return shared == null ? null : new Choice(shared, null);
         }
         try {
@@ -672,6 +672,15 @@ public final class TrustChoice {
     }
 
     private static String read(String url, Properties properties, String name) {
+        if (properties != null) {
+            // A Path, a StringBuilder: Properties does not give it out, and it was no choice.
+            properties.forEach((key, value) -> {
+                if (key instanceof String text && !(value instanceof String)
+                        && JdbcUrl.normalize(text.trim()).equals(JdbcUrl.normalize(name))) {
+                    throw new IllegalArgumentException(name + " in the properties is no String");
+                }
+            });
+        }
         String given = JdbcUrl.given(properties, name);
         if (given != null || url == null) {
             return given == null ? null : notEmpty(name, given);

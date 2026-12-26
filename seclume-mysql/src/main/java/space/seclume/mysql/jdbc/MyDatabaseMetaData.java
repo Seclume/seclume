@@ -1264,8 +1264,8 @@ final class MyDatabaseMetaData implements DatabaseMetaData {
     }
 
     @Override
-    public int getDefaultTransactionIsolation() {
-        return connection.knownDefaultIsolation();
+    public int getDefaultTransactionIsolation() throws SQLException {
+        return connection.defaultIsolation();
     }
 
     @Override

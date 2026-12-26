@@ -412,7 +412,19 @@ class PgPreparedStatement extends PgStatement
         return counts[0];
     }
 
+    /** Comments, {@code copy}, and somewhere behind it where the data is to come from. */
+    private static final java.util.regex.Pattern COPY_FROM_STDIN = java.util.regex.Pattern.compile(
+            "(?is)(?:\\s++|--[^\\n]*+|/\\*.*?\\*/)*+copy\\b.*\\bfrom\\s+stdin\\b");
+
     private long[] executeLargeBatchNow() throws SQLException {
+        if (batch.size() > 1 && COPY_FROM_STDIN.matcher(originalSql).lookingAt()) {
+            // The second row reaches the server while it waits for the first one's data, and it
+            // ends the connection over that.
+            batch = null;
+            SQLException refused = PgSession.notACopy();
+            throw new java.sql.BatchUpdateException(refused.getMessage(), refused.getSQLState(), 0,
+                    new long[0], refused); // seclume-allow: update counts, not a secret
+        }
         // Noted like every statement that runs - see collect.
         connection.sessionState().note(originalSql);
         InsertBatch shape = connection.rewriteBatchedInserts() && batch.size() > 1

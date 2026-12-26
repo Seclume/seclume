@@ -168,16 +168,22 @@ class LocalKeysAndCallsTest {
     void aCopyInABatchIsRefused() throws Exception {
         try (Connection c = connect("create temp table copied (v int)",
                 "insert into copied values (1), (2)")) {
-            for (String copy : List.of("copy copied to stdout", "copy copied from stdin")) {
-                try (PreparedStatement s = c.prepareStatement(copy)) {
-                    s.addBatch();
-                    BatchUpdateException refused = assertThrows(BatchUpdateException.class,
-                            s::executeBatch, copy);
-                    assertEquals("0A000", refused.getSQLState());
-                    assertTrue(refused.getMessage().contains("copyIn or copyOut"));
+            for (String copy : List.of("copy copied to stdout", "copy copied from stdin",
+                    "/* load */ -- all\n COPY copied\n FROM  STDIN with (format csv)")) {
+                for (int rows : new int[] {1, 2, 300}) {
+                    try (PreparedStatement s = c.prepareStatement(copy)) {
+                        for (int i = 0; i < rows; i++) {
+                            s.addBatch();
+                        }
+                        BatchUpdateException refused = assertThrows(BatchUpdateException.class,
+                                s::executeBatch, copy);
+                        assertEquals("0A000", refused.getSQLState());
+                        assertTrue(refused.getMessage().contains("copyIn or copyOut"));
+                        assertArrayEquals(new int[0], s.executeBatch(), "nothing of it is left");
+                    }
+                    assertEquals(List.of("2"), texts(c.createStatement().executeQuery(
+                            "select count(*) from copied")), "and the connection goes on");
                 }
-                assertEquals(List.of("2"), texts(c.createStatement().executeQuery(
-                        "select count(*) from copied")), "and the connection goes on");
             }
             try (PreparedStatement s = c.prepareStatement("copy copied to stdout")) {
                 c.setAutoCommit(false);

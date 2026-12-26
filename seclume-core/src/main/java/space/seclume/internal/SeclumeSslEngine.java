@@ -446,7 +446,7 @@ public final class SeclumeSslEngine extends SSLEngine {
      */
     private int readAside(ByteBuffer[] dsts, int offset, int length, int holds, boolean guarded)
             throws IOException {
-        try (SecretScope landing = SecretScope.allocate(Math.max(1, holds))) {
+        try (SecretScope landing = SecretScope.allocateConfined(Math.max(1, holds))) {
             ByteBuffer into = landing.segment().asSlice(0, Math.max(1, holds)).asByteBuffer();
             int read = held.layer.read(into);
             if (read <= 0) {

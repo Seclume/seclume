@@ -346,6 +346,42 @@ class DetachSeamTest {
 
     /** The database is known to the login alone, and that was somewhere else. */
     @Test
+    void askingWhetherItIsThereLeavesATransactionUntouched() throws Exception {
+        Connection connection = DriverManager.getConnection(url);
+        connection.setAutoCommit(false);
+        try (Connection taken = handedOver(connection)) {
+            assertTrue(taken.isValid(5));
+            taken.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+            assertEquals("serializable", ask(taken, "show transaction_isolation"));
+            assertTrue(taken.isValid(5));
+            assertThrows(SQLException.class, () -> taken.setTransactionIsolation(
+                    Connection.TRANSACTION_READ_COMMITTED), "something has run now");
+            taken.rollback();
+        }
+    }
+
+    /** Behind a transaction pooler each BEGIN says the level and read-only, and nothing else does. */
+    @Test
+    void theLevelBehindAPoolerHoldsForEachTransaction() throws Exception {
+        Connection connection = DriverManager.getConnection(url + "&proxyMode=transaction");
+        connection.setAutoCommit(false);
+        connection.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+        connection.setReadOnly(true);
+        assertEquals("serializable", ask(connection, "show transaction_isolation"));
+        connection.commit();
+        try (Connection taken = handedOver(connection)) {
+            for (int i = 0; i < 3; i++) {
+                assertEquals("serializable", ask(taken, "show transaction_isolation"), "" + i);
+                assertEquals("on", ask(taken, "show transaction_read_only"), "" + i);
+                taken.commit();
+            }
+            taken.setReadOnly(false);
+            assertEquals("off", ask(taken, "show transaction_read_only"));
+            taken.rollback();
+        }
+    }
+
+    @Test
     void theTakerKnowsItsDatabase() throws Exception {
         Connection connection = DriverManager.getConnection(url);
         String database = connection.getCatalog();
