@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 /** The key among what else a PEM file holds. No key is one here: the labels are what counts. */
 class PemKeysTest {
 
-    private static final String KEY = "-----BEGIN EC PRIVATE KEY-----\nAAAA\nBBBB\n"
+    private static final String KEY = "-----BEGIN EC PRIVATE KEY-----\nAAAA\nBBBB\n" // gitleaks:allow - AAAA is no key
             + "-----END EC PRIVATE KEY-----";
     private static final String CURVE = "-----BEGIN EC PARAMETERS-----\nCCCC\n"
             + "-----END EC PARAMETERS-----\n";
