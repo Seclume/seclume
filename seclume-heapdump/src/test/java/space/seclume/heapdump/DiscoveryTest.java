@@ -343,6 +343,50 @@ class DiscoveryTest {
         assertTrue(Discovery.scan(out.toByteArray(), Set.of()).clean());
     }
 
+    /**
+     * Text that is full of what a shape begins with. Each {@code ://} without a password was
+     * searched to the end of the region, and of {@code -eyJ} again and again 16 KB took a minute.
+     */
+    @Test
+    @org.junit.jupiter.api.Timeout(60)
+    void whatOnlyBeginsLikeACredentialCostsNoMoreThanOtherText() {
+        for (String again : List.of("-eyJabcdefgh", ".eyJabcdefgh", "https://a.example/x \", ",
+                "bearer ", "authorization: basic ", "?password=", "-hvs.aaaa", "aws secret ")) {
+            Discovery.Result result = Discovery.scan(again.repeat(2 * Discovery.CHUNK
+                    / again.length()).getBytes(StandardCharsets.US_ASCII), Set.of());
+            assertTrue(result.clean() || again.equals("?password="), again);
+        }
+        // And one that is there is found, whatever stands in front of it.
+        String token = SAMPLES.get("jwt");
+        for (int before : new int[] {10, 4_000, 7_000}) {
+            byte[] data = ("-eyJabcdefgh".repeat(before) + " " + token)
+                    .getBytes(StandardCharsets.US_ASCII);
+            assertEquals(Set.of("jwt"), detectors(Discovery.scan(data, Set.of())), "" + before);
+            data = ("-eyJabcdefgh".repeat(before) + "-" + token).getBytes(StandardCharsets.US_ASCII);
+            assertEquals(Set.of("jwt"), detectors(Discovery.scan(data, Set.of())), "" + before);
+        }
+    }
+
+    /** A long token near the end of a window, with one byte to a character and with two. */
+    @Test
+    void aLongTokenIsWholeWhereverItLies() {
+        for (String token : List.of("hvs." + "a".repeat(55_000),
+                "eyJhbGciOiJIUzI1NiJ9.eyJ" + "a".repeat(55_000) + "." + "b".repeat(43))) {
+            for (var charset : List.of(StandardCharsets.ISO_8859_1, StandardCharsets.UTF_16LE)) {
+                byte[] bytes = token.getBytes(charset);
+                for (int at = Discovery.CHUNK - 260_000; at < Discovery.CHUNK + 20_000;
+                        at += 23_456) {
+                    byte[] data = new byte[2 * Discovery.CHUNK];
+                    System.arraycopy(bytes, 0, data, at, bytes.length);
+                    List<Discovery.Found> found = Discovery.scan(data, Set.of()).found();
+                    assertEquals(1, found.size(), charset + " at " + at);
+                    assertEquals(bytes.length, found.getFirst().occurrences().getFirst().length(),
+                            charset + " at " + at);
+                }
+            }
+        }
+    }
+
     @Test
     void anIgnoredDetectorIsLeftOut() {
         byte[] data = dump("ASCII", SAMPLES.get("jwt"), SAMPLES.get("vault-token"));

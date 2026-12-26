@@ -125,6 +125,28 @@ class DiscoveryReportTest {
         assertFalse(sarif.contains("\"position\""), "SARIF carries no heap offsets");
     }
 
+    /** What was not looked for is in each report; a clean one said nothing of it. */
+    @Test
+    void whatWasNotLookedForIsInEveryReport() {
+        AuditReport.Target target = new AuditReport.Target(null, null, "app.jfr");
+        AuditReport.Dump dump = new AuditReport.Dump(1, "00", true);
+        AuditReport all = new AuditReport(Instant.parse("2026-10-28T12:00:00Z"), "host", target,
+                dump, List.of(), null, java.util.Map.of(), List.of("argument api.pin", "variable PIN"));
+        assertTrue(all.json().contains("\"notLookedFor\": [\"argument api.pin\", \"variable PIN\"]"),
+                all.json());
+        assertTrue(all.markdown().contains("| Not looked for | argument api.pin, variable PIN - "),
+                all.markdown());
+        assertTrue(all.sarif().contains("\"toolExecutionNotifications\": [{\"level\": \"warning\", "
+                + "\"message\": {\"text\": \"Not looked for: argument api.pin - "), all.sarif());
+        assertTrue(all.sarif().contains("checked.\"}}, {"), all.sarif());
+        AuditReport none = new AuditReport(Instant.now(), "host", target, dump, List.of());
+        for (String text : List.of(none.json(), none.markdown(), none.sarif())) {
+            assertFalse(text.toLowerCase(java.util.Locale.ROOT).contains("not looked for"), text);
+            assertFalse(text.contains("notLookedFor"), text);
+        }
+        assertTrue(none.sarif().contains("[{\"executionSuccessful\": true}],"), none.sarif());
+    }
+
     /**
      * The part of a sample that is the secret - what a report must never
      * contain. Twelve characters of it: enough to be unmistakable, short

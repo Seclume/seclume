@@ -116,7 +116,8 @@ public final class DumpFolder {
             if (ok()) {
                 return original + " redacted to " + redacted.getFileName() + " - "
                         + report.regions() + " place(s) overwritten, " + report.stringHashes()
-                        + " String hash(es) cleared; the original is deleted";
+                        + " String hash(es) cleared" + report.stays()
+                        + "; the original is deleted";
             }
             return original + " NOT redacted - " + failure + (deleted
                     ? "; the dump is deleted" : "; the dump is kept and still holds its secrets");

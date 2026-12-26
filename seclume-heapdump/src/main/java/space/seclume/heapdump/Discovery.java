@@ -57,7 +57,7 @@ public final class Discovery {
      * edge to be taken from it. Larger than any match can be, so that every
      * match is whole in exactly one window.
      */
-    static final int OVERLAP = 64 * 1024;
+    static final int OVERLAP = 128 * 1024;
     /** Runs of printable text shorter than this cannot hold any of the shapes looked for. */
     static final int MIN_RUN = 12;
     /** Positions kept per value; the count goes on. */
@@ -259,8 +259,13 @@ public final class Discovery {
             Map.entry("http-credential-value", new Anchor(List.of("basic ", "bearer ",
                     "basic\t", "bearer\t"), true, 0)));
 
-    /** Longest a match runs past its anchor; well inside {@link #OVERLAP}. */
+    /**
+     * Longest a match runs past its anchor, in characters; well inside {@link #OVERLAP} with
+     * two bytes to each.
+     */
     private static final int MAX_MATCH = 60 * 1024;
+    /** The one shape whose anchor may stand again and again in one run of its characters. */
+    private static final String JWT = "jwt";
     /** As many bytes above 0x7f in a row are one character inside a text: UTF-8's longest. */
     private static final int LETTER = 4;
 
@@ -625,6 +630,7 @@ public final class Discovery {
         current = text;
         // A match is taken once, however many of its anchors lead to it.
         Set<Long> taken = null;
+        int jwtFrom = 0;
         for (int i = 0; i < length; i++) {
             char c = text.charAt(i);
             Hook[] candidates = c < 128 ? hooks[c] : null;
@@ -635,17 +641,27 @@ public final class Discovery {
                 if (!startsWith(text, i, hook.literal(), hook.ignoreCase())) {
                     continue;
                 }
+                boolean jwt = detectors.get(hook.detector()).id().equals(JWT);
+                if (jwt && i < jwtFrom) {
+                    continue;
+                }
                 Matcher matcher = own.get(hook.detector()).matcher(text);
                 // Transparent: the patterns look at what is before and after
                 // a token to see that it is not part of a longer word.
-                matcher.useTransparentBounds(true).useAnchoringBounds(false)
-                        .region(Math.max(0, i - hook.lookback()),
-                                (int) Math.min(length, (long) i + hook.literal().length()
-                                        + MAX_MATCH));
-                while (matcher.find() && matcher.start() <= i) {
-                    if (matcher.end() <= i) {
-                        continue;                  // ends before this anchor: not its match
-                    }
+                matcher.useTransparentBounds(true).useAnchoringBounds(false);
+                int until = (int) Math.min(length, (long) i + hook.literal().length()
+                        + MAX_MATCH);
+                // Tried where a match for this anchor can begin, and nowhere behind it: a search
+                // went on to the end of the region for each "://" without a password.
+                boolean found = false;
+                for (int at = Math.max(0, i - hook.lookback()); at <= i && !found; at++) {
+                    found = matcher.region(at, until).lookingAt() && matcher.end() > i;
+                }
+                if (jwt) {
+                    jwtFrom = found ? matcher.end()
+                            : behindNoJwt(text, i, matcher.hitEnd() && until < length);
+                }
+                if (found) {
                     long key = ((long) hook.detector() << 40) | matcher.start();
                     if (taken == null) {
                         taken = new java.util.HashSet<>();
@@ -654,10 +670,29 @@ public final class Discovery {
                         take(matcher, hook.detector(), encoding, offset, width, acceptFrom,
                                 acceptTo);
                     }
-                    break;
                 }
             }
         }
+    }
+
+    /**
+     * Where the next token can begin behind one that is none at {@code at}. Another
+     * {@code -eyJ} in the same run of characters has the same dots behind it, or none: tried
+     * each by itself, a megabyte of them kept a check busy for days.
+     *
+     * @param cut whether it was given up for its length: a later one may be short enough
+     */
+    private static int behindNoJwt(CharSequence text, int at, boolean cut) {
+        int end = at;
+        while (end < text.length() && base64Url(text.charAt(end))) {
+            end++;
+        }
+        return !cut ? end : Math.max(at + 1, end - MAX_MATCH);
+    }
+
+    private static boolean base64Url(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+                || c == '-' || c == '_';
     }
 
     private void take(Matcher matcher, int d, String encoding, long offset, int width,

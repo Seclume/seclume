@@ -28,10 +28,18 @@ import space.seclume.tck.HeapDumpScanner;
  * @param heldBy    for an offset in the dump file, what holds it - a field, a
  *                  static, an array, or "unreferenced" ({@link Attribution});
  *                  empty when that was not worked out
+ * @param notLookedFor settings of a recording that say secret and are too short to be looked
+ *                  for: of them the report says nothing but this
  */
 record AuditReport(Instant checkedAt, String host, Target target, Dump dump,
                    List<SecretResult> secrets, Discovery.Result discovery,
-                   Map<Long, String> heldBy) {
+                   Map<Long, String> heldBy, List<String> notLookedFor) {
+
+    AuditReport(Instant checkedAt, String host, Target target, Dump dump,
+                List<SecretResult> secrets, Discovery.Result discovery,
+                Map<Long, String> heldBy) {
+        this(checkedAt, host, target, dump, secrets, discovery, heldBy, List.of());
+    }
 
     AuditReport(Instant checkedAt, String host, Target target, Dump dump,
                 List<SecretResult> secrets) {
@@ -42,6 +50,9 @@ record AuditReport(Instant checkedAt, String host, Target target, Dump dump,
                 List<SecretResult> secrets, Discovery.Result discovery) {
         this(checkedAt, host, target, dump, secrets, discovery, Map.of());
     }
+
+    private static final String TOO_SHORT = " - named like a secret, and so short that it "
+            + "would be found everywhere. Whether it is there was not checked.";
 
     /** What holds the raw finding at {@code position}, or {@code null}. */
     String holderAt(long position) {
@@ -136,7 +147,15 @@ record AuditReport(Instant checkedAt, String host, Target target, Dump dump,
         }
         out.append("""
                 ]}},
-                    "invocations": [{"executionSuccessful": true}],
+                    "invocations": [{"executionSuccessful": true""");
+        for (int i = 0; i < notLookedFor.size(); i++) {
+            out.append(i == 0 ? ", \"toolExecutionNotifications\": [" : ", ")
+                    .append("{\"level\": \"warning\", \"message\": {\"text\": ")
+                    .append(quote("Not looked for: " + notLookedFor.get(i) + TOO_SHORT))
+                    .append("}}").append(i == notLookedFor.size() - 1 ? "]" : "");
+        }
+        out.append("""
+                }],
                     "results": [
                 """);
         boolean first = true;
@@ -225,6 +244,10 @@ record AuditReport(Instant checkedAt, String host, Target target, Dump dump,
             indent(out, 2).append('}');
         }
         out.append(secrets.isEmpty() ? "]" : "\n  ]");
+        if (!notLookedFor.isEmpty()) {
+            out.append(",\n");
+            indent(out, 1).append("\"notLookedFor\": ").append(list(notLookedFor));
+        }
         if (discovery != null) {
             out.append(",\n");
             discoveryJson(out);
@@ -345,6 +368,9 @@ record AuditReport(Instant checkedAt, String host, Target target, Dump dump,
                     ? "Nothing of a known credential shape is in the heap."
                     : discovery.found().size() + " credential(s) of a known shape, found "
                             + "without being named.");
+        }
+        if (!notLookedFor.isEmpty()) {
+            row(out, "Not looked for", cell(String.join(", ", notLookedFor) + TOO_SHORT));
         }
         row(out, "Examined", cell(target.describe()));
         if (target.pid() != null) {

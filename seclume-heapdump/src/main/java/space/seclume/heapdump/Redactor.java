@@ -222,9 +222,23 @@ public final class Redactor {
      * @param echoes       of those, copies or parts of a discovered value
      *                     found elsewhere, outside anything discovery matched
      * @param stringHashes {@code String} hash fields cleared
+     * @param notLookedFor settings of a recording that say secret and are too short to be
+     *                     looked for ({@link Recordings#notLookedFor}): they are in the copy
      */
     public record Report(Map<String, Long> named, Discovery.Result discovered, long regions,
-            long echoes, long stringHashes) {
+            long echoes, long stringHashes, List<String> notLookedFor) {
+
+        public Report(Map<String, Long> named, Discovery.Result discovered, long regions,
+                long echoes, long stringHashes) {
+            this(named, discovered, regions, echoes, stringHashes, List.of());
+        }
+
+        /** What a line that says that it is redacted has to say as well; mostly nothing. */
+        String stays() {
+            return notLookedFor.isEmpty() ? "" : "; NOT LOOKED FOR, and still in it: "
+                    + String.join(", ", notLookedFor).replaceAll("[^\\x20-\\x7e]", "?")
+                    + " - too short to be told from other text";
+        }
 
         /** Whether there was anything to overwrite. */
         public boolean changed() {
@@ -370,6 +384,7 @@ public final class Redactor {
             }
             // All parsers (including JFR) now see the same private snapshot.
             boolean recording = Recordings.isRecording(partial);
+            List<String> notLookedFor = recording ? Recordings.notLookedFor(partial) : List.of();
             if (recording) {
                 // A Flight Recorder file carries the environment, the system
                 // properties and the command line in events of their own: a value
@@ -447,7 +462,7 @@ public final class Redactor {
             publish(partial, out);
             done = true;
             return new Report(Map.copyOf(named), discovered, regions.size(), echoed,
-                    hashes.size());
+                    hashes.size(), notLookedFor);
         } finally {
             if (!done) {
                 Files.deleteIfExists(partial);

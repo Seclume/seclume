@@ -69,7 +69,7 @@ public final class Recordings {
     private static final Pattern MASKED = Pattern.compile("\\*+");
     private static final Pattern ARGUMENT = Pattern.compile("^-{0,2}(?:D)?([^=\\s]+)=(\\S+)$");
     /** {@code --admin-password}, whose value is the argument behind it. */
-    private static final Pattern OPTION = Pattern.compile("^--?([^=\\s-][^=\\s]*)$");
+    private static final Pattern OPTION = Pattern.compile("^--?([^=\\s:/-][^=\\s:/]*)$");
 
     /** The shortest value taken for a secret: shorter ones would be found everywhere. */
     static final int SHORTEST = 4;

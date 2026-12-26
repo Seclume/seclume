@@ -91,7 +91,8 @@ class RecordingRedactionTest {
                 List.of("-XX:StartFlightRecording:dumponexit=true,filename=" + recording,
                         "-Dapi.token=" + PROPERTY, "-Dapp.name=" + VISIBLE_PROPERTY,
                         "-Dseclume.test.github=" + GITHUB),
-                List.of("--db.password=" + ARGUMENT, "--db.password=" + SECOND,
+                List.of("-plugin:/opt/secret-agent.jar", "no-secret-behind-it",
+                        "--db.password=" + ARGUMENT, "--db.password=" + SECOND,
                         "--admin-password", BEHIND, "--verbose", "--token", "--dry-run"),
                 Map.of("DB_PASSWORD", ENVIRONMENT, "APP_MODE", VISIBLE_ENVIRONMENT,
                         "KEYSTORE_PASSWORD_FILE", REFERENCE, "VAULT_PASSWORD", DIGITS,
@@ -176,6 +177,9 @@ class RecordingRedactionTest {
     /** What is too short to be told from the rest of the file is named, as it stays there. */
     @Test
     void aValueTooShortToBeLookedForIsNamed() throws IOException {
+        assertTrue(Recordings.secretSettings(recording).keySet().stream().noneMatch(
+                label -> label.contains("agent")), "an option with a path in it, as -javaagent: is: "
+                + Recordings.secretSettings(recording).keySet());
         assertEquals(List.of("environment variable DOOR_PASSWORD"),
                 Recordings.notLookedFor(recording));
         assertFalse(Recordings.secretSettings(recording).containsValue("7351"));
@@ -308,6 +312,11 @@ class RecordingRedactionTest {
         assertFalse(contains(raw, GITHUB.substring(4)));
         assertTrue(DumpFolder.complete(outcome.redacted()));
         assertFalse(outcome.describe().contains(ENVIRONMENT), outcome.describe());
+        assertTrue(outcome.describe().contains("NOT LOOKED FOR, and still in it: environment "
+                + "variable DOOR_PASSWORD"), "the original is gone, and nobody was told: "
+                + outcome.describe());
+        assertEquals(List.of("environment variable DOOR_PASSWORD"),
+                outcome.report().notLookedFor());
         assertEquals(List.of(), DumpFolder.redactAll(folder,
                 DumpFolder.Settings.discovery(Set.of())), "a redacted copy was taken again");
     }

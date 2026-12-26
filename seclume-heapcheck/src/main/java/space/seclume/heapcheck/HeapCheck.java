@@ -719,6 +719,7 @@ public final class HeapCheck {
                 return 2;
             }
             List<Secret> recorded = new ArrayList<>();
+            List<String> notLookedFor = new ArrayList<>();
             if (recording) {
                 // The names are the recorded process's: a recording from elsewhere
                 // may carry escape sequences in them, which redrew the terminal.
@@ -726,8 +727,8 @@ public final class HeapCheck {
                         new Secret(space.seclume.internal.ServerText.printable(label)
                                 + " (in the recording)", value.strip(), null)));
                 for (String label : Recordings.notLookedFor(dump)) {
-                    System.err.println("NOT LOOKED FOR: "
-                            + space.seclume.internal.ServerText.printable(label)
+                    notLookedFor.add(space.seclume.internal.ServerText.printable(label));
+                    System.err.println("NOT LOOKED FOR: " + notLookedFor.getLast()
                             + " - its name says secret, and its value is so short that it would "
                             + "be found everywhere" + (options.redact() == null ? ""
                                     : "; it stays in the redacted copy"));
@@ -763,7 +764,8 @@ public final class HeapCheck {
                     ? attribute(dump, results, discovery) : Map.of();
             AuditReport report = new AuditReport(Instant.now(), host(),
                     target, new AuditReport.Dump(size, sha256(dump), !takesDump
-                            || options.keep() != null), results, discovery, heldBy);
+                            || options.keep() != null), results, discovery, heldBy,
+                    notLookedFor);
             print(report, recording);
             for (Path file : options.reports()) {
                 String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
