@@ -66,8 +66,8 @@ public final class SeclumeKubernetes {
     }
 
     /**
-     * An API server at {@code url}: {@code https://host:port}, then
-     * {@code tlsRootCert} or {@code tlsPin} for the cluster's CA, and the
+     * An API server at {@code url}: {@code https://host:port}, with the path
+     * a gateway has it under, then {@code tlsRootCert} or {@code tlsPin} for the cluster's CA, and the
      * token's secret provider.
      */
     public static ApiClient client(String url) {
@@ -76,7 +76,13 @@ public final class SeclumeKubernetes {
             throw new IllegalArgumentException("the API server is reached over https://, not "
                     + uri.getScheme() + "://");
         }
+        if (uri.getRawUserInfo() != null) {
+            throw new IllegalArgumentException("a user or password in front of the host is not "
+                    + "taken: it would be a String for the life of the client. The token is named "
+                    + "with provider= and its options");
+        }
         String query = uri.getRawQuery() == null ? "" : uri.getRawQuery();
+        String connectTimeout = "10000";
         StringBuilder tls = new StringBuilder();
         StringBuilder secret = new StringBuilder();
         for (String pair : query.split("&")) {
@@ -86,6 +92,10 @@ public final class SeclumeKubernetes {
             // The factory refuses what is none of its options, a misspelt pin for one.
             boolean trust = pair.replace("-", "").regionMatches(true, 0, "tls", 0, 3)
                     || pair.startsWith("connectTimeout=");
+            if (pair.startsWith("connectTimeout=")) {
+                // OkHttp connects itself, and hands the factory a connected socket.
+                connectTimeout = pair.substring("connectTimeout=".length());
+            }
             StringBuilder target = trust ? tls : secret;
             target.append(target.length() == 0 ? "" : "&").append(pair);
         }
@@ -96,10 +106,14 @@ public final class SeclumeKubernetes {
         OkHttpClient http = new OkHttpClient.Builder()
                 .sslSocketFactory(sockets, sockets.trustManager())
                 .hostnameVerifier(sockets.hostnameVerifier())
+                .connectTimeout(java.time.Duration.ofMillis(Integer.parseInt(connectTimeout)))
                 .addInterceptor(chain -> chain.proceed(chain.request().newBuilder()
                         .header("Authorization", "Bearer " + token).build()))
                 .build();
-        String base = "https://" + uri.getRawAuthority();
+        // The path too: behind a gateway - https://rancher/k8s/clusters/c-1 - it says which
+        // cluster, and without it the token went to the gateway's own API.
+        String path = uri.getRawPath() == null ? "" : uri.getRawPath().replaceAll("/+$", "");
+        String base = "https://" + uri.getRawAuthority() + path;
         return new ApiClient(http).setBasePath(base);
     }
 }

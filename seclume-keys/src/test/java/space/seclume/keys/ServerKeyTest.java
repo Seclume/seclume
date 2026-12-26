@@ -110,6 +110,38 @@ class ServerKeyTest {
         org.junit.jupiter.api.Assertions.assertNull(manager.chooseServerAlias("RSA", null, null));
     }
 
+    /**
+     * A server that asks for a certificate names the authorities it takes. One of another
+     * authority is not sent, as the JDK's own key manager does it: it would be refused, and tell
+     * a server it is not meant for who this client is.
+     */
+    @Test
+    void aClientCertificateGoesOnlyWhereItsAuthorityIsNamed() throws Exception {
+        javax.net.ssl.X509ExtendedKeyManager manager =
+                SeclumeKeys.keyManager(ec256.certificate(), ec256.spec());
+        String[] type = {"RSA", "EC"};
+        java.security.Principal own =
+                new javax.security.auth.x500.X500Principal("CN=localhost");
+        java.security.Principal other =
+                new javax.security.auth.x500.X500Principal("CN=another authority");
+        java.security.Principal ownByName = () -> "CN=localhost";
+        for (java.security.Principal[] named : new java.security.Principal[][] {null, {}, {own},
+            {other, own}, {ownByName}}) {
+            assertEquals(SeclumeKeyManager.ALIAS, manager.chooseClientAlias(type, named, null));
+            assertEquals(SeclumeKeyManager.ALIAS,
+                    manager.chooseEngineClientAlias(type, named, null));
+            assertEquals(1, manager.getClientAliases("EC", named).length);
+        }
+        java.security.Principal[] elsewhere = {other};
+        org.junit.jupiter.api.Assertions.assertNull(
+                manager.chooseClientAlias(type, elsewhere, null));
+        org.junit.jupiter.api.Assertions.assertNull(
+                manager.chooseEngineClientAlias(type, elsewhere, null));
+        org.junit.jupiter.api.Assertions.assertNull(manager.getClientAliases("EC", elsewhere));
+        // A server's own certificate is not the client's to choose.
+        assertEquals(SeclumeKeyManager.ALIAS, manager.chooseServerAlias("EC", elsewhere, null));
+    }
+
     /** The server's CertificateVerify, signed with the opaque key, is a Signature event. */
     @Test
     void aHandshakeSignatureIsRecorded() throws Exception {
