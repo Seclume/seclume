@@ -24,11 +24,11 @@
     application's own: none of them comes with this module.</description>
 
   <properties>
-    <spring.version>7.1.0</spring.version>
+    <spring.version>7.1.1</spring.version>
     <grpc.version>1.86.0</grpc.version>
     <elasticsearch.version>9.6.0</elasticsearch.version>
-    <opensearch.version>3.11.0</opensearch.version>
-    <aws.sdk.version>2.61.1</aws.sdk.version>
+    <opensearch.version>3.11.1</opensearch.version>
+    <aws.sdk.version>2.61.6</aws.sdk.version>
     <jackson.version>2.18.13</jackson.version>
     <jackson3.version>3.3.1</jackson3.version>
     <jgit.version>8.0.0.202612020050-r</jgit.version>

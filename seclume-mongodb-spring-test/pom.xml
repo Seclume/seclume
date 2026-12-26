@@ -15,7 +15,7 @@
     seclume's own MongoDB driver - with the MongoDB driver version Spring Boot
     manages, not the one the driver is built against. Not published.</description>
   <properties>
-    <spring.boot.version>4.2.0</spring.boot.version>
+    <spring.boot.version>4.2.1</spring.boot.version>
     <!-- What Spring Boot 4.1.1 manages: an application on Boot gets these
          interfaces, so the driver is tested against them. -->
     <boot.mongodb.version>5.17.0</boot.mongodb.version>
@@ -59,12 +59,12 @@
     <dependency>
       <groupId>io.projectreactor</groupId>
       <artifactId>reactor-core</artifactId>
-      <version>3.9.0</version>
+      <version>3.9.1</version>
     </dependency>
     <dependency>
       <groupId>io.projectreactor</groupId>
       <artifactId>reactor-test</artifactId>
-      <version>3.9.0</version>
+      <version>3.9.1</version>
       <scope>test</scope>
     </dependency>
     <dependency>
