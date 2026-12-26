@@ -55,7 +55,7 @@ public final class SeclumeSslEngine extends SSLEngine {
     private static final int PACKET_BUFFER = 5 + MAX_PLAINTEXT + 256;
     private static final long HANDSHAKE_STEP_MILLIS = 30_000;
     private static final String[] SUITES = {"TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256"};
-    private static final String[] PROTOCOLS = {"TLSv1.3"};
+    private static final String[] PROTOCOLS = {"TLSv1.3", "TLSv1.2"};
 
     /**
      * Looks at the plaintext before it is encrypted, and may replace part of
@@ -104,6 +104,14 @@ public final class SeclumeSslEngine extends SSLEngine {
 
         /** Overwrites, in place, what in the first {@code length} bytes must not go on. */
         void mask(java.lang.foreign.MemorySegment plain, int length);
+
+        /**
+         * The {@code length} bytes at {@code from} of {@code plain} have arrived and go on as
+         * they are, while nothing is guarded - for whoever has to know where in the stream
+         * the bytes to be guarded will begin.
+         */
+        default void passed(ByteBuffer plain, int from, int length) {
+        }
     }
 
     private final TrustChoice.Choice trust;
@@ -167,7 +175,14 @@ public final class SeclumeSslEngine extends SSLEngine {
             try {
                 layer = TrustChoice.using(trust, () -> {
                     try {
-                        return TlsLayers.start(TlsStack.SECLUME, pipe, host, port, true);
+                        TlsLayer open = TlsLayers.start(TlsStack.SECLUME, pipe, host, port,
+                                true);
+                        if (only13 && versionOf(open).equals(PROTOCOLS[1])) {
+                            open.close();
+                            throw new IOException("the server speaks TLS 1.2 at most, and only "
+                                    + "TLS 1.3 is enabled");
+                        }
+                        return open;
                     } catch (IOException e) {
                         throw new SQLException(e.getMessage(), "08001", e);
                     }
@@ -352,12 +367,16 @@ public final class SeclumeSslEngine extends SSLEngine {
         }
         int produced = 0;
         try {
-            int read = outgoing instanceof Incoming guard && guard.guarding()
-                    ? readGuarded(dst, guard) : layer.read(dst);
+            int from = dst.position();
+            boolean guarded = outgoing instanceof Incoming guard && guard.guarding();
+            int read = guarded ? readGuarded(dst, (Incoming) outgoing) : layer.read(dst);
             if (read < 0) {
                 inboundDone = true;
                 return new SSLEngineResult(Status.CLOSED, HandshakeStatus.NOT_HANDSHAKING,
                         consumed, 0);
+            }
+            if (!guarded && outgoing instanceof Incoming follower) {
+                follower.passed(dst, from, read);
             }
             produced = read;
         } catch (EnginePipe.WouldBlock handledHere) {
@@ -497,18 +516,28 @@ public final class SeclumeSslEngine extends SSLEngine {
 
     @Override
     public String[] getEnabledProtocols() {
-        return PROTOCOLS.clone();
+        return only13 ? new String[] {PROTOCOLS[0]} : PROTOCOLS.clone();
     }
 
+    /**
+     * TLS 1.3 is always among them; without TLS 1.2 a server that has nothing newer is
+     * refused. It was accepted, and the session said TLS 1.3 of it all the same.
+     */
     @Override
     public void setEnabledProtocols(String[] protocols) {
-        for (String protocol : protocols) {
-            if (protocol.equals("TLSv1.3")) {
-                return;
-            }
+        java.util.List<String> wanted = java.util.List.of(protocols);
+        if (!wanted.contains(PROTOCOLS[0])) {
+            throw new IllegalArgumentException("seclume's TLS engine always offers TLS 1.3, and "
+                    + String.join(", ", protocols) + " leaves it out");
         }
-        throw new IllegalArgumentException("seclume's TLS speaks TLS 1.3 only, and "
-                + String.join(", ", protocols) + " leaves it out");
+        only13 = !wanted.contains(PROTOCOLS[1]);
+    }
+
+    private volatile boolean only13;
+
+    /** The version of the connection there is. */
+    private static String versionOf(TlsLayer open) {
+        return open.description().startsWith(PROTOCOLS[1]) ? PROTOCOLS[1] : PROTOCOLS[0];
     }
 
     @Override
@@ -662,7 +691,8 @@ public final class SeclumeSslEngine extends SSLEngine {
 
         @Override
         public String getProtocol() {
-            return "TLSv1.3";
+            TlsLayer open = layer;
+            return open == null ? PROTOCOLS[0] : versionOf(open);
         }
 
         @Override

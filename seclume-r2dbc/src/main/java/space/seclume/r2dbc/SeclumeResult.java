@@ -91,7 +91,10 @@ final class SeclumeResult implements Result {
 
     @Override
     public <T> Publisher<T> flatMap(Function<Segment, ? extends Publisher<? extends T>> mapping) {
-        return segments().concatMap(mapping::apply);
+        // Nothing ahead of what is asked for: a row is valid until the next one is read, and
+        // concatMap reads 32 ahead - a mapping that answers later than at once read the last
+        // of them, or none, for every row before it.
+        return segments().concatMap(mapping::apply, 0);
     }
 
     /** The segments, filtered: a row segment per row, the row valid only until the next is read. */

@@ -311,6 +311,12 @@ public final class ColumnRotation {
                         current++;
                         continue;
                     }
+                    if (column.column().padding() == EncryptedColumn.Padding.NONE
+                            && EncryptedColumn.padded(row[c])) {
+                        throw new IllegalStateException("the values of " + column.sql()
+                                + " are padded, and this rotation would write them without: "
+                                + "name the column with its padding");
+                    }
                     fresh[c] = column.column().reencrypt(row[c], context(column, rowId));
                 } catch (FieldEncryptionException doesNotOpen) {
                     // One value that does not open - tampered with, damaged,
@@ -460,16 +466,28 @@ public final class ColumnRotation {
          * derived from ({@link FieldKeys#column}), its mode, and its context.
          */
         public Builder column(String sqlName, String keyName, Mode mode, Context context) {
+            return column(sqlName, keyName, mode, context, EncryptedColumn.Padding.NONE);
+        }
+
+        /**
+         * The same for a column whose values are padded: rotated without it they lost their
+         * padding, and with it what it hides - how long each value is.
+         */
+        public Builder column(String sqlName, String keyName, Mode mode, Context context,
+                EncryptedColumn.Padding padding) {
             identifier(sqlName, "column");
-            if (keyName == null || keyName.isBlank() || mode == null || context == null) {
-                throw new IllegalArgumentException("a column needs its key name, its mode and its context");
+            if (keyName == null || keyName.isBlank() || mode == null || context == null
+                    || padding == null) {
+                throw new IllegalArgumentException("a column needs its key name, its mode, its "
+                        + "context and its padding");
             }
             for (Column column : columns) {
                 if (column.sql().equalsIgnoreCase(sqlName)) {
                     throw new IllegalArgumentException("the column " + sqlName + " is there twice");
                 }
             }
-            columns.add(new Column(sqlName, keys.column(keyName, mode), context));
+            columns.add(new Column(sqlName, keys.column(keyName, mode,
+                    EncryptedColumn.Context.OPTIONAL, padding), context));
             return this;
         }
 

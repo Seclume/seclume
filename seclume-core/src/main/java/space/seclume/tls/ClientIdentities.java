@@ -315,6 +315,7 @@ public final class ClientIdentities {
                 key.put(entry.getKey().substring(prefix.length()), entry.getValue());
             }
         }
+        space.seclume.internal.TrustChoice.handDown(settings, key);
         return key;
     }
 

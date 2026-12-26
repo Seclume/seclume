@@ -355,8 +355,11 @@ public class SeclumeAutoConfiguration {
                     : configurable.getPropertySources()) {
                 if (source instanceof org.springframework.core.env.EnumerablePropertySource<?> e) {
                     for (String name : e.getPropertyNames()) {
-                        if (name.startsWith(prefix)
-                                && (name.endsWith(".password") || name.endsWith(".secret.value"))) {
+                        // An environment variable is listed by its own name, and that is how
+                        // a container is given one: SECLUME_DATASOURCES_MAIN_PASSWORD.
+                        String key = name.toLowerCase(java.util.Locale.ROOT).replace('_', '.');
+                        if (key.startsWith(prefix)
+                                && (key.endsWith(".password") || key.endsWith(".secret.value"))) {
                             throw new IllegalStateException(
                                     name + " is not a seclume setting. Configure the source of "
                                     + "the secret, not the secret: "

@@ -119,12 +119,28 @@ public final class SeclumeHmac implements AutoCloseable {
             return false;
         }
         byte[] prefix = (timestamp + ".").getBytes(StandardCharsets.US_ASCII); // seclume-allow: the Stripe timestamp - public
+        // Computed once, however many signatures the header lists: each was a new HMAC over
+        // the whole body and a new read of the secret, for a caller who proved nothing yet.
+        byte[] expected = null; // seclume-allow: the HMAC of a public body
+        boolean matches = false;
         for (String part : header.split(",")) {
-            if (part.startsWith("v1=") && verifyHex(part.substring(3), prefix, body)) {
-                return true;
+            if (part.startsWith("v1=")) {
+                if (expected == null) {
+                    expected = mac(prefix, body);
+                }
+                matches |= isHexOf(part.substring(3), expected);
             }
         }
-        return false;
+        return expected != null && checked(matches);
+    }
+
+    private static boolean isHexOf(String signature, byte[] expected) {
+        try {
+            return MessageDigest.isEqual(expected, HexFormat.of().parseHex( // seclume-allow: the signature the sender put in the header - public
+                    signature.trim().toLowerCase(Locale.ROOT)));
+        } catch (IllegalArgumentException notHex) {
+            return false;
+        }
     }
 
     @Override

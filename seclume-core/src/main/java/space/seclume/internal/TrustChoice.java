@@ -162,6 +162,120 @@ public final class TrustChoice {
         return null;
     }
 
+    /**
+     * The CA file of the secret manager's own certificate, or {@value #JVM} for the JVM's
+     * trust store. Without it and {@link #SECRET_PIN} the secret manager is checked against
+     * what the connection trusts: {@code tlsRootCert} where that is set. Whoever runs one CA
+     * for both names it once; whoever does not can keep the two apart, so that the database's
+     * CA cannot vouch for a Vault.
+     */
+    public static final String SECRET_ROOT_CERT = "secret-tlsRootCert";
+    /** The secret manager's public key, as {@code tlsPin} names the server's. */
+    public static final String SECRET_PIN = "secret-tlsPin";
+    /** The JVM's trust store, named: a public CA for the secret manager, a private one for the server. */
+    static final String JVM = "jvm";
+
+    private static final ThreadLocal<Choice> FOR_SECRETS = new ThreadLocal<>();
+
+    /**
+     * Whom a provider's settings choose for the secret manager: the options of its own, or
+     * the connection's CA - never the connection's pin, which is another server's key.
+     *
+     * <p>The connection's CA is named here as well as in {@link #using}, because not every
+     * read happens while a connection is opened: a watch for rotated secrets asks on a thread
+     * of its own, and was refused by a Vault whose CA only {@code tlsRootCert} names.
+     *
+     * @return null when none of the options is there
+     * @throws IllegalArgumentException for a pin that is none
+     */
+    public static Choice ofSecrets(java.util.Map<String, String> settings) {
+        String root = mapOption(settings, SECRET_ROOT_CERT.replace("-", ""));
+        String pin = mapOption(settings, SECRET_PIN.replace("-", ""));
+        if (root == null && pin == null) {
+            String shared = mapOption(settings, ROOT_CERT);
+            return shared == null ? null : new Choice(shared, null);
+        }
+        try {
+            return new Choice(JVM.equalsIgnoreCase(root) ? null : root,
+                    pin == null ? null : parsePin(pin));
+        } catch (SQLException e) {
+            throw new IllegalArgumentException(SECRET_PIN + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Hands the choice in {@code settings} down to {@code inner}, the settings of one of its
+     * parts - a client key in a key service, say - which would not see it otherwise.
+     */
+    public static void handDown(java.util.Map<String, String> settings,
+            java.util.Map<String, String> inner) {
+        if (inner.isEmpty() || ofSecrets(inner) != null) {
+            return;
+        }
+        for (String name : new String[] {ROOT_CERT, SECRET_ROOT_CERT, SECRET_PIN}) {
+            String value = mapOption(settings, name.replace("-", ""));
+            if (value != null) {
+                inner.put(name, value);
+            }
+        }
+    }
+
+    /** The same from a connection's URL, for a provider that is configured beside it. */
+    public static void handDown(String url, java.util.Map<String, String> inner) {
+        java.util.Map<String, String> settings = new java.util.HashMap<>();
+        for (String name : new String[] {ROOT_CERT, SECRET_ROOT_CERT, SECRET_PIN}) {
+            String value = option(url, null, name);
+            if (value != null) {
+                settings.put(name, value);
+            }
+        }
+        handDown(settings, inner);
+    }
+
+    /** What reads a secret, or asks a key service. */
+    @FunctionalInterface
+    public interface Reading<T, E extends Exception> {
+
+        T read() throws E;
+    }
+
+    /** Runs {@code reading} with {@code choice} for the secret managers it asks; null changes nothing. */
+    public static <T, E extends Exception> T forSecrets(Choice choice, Reading<T, E> reading)
+            throws E {
+        return choice == null ? reading.read() : with(FOR_SECRETS, choice, reading);
+    }
+
+    /**
+     * The choice for a secret manager asked now: the provider's, or the CA of the connection
+     * being opened, or null for the JVM's trust store.
+     */
+    static Choice forSecrets() {
+        Choice provider = FOR_SECRETS.get();
+        Choice connection = CHOSEN.get();
+        return provider != null || connection == null ? provider
+                : new Choice(connection.rootCert(), null, connection.certificates());
+    }
+
+    /** A handshake with {@code choice}, whatever the connection being opened has. */
+    static <T> T during(Choice choice, Reading<T, IOException> handshake) throws IOException {
+        return with(CHOSEN, choice, handshake);
+    }
+
+    private static <T, E extends Exception> T with(ThreadLocal<Choice> where, Choice choice,
+            Reading<T, E> reading) throws E {
+        Choice before = where.get();
+        where.set(choice);
+        try {
+            return reading.read();
+        } finally {
+            if (before == null) {
+                where.remove();
+            } else {
+                where.set(before);
+            }
+        }
+    }
+
     /** Runs an open with {@code choice} for the handshakes on this thread; null changes nothing. */
     public static <T> T using(Choice choice, Transports.Opening<T> opening) throws SQLException {
         if (choice == null) {
@@ -314,11 +428,61 @@ public final class TrustChoice {
         try {
             return choice == null || !choice.namesAnchors()
                     ? CertificateTrust.ofDefaultTrustStore()
-                    : CertificateTrust.of(store(choice.rootCert(), choice.certificates()));
+                    : anchoredAt(choice.rootCert(), choice.certificates());
         } catch (GeneralSecurityException e) {
             throw new IOException("cannot read the trust store, so no certificate could be "
                     + "checked: " + e.getMessage(), e);
         }
+    }
+
+    /** A CA file as it was read, with what tells whether it has been replaced since. */
+    private record Anchors(CertificateTrust trust, java.nio.file.attribute.FileTime modified,
+            long size, Object file) {
+
+        boolean stillAt(java.nio.file.attribute.BasicFileAttributes now) {
+            return now.lastModifiedTime().equals(modified) && now.size() == size
+                    && java.util.Objects.equals(now.fileKey(), file);
+        }
+    }
+
+    /** How long a file has to have been left alone before what was read of it is kept. */
+    static final long SETTLED_MILLIS = 2_000;
+
+    private static final java.util.Map<String, Anchors> READ =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The anchors at {@code path}, read once and again when the file is replaced. They were
+     * parsed for every connection: 5 ms of it for {@code aws-rds}, more than the handshake.
+     * A file written within the last two seconds is not kept - it could be written again
+     * without its time or its size telling.
+     */
+    private static CertificateTrust anchoredAt(String path, String pem)
+            throws IOException, GeneralSecurityException {
+        if (pem != null) {
+            return CertificateTrust.of(store(path, pem));
+        }
+        boolean shipped = BUNDLES.containsKey(path);
+        java.nio.file.attribute.BasicFileAttributes now = null;
+        if (!shipped) {
+            try {
+                now = java.nio.file.Files.readAttributes(java.nio.file.Path.of(path),
+                        java.nio.file.attribute.BasicFileAttributes.class);
+            } catch (IOException | java.nio.file.InvalidPathException e) {
+                return CertificateTrust.of(store(path));        // which says what is wrong with it
+            }
+        }
+        Anchors read = READ.get(path);
+        if (read != null && (shipped || read.stillAt(now))) {
+            return read.trust();
+        }
+        CertificateTrust trust = CertificateTrust.of(store(path));
+        if (shipped) {
+            READ.put(path, new Anchors(trust, null, 0, null));
+        } else if (System.currentTimeMillis() - now.lastModifiedTime().toMillis() > SETTLED_MILLIS) { // seclume-allow: compared with a file's time stamp; mutation-equivalent: the boundary is one millisecond of the wall clock
+            READ.put(path, new Anchors(trust, now.lastModifiedTime(), now.size(), now.fileKey()));
+        }
+        return trust;
     }
 
     /**
@@ -434,7 +598,7 @@ public final class TrustChoice {
             if (equals > 0 && pair.substring(0, equals).trim().equalsIgnoreCase(name)) {
                 String raw = pair.substring(equals + 1);
                 // A pin is taken as written (see parsePin); a path may be escaped.
-                String value = (name.equals(PIN) ? raw : java.net.URLDecoder.decode(raw,
+                String value = (name.endsWith(PIN) ? raw : java.net.URLDecoder.decode(raw,
                         java.nio.charset.StandardCharsets.UTF_8)).trim();
                 return value.isEmpty() ? null : value;
             }

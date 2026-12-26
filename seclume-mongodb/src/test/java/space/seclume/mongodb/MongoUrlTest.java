@@ -78,6 +78,39 @@ class MongoUrlTest {
         assertTrue(!parsed.driverConnectionString().contains("tlsRootCert="));
     }
 
+    /**
+     * The secret manager's CA goes to the providers - the password's, a client key's, a
+     * token's - and never to the MongoDB driver, which refuses options it does not know.
+     */
+    @Test
+    void whomTheSecretManagerIsCheckedAgainstReachesEveryProvider() throws Exception {
+        Path pw = tempDir.resolve("pw.txt");
+        Files.writeString(pw, "secret123");
+        String file = "provider=file&path=" + pw.toString().replace('\\', '/');
+        String pin = "&secret-tlsPin=sha256/"
+                + java.util.Base64.getEncoder().encodeToString(new byte[32]);
+        MongoUrl plain = MongoUrl.parse("mongodb://orders@host1/?" + file
+                + "&tlsRootCert=/tmp/ca.pem");
+        MongoUrl pinned = MongoUrl.parse("mongodb://orders@host1/?" + file + pin);
+        assertEquals(space.seclume.secret.FileSecretProvider.class, plain.secret().getClass(),
+                "the server's CA was taken for the secret manager's");
+        assertTrue(pinned.secret() instanceof space.seclume.secret.ExpiringCredentials);
+        assertTrue(!pinned.driverConnectionString().contains("secret-tls"),
+                pinned.driverConnectionString());
+
+        String token = "mongodb://host1/?authMechanism=MONGODB-OIDC&token-" + file.replace("&",
+                "&token-");
+        assertEquals(space.seclume.secret.FileSecretProvider.class,
+                MongoUrl.parse(token).secret().getClass());
+        assertTrue(MongoUrl.parse(token + pin).secret()
+                instanceof space.seclume.secret.ExpiringCredentials);
+        String key = "mongodb://host1/?authMechanism=MONGODB-X509&clientCert=" + pw
+                + "&clientKey-" + file.replace("&", "&clientKey-");
+        IllegalArgumentException wrong = assertThrows(IllegalArgumentException.class,
+                () -> MongoUrl.parse(key + "&secret-tlsPin=md5"));
+        assertTrue(wrong.getMessage().contains("secret-tlsPin"), wrong.getMessage());
+    }
+
     @Test
     void tlsFalseIsRefused() throws Exception {
         Path pw = tempDir.resolve("pw.txt");

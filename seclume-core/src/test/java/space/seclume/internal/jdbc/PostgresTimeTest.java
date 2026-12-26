@@ -1,0 +1,46 @@
+package space.seclume.internal.jdbc;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.TimeZone;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
+
+@Isolated("sets the JVM's default time zone")
+class PostgresTimeTest {
+
+    private final TimeZone before = TimeZone.getDefault();
+
+    @AfterEach
+    void putTheZoneBack() {
+        TimeZone.setDefault(before);
+    }
+
+    /** 02:30 is there twice on the night the clocks go back; only the offset says which. */
+    @Test
+    void aTimestampSaysWhichOfTheTwoHoursItIs() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Europe/Vienna"));
+        assertEquals("2024-10-27 02:30:00+02:00",
+                PostgresTime.of(Timestamp.from(Instant.parse("2024-10-27T00:30:00Z"))));
+        assertEquals("2024-10-27 02:30:00+01:00",
+                PostgresTime.of(Timestamp.from(Instant.parse("2024-10-27T01:30:00Z"))));
+    }
+
+    /** java.time writes a plus and a minus, which PostgreSQL reads as something else. */
+    @Test
+    void yearsOutsideFourDigitsAreWrittenAsPostgresReadsThem() {
+        assertEquals("12024-01-02", PostgresTime.of(LocalDate.of(12024, 1, 2)));
+        assertEquals("0001-01-02", PostgresTime.of(LocalDate.of(1, 1, 2)));
+        assertEquals("0001-12-31 BC", PostgresTime.of(LocalDate.of(0, 12, 31)));
+        assertEquals("0044-03-15 01:02:03.5 BC",
+                PostgresTime.of(LocalDateTime.of(-43, 3, 15, 1, 2, 3, 500_000_000)));
+        assertEquals("10:11:00", PostgresTime.of(LocalTime.of(10, 11)));
+    }
+}

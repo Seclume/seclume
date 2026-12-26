@@ -4,8 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.foreign.ValueLayout;
 import java.time.Instant;
@@ -36,6 +36,7 @@ class TemporaryCredentialsRefreshTest {
         private long validFor;
         private boolean unreachable;
         private int asked;
+        private Runnable slow;
         private final List<SecretScope> handedOut = new ArrayList<>();
 
         Source(long validForSeconds) {
@@ -50,6 +51,9 @@ class TemporaryCredentialsRefreshTest {
         @Override
         Fetched fetch() {
             asked++;
+            if (slow != null) {
+                slow.run();
+            }
             if (unreachable) {
                 throw new SecretUnavailableException("the source could not be reached");
             }
@@ -92,6 +96,37 @@ class TemporaryCredentialsRefreshTest {
         for (Source source : sources) {
             source.handedOut.forEach(SecretScope::close);
         }
+    }
+
+    /**
+     * One asks for the next set while the others go on with the one at hand. All of them stood
+     * still until the source had answered, or had not.
+     */
+    @Test
+    void theOthersDoNotWaitForTheNextSet() throws Exception {
+        Source source = source(3600);
+        var first = source.current();
+        source.later(3600 - 60);                     // about to expire, and still good
+        java.util.concurrent.CountDownLatch asking = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch answer = new java.util.concurrent.CountDownLatch(1);
+        source.slow = () -> {
+            asking.countDown();
+            try {
+                answer.await(30, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        var next = new java.util.concurrent.atomic.AtomicReference<Object>();
+        Thread one = Thread.ofPlatform().start(() -> next.set(source.current()));
+        assertTrue(asking.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        assertSame(first, org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                java.time.Duration.ofSeconds(5), source::current));
+        assertEquals(2, source.asked, "and nobody asks a second time");
+        answer.countDown();
+        one.join(10_000);
+        assertNotSame(first, next.get());
+        assertSame(next.get(), source.current());
     }
 
     @Test

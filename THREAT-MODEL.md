@@ -104,6 +104,9 @@ answers seclume.
     user, and by root without a kernel exploit. `seclume.secretmem` is `true` by default;
     `required` refuses a secret it cannot put there, `false` is named among the weakened
     settings. Where the kernel has none, that is said once, and the next two points apply.
+    A secret file on a file system that cannot read into such pages (9p as in Docker Desktop's
+    bind mounts, FUSE, NFS with direct I/O) passes through a page of ordinary memory, wiped
+    after the copy; anywhere else it does not.
   - Otherwise secret pages are locked (`mlock`/`VirtualLock`) so they do not go to swap, and
     marked `MADV_DONTDUMP` so they stay out of core dumps.
   - By default, before its first secret, the process is closed to other processes of the same

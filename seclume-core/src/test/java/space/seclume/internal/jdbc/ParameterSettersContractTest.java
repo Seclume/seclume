@@ -73,6 +73,20 @@ class ParameterSettersContractTest {
                 new Class<?>[] {ParameterSetters.class}, bound);
     }
 
+    /** JDBC's scale of a decimal: its digits after the point, half of one rounded up. */
+    @Test
+    void theScaleOfADecimalIsKept() {
+        BigDecimal number = new BigDecimal("1.2350");
+        assertEquals(new BigDecimal("1.24"),
+                ParameterSetters.scaled(number, java.sql.Types.NUMERIC, 2));
+        assertEquals(new BigDecimal("1"),
+                ParameterSetters.scaled(number, java.sql.Types.DECIMAL, 0));
+        // Nothing else has one: a string's is a length, and a double stays what it is.
+        assertEquals(number, ParameterSetters.scaled(number, java.sql.Types.VARCHAR, 2));
+        assertEquals("abc", ParameterSetters.scaled("abc", java.sql.Types.NUMERIC, 1));
+        assertEquals(number, ParameterSetters.scaled(number, java.sql.Types.NUMERIC, -1));
+    }
+
     @Test
     void valuesAreBoundAsGiven() throws SQLException {
         Bound bound = new Bound();

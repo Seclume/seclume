@@ -33,6 +33,27 @@ class AnnouncedLengthTest {
         return (WireBuffer) field.get(channel);
     }
 
+    /**
+     * Nothing comes between the greeting and the handshake. Whoever is on the line could put
+     * packets there - an OK, rows - and they were read as if TLS had brought them.
+     */
+    @Test
+    void whatCameInTheClearIsNotReadAsIfTlsHadBroughtIt() throws Exception {
+        try (ServerSocketChannel listener = ServerSocketChannel.open()
+                .bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                SocketChannel client = SocketChannel.open(listener.getLocalAddress());
+                SocketChannel server = listener.accept();
+                MyChannel channel = MyChannel.wrap(client)) {
+            // The greeting's packet, and behind it an OK with the number the login's has.
+            send(server, new byte[] {1, 0, 0, 0, 10, 7, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0});
+            channel.nextPacket();
+            IOException refused = assertThrows(IOException.class, () -> channel.startTls(
+                    "localhost", 3306, false, space.seclume.internal.jdbc.TlsStack.SECLUME));
+            assertTrue(refused.getMessage().contains("11 bytes in the clear"),
+                    refused.getMessage());
+        }
+    }
+
     private static void send(SocketChannel server, byte[] bytes) throws IOException {
         ByteBuffer out = ByteBuffer.wrap(bytes);
         while (out.hasRemaining()) {

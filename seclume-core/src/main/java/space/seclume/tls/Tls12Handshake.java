@@ -546,6 +546,9 @@ final class Tls12Handshake {
                 throw StrictExtensions.decodeError("a certificate of " + size + " bytes in a list "
                         + "with " + (end - at) + " left");
             }
+            if (chain.size() == ClientHandshake.MOST_CERTIFICATES) {
+                throw ClientHandshake.tooManyCertificates();
+            }
             try {
                 chain.add(Certificates.parse(message, at, size));
             } catch (CertificateException e) {

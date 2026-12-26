@@ -110,17 +110,56 @@ abstract class TemporaryCredentials {
     }
 
     /** The current generation, fetched first if there is none or it is about to expire. */
-    synchronized Generation current() {
+    Generation current() {
         Instant now = now();
-        Generation latest = generations.peekLast();
-        boolean due = latest == null
-                || now.isAfter(latest.expires.minusSeconds(MARGIN_SECONDS));
-        if (!due || (latest != null && now.isBefore(askAgain))) {
-            return latest;
+        synchronized (this) {
+            Generation latest = generations.peekLast();
+            boolean due = latest == null
+                    || now.isAfter(latest.expires.minusSeconds(MARGIN_SECONDS));
+            if (!due || (latest != null && now.isBefore(askAgain))) {
+                return latest;
+            }
+            if (latest == null || !now.isBefore(latest.expires)) {
+                return next(now, latest, null);      // none to go on with: everybody waits
+            }
+            if (fetching) {
+                return latest;
+            }
+            fetching = true;
         }
-        Fetched fetched;
+        // One asks for the next set, outside the lock, and the others go on with the one at
+        // hand: every request of the process used to stand still until the answer was there -
+        // or the timeout, with credentials that were good for minutes.
+        Fetched fetched = null;
+        RuntimeException failure = null;
         try {
             fetched = fetch();
+        } catch (RuntimeException e) {
+            failure = e;
+        }
+        synchronized (this) {
+            fetching = false;
+            Generation latest = generations.peekLast();
+            if (failure != null) {
+                RuntimeException failed = failure;
+                return next(now, latest, () -> {
+                    throw failed;
+                });
+            }
+            Fetched ready = fetched;
+            return next(now, latest, () -> ready);
+        }
+    }
+
+    /** Whether somebody is asking for the next set, outside the lock; guarded by this. */
+    private boolean fetching;
+
+    /** Takes the next set on, or stays with {@code latest} while it is good. Under the lock. */
+    private Generation next(Instant now, Generation latest,
+                            java.util.function.Supplier<Fetched> answer) {
+        Fetched fetched;
+        try {
+            fetched = answer == null ? fetch() : answer.get();
         } catch (RuntimeException e) {
             if (latest == null || !now.isBefore(latest.expires)) {
                 throw e;

@@ -287,6 +287,7 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         connection.autoCommit = facts.autoCommit();
         connection.readOnly = facts.readOnly();
         connection.isolation = facts.isolation();
+        session.setSerializable(facts.isolation() == TRANSACTION_SERIALIZABLE);
         connection.savepointCounter = facts.savepoints();
         // What it was configured with, which the server session does not
         // keep. Written down as true or false, so the system property of the
@@ -750,6 +751,7 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         session.query("alter session set isolation_level = "
                 + name.replace(' ', '_'), null);
         isolation = level;
+        session.setSerializable(level == TRANSACTION_SERIALIZABLE);
     }
 
     @Override

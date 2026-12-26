@@ -187,8 +187,11 @@ final class NativeEncryption implements AutoCloseable {
      * {@code offset}.
      */
     int open(MemorySegment packet, long offset, int length) throws IOException {
-        if (length <= 1) {
-            return length;
+        if (length == 0) {
+            return 0;                                    // the flags alone, nothing sealed
+        }
+        if (length == 1) {
+            throw new IOException("a packet of one byte, where every one is sealed");
         }
         int total = length - 1;                                          // the folding key
         if (key != null) {

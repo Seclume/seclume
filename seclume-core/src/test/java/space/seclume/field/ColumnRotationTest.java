@@ -175,6 +175,32 @@ class ColumnRotationTest {
         }
     }
 
+    /** Rotated without its padding, a value said by its length what the padding hid. */
+    @Test
+    void aPaddedColumnIsRotatedWithItsPaddingOrNotAtAll() throws SQLException {
+        EncryptedColumn.Padding padding = EncryptedColumn.Padding.toMultipleOf(64);
+        Table table = new Table();
+        int[] length = {0};
+        try (FieldKeys one = ring(1, KEY1)) {
+            EncryptedColumn secret = one.column("zl.secret", Mode.RANDOMIZED,
+                    EncryptedColumn.Context.OPTIONAL, padding);
+            byte[] value = secret.encrypt(text("yes"), context(1));
+            length[0] = value.length;
+            table.rows.put(1, new byte[][] {value, null});
+        }
+        try (FieldKeys both = ring(2, KEY1, KEY2)) {
+            assertThrows(IllegalStateException.class,
+                    () -> rotation(both, 5, null, null).run(connection(table)));
+            ColumnRotation.builder(both).table("zl_patient").id("id")
+                    .column("secret", "zl.secret", Mode.RANDOMIZED, Context.ROW_ID, padding)
+                    .column("ssn", "zl.ssn", Mode.DETERMINISTIC, Context.NONE)
+                    .build().run(connection(table));
+            assertEquals(length[0], table.rows.get(1)[0].length);
+            assertEquals("yes", read(both.column("zl.secret", Mode.RANDOMIZED,
+                    EncryptedColumn.Context.OPTIONAL, padding), table.rows.get(1)[0], context(1)));
+        }
+    }
+
     /** Row 4's secret under key 5, which the rotation's ring does not hold; row 5's ssn not in the format. */
     private static Table tableWithForeignAndDamagedValues() {
         Table table = table(9);

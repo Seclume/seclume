@@ -142,16 +142,13 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
             // getString the same answer in both formats - which is the one
             // promise a format switch must not break, and the reason this is
             // not left to the caller.
-            try {
-                return switch (oid) {
-                    case PgOids.BOOL -> booleanAt(column) ? "t" : "f";
-                    case PgOids.FLOAT4 -> Float.toString((float) doubleAt(column));
-                    case PgOids.FLOAT8 -> Double.toString(doubleAt(column));
-                    default -> Long.toString(integerAt(column));
-                };
-            } catch (SQLException unreadable) {
-                throw unreadable;
-            }
+            return switch (oid) {
+                case PgOids.BOOL -> booleanAt(column) ? "t" : "f";
+                case PgOids.FLOAT4 -> Float.toString((float) doubleAt(column));
+                case PgOids.FLOAT8 -> Double.toString(doubleAt(column));
+                case PgOids.BYTEA -> hexText(column);
+                default -> Long.toString(integerAt(column));
+            };
         }
         if (oid == PgOids.FLOAT4) {
             return Float.toString((float) doubleAt(column));
@@ -179,16 +176,90 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
         return block.length(row, column);
     }
 
+    /**
+     * A column's text, as the server writes it - whichever format it came in.
+     *
+     * <p>The first execution of a prepared statement brings every column as text, the
+     * later ones the numbers and {@code bytea} in binary. What this hands out is the same
+     * each time: the binary ones are written as their text into {@code target}, in native
+     * memory and with nothing of it on the heap.
+     */
     @Override
     public int readInto(int columnIndex, java.lang.foreign.MemorySegment target)
             throws java.sql.SQLException {
-        return copyRaw(columnIndex, target);
+        int column = check(columnIndex);
+        if (isNullAt(column) || !binaryAt(column)) {
+            return copyRaw(columnIndex, target);
+        }
+        int length = length(columnIndex);
+        if (target == null) {
+            throw new SQLException("no segment to read column " + columnIndex + " into");
+        }
+        if (target.byteSize() < length) {
+            throw new SQLException("column " + columnIndex + " holds " + length
+                    + " bytes and the segment given holds " + target.byteSize(), "22001");
+        }
+        switch (block.fields().get(column).typeOid()) {
+            case PgOids.BYTEA -> {
+                int offset = block.offset(row, column);
+                put(target, 0, '\\');
+                put(target, 1, 'x');
+                for (int i = 0; 2 + 2 * i < length; i++) {
+                    int value = block.byteAt(offset + i);
+                    put(target, 2 + 2L * i, HEX_DIGITS[(value >> 4) & 0xf]);
+                    put(target, 3 + 2L * i, HEX_DIGITS[value & 0xf]);
+                }
+            }
+            case PgOids.INT2, PgOids.INT4, PgOids.INT8 -> {
+                long value = integerAt(column);
+                long left = value;
+                int at = length;
+                do {
+                    // The remainder of a negative number is negative: no abs, which
+                    // Long.MIN_VALUE does not have.
+                    put(target, --at, (char) ('0' + Math.abs((int) (left % 10))));
+                    left /= 10;
+                } while (left != 0);
+                if (value < 0) {
+                    put(target, 0, '-');
+                }
+            }
+            default -> {
+                String text = stringAt(column);
+                for (int i = 0; i < length; i++) {
+                    put(target, i, text.charAt(i));
+                }
+            }
+        }
+        return length;
     }
 
+    private static void put(java.lang.foreign.MemorySegment target, long at, char digit) {
+        target.set(java.lang.foreign.ValueLayout.JAVA_BYTE, at, (byte) digit);
+    }
+
+    /** How long what {@link #readInto} writes is. */
     @Override
     public int length(int columnIndex) throws java.sql.SQLException {
-        return rawLength(columnIndex);
+        int column = check(columnIndex);
+        if (isNullAt(column) || !binaryAt(column)) {
+            return rawLength(columnIndex);
+        }
+        return switch (block.fields().get(column).typeOid()) {
+            case PgOids.BYTEA -> 2 + 2 * block.length(row, column);
+            case PgOids.INT2, PgOids.INT4, PgOids.INT8 -> {
+                long value = integerAt(column);
+                int digits = value < 0 ? 2 : 1;
+                for (long left = value / 10; left != 0; left /= 10) {
+                    digits++;
+                }
+                yield digits;
+            }
+            default -> stringAt(column).length();
+        };
     }
+
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray(); // seclume-allow: the sixteen hex digits
 
     /** The bytes the server sent, as they were sent. */
     private String rawText(int column) {
@@ -235,11 +306,47 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
         return value;
     }
 
+    /**
+     * What a binary column's bytes are. Asked before they are read as a number: the four
+     * bytes of an {@code integer} and of a {@code real} look alike, and taken for each
+     * other they are another number, not an error - a 1 read with getDouble was
+     * 1.4E-45, and a 1.5 read with getInt 1069547520.
+     */
+    private boolean floatingAt(int column) {
+        int oid = block.fields().get(column).typeOid();
+        return oid == PgOids.FLOAT4 || oid == PgOids.FLOAT8;
+    }
+
     /** Without a {@code String} and without {@code parseLong} - straight from the bytes. */
     @Override
     protected long longAt(int column) throws SQLException {
+        int oid = block.fields().get(column).typeOid();
+        if (oid == PgOids.BOOL) {
+            return booleanAt(column) ? 1 : 0;
+        }
+        if (oid == PgOids.BYTEA) {
+            throw notANumber(column);
+        }
         if (binaryAt(column)) {
-            return integerAt(column);
+            if (!floatingAt(column)) {
+                return integerAt(column);
+            }
+            double value = doubleAt(column);
+            if (value == Math.rint(value) && Math.abs(value) <= 9.007199254740992E15) {
+                return (long) value;
+            }
+            // As its text is read: a fraction is no integer, and a large one is exact.
+            try {
+                return new java.math.BigDecimal(stringAt(column)).longValueExact();
+            } catch (ArithmeticException | NumberFormatException e) {
+                throw new SQLException("column " + (column + 1) + " is not an integer",
+                        "22018", e);
+            }
+        }
+        if (block.length(row, column) == 0) {
+            // Empty text read as 0, where every other text that is no number is refused.
+            throw new java.sql.SQLDataException("column " + (column + 1) + " is empty, not a "
+                    + "number", "22018");
         }
         try {
             return block.decimalAt(block.offset(row, column), block.length(row, column));
@@ -252,10 +359,30 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
         }
     }
 
+    /**
+     * A binary float as the number its text would have been: 2 and not 2.0, 1E+20 and not
+     * 1.0E+20. BigDecimal's equals looks at the scale, and the first execution of a
+     * statement brings the text, the later ones the bytes.
+     */
+    private static java.math.BigDecimal floatingDecimal(String text) {
+        java.math.BigDecimal value = new java.math.BigDecimal(text).stripTrailingZeros();
+        return value.scale() < 0 && value.precision() - value.scale() <= 15
+                ? value.setScale(0) : value;
+    }
+
+    private static SQLException notANumber(int column) {
+        return new java.sql.SQLDataException("column " + (column + 1) + " is bytea, not a "
+                + "number", "22018");
+    }
+
     @Override
     protected double doubleAt(int column) throws SQLException {
-        if (block.fields().get(column).typeOid() == PgOids.MONEY) {
+        int oid = block.fields().get(column).typeOid();
+        if (oid == PgOids.MONEY) {
             return money(stringAt(column));
+        }
+        if (oid == PgOids.BOOL || (binaryAt(column) && !floatingAt(column))) {
+            return longAt(column);
         }
         if (binaryAt(column)) {
             int length = block.length(row, column);
@@ -277,7 +404,11 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
     }
 
     @Override
-    protected java.math.BigDecimal decimalAt(int column) {
+    protected java.math.BigDecimal decimalAt(int column) throws SQLException {
+        if (block.fields().get(column).typeOid() == PgOids.BOOL || binaryAt(column)) {
+            return floatingAt(column) ? floatingDecimal(stringAt(column))
+                    : java.math.BigDecimal.valueOf(longAt(column));
+        }
         int length = block.length(row, column);
         if (characters.length < length) {
             characters = new char[Math.max(Math.max(length, 64), characters.length * 2)]; // seclume-allow: user payload on its way to a number, not a secret
@@ -286,8 +417,21 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
                 block.offset(row, column), length, characters);
     }
 
+    /**
+     * A number is true when it is not 0, in either format and as the other three drivers
+     * have it. Its first byte alone was looked at: of a 1 in four bytes that is a 0, of a
+     * 300 in text the 3 - both false.
+     */
     @Override
-    protected boolean booleanAt(int column) {
+    protected boolean booleanAt(int column) throws SQLException {
+        int oid = block.fields().get(column).typeOid();
+        if (oid != PgOids.BOOL && isNumber(oid)) {
+            return oid == PgOids.NUMERIC ? decimalAt(column).signum() != 0
+                    : floatingAt(column) ? doubleAt(column) != 0 : longAt(column) != 0;
+        }
+        if (block.length(row, column) == 0) {
+            return false;
+        }
         byte first = block.byteAt(block.offset(row, column));
         if (binaryAt(column)) {
             // One byte, and it is the value rather than a letter for it.
@@ -296,33 +440,43 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
         return first == 't' || first == 'T' || first == '1' || first == 'y' || first == 'Y';
     }
 
-    /** {@code bytea} arrives in the text format as {@code \x...}. */
+    private static boolean isNumber(int oid) {
+        return switch (oid) {
+            case PgOids.INT2, PgOids.INT4, PgOids.INT8, PgOids.OID, PgOids.FLOAT4,
+                 PgOids.FLOAT8, PgOids.NUMERIC -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * {@code bytea}: its bytes in the binary format; in the text format {@code \x...}, or
+     * the older escape form where the server, the database or the role says
+     * {@code bytea_output=escape}. That one was handed out as it stood - other bytes than
+     * the ones stored, and nothing said so.
+     */
     @Override
     protected byte[] bytesAt(int column) throws SQLException {
         int offset = block.offset(row, column);
         int length = block.length(row, column);
-        if (length >= 2 && block.byteAt(offset) == '\\' && block.byteAt(offset + 1) == 'x') {
-            byte[] out = new byte[(length - 2) / 2]; // seclume-allow: user payload, not a secret
-            for (int i = 0; i < out.length; i++) {
-                out[i] = (byte) ((hex(block.byteAt(offset + 2 + i * 2)) << 4)
-                        | hex(block.byteAt(offset + 3 + i * 2)));
-            }
+        java.lang.foreign.MemorySegment data = block.data().segment();
+        if (binaryAt(column) && block.fields().get(column).typeOid() == PgOids.BYTEA) {
+            byte[] out = new byte[length]; // seclume-allow: user payload, not a secret
+            java.lang.foreign.MemorySegment.copy(data,
+                    java.lang.foreign.ValueLayout.JAVA_BYTE, offset, out, 0, length);
             return out;
+        }
+        if (length >= 2 && block.byteAt(offset) == '\\' && block.byteAt(offset + 1) == 'x') {
+            return ByteaText.hex(data, offset + 2L, length - 2);
+        }
+        if (block.fields().get(column).typeOid() == PgOids.BYTEA) {
+            return ByteaText.escaped(data, offset, length);
         }
         return stringAt(column).getBytes(StandardCharsets.UTF_8); // seclume-allow: user payload, not a secret
     }
 
-    private static int hex(byte c) {
-        if (c >= '0' && c <= '9') {
-            return c - '0';
-        }
-        if (c >= 'a' && c <= 'f') {
-            return c - 'a' + 10;
-        }
-        if (c >= 'A' && c <= 'F') {
-            return c - 'A' + 10;
-        }
-        throw new IllegalArgumentException("not a hex digit in a bytea value");
+    /** A {@code bytea} that came in binary, as its text says it. */
+    private String hexText(int column) throws SQLException {
+        return "\\x" + java.util.HexFormat.of().formatHex(bytesAt(column)); // seclume-allow: a bytea as text, user payload
     }
 
     /**

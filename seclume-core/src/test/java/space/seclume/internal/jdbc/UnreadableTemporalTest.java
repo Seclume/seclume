@@ -25,7 +25,7 @@ import org.junit.jupiter.api.Test;
  *
  * <p>Review round 4: what servers send in ordinary use - MySQL's zero date
  * {@code 0000-00-00 00:00:00} where the SQL mode allows it, PostgreSQL's
- * {@code infinity} and {@code -infinity}, a year past 9999 - went through
+ * {@code infinity} and {@code -infinity}, a year past any server's - went through
  * {@code getTimestamp}, {@code getDate}, {@code getObject(i, LocalDateTime.class)}
  * and the rest as {@code IllegalArgumentException} or
  * {@code DateTimeParseException}, past an application's
@@ -34,7 +34,7 @@ import org.junit.jupiter.api.Test;
 class UnreadableTemporalTest {
 
     private static final String[] VALUES = {
-            "0000-00-00 00:00:00", "0000-00-00", "infinity", "-infinity", "12345-01-01 00:00:00",
+            "0000-00-00 00:00:00", "0000-00-00", "infinity", "-infinity", "1234567-01-01 00:00:00",
             "not a date at all"};
 
     private static ListResultSet rows(String... values) {

@@ -71,11 +71,14 @@ public final class AwsSigV4 {
             MemorySegment.copy(aws4, 0, prefixed, ValueLayout.JAVA_BYTE, 0, 4);
             MemorySegment.copy(key, 0, prefixed, 4, length);
 
+            // Each step is a key as well: the last signs for a day, a region and a service.
             MemorySegment step = hmac(arena, prefixed, 0, 4 + length, day);
-            step = hmac(arena, step, 0, step.byteSize(), region);
-            step = hmac(arena, step, 0, step.byteSize(), service);
-            step = hmac(arena, step, 0, step.byteSize(), TERMINATOR);
-            return hmac(arena, step, 0, step.byteSize(), toSign);
+            for (String part : new String[] {region, service, TERMINATOR, toSign}) {
+                MemorySegment before = step;
+                step = hmac(arena, before, 0, before.byteSize(), part);
+                before.fill((byte) 0);
+            }
+            return step;
         } finally {
             key.fill((byte) 0);
             prefixed.fill((byte) 0);

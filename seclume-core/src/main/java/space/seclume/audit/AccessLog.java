@@ -106,6 +106,15 @@ public final class AccessLog implements AutoCloseable {
     private long sinceCheckpoint;
     private boolean closed;
 
+    /** One checkpoint at a time. Never waited for with this object's monitor held. */
+    private final java.util.concurrent.locks.ReentrantLock signing =
+            new java.util.concurrent.locks.ReentrantLock();
+    /** What was to be written while a checkpoint is signed, in order; null while none is. */
+    private List<Waiting> waiting;
+
+    private record Waiting(Instant time, String event, Map<String, String> fields) {
+    }
+
     private AccessLog(Path file, PrivateSigningKey signer, Duration checkpointEvery)
             throws IOException {
         this.file = file;
@@ -254,14 +263,26 @@ public final class AccessLog implements AutoCloseable {
 
     // ------------------------------------------------------------- writing
 
-    /** Writes one entry; returns it. */
+    /**
+     * Writes one entry; returns it - or null while a checkpoint is being signed: the entry
+     * follows it, with the time of now.
+     */
     synchronized Entry append(String event, Map<String, String> fields) throws IOException {
         if (closed) {
             throw new IOException("the access log is closed");
         }
+        Instant time = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        if (waiting != null) {
+            waiting.add(new Waiting(time, event, new LinkedHashMap<>(fields)));
+            return null;
+        }
+        return write(time, event, fields);
+    }
+
+    private Entry write(Instant time, String event, Map<String, String> fields)
+            throws IOException {
         long next = seq + 1;
         String prev = head;
-        Instant time = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         StringBuilder body = new StringBuilder(256).append("{\"seq\":").append(next)
                 .append(",\"time\":").append(string(time.toString()))
                 .append(",\"event\":").append(string(event));
@@ -291,20 +312,71 @@ public final class AccessLog implements AutoCloseable {
     /**
      * Signs the head now - nothing when nothing was written since the last
      * checkpoint, or when the log has no signing key.
+     *
+     * <p>Signed without holding the log. A key in a KMS reads a credential of its own to
+     * sign, and that read is an entry of this log: written while the head was being signed,
+     * it made the signature one of a head that was no longer the last, and no checkpoint
+     * ever verified. And where the credential is one a login was fetching at that moment,
+     * the login waited for the log and the checkpoint for the login - for good. What comes
+     * in meanwhile is written behind the checkpoint, or behind the head where the signing
+     * fails.
      */
-    public synchronized void checkpoint() throws IOException {
-        if (signer == null || sinceCheckpoint == 0 || closed) {
+    public void checkpoint() throws IOException {
+        if (signer == null) {
             return;
         }
-        long next = seq + 1;
-        Map<String, String> fields = new LinkedHashMap<>();
-        fields.put("head", head);
-        fields.put("algorithm", signerAlgorithm);
-        fields.put("key", signerKey);
-        fields.put("signature", sign(next, head));
-        append("checkpoint", fields);
-        sinceCheckpoint = 0;
-        channel.force(false);
+        signing.lock();
+        try {
+            long next;
+            String signed;
+            synchronized (this) {
+                if (sinceCheckpoint == 0 || closed || waiting != null) {
+                    return;
+                }
+                next = seq + 1;
+                signed = head;
+                waiting = new ArrayList<>();
+            }
+            String signature = null;
+            try {
+                signature = sign(next, signed);
+            } finally {
+                afterSigning(signed, signature);
+            }
+        } finally {
+            signing.unlock();
+        }
+    }
+
+    /** The checkpoint, if there is a signature, and then all that waited for it. */
+    private synchronized void afterSigning(String signed, String signature) throws IOException {
+        List<Waiting> since = waiting;
+        waiting = null;
+        IOException failed = null;
+        if (signature != null) {
+            Map<String, String> fields = new LinkedHashMap<>();
+            fields.put("head", signed);
+            fields.put("algorithm", signerAlgorithm);
+            fields.put("key", signerKey);
+            fields.put("signature", signature);
+            try {
+                write(Instant.now().truncatedTo(ChronoUnit.MILLIS), "checkpoint", fields);
+                sinceCheckpoint = 0;
+                channel.force(false); // mutation-equivalent: what it adds is seen only after a power cut
+            } catch (IOException e) {
+                failed = e;
+            }
+        }
+        for (Waiting entry : since) {
+            try {
+                write(entry.time(), entry.event(), entry.fields());
+            } catch (IOException e) {
+                failed = failed == null ? e : failed;
+            }
+        }
+        if (failed != null) {
+            throw failed;
+        }
     }
 
     private void checkpointQuietly() {
@@ -317,9 +389,12 @@ public final class AccessLog implements AutoCloseable {
 
     /** A last checkpoint, and the file closed. Uninstalls the log if it is the installed one. */
     @Override
-    public synchronized void close() throws IOException {
-        if (closed) {
-            return;
+    public void close() throws IOException {
+        synchronized (this) {
+            if (closed || closing) {
+                return;
+            }
+            closing = true;
         }
         INSTALLED.compareAndSet(this, null);
         if (timer != null) {
@@ -328,6 +403,14 @@ public final class AccessLog implements AutoCloseable {
         try {
             checkpoint();
         } finally {
+            shut();
+        }
+    }
+
+    private boolean closing;
+
+    private synchronized void shut() throws IOException {
+        if (!closed) {
             closed = true;
             try {
                 channel.close();
@@ -342,12 +425,22 @@ public final class AccessLog implements AutoCloseable {
     }
 
     private void write(String line) throws IOException {
+        long before = channel.size();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment bytes = ascii(arena, line);
             ByteBuffer view = bytes.asByteBuffer();
             while (view.hasRemaining()) {
                 channel.write(view);
             }
+        } catch (IOException | RuntimeException full) {
+            // Half a line on a full disk: the next entry would go on in it, and the log not
+            // verify from there on, though nobody touched it.
+            try {
+                channel.truncate(before);
+            } catch (IOException e) {
+                full.addSuppressed(e);
+            }
+            throw full;
         }
     }
 
@@ -448,7 +541,8 @@ public final class AccessLog implements AutoCloseable {
         return out.append('"').toString();
     }
 
-    private static String describe(SecretProvider provider) {
+    private static String describe(SecretProvider asked) {
+        SecretProvider provider = space.seclume.internal.ProviderFront.behind(asked);
         String said;
         try {
             said = provider.toString();

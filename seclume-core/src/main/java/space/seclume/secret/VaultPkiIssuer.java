@@ -83,9 +83,11 @@ public final class VaultPkiIssuer implements AutoCloseable {
     private final double renewAt;
     private final String name;
     private final SecretProvider token;
+    private final space.seclume.internal.TrustChoice.Choice trust;
 
     /** Checks the settings and sets up the token; nothing is sent yet. */
     public VaultPkiIssuer(Map<String, String> settings) {
+        this.trust = space.seclume.internal.TrustChoice.ofSecrets(settings);
         this.address = required(settings, "address");
         URI uri = URI.create(address);
         if (!"https".equalsIgnoreCase(uri.getScheme())) {
@@ -216,6 +218,10 @@ public final class VaultPkiIssuer implements AutoCloseable {
     }
 
     private List<X509Certificate> sign(String csr) throws IOException {
+        return space.seclume.internal.TrustChoice.forSecrets(trust, () -> signed(csr));
+    }
+
+    private List<X509Certificate> signed(String csr) throws IOException {
         Map<String, String> body = new LinkedHashMap<>();
         body.put("csr", csr);
         body.put("common_name", commonName);
@@ -324,6 +330,9 @@ public final class VaultPkiIssuer implements AutoCloseable {
     /** Lets go of the token - a login's is revoked. */
     @Override
     public void close() {
-        token.close();
+        space.seclume.internal.TrustChoice.forSecrets(trust, () -> {
+            token.close();
+            return null;
+        });
     }
 }

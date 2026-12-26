@@ -52,6 +52,9 @@ public record MongoUrl(String host, int port, String user, String authSource,
             "connecttimeout", "timeout", "sockettimeout", "transport"
     );
 
+    /** {@code secret-tlsRootCert} and {@code secret-tlsPin}, in lower case. */
+    private static final String SECRET_TRUST = "secret-tls";
+
     /**
      * Parses a URL; public for seclume's own MongoDB driver, which takes the
      * same URLs.
@@ -222,6 +225,7 @@ public record MongoUrl(String host, int port, String user, String authSource,
                     || lower.startsWith("cipher-")
                     || lower.startsWith("token-")
                     || lower.startsWith("session-token-")
+                    || lower.startsWith(SECRET_TRUST)
                     || key.equals(TrustChoice.ROOT_CERT)
                     || key.equals(TrustChoice.PIN);
 
@@ -383,6 +387,13 @@ public record MongoUrl(String host, int port, String user, String authSource,
                 nested.put(name.substring(prefix.length()), value);
             }
         });
+        if (!nested.isEmpty()) {
+            settings.forEach((name, value) -> {
+                if (name.toLowerCase(java.util.Locale.ROOT).startsWith(SECRET_TRUST)) {
+                    nested.putIfAbsent(name, value);
+                }
+            });
+        }
         return nested;
     }
 
@@ -390,18 +401,24 @@ public record MongoUrl(String host, int port, String user, String authSource,
     private static Map<String, String> identitySettings(Map<String, String> settings) {
         Map<String, String> identity = new LinkedHashMap<>();
         settings.forEach((key, value) -> {
-            if (key.startsWith("clientCert") || key.startsWith("clientKey-")) {
+            if (key.startsWith("clientCert") || key.startsWith("clientKey-")
+                    || key.toLowerCase(java.util.Locale.ROOT).startsWith(SECRET_TRUST)) {
                 identity.put(key, value);
             }
         });
         return identity;
     }
 
-    /** The rest, for the password's provider. */
+    /**
+     * The rest, for the password's provider. Without the server's CA: MongoDB's secret
+     * manager has always been checked against the JVM's trust store, unless
+     * {@code secret-tlsRootCert} names another CA.
+     */
     private static Map<String, String> withoutIdentity(Map<String, String> settings) {
         Map<String, String> rest = new LinkedHashMap<>(settings);
         rest.keySet().removeIf(key -> key.startsWith("clientCert") || key.startsWith("clientKey-")
-                || key.equalsIgnoreCase("authMechanism"));
+                || key.equalsIgnoreCase("authMechanism") || key.equals(TrustChoice.ROOT_CERT)
+                || key.equals(TrustChoice.PIN));
         return rest;
     }
 

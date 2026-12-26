@@ -104,9 +104,12 @@ public final class OpenSslSigningKey implements PrivateSigningKey {
     /** {@code RSA}, {@code EC}, {@code RSA-PSS} ... - whether this key is of that type. */
     @Override
     public boolean is(String type) {
-        checkOpen();
+        use.readLock().lock();               // as sign does: close() would free the key under it
         try (Arena arena = Arena.ofConfined()) {
+            checkOpen();
             return (int) Native.invoke(Native.IS_A, key, arena.allocateFrom(type)) == 1;
+        } finally {
+            use.readLock().unlock();
         }
     }
 
@@ -117,6 +120,15 @@ public final class OpenSslSigningKey implements PrivateSigningKey {
      */
     @Override
     public byte[] publicKey() {
+        use.readLock().lock();
+        try {
+            return publicKeyOpen();
+        } finally {
+            use.readLock().unlock();
+        }
+    }
+
+    private byte[] publicKeyOpen() {
         checkOpen();
         int length = (int) Native.invoke(Native.PUBLIC_KEY, key, NULL);
         if (length <= 0) {

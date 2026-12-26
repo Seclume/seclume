@@ -13,6 +13,7 @@ import java.util.Arrays;
 import java.util.UUID;
 
 import space.seclume.internal.WireBuffer;
+import space.seclume.internal.jdbc.PostgresTime;
 
 /**
  * The parameters of a prepared statement.
@@ -127,6 +128,10 @@ public final class PgParameters {
                 out.putBytes(nativeValue.memory(), 0, nativeValue.length());
                 continue;
             }
+            if (value instanceof byte[] bytes) {
+                putBytea(out, bytes);
+                continue;
+            }
             byte[] text = encode(value); // seclume-allow: user payload, not a database password
             out.putInt(text.length);
             out.putBytes(java.lang.foreign.MemorySegment.ofArray(text), 0, text.length);
@@ -137,30 +142,27 @@ public final class PgParameters {
      * The text representation PostgreSQL expects for this type.
      *
      * <p>Not {@code toString()}: {@code Boolean.toString()} yields "true", the
-     * server wants "t"; {@code byte[]} needs the hex form; and
-     * {@code BigDecimal.toString()} can slip into exponential notation, which
+     * server wants "t"; and {@code BigDecimal.toString()} can slip into exponential notation, which
      * the server does accept as a number but rounds differently.
      */
     private static byte[] encode(Object value) {
         String text;
-        if (value instanceof byte[] bytes) {
-            return hexBytea(bytes);
-        } else if (value instanceof Boolean flag) {
+        if (value instanceof Boolean flag) {
             text = flag ? "t" : "f";
         } else if (value instanceof BigDecimal decimal) {
             text = decimal.toPlainString();
         } else if (value instanceof Timestamp timestamp) {
-            text = timestamp.toLocalDateTime().toString().replace('T', ' ');
+            text = PostgresTime.of(timestamp);
         } else if (value instanceof Date date) {
-            text = date.toLocalDate().toString();
+            text = PostgresTime.of(date.toLocalDate());
         } else if (value instanceof Time time) {
             text = time.toLocalTime().toString();
         } else if (value instanceof LocalDateTime dateTime) {
-            text = dateTime.toString().replace('T', ' ');
+            text = PostgresTime.of(dateTime);
         } else if (value instanceof OffsetDateTime dateTime) {
-            text = dateTime.toString().replace('T', ' ');
+            text = PostgresTime.of(dateTime);
         } else if (value instanceof LocalDate date) {
-            text = date.toString();
+            text = PostgresTime.of(date);
         } else if (value instanceof LocalTime time) {
             text = time.toString();
         } else if (value instanceof UUID uuid) {
@@ -176,20 +178,35 @@ public final class PgParameters {
         return text.getBytes(StandardCharsets.UTF_8); // seclume-allow: user payload, not a database password
     }
 
-    /** {@code bytea} in hex format: {@code \x} and then two chars per byte. */
-    private static byte[] hexBytea(byte[] bytes) {
-        byte[] out = new byte[2 + bytes.length * 2];
-        out[0] = '\\';
-        out[1] = 'x';
-        for (int i = 0; i < bytes.length; i++) {
-            int value = bytes[i] & 0xff;
-            out[2 + i * 2] = hexDigit(value >>> 4);
-            out[3 + i * 2] = hexDigit(value & 0x0f);
+    /** The two hex digits of each byte as they go on the wire, the higher one first. */
+    private static final short[] HEX = new short[256]; // seclume-allow: a table of hex digits, not a secret
+    /** Bytes encoded at a time: a value of megabytes is not on the heap a second time. */
+    private static final int CHUNK = 4096;
+
+    static {
+        byte[] digits = "0123456789abcdef".getBytes(StandardCharsets.US_ASCII); // seclume-allow: the sixteen hex digits
+        for (int i = 0; i < 256; i++) {
+            HEX[i] = (short) (digits[i >> 4] << 8 | digits[i & 0xf]);
         }
-        return out;
     }
 
-    private static byte hexDigit(int value) {
-        return (byte) (value < 10 ? '0' + value : 'a' + value - 10);
+    /** {@code bytea} in hex format: {@code \x} and then two chars per byte. */
+    private static void putBytea(WireBuffer out, byte[] bytes) {
+        out.putInt(Math.addExact(2, Math.multiplyExact(2, bytes.length)));
+        out.putByte((byte) '\\');
+        out.putByte((byte) 'x');
+        byte[] text = new byte[2 * Math.min(bytes.length, CHUNK)]; // seclume-allow: user payload, not a database password
+        java.lang.foreign.MemorySegment chunk = java.lang.foreign.MemorySegment.ofArray(text);
+        int filled = 0;
+        for (byte b : bytes) {
+            short pair = HEX[b & 0xff];
+            text[filled++] = (byte) (pair >> 8);
+            text[filled++] = (byte) pair;
+            if (filled == text.length) {
+                out.putBytes(chunk, 0, filled);
+                filled = 0;
+            }
+        }
+        out.putBytes(chunk, 0, filled);
     }
 }

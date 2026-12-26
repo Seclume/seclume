@@ -264,7 +264,11 @@ final class LdapSocket extends Socket {
             if (guarded != null) {
                 return readMasked(target, offset, length, guarded);
             }
-            return open().read(ByteBuffer.wrap(target, offset, length));
+            int n = open().read(ByteBuffer.wrap(target, offset, length));
+            if (n > 0) {
+                answers.follow(MemorySegment.ofArray(target).asSlice(offset, n));
+            }
+            return n;
         }
 
         @Override
@@ -278,17 +282,15 @@ final class LdapSocket extends Socket {
      * that bind, while what follows it is guarded - see {@link #readMasked}.
      */
     private volatile SecretProvider echoGuard;
-    /** How many bytes are left to guard after the bind. */
-    private int echoGuarded;
-    /** The bytes after a simple bind that are read through native memory and masked. */
-    static final int ECHO_GUARD_BYTES = 65_536;
+    /** Which bytes of what the server sends are its answer to a bind. */
+    private final LdapAnswers answers = new LdapAnswers();
 
     /**
-     * The server's answer to a simple bind - and what follows it - may repeat
+     * The server's answer to a simple bind may repeat
      * the password it was sent: a diagnostic of "invalid credentials for ...".
      * JNDI makes a String of that diagnostic, and the exception it throws
-     * carries it into every log. So the bytes after the bind are read into
-     * native memory first, every run of the password in them is overwritten
+     * carries it into every log. So until that answer is through, what arrives is read into
+     * native memory first, every run of the password in the answer is overwritten
      * with {@code *} ({@link space.seclume.internal.EchoMask}), and only then
      * do they reach JNDI's buffer. Where the secret cannot be read again, the
      * bytes are withheld: the connection ends rather than pass them on.
@@ -301,9 +303,21 @@ final class LdapSocket extends Socket {
             if (n <= 0) {
                 return n;
             }
+            java.util.List<LdapAnswers.Range> answer = answers.follow(landing.asSlice(0, n));
+            if (answers.lost()) {
+                // No LDAP any more: nothing says where an echo could be, or where it ends.
+                answer = java.util.List.of(new LdapAnswers.Range(0, n, false));
+            }
+            if (answer.isEmpty()) {
+                MemorySegment.copy(landing, ValueLayout.JAVA_BYTE, 0, target, offset, n);
+                return n;
+            }
             try (SecretScope secret = SecretScope.fromProvider(guarded)) {
-                space.seclume.internal.EchoMask.mask(landing, n, secret.secret(),
-                        secret.length());
+                for (LdapAnswers.Range range : answer) {
+                    int size = (int) (range.to() - range.from());
+                    space.seclume.internal.EchoMask.mask(landing.asSlice(range.from(), size),
+                            size, secret.secret(), secret.length());
+                }
             } catch (RuntimeException unreadable) {
                 landing.fill((byte) 0);
                 close();
@@ -313,11 +327,8 @@ final class LdapSocket extends Socket {
             }
             MemorySegment.copy(landing, ValueLayout.JAVA_BYTE, 0, target, offset, n);
             landing.fill((byte) 0);
-            synchronized (this) {
-                echoGuarded -= n;
-                if (echoGuarded <= 0) {
-                    echoGuard = null;
-                }
+            if (answer.getLast().last()) {
+                echoGuard = null;
             }
             return n;
         }
@@ -517,10 +528,7 @@ final class LdapSocket extends Socket {
                 p += bindAfter;
                 MemorySegment.copy(message, opEnd, w, ValueLayout.JAVA_BYTE, p, messageAfter);
                 p += messageAfter;
-                synchronized (this) {
-                    echoGuard = registered.secret;
-                    echoGuarded = ECHO_GUARD_BYTES;
-                }
+                echoGuard = registered.secret;
                 open().write(w.asSlice(0, p).asByteBuffer());
             }
         }

@@ -63,6 +63,8 @@ public final class TtcBinds {
     private static final int CSFRM_IMPLICIT = 1;
     /** A buffer size for a bind whose value is null. */
     private static final int NULL_SIZE = 1;
+    /** A UUID in a RAW. */
+    private static final int UUID_SIZE = 16;
     /** Oracle's offset for the century and the year in a DATE. */
     private static final int YEAR_BIAS = 100;
     /** Up to this length a value carries a single length byte. */
@@ -208,6 +210,20 @@ public final class TtcBinds {
         set(index, new Output(type, true));
     }
 
+    /**
+     * A value that goes in and is written back: described as wide as an output, or the server
+     * has only as much room as the value going in and answers ORA-06502 to a longer one.
+     */
+    public void setInOut(int index, Object value) throws SQLException {
+        set(index, value);
+        if (writtenBack == null) {
+            writtenBack = new java.util.BitSet();
+        }
+        writtenBack.set(index - 1);
+    }
+
+    private java.util.BitSet writtenBack;
+
     /** Whether any bind carries a value in - not every one an output. */
     public boolean hasInput() {
         for (Object value : values) {
@@ -300,6 +316,9 @@ public final class TtcBinds {
             long size = value instanceof Output
                     ? outputBufferSize(type)
                     : (sizes == null ? bufferSizeOf(value, type) : sizes[index]);
+            if (writtenBack != null && writtenBack.get(index) && size <= LONGEST_PLAIN) {
+                size = Math.max(size, outputBufferSize(type));
+            }
             described[index] = !(value instanceof Output) && size > LONGEST_PLAIN;
             out.putByte((byte) type);
             out.putByte((byte) 1);                     // flags, always one here
@@ -435,10 +454,8 @@ public final class TtcBinds {
             case Short number -> OracleNumber.encode(out, number.longValue());
             case Integer number -> OracleNumber.encode(out, number.longValue());
             case Long number -> OracleNumber.encode(out, number);
-            case Float number -> OracleNumber.encodeText(out,
-                    BigDecimal.valueOf(number.doubleValue()).toPlainString());
-            case Double number -> OracleNumber.encodeText(out,
-                    BigDecimal.valueOf(number).toPlainString());
+            case Float number -> OracleNumber.encodeDouble(out, number.doubleValue());
+            case Double number -> OracleNumber.encodeDouble(out, number);
             case BigDecimal number -> {
                 if (number.unscaledValue().bitLength() < 63) {
                     OracleNumber.encodeScaled(out, number.unscaledValue().longValue(),
@@ -549,7 +566,7 @@ public final class TtcBinds {
             case OracleColumn.TYPE_TIMESTAMP -> TIMESTAMP_SIZE;
             case OracleColumn.TYPE_TIMESTAMP_ZONE -> TIMESTAMP_ZONE_SIZE;
             case OracleColumn.TYPE_RAW -> value == null ? NULL_SIZE
-                    : Math.max(((byte[]) value).length, 1);
+                    : value instanceof byte[] bytes ? Math.max(bytes.length, 1) : UUID_SIZE;
             default -> value == null ? NULL_SIZE
                     : Math.max(((String) value).length() * BYTES_PER_CHARACTER, 1);
         };
@@ -624,15 +641,33 @@ public final class TtcBinds {
     }
 
     /**
+     * Century and year, both shifted by 100. Oracle has no year 0 - java.time does, and calls
+     * the year before year 1 so - and nothing outside 4712 BC to 9999: a later year wrapped
+     * round in its byte and was stored as another one.
+     */
+    private static void putYear(WireBuffer out, int isoYear) {
+        int year = isoYear > 0 ? isoYear : isoYear - 1;
+        if (year > 9999 || year < -4712) {
+            throw noSuchYear(isoYear);
+        }
+        out.putByte((byte) (year / 100 + YEAR_BIAS));
+        out.putByte((byte) (year % 100 + YEAR_BIAS));
+    }
+
+    private static IllegalArgumentException noSuchYear(int year) {
+        String what = "Oracle's dates go from 4712 BC to the year 9999, and this one is in the "
+                + "year " + year;
+        return new IllegalArgumentException(what, new java.sql.SQLDataException(what, "22008"));
+    }
+
+    /**
      * Oracle's seven bytes for a point in time: century and year both shifted
      * by 100 - so that no byte is zero and the bytes sort - and hour, minute
      * and second shifted by one.
      */
     private static void putDate(WireBuffer out, LocalDateTime stamp) {
         out.putByte((byte) DATE_SIZE);
-        int year = stamp.getYear();
-        out.putByte((byte) (year / 100 + YEAR_BIAS));
-        out.putByte((byte) (year % 100 + YEAR_BIAS));
+        putYear(out, stamp.getYear());
         out.putByte((byte) stamp.getMonthValue());
         out.putByte((byte) stamp.getDayOfMonth());
         out.putByte((byte) (stamp.getHour() + 1));
@@ -654,9 +689,7 @@ public final class TtcBinds {
         // bytes, as a DATE is, and as ojdbc sends it: four bytes a row less
         // in a batch of timestamps.
         out.putByte((byte) (nanos == 0 ? DATE_SIZE : TIMESTAMP_SIZE));
-        int year = stamp.getYear();
-        out.putByte((byte) (year / 100 + YEAR_BIAS));
-        out.putByte((byte) (year % 100 + YEAR_BIAS));
+        putYear(out, stamp.getYear());
         out.putByte((byte) stamp.getMonthValue());
         out.putByte((byte) stamp.getDayOfMonth());
         out.putByte((byte) (stamp.getHour() + 1));
@@ -685,11 +718,13 @@ public final class TtcBinds {
         // as 15:14+02:00: two hours late for every other client, and right
         // only for this driver, whose reader made the same mistake the other
         // way round. An Instant, at offset zero, was never touched by it.
-        java.time.LocalDateTime local = stamp.withOffsetSameInstant(java.time.ZoneOffset.UTC)
-                .toLocalDateTime();
-        int year = local.getYear();
-        out.putByte((byte) (year / 100 + YEAR_BIAS));
-        out.putByte((byte) (year % 100 + YEAR_BIAS));
+        java.time.LocalDateTime local;
+        try {
+            local = stamp.withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDateTime();
+        } catch (java.time.DateTimeException anEndOfTime) {
+            throw noSuchYear(stamp.getYear());     // OffsetDateTime.MAX has no fields in UTC
+        }
+        putYear(out, local.getYear());
         out.putByte((byte) local.getMonthValue());
         out.putByte((byte) local.getDayOfMonth());
         out.putByte((byte) (local.getHour() + 1));

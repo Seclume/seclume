@@ -405,7 +405,8 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
                 .rewriteBatchedInserts(rewriteBatchedInserts)
                 .timeZone(zone)
                 .zeroDates(zeroDates)
-                .sessionVariables(variables);
+                .sessionVariables(variables)
+                .loggedIn();
     }
 
     /**

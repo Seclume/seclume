@@ -48,12 +48,13 @@ final class OraGeneratedKeys extends ReadOnlyResultSet {
 
     @Override
     protected int rowCount() {
-        return values.isEmpty() ? 0 : 1;
+        // Column by column, and within a column a value per row of the statement.
+        return names.isEmpty() ? 0 : values.size() / names.size();
     }
 
     @Override
     protected int columnCount() {
-        return values.size();
+        return names.size();
     }
 
     @Override
@@ -75,7 +76,11 @@ final class OraGeneratedKeys extends ReadOnlyResultSet {
         if (raw(column)) {
             return java.util.HexFormat.of().withUpperCase().formatHex(at(column)); // seclume-allow: a generated key, payload
         }
-        return String.valueOf(longAt(column));
+        byte[] bytes = at(column); // seclume-allow: a generated key, payload
+        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+            // As the number is. By way of a long, 12.75 came back as 12.
+            return OracleNumber.toText(copy(arena, bytes), 0, bytes.length);
+        }
     }
 
     @Override
@@ -129,7 +134,12 @@ final class OraGeneratedKeys extends ReadOnlyResultSet {
         if (raw(column)) {
             return bytesAt(column);
         }
-        return longAt(column);
+        java.math.BigDecimal number = new java.math.BigDecimal(stringAt(column));
+        try {
+            return number.longValueExact();
+        } catch (ArithmeticException noLong) {
+            return number;
+        }
     }
 
     @Override
@@ -153,10 +163,11 @@ final class OraGeneratedKeys extends ReadOnlyResultSet {
     }
 
     private byte[] at(int column) {
-        if (row != 0 || column < 0 || column >= values.size()) {
+        int rows = rowCount();
+        if (row < 0 || row >= rows || column < 0 || column >= names.size()) {
             return new byte[0]; // seclume-allow: nothing there, and no secret either
         }
-        return values.get(column);
+        return values.get(column * rows + row);
     }
 
     /** Just enough for {@code getMetaData} on a key set: names and a type. */

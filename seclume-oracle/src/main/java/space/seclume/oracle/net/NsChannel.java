@@ -46,6 +46,8 @@ public final class NsChannel implements AutoCloseable {
      */
     private static final int VERSION_SENT = 320;
     private static final int SDU = 8192;
+    /** The smallest Oracle Net takes. */
+    private static final int LEAST_SDU = 512;
     private static final int TDU = 0xffff;
     /**
      * What this client wants from the NS layer.
@@ -1170,10 +1172,15 @@ public final class NsChannel implements AutoCloseable {
      * Evaluates an ACCEPT: the server names the protocol level it speaks and
      * the packet size it settles for.
      */
-    public void readAccept() {
+    public void readAccept() throws IOException {
         int version = readBigEndian(NsPacket.HEADER_SIZE, 2);
         int sdu = readBigEndian(NsPacket.HEADER_SIZE + 4, 2);
         this.protocolVersion = version;
+        if (sdu > 0 && sdu < LEAST_SDU) {
+            // With no room beside the header a call was split into packets without end.
+            throw new IOException("the server settled for packets of " + sdu
+                    + " bytes, where Oracle's smallest are " + LEAST_SDU);
+        }
         this.negotiatedSdu = sdu > 0 ? sdu : SDU;
         if (packetEnd > 23) {
             acceptFlags0 = in.getByte(22) & 0xff;

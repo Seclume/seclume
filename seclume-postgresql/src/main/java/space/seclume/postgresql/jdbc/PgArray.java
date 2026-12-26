@@ -228,7 +228,7 @@ final class PgArray implements java.sql.Array {
                 case PgOids.FLOAT4 -> Float.valueOf(value);
                 case PgOids.FLOAT8 -> Double.valueOf(value);
                 case PgOids.NUMERIC -> new BigDecimal(value);
-                case PgOids.BYTEA -> decodeHex(value);
+                case PgOids.BYTEA -> bytes(value);
                 case PgOids.DATE -> Date.valueOf(LocalDate.parse(value));
                 case PgOids.TIME -> Time.valueOf(LocalTime.parse(value));
                 case PgOids.TIMESTAMP -> Timestamp.valueOf(
@@ -239,7 +239,8 @@ final class PgArray implements java.sql.Array {
                 default -> value;
             };
         } catch (RuntimeException notThatType) {
-            throw new SQLException("array element is not a " + getBaseTypeName() + ": " + value,
+            // Without the value: it may be anything, and messages are logged.
+            throw new SQLException("an array element is not a " + getBaseTypeName(),
                     "22018", notThatType);
         }
     }
@@ -257,32 +258,13 @@ final class PgArray implements java.sql.Array {
         return value;
     }
 
-    /** {@code bytea} inside an array, in the same {@code \x...} form as outside one. */
-    private static byte[] decodeHex(String value) throws SQLException {
-        String digits = value.startsWith("\\x") ? value.substring(2) : value;
-        if ((digits.length() & 1) != 0) {
-            throw new SQLException("bytea array element has an odd number of hex digits", "22018");
-        }
-        byte[] out = new byte[digits.length() / 2]; // seclume-allow: user payload, not a secret
-        for (int i = 0; i < out.length; i++) {
-            int high = hexDigit(digits.charAt(i * 2));
-            int low = hexDigit(digits.charAt(i * 2 + 1));
-            if (high < 0 || low < 0) {
-                throw new SQLException("bytea array element contains an invalid hex digit", "22018");
-            }
-            out[i] = (byte) ((high << 4) | low);
-        }
-        return out;
-    }
-
-    private static int hexDigit(char digit) {
-        if (digit >= '0' && digit <= '9') {
-            return digit - '0';
-        }
-        if (digit >= 'a' && digit <= 'f') {
-            return digit - 'a' + 10;
-        }
-        return digit >= 'A' && digit <= 'F' ? digit - 'A' + 10 : -1;
+    /** {@code bytea} inside an array, in the same two texts as outside one. */
+    private static byte[] bytes(String value) {
+        java.lang.foreign.MemorySegment text = java.lang.foreign.MemorySegment.ofArray(
+                value.getBytes(java.nio.charset.StandardCharsets.UTF_8)); // seclume-allow: user payload, not a secret
+        int length = (int) text.byteSize();
+        return value.startsWith("\\x") ? ByteaText.hex(text, 2, length - 2)
+                : ByteaText.escaped(text, 0, length);
     }
 
     private static int checkedStart(long index, int size) throws SQLException {

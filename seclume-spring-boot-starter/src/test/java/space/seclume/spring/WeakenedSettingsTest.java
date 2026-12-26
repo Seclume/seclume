@@ -70,6 +70,25 @@ class WeakenedSettingsTest {
                 && f.get("severity").equals("MEDIUM") && !f.get("fix").isBlank()), list.toString());
     }
 
+    /**
+     * The same settings as they arrive from elsewhere: YAML makes the boolean false of an
+     * {@code off} without quotes, and the drivers take an option's name with dashes too.
+     */
+    @Test
+    void everySpellingThatWeakensIsNamed() {
+        Map<String, String> settings = Map.of("seclume.secret-guard", "false",
+                "seclume.crypto-policy.on-start", "false");
+        assertEquals(List.of("datasource a: trustServerCertificate=true",
+                "datasource b: tls not verify-full (off)",
+                "datasource c: allowCleartextOverUnverifiedTls=true",
+                "seclume.secret-guard=false", "seclume.crypto-policy.on-start=false"),
+                SeclumeWeakenedSettingsAutoConfiguration.weakened(settings::get, name -> null,
+                        new java.util.TreeMap<>(Map.of(
+                                "a", "jdbc:seclume:sqlserver://db/a?trust-server-certificate=true",
+                                "b", "jdbc:seclume:postgresql://db/b?%74ls=off",
+                                "c", "jdbc:seclume:mysql://db/c?Allow-Cleartext-Over-Unverified-Tls=true"))));
+    }
+
     /** The opt-outs of the login checks, per data source and for the process. */
     @Test
     void theLoginOptOutsAreNamed() {

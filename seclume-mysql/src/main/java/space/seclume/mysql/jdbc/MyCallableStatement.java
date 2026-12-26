@@ -273,21 +273,75 @@ final class MyCallableStatement extends MyStatement implements ParameterSetters,
         String sql = call.returnsValue()
                 ? "select " + call.name() + "(" + arguments + ")"
                 : "call " + call.name() + "(" + arguments + ")";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+        closeRows();
+        PreparedStatement statement = connection.prepareStatement(sql);
+        rows = statement;
+        try {
             for (int i = 0; i < bound.size(); i++) {
                 statement.setObject(i + 1, bound.get(i));
             }
             boolean hasResult = statement.execute();
+            furtherResults = ((MyStatement) statement).furtherResults;
             if (call.returnsValue()) {
                 // A function's value is the one column of the one row, and it
                 // is an output like any other - parameter 1, by definition.
                 try (ResultSet result = statement.getResultSet()) {
                     values.put(1, result != null && result.next() ? result.getObject(1) : null);
                 }
+                closeRows();
                 return false;
             }
+            if (!hasResult) {
+                closeRows();
+            }
             return hasResult;
+        } catch (SQLException | RuntimeException failed) {
+            closeRows();
+            throw failed;
         }
+    }
+
+    /**
+     * The statement the call ran as, while its rows can still be read. It was closed with
+     * the call, and the procedure's result with it: execute() said there was one, and
+     * getResultSet() had none.
+     */
+    private PreparedStatement rows;
+
+    private void closeRows() throws SQLException {
+        PreparedStatement last = rows;
+        rows = null;
+        if (last != null) {
+            last.close();
+        }
+    }
+
+    @Override
+    ResultSet currentResultSet() {
+        return rows == null ? null : ((MyStatement) rows).currentResultSet();
+    }
+
+    @Override
+    public ResultSet getResultSet() throws SQLException {
+        checkOpen();
+        return currentResultSet();
+    }
+
+    @Override
+    public boolean getMoreResults() throws SQLException {
+        boolean more = super.getMoreResults();
+        closeRows();
+        return more;
+    }
+
+    @Override
+    public void close() {
+        PreparedStatement last = rows;
+        rows = null;
+        if (last != null) {
+            ((MyStatement) last).close();
+        }
+        super.close();
     }
 
     /** {@code SELECT @a, @b} - the outputs, in the order they were registered. */

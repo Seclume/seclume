@@ -69,6 +69,8 @@ public final class SubjectKeys implements AutoCloseable {
     private final LinkedHashMap<String, FieldKeys> rings;
     /** When each cached ring was read from the store (System.nanoTime()); guarded by this. */
     private final java.util.Map<String, Long> readAt = new java.util.HashMap<>();
+    /** The stored key each cached ring was made from, still wrapped; guarded by this. */
+    private final java.util.Map<String, byte[]> madeFrom = new java.util.HashMap<>(); // seclume-allow: wrapped keys, ciphertext
     /** {@link #MAX_AGE_NANOS} for this instance - a test lowers it for its own. */
     private long maxAgeNanos = MAX_AGE_NANOS;
     /**
@@ -89,6 +91,7 @@ public final class SubjectKeys implements AutoCloseable {
             protected boolean removeEldestEntry(Map.Entry<String, FieldKeys> eldest) {
                 if (size() > SubjectKeys.this.cached) {
                     readAt.remove(eldest.getKey());
+                    madeFrom.remove(eldest.getKey());
                     eldest.getValue().close();
                     return true;
                 }
@@ -107,6 +110,7 @@ public final class SubjectKeys implements AutoCloseable {
         }
         rings.clear(); // mutation-equivalent: with readAt cleared a kept ring is read again, and a second close changes nothing
         readAt.clear(); // mutation-equivalent: with the rings cleared a time without its ring is never read, and is overwritten
+        madeFrom.clear(); // mutation-equivalent: with the rings cleared it is never compared, and is overwritten
     }
 
     /** Subject keys wrapped by {@code ring}, kept in {@code store}, the last 1000 used cached. */
@@ -193,6 +197,7 @@ public final class SubjectKeys implements AutoCloseable {
         shreds.merge(subject, 1L, Long::sum);
         FieldKeys open = rings.remove(subject);
         readAt.remove(subject);
+        madeFrom.remove(subject);
         if (open != null) {
             open.close();
         }
@@ -210,9 +215,9 @@ public final class SubjectKeys implements AutoCloseable {
                 if (at != null && System.nanoTime() - at < maxAgeNanos) { // mutation-equivalent: the boundary is one nanosecond wide
                     return open;
                 }
-                rings.remove(subject);               // read again: it may be shredded elsewhere
-                readAt.remove(subject);
-                open.close();
+                // Read again: it may be shredded elsewhere. The ring stays until the store has
+                // answered - another thread may be encrypting with it, and closed under it a
+                // value that is perfectly in order failed once a minute.
             }
         }
         long seen;
@@ -235,8 +240,12 @@ public final class SubjectKeys implements AutoCloseable {
     /** Loads (or makes) and unwraps the subject's key and caches its ring, unless it was shredded since {@code seen}. */
     private FieldKeys read(String subject, boolean create, long seen) {
         byte[] context = subject.getBytes(StandardCharsets.UTF_8); // seclume-allow: a subject's name, not a secret
-        EncryptedColumn wrapping = ring.column(WRAPPING, Mode.RANDOMIZED);
         byte[] wrapped = store.load(subject);
+        FieldKeys same = stillTheSame(subject, wrapped, seen);
+        if (same != null) {
+            return same;
+        }
+        EncryptedColumn wrapping = ring.column(WRAPPING, Mode.RANDOMIZED);
         if (wrapped == null) {
             if (!create) {
                 throw new FieldEncryptionException("the subject " + subject + " has no key - it was "
@@ -281,8 +290,30 @@ public final class SubjectKeys implements AutoCloseable {
             }
             rings.put(subject, subjectRing);
             readAt.put(subject, System.nanoTime());
+            madeFrom.put(subject, wrapped);
             return subjectRing;
         }
+    }
+
+    /**
+     * The cached ring, when the store still has the key it was made from; one whose key was
+     * deleted or replaced elsewhere is wiped and dropped.
+     */
+    private synchronized FieldKeys stillTheSame(String subject, byte[] wrapped, long seen) { // seclume-allow: a wrapped key, ciphertext
+        FieldKeys cachedRing = rings.get(subject);
+        if (cachedRing == null) {
+            return null;
+        }
+        if (wrapped != null && shreds.getOrDefault(subject, 0L) == seen
+                && java.util.Arrays.equals(wrapped, madeFrom.get(subject))) {
+            readAt.put(subject, System.nanoTime());
+            return cachedRing;
+        }
+        rings.remove(subject);
+        readAt.remove(subject);
+        madeFrom.remove(subject);
+        cachedRing.close();
+        return null;
     }
 
     /** Hands the unwrapped key to the ring builder, native memory to native memory. */
@@ -316,6 +347,7 @@ public final class SubjectKeys implements AutoCloseable {
         }
         rings.clear(); // mutation-equivalent: closed refuses every later use before the map is looked at
         readAt.clear(); // mutation-equivalent: closed refuses every later use before the map is looked at
+        madeFrom.clear(); // mutation-equivalent: closed refuses every later use before the map is looked at
     }
 
     @Override

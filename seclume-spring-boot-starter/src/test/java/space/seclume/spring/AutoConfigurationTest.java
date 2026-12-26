@@ -1,6 +1,7 @@
 package space.seclume.spring;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -277,6 +278,17 @@ class AutoConfigurationTest {
         properties.put("seclume.datasources.main.password", "geheim");
         Exception failure = assertThrows(Exception.class, () -> context(properties).close());
         assertTrue(messages(failure).contains("not a seclume setting"), messages(failure));
+    }
+
+    /** As a container is given one: the environment's source lists it by that name. */
+    @Test
+    void aPasswordInAnEnvironmentVariableStopsTheStartToo() {
+        Map<String, Object> properties = postgres("seclume.datasources.main");
+        properties.put("SECLUME_DATASOURCES_MAIN_PASSWORD", "geheim");
+        Exception failure = assertThrows(Exception.class, () -> context(properties).close());
+        assertTrue(messages(failure).contains("SECLUME_DATASOURCES_MAIN_PASSWORD is not"),
+                messages(failure));
+        assertFalse(messages(failure).contains("geheim"), "the message holds the password");
     }
 
     @Test

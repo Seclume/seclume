@@ -147,7 +147,9 @@ public interface OutParameters extends CallableStatement {
     @Override
     default String getString(int index) throws SQLException {
         Object value = outValue(index);
-        return value == null ? null : value.toString();
+        return value == null ? null
+                : value instanceof byte[] bytes // seclume-allow: an output value the caller asks for as text
+                ? java.util.HexFormat.of().withUpperCase().formatHex(bytes) : value.toString();
     }
 
     @Override
@@ -159,8 +161,11 @@ public interface OutParameters extends CallableStatement {
         if (value instanceof Boolean flag) {
             return flag;
         }
+        if (value instanceof BigDecimal decimal) {
+            return decimal.signum() != 0;             // 0.5 is not zero, as a long it was
+        }
         if (value instanceof Number number) {
-            return number.longValue() != 0;
+            return number.doubleValue() != 0;
         }
         String text = value.toString().trim();
         return text.equalsIgnoreCase("t") || text.equalsIgnoreCase("true")
@@ -196,8 +201,8 @@ public interface OutParameters extends CallableStatement {
         }
         if (value instanceof Number number) {
             return number instanceof Long || number instanceof Integer || number instanceof Short
-                    || number instanceof Byte || number instanceof Double || number instanceof Float
-                    ? number.longValue() : parseLong(number.toString(), index);
+                    || number instanceof Byte ? number.longValue()
+                    : parseLong(number.toString(), index);
         }
         if (value instanceof Boolean flag) {
             return flag ? 1 : 0;

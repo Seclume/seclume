@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
  * {@code VendorDefaultsTest} compares the same against Connector/J on MySQL;
  * this pins down what every getter does with them, on any machine.
  */
+@org.junit.jupiter.api.parallel.Isolated("sets the JVM's default time zone")
 class ZeroDateAndZoneTest {
 
     /** One column of text, a zero date or not as the text says, read as asked. */
@@ -232,5 +233,41 @@ class ZeroDateAndZoneTest {
     @FunctionalInterface
     private interface Getter {
         Object get() throws SQLException;
+    }
+
+    /** 02:30 of a connection in UTC, on the day Vienna's clocks skip that hour. */
+    @Test
+    void anHourTheJvmsZoneSkipsIsThereInTheConnections() throws SQLException {
+        java.util.TimeZone before = java.util.TimeZone.getDefault();
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Europe/Vienna"));
+        try (OneCell cell = new OneCell("2024-03-31 02:30:00", null, java.time.ZoneOffset.UTC)) {
+            assertTrue(cell.next());
+            java.time.Instant at = java.time.Instant.parse("2024-03-31T02:30:00Z");
+            assertEquals(at, cell.getTimestamp(1).toInstant());
+            assertEquals(at, cell.getObject(1, java.time.OffsetDateTime.class).toInstant());
+        } finally {
+            java.util.TimeZone.setDefault(before);
+        }
+    }
+
+    /**
+     * A calendar says how to read fields without a zone and leaves a moment alone, also one
+     * in a spelling only one of the two readers takes.
+     */
+    @Test
+    void aCalendarLeavesAMomentAlone() throws SQLException {
+        java.util.Calendar tokyo = java.util.Calendar.getInstance(
+                java.util.TimeZone.getTimeZone("Asia/Tokyo"));
+        for (String[] one : new String[][] {
+            {"2024-05-06 07:08:09+02", "2024-05-06T05:08:09Z"},
+            {"2024-05-06 07:08:09+2", "2024-05-06T05:08:09Z"},
+            {"12024-05-06 07:08:09+02", "+12024-05-06T05:08:09Z"},
+            {"2024-05-06 07:08:09", "2024-05-05T22:08:09Z"}}) {
+            try (OneCell cell = new OneCell(one[0], null, null)) {
+                assertTrue(cell.next());
+                assertEquals(java.time.Instant.parse(one[1]),
+                        cell.getTimestamp(1, tokyo).toInstant(), one[0]);
+            }
+        }
     }
 }

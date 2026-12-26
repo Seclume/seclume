@@ -104,6 +104,78 @@ class SeclumeSslEngineTest {
         assertArrayEquals(answer, pair.serverToClient(answer));
     }
 
+    /** A server that has nothing newer is named for what it is, and refused where 1.2 is off. */
+    @Test
+    void aServerOfTls12IsNotSaidToBeOfTls13() throws Exception {
+        Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, trust, null));
+        pair.server.setEnabledProtocols(new String[] {"TLSv1.2"});
+        pair.handshake();
+        assertEquals("TLSv1.2", pair.client.getSession().getProtocol());
+
+        SeclumeSslEngine strict = new SeclumeSslEngine(HOSTNAME, 9093, trust, null);
+        strict.setEnabledProtocols(new String[] {"TLSv1.3"});
+        assertArrayEquals(new String[] {"TLSv1.3"}, strict.getEnabledProtocols());
+        Pair refused = new Pair(strict);
+        refused.server.setEnabledProtocols(new String[] {"TLSv1.2"});
+        assertThrows(javax.net.ssl.SSLException.class, refused::handshake);
+        // The connection there was is closed, which the server hears.
+        assertThrows(javax.net.ssl.SSLException.class,
+                () -> strict.wrap(ByteBuffer.allocate(0), refused.toServer));
+        refused.toServer.flip();
+        SSLEngineResult.Status heard = SSLEngineResult.Status.OK;
+        while (refused.toServer.hasRemaining() && heard != SSLEngineResult.Status.CLOSED) {
+            heard = refused.server.unwrap(refused.toServer, refused.serverApp).getStatus();
+            for (Runnable task; (task = refused.server.getDelegatedTask()) != null; ) {
+                task.run();
+            }
+        }
+        assertEquals(SSLEngineResult.Status.CLOSED, heard);
+    }
+
+    /** What hides an echo: told of all that passes, and handed what is to be hidden. */
+    private static final class Echo implements SeclumeSslEngine.Outgoing,
+            SeclumeSslEngine.Incoming {
+
+        private final java.util.List<String> passed = new java.util.ArrayList<>();
+        private boolean guarding;
+
+        @Override
+        public Step next(ByteBuffer plain) {
+            return Step.unchanged(Math.min(plain.remaining(), SeclumeSslEngine.MAX_PLAINTEXT));
+        }
+
+        @Override
+        public boolean guarding() {
+            return guarding;
+        }
+
+        @Override
+        public void mask(MemorySegment plain, int length) {
+            plain.asSlice(0, length).fill((byte) '*');
+        }
+
+        @Override
+        public void passed(ByteBuffer plain, int from, int length) {
+            byte[] bytes = new byte[length];
+            plain.get(from, bytes);
+            passed.add(new String(bytes, StandardCharsets.US_ASCII));
+        }
+    }
+
+    @Test
+    void whatPassesUnguardedIsToldAndWhatIsGuardedIsMasked() throws Exception {
+        Echo echo = new Echo();
+        Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, trust, echo));
+        pair.handshake();
+        assertEquals("hello", new String(pair.serverToClient(
+                "hello".getBytes(StandardCharsets.US_ASCII)), StandardCharsets.US_ASCII));
+        assertEquals("hello", String.join("", echo.passed));
+        echo.guarding = true;
+        assertEquals("******", new String(pair.serverToClient(
+                "secret".getBytes(StandardCharsets.US_ASCII)), StandardCharsets.US_ASCII));
+        assertEquals("hello", String.join("", echo.passed), "told of what it masks");
+    }
+
     @Test
     void carriesMoreThanOneRecordEachWay() throws Exception {
         Pair pair = new Pair(new SeclumeSslEngine(HOSTNAME, 9093, trust, null));

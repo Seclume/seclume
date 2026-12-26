@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -111,17 +112,49 @@ class SubjectKeysTest {
         }
     }
 
-    /** A ring past its age is read again, and the one it replaces is wiped. */
+    /**
+     * A ring past its age whose key the store still has stays: whoever got a column of it a
+     * moment ago is still encrypting, and found it closed.
+     */
+    @Test
+    void aRingThatIsStillRightIsNotClosedUnderItsUser() throws Exception {
+        SubjectKeyStore store = SubjectKeyStore.inMemory();
+        FieldKeys master = ring(1, MASTER1);
+        try (SubjectKeys here = SubjectKeys.of(master, store)) {
+            java.lang.reflect.Field age = SubjectKeys.class.getDeclaredField("maxAgeNanos");
+            age.setAccessible(true);
+            age.setLong(here, java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(50));
+            java.lang.reflect.Field cached = SubjectKeys.class.getDeclaredField("rings");
+            cached.setAccessible(true);
+            java.util.Map<?, ?> rings = (java.util.Map<?, ?>) cached.get(here);
+            EncryptedColumn before = here.column("customer-4", "customer.email", Mode.RANDOMIZED);
+            Object ring = rings.get("customer-4");
+            Thread.sleep(150);
+            // Nothing is unwrapped for it: the ring that could is not even open any more.
+            master.close();
+            EncryptedColumn after = here.existingColumn("customer-4", "customer.email",
+                    Mode.RANDOMIZED);
+            assertSame(ring, rings.get("customer-4"), "a second one, and the first never wiped");
+            assertEquals("dave@example.org", read(after,
+                    before.encrypt(text("dave@example.org"))));
+        }
+    }
+
+    /** One whose key was replaced elsewhere is read again, and the ring it was is wiped. */
     @Test
     void aRingReadAgainWipesTheOneItReplaces() throws Exception {
         SubjectKeyStore store = SubjectKeyStore.inMemory();
         try (FieldKeys master = ring(1, MASTER1);
-             SubjectKeys here = SubjectKeys.of(master, store)) {
+             SubjectKeys here = SubjectKeys.of(master, store);
+             SubjectKeys there = SubjectKeys.of(master, store)) {
             java.lang.reflect.Field age = SubjectKeys.class.getDeclaredField("maxAgeNanos");
             age.setAccessible(true);
             age.setLong(here, java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(50));
             EncryptedColumn before = here.column("customer-3", "customer.email", Mode.RANDOMIZED);
-            byte[] stored = before.encrypt(text("carol@example.org"));
+            before.encrypt(text("carol@example.org"));
+            there.shred("customer-3");
+            byte[] stored = there.column("customer-3", "customer.email", Mode.RANDOMIZED)
+                    .encrypt(text("carol@example.org"));
             Thread.sleep(150);
             EncryptedColumn after = here.existingColumn("customer-3", "customer.email",
                     Mode.RANDOMIZED);

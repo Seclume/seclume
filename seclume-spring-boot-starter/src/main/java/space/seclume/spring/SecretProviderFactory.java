@@ -133,6 +133,9 @@ final class SecretProviderFactory {
         if (url == null || url.isBlank()) {
             return;
         }
+        // The provider reads outside a login too - the watch for a rotated password does -
+        // and is then to trust whom the login trusts.
+        space.seclume.internal.TrustChoice.handDown(url, settings);
         String prefix;
         int defaultPort;
         if (url.startsWith("jdbc:seclume:postgresql:")) {

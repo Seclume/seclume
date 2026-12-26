@@ -1180,6 +1180,12 @@ public final class ClientHandshake {
     private static void readCertificates(MemorySegment message, long body, int length,
             List<X509Certificate> chain) throws IOException {
         List<CertificateException> problem = new ArrayList<>(1);
+        int[] sent = new int[1];
+        CertificateMessage.certificates(message, body, length,
+                (at, size, extAt, extLength) -> sent[0]++);
+        if (sent[0] > MOST_CERTIFICATES) {
+            throw tooManyCertificates();
+        }
         CertificateMessage.certificates(message, body, length, (at, size, extAt, extLength) -> {
             try {
                 chain.add(Certificates.parse(message, at, size));
@@ -1290,6 +1296,19 @@ public final class ClientHandshake {
             refused.initCause(e);
             throw refused;
         }
+    }
+
+    /**
+     * The certificates a server may send, as many as the JDK's own client takes. A path is
+     * looked for through all of them, before anything says who the server is: a hundred
+     * that could each have issued the others kept the login's thread busy for a minute,
+     * whatever its timeout was.
+     */
+    static final int MOST_CERTIFICATES = 10;
+
+    static TlsProtocolException tooManyCertificates() {
+        return new TlsProtocolException(TlsAlertException.BAD_CERTIFICATE,
+                "the server sent more than " + MOST_CERTIFICATES + " certificates");
     }
 
     /**

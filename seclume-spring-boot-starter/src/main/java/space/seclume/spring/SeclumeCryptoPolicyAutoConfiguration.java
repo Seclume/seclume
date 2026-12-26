@@ -67,6 +67,9 @@ public class SeclumeCryptoPolicyAutoConfiguration {
     ApplicationRunner seclumeCryptoPolicyCheck(CryptoPolicy policy, Environment environment) {
         String onStart = environment.getProperty(PREFIX + ".on-start", "warn")
                 .trim().toLowerCase(Locale.ROOT);
+        if (onStart.equals("false")) {
+            onStart = "off";                       // what YAML makes of an off without quotes
+        }
         if (!List.of("off", "warn", "fail").contains(onStart)) {
             throw new IllegalArgumentException(PREFIX + ".on-start is off, warn or fail, not "
                     + onStart);

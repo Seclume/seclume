@@ -54,6 +54,23 @@ class SeclumeHmacTest {
         }
     }
 
+    /**
+     * One header may list many signatures, and whoever sends it has proved nothing yet: the
+     * body is hashed once for all of them. Two thousand over a megabyte took half a minute.
+     */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void aHeaderFullOfSignaturesCostsOneHmac(@TempDir Path dir) throws Exception {
+        try (SeclumeHmac hmac = hmac(dir)) {
+            hmac.clock(Clock.fixed(Instant.ofEpochSecond(1_700_000_100), ZoneOffset.UTC));
+            byte[] body = new byte[4 << 20];
+            String header = "t=1700000000" + ",v1=00".repeat(20_000);
+            assertFalse(hmac.verifyStripe(header, body, Duration.ofMinutes(5)));
+            String v1 = HexFormat.of().formatHex(jdkMac("1700000000.".getBytes(), body));
+            assertTrue(hmac.verifyStripe(header + ",v1=xx,v1=" + v1, body, Duration.ofMinutes(5)));
+        }
+    }
+
     @Test
     void stripe(@TempDir Path dir) throws Exception {
         try (SeclumeHmac hmac = hmac(dir)) {

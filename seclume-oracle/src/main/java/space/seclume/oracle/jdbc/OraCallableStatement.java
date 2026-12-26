@@ -315,7 +315,11 @@ final class OraCallableStatement extends OraStatement
                 // writes back into it, and says so in the io vector of the
                 // answer. Sending only a placeholder would lose the value
                 // going in, which is half of what IN OUT means.
-                binds.set(index, given);
+                if (outputs.contains(index)) {
+                    binds.setInOut(index, asRegistered(index, given));
+                } else {
+                    binds.set(index, given);
+                }
             }
         }
 
@@ -414,7 +418,47 @@ final class OraCallableStatement extends OraStatement
                     // seclume-allow: an output value, the same payload a ResultSet hands out
                     new String(bytes, StandardCharsets.UTF_8);
             case Types.BINARY, Types.VARBINARY, Types.LONGVARBINARY, Types.REF_CURSOR -> bytes;
+            case Types.DATE, Types.TIME, Types.TIMESTAMP -> pointInTime(bytes, sqlType);
             default -> number(bytes, sqlType);
+        };
+    }
+
+    /**
+     * The value going in, as the type the parameter was registered with - what comes back is
+     * written in the type of the bind and read as the registered one. A text registered as an
+     * INTEGER came back as another number.
+     */
+    private Object asRegistered(int index, Object given) throws SQLException {
+        int registered = registeredTypes.getOrDefault(index, Types.NUMERIC);
+        boolean number = given instanceof Number || given instanceof Boolean;
+        return switch (registered) {
+            case Types.CHAR, Types.VARCHAR, Types.LONGVARCHAR, Types.NCHAR, Types.NVARCHAR,
+                 Types.LONGNVARCHAR -> number ? given.toString() : given;
+            case Types.BIT, Types.BOOLEAN, Types.TINYINT, Types.SMALLINT, Types.INTEGER,
+                 Types.BIGINT, Types.REAL, Types.FLOAT, Types.DOUBLE, Types.NUMERIC,
+                 Types.DECIMAL -> {
+                if (!(given instanceof String text)) {
+                    yield given;
+                }
+                try {
+                    yield new BigDecimal(text.trim());
+                } catch (NumberFormatException notANumber) {
+                    throw new SQLException("parameter " + index + " is registered as a number, "
+                            + "and the text set for it is none", "22018");
+                }
+            }
+            default -> given;
+        };
+    }
+
+    /** A DATE's seven bytes, or a TIMESTAMP's eleven, in the class the type asks for. */
+    private static Object pointInTime(byte[] bytes, int sqlType) throws SQLException {
+        java.time.LocalDateTime at = space.seclume.oracle.net.OracleDate.fields(
+                MemorySegment.ofArray(bytes), 0, bytes.length);
+        return switch (sqlType) {
+            case Types.DATE -> java.sql.Date.valueOf(at.toLocalDate());
+            case Types.TIME -> java.sql.Time.valueOf(at.toLocalTime());
+            default -> java.sql.Timestamp.valueOf(at);
         };
     }
 
@@ -430,6 +474,10 @@ final class OraCallableStatement extends OraStatement
                         OracleNumber.toDouble(segment, 0, bytes.length);
                 default -> new BigDecimal(OracleNumber.toText(segment, 0, bytes.length));
             };
+        } catch (ArithmeticException | NumberFormatException notThisType) {
+            throw new SQLException("an output registered as SQL type " + sqlType
+                    + " came back as something else: " + notThisType.getMessage(), "22018",
+                    notThisType);
         }
     }
 
@@ -438,7 +486,8 @@ final class OraCallableStatement extends OraStatement
         return switch (sqlType) {
             case Types.CHAR, Types.VARCHAR, Types.LONGVARCHAR, Types.NCHAR, Types.NVARCHAR,
                  Types.LONGNVARCHAR -> OracleColumn.TYPE_VARCHAR;
-            case Types.DATE, Types.TIME, Types.TIMESTAMP -> OracleColumn.TYPE_DATE;
+            case Types.DATE, Types.TIME -> OracleColumn.TYPE_DATE;
+            case Types.TIMESTAMP -> OracleColumn.TYPE_TIMESTAMP;   // a DATE has no fraction
             case Types.BINARY, Types.VARBINARY, Types.LONGVARBINARY -> OracleColumn.TYPE_RAW;
             case Types.REF_CURSOR -> OracleColumn.TYPE_CURSOR;
             default -> OracleColumn.TYPE_NUMBER;

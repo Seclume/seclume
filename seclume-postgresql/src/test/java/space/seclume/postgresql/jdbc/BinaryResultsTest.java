@@ -171,6 +171,117 @@ class BinaryResultsTest {
         }
     }
 
+    /**
+     * Every getter on every type, not only the one that suits it.
+     *
+     * <p>The test above reads an integer with {@code getInt} and a double with
+     * {@code getDouble}. Read the other way round the bytes were taken for the other kind
+     * of number: {@code getDouble} of a 1 was 4.9E-324, {@code getInt} of a 1.5
+     * 1069547520, {@code getBoolean} of a 1 false - from the second execution on, and
+     * without an error.
+     */
+    @Test
+    void everyGetterAgreesInBothFormats() throws Exception {
+        String sql = "select 1::int2, 1::int4, 1::int8, 300::int4, (-7)::int8, 1.5::float4, "
+                + "2::float4, 2.5::float8, 1e20::float8, 9007199254740993::int8, true, false, "
+                + "0::int4, 'NaN'::float8, '\\x00ff5c78'::bytea, '\\x'::bytea, null::int4";
+        List<String> binary = everyGetter(sql, true);
+        assertEquals(everyGetter(sql, false), binary);
+        assertTrue(binary.containsAll(List.of("1 double 1.0", "2 double 1.0", "3 double 1.0",
+                "1 boolean true", "2 boolean true", "3 boolean true", "4 boolean true",
+                "13 boolean false", "2 decimal 1", "7 decimal 2", "7 long 2", "5 decimal -7",
+                "10 decimal 9007199254740993", "10 double 9.007199254740992E15",
+                "11 long 1", "12 long 0", "6 long 22018", "6 float 1.5",
+                "15 bytes [0, -1, 92, 120]", "15 string \\x00ff5c78", "15 raw \\x00ff5c78",
+                "16 bytes []", "16 raw \\x", "5 raw -7", "4 raw 300", "11 raw t",
+                "17 double 0.0 null")), binary.toString());
+    }
+
+    /**
+     * {@code bytea_output=escape} is a setting of the server, the database or the role, and
+     * its text was handed out as the value: other bytes than the ones stored.
+     */
+    @Test
+    void byteaInTheEscapeFormatIsItsBytes() throws Exception {
+        byte[] stored = new byte[256];
+        for (int i = 0; i < 256; i++) {
+            stored[i] = (byte) i;
+        }
+        String literal = java.util.HexFormat.of().formatHex(stored);
+        try (Connection connection = DriverManager.getConnection(url);
+                java.sql.Statement statement = connection.createStatement()) {
+            statement.execute("set bytea_output = 'escape'");
+            try (ResultSet rows = statement.executeQuery("select '\\x" + literal
+                    + "'::bytea, array['\\x" + literal + "'::bytea]")) {
+                assertTrue(rows.next());
+                org.junit.jupiter.api.Assertions.assertArrayEquals(stored, rows.getBytes(1));
+                org.junit.jupiter.api.Assertions.assertArrayEquals(stored,
+                        ((byte[][]) rows.getArray(2).getArray())[0]);
+            }
+        }
+    }
+
+    /** What every getter says about every column: the value, or the error's SQLState. */
+    private List<String> everyGetter(String sql, boolean binaryOn) throws Exception {
+        List<String> said = new ArrayList<>();
+        try (Connection connection = DriverManager.getConnection(url)) {
+            connection.unwrap(space.seclume.postgresql.PgSession.class).setBinaryResults(binaryOn);
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.executeQuery().close();
+                try (ResultSet rows = statement.executeQuery();
+                        java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+                    assertTrue(rows.next());
+                    java.lang.foreign.MemorySegment raw = arena.allocate(64);
+                    for (int i = 1; i <= rows.getMetaData().getColumnCount(); i++) {
+                        int column = i;
+                        say(said, rows, i + " long ", () -> rows.getLong(column));
+                        say(said, rows, i + " int ", () -> rows.getInt(column));
+                        say(said, rows, i + " double ", () -> rows.getDouble(column));
+                        say(said, rows, i + " float ", () -> rows.getFloat(column));
+                        say(said, rows, i + " decimal ", () -> rows.getBigDecimal(column));
+                        say(said, rows, i + " boolean ", () -> rows.getBoolean(column));
+                        say(said, rows, i + " bytes ", () -> java.util.Arrays.toString(
+                                rows.getBytes(column)));
+                        say(said, rows, i + " raw ", () -> {
+                            space.seclume.Sensitive memory =
+                                    rows.unwrap(space.seclume.Sensitive.class);
+                            int length = memory.readInto(column, raw);
+                            assertEquals(memory.length(column), length);
+                            StringBuilder text = new StringBuilder();
+                            for (int b = 0; b < length; b++) {
+                                text.append((char) raw.get(
+                                        java.lang.foreign.ValueLayout.JAVA_BYTE, b));
+                            }
+                            return text;
+                        });
+                    }
+                    // Not getString of the floats: PostgreSQL writes 2 and Java 2.0.
+                    for (int i : new int[] {1, 2, 3, 4, 5, 10, 11, 12, 13, 15, 16}) {
+                        say(said, rows, i + " string ", () -> rows.getString(i));
+                    }
+                }
+            }
+        }
+        // The raw text of a binary float is Java's, for the same reason.
+        said.removeIf(line -> line.matches("(6|7|8|9) raw .*"));
+        return said;
+    }
+
+    private interface Getter {
+        Object get() throws Exception;
+    }
+
+    private static void say(List<String> said, ResultSet rows, String what, Getter getter)
+            throws Exception {
+        String value;
+        try {
+            value = String.valueOf(getter.get()) + (rows.wasNull() ? " null" : "");
+        } catch (java.sql.SQLException refused) {
+            value = refused.getSQLState();
+        }
+        said.add(what + value);
+    }
+
     /** Edge values, because the middle of a range never catches a sign error. */
     private static void bind(PreparedStatement statement) throws Exception {
         statement.setInt(1, Integer.MIN_VALUE);

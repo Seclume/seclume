@@ -122,6 +122,19 @@ class PolicyTest {
                 err.toString(StandardCharsets.UTF_8));
     }
 
+    /** Nothing was looked at, so nothing broke a rule - and that was reported as a pass. */
+    @Test
+    void aServerNobodyReachedMeetsNoPolicy() throws Exception {
+        Path policy = directory.resolve("reach.properties");
+        Files.writeString(policy, "tls.min-version=1.3\n");
+        for (String url : List.of("jdbc:nobody:here", "jdbc:seclume:postgresql://127.0.0.1:1/x"
+                + "?provider=file&path=/nowhere&connectTimeout=1")) {
+            assertEquals(2, Policy.policy(List.of(policy.toString(), url), out(), err(),
+                    Policy::connect), url);
+            assertEquals(2, Policy.quantum(List.of(url), out(), err(), Policy::connect), url);
+        }
+    }
+
     @Test
     void wrongCallsAndUnreadableInputAreTwo() throws Exception {
         assertEquals(2, Policy.policy(List.of("only-one"), out(), err(), PolicyTest::noConnection));

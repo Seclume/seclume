@@ -337,6 +337,34 @@ public final class HeapCheck {
     }
 
     /**
+     * Reads the files' secrets and adds those not known yet, so that a rotated one is looked
+     * for beside its predecessor. False when a file could not be read.
+     */
+    private static boolean readInto(List<Secret> secrets, List<Path> files) {
+        boolean all = true;
+        for (Path file : files) {
+            Secret secret = Secret.read(file, file);
+            if (secret == null) {
+                all = false;
+            } else if (secrets.stream().noneMatch(known -> known.source().equals(secret.source())
+                    && java.util.Objects.equals(known.text(), secret.text())
+                    && java.util.Arrays.equals(known.bytes(), secret.bytes()))) {
+                secrets.add(secret);
+            }
+        }
+        return all;
+    }
+
+    private static List<Redactor.Needle> needles(List<Secret> secrets) {
+        List<Redactor.Needle> needles = new ArrayList<>();
+        for (Secret secret : secrets) {
+            needles.add(secret.binary() ? Redactor.Needle.bytes(secret.source(), secret.bytes())
+                    : Redactor.Needle.text(secret.source(), secret.text()));
+        }
+        return needles;
+    }
+
+    /**
      * The dumps in {@code folder}, redacted where they lie: once, or - with
      * {@code watch} - every dump that is finished there from now on, until the
      * process is stopped. 0 when every dump taken was redacted, 2 otherwise.
@@ -348,22 +376,24 @@ public final class HeapCheck {
             System.err.println("no folder at " + folder);
             return 2;
         }
-        List<Redactor.Needle> needles = new ArrayList<>();
-        for (Path file : secretFiles) {
-            Secret secret = Secret.read(file, file);
-            if (secret == null) {
-                return 2;
-            }
-            needles.add(secret.binary() ? Redactor.Needle.bytes(file.toString(), secret.bytes())
-                    : Redactor.Needle.text(file.toString(), secret.text()));
+        List<Secret> secrets = new ArrayList<>();
+        if (!readInto(secrets, secretFiles)) {
+            return 2;
         }
-        DumpFolder.Settings settings = new DumpFolder.Settings(needles, discover, ignore,
-                deleteUnredactable);
+        DumpFolder.Settings settings = new DumpFolder.Settings(needles(secrets), discover,
+                ignore, deleteUnredactable);
         if (watch) {
             System.out.println("watching " + folder + " every " + interval.toSeconds()
                     + "s: a finished heap dump or recording is redacted next to itself "
                     + "and deleted");
-            DumpFolder.Watch watching = DumpFolder.watch(folder, settings, interval,
+            // Read again for every dump: a secret is rotated while this runs, and the dump of
+            // that hour may hold the old one, the new one or both. A file that cannot be read
+            // at the moment is said, and looked for as it was.
+            DumpFolder.Watch watching = DumpFolder.watch(folder, name -> false, () -> {
+                readInto(secrets, secretFiles);
+                return new DumpFolder.Settings(needles(secrets), discover, ignore,
+                        deleteUnredactable);
+            }, interval,
                     outcome -> (outcome.ok() ? System.out : System.err)
                             .println(outcome.describe()));
             Runtime.getRuntime().addShutdownHook(new Thread(watching::close));

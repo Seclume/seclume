@@ -59,6 +59,9 @@ class OracleDateFieldsTest {
                         continue;
                     }
                     taken++;
+                    if (fields.getYear() < 1) {
+                        continue;                     // Timestamp.valueOf reads no such text
+                    }
                     String text = OracleDate.toText(in, 0, bytes.length);
                     Timestamp expected = Timestamp.valueOf(text);
                     Timestamp direct = Timestamp.valueOf(fields);
@@ -75,13 +78,17 @@ class OracleDateFieldsTest {
     }
 
     @Test
-    void whatTheTextHasToSayGoesTheGeneralWay() {
-        // The 31st of February, month 13, a BC year, and lengths that are not a DATE or a TIMESTAMP.
+    void whatTheTextHasToSayGoesTheGeneralWay() throws java.sql.SQLException {
+        // The 31st of February, month 13, and lengths that are not a DATE or a TIMESTAMP.
         assertNull(OracleDate.localDateTime(MemorySegment.ofArray(new byte[] {120, 126, 2, 31, 1, 1, 1}), 0, 7));
         assertNull(OracleDate.localDateTime(MemorySegment.ofArray(new byte[] {120, 126, 13, 1, 1, 1, 1}), 0, 7));
-        assertNull(OracleDate.localDateTime(MemorySegment.ofArray(new byte[] {99, 100, 1, 1, 1, 1, 1}), 0, 7));
         assertNull(OracleDate.localDateTime(MemorySegment.ofArray(new byte[] {120, 126, 1, 1, 1, 1, 1, 0, 0}), 0, 9));
         assertNull(OracleDate.localDateTime(MemorySegment.ofArray(new byte[13]), 0, 13));
+        // The Ides of March of 44 BC: java.time's year -43, for it has a year 0.
+        byte[] ides = {100, 56, 3, 15, 1, 1, 1};
+        assertEquals(LocalDateTime.of(-43, 3, 15, 0, 0), OracleDate.localDateTime(
+                MemorySegment.ofArray(ides), 0, 7));
+        assertEquals("-0043-03-15 00:00:00", OracleDate.toText(MemorySegment.ofArray(ides), 0, 7));
         assertEquals(LocalDateTime.of(2026, 9, 24, 13, 14, 15, 123_000_000), OracleDate.localDateTime(
                 MemorySegment.ofArray(new byte[] {120, 126, 9, 24, 14, 15, 16, 7, 84, (byte) 0xd4, (byte) 0xc0}), 0, 11));
     }

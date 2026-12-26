@@ -38,6 +38,12 @@ class DriverOptionsTest {
     }
 
     @Test
+    void theSecretManagersTrustIsAnOption() {
+        assertEquals("secret-tlsRootCert", DriverOptions.meant("secret-tlsRootCrt"));
+        assertEquals("secret-tlsPin", DriverOptions.meant("secret-tlsPinn"));
+    }
+
+    @Test
     void whatTheSecretProvidersAndClientCertificatesReadIsNotMisspelt() {
         for (String name : List.of("aad", "account", "address", "audience", "auth-method",
                 "auth-mount", "auth-role", "azure-client-id", "azure-resource", "cipher-provider",

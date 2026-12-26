@@ -164,6 +164,11 @@ public final class MyParameters {
         if (value instanceof byte[] || value instanceof UUID) {
             return MyTypes.BLOB;
         }
+        if (value instanceof BigDecimal) {
+            // As a text it was compared as one: MySQL turns both sides into a double then, and
+            // two decimals that differ in the seventeenth digit were the same.
+            return MyTypes.NEWDECIMAL;
+        }
         return MyTypes.VAR_STRING;
     }
 

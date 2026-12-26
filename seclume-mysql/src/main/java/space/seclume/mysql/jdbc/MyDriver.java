@@ -66,7 +66,8 @@ public final class MyDriver implements Driver {
                 .rewriteBatchedInserts(MyUrl.rewriteBatchedInserts(url, properties))
                 .timeZone(zone)
                 .zeroDates(zeroDates)
-                .sessionVariables(variables);
+                .sessionVariables(variables)
+                .loggedIn();
     }
 
     @Override

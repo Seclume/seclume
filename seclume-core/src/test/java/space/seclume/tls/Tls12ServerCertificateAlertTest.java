@@ -72,6 +72,25 @@ class Tls12ServerCertificateAlertTest {
     }
 
     @Test
+    void anEleventhCertificateIsRefused() {
+        ByteArrayOutputStream list = new ByteArrayOutputStream();
+        for (int i = 0; i < 11; i++) {
+            list.writeBytes(new byte[] {(byte) (leaf.length >>> 16), (byte) (leaf.length >>> 8),
+                    (byte) leaf.length});
+            list.writeBytes(leaf);
+        }
+        int size = list.size();
+        int body = size + 3;
+        Peer peer = new Peer(concat(new byte[] {Handshake.CERTIFICATE, (byte) (body >>> 16),
+                (byte) (body >>> 8), (byte) body, (byte) (size >>> 16), (byte) (size >>> 8),
+                (byte) size}, list.toByteArray()));
+        TlsProtocolException refused = assertThrows(TlsProtocolException.class,
+                () -> ClientHandshake.connectWithoutAuthenticating(peer, "db.example.com"));
+        assertEquals(TlsAlertException.BAD_CERTIFICATE, refused.alert(), refused.getMessage());
+        assertTrue(refused.getMessage().contains("more than 10"), refused.getMessage());
+    }
+
+    @Test
     void anEmptyListStaysADecodeError() {
         Peer peer = new Peer(new byte[] {Handshake.CERTIFICATE, 0, 0, 3, 0, 0, 0});
         TlsProtocolException refused = assertThrows(TlsProtocolException.class,

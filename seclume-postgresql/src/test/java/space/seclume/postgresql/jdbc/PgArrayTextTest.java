@@ -124,14 +124,16 @@ class PgArrayTextTest {
 
     @Test
     void malformedHexElementsAreRefusedInsteadOfTruncated() throws Exception {
+        // As PostgreSQL writes it in an array: the backslash of \\x twice, in quotes.
         for (String value : List.of("abc", "0g", "+1", "-1")) {
             SQLException error = assertThrows(SQLException.class,
-                    () -> new PgArray(PgOids.BYTEA_ARRAY, "{" + value + "}").getArray());
+                    () -> new PgArray(PgOids.BYTEA_ARRAY, "{\"\\\\x" + value + "\"}").getArray());
             assertEquals("22018", error.getSQLState());
         }
-        byte[][] decoded = (byte[][]) new PgArray(PgOids.BYTEA_ARRAY, "{aBcD,00}").getArray();
+        byte[][] decoded = (byte[][]) new PgArray(PgOids.BYTEA_ARRAY, "{\"\\\\xaBcD\",\"\\\\x00\",\"a\\\\000\"}").getArray();
         assertArrayEquals(new byte[] {(byte) 0xab, (byte) 0xcd}, decoded[0]);
         assertArrayEquals(new byte[] {0}, decoded[1]);
+        assertArrayEquals(new byte[] {'a', 0}, decoded[2]);      // bytea_output=escape
     }
 
     @Test

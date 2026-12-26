@@ -196,6 +196,7 @@ class OraStatement implements Statement, TtcResult.RowHandler {
         resultLimit = session.resultLimit();
         collectingSql = sql;
         closeResult();
+        generatedKeys = null;                 // of the execution before
         // The statement is the handler itself. A lambda here would capture a
         // one-element array for the block and another for the counter - three
         // objects per query, before the first row arrives.
@@ -208,6 +209,8 @@ class OraStatement implements Statement, TtcResult.RowHandler {
         int reuse = session.cursorFor(sql);
         // A fetch size means: bring one block, the rest stays in the cursor.
         streaming = blockSize() > 0;
+        keptRows = 0;
+        session.expectAtMost(maxRows);
         TtcResult result = session.query(sql, binds, this, reuse, 1, null,
                 session.columnsFor(sql), streaming);
         if (result.isFailure() && reuse != 0 && result.errorNumber() == STALE_DEFINE) {
@@ -223,6 +226,7 @@ class OraStatement implements Statement, TtcResult.RowHandler {
             session.forgetCursor(sql, result.cursorId());
             collected = null;
             collectedRows = 0;
+            session.expectAtMost(maxRows);
             result = session.query(sql, binds, this, 0, 1, null, java.util.List.of(),
                     streaming);
         }
@@ -239,6 +243,8 @@ class OraStatement implements Statement, TtcResult.RowHandler {
                     session.define(result.cursorId(), result.columns());
             collected = null;
             collectedRows = 0;
+            keptRows = 0;
+            session.expectAtMost(maxRows);
             result = session.query(sql, binds, this, result.cursorId(), 1, null, inline,
                     streaming);
         }
@@ -263,6 +269,7 @@ class OraStatement implements Statement, TtcResult.RowHandler {
             }
             throw failure(result);
         }
+        reading = streaming ? session.takeReading() : null;
         if (!result.implicitResults().isEmpty()) {
             readImplicitResults(result.implicitResults());
         }
@@ -342,6 +349,7 @@ class OraStatement implements Statement, TtcResult.RowHandler {
                   int iterations, space.seclume.oracle.net.TtcQuery.Rows rows)
             throws SQLException {
         checkOpen();
+        generatedKeys = null;                 // of the execution before
         OracleSession session = connection.session();
         closeResult();
         collected = null;
@@ -377,9 +385,10 @@ class OraStatement implements Statement, TtcResult.RowHandler {
         if (collected == null) {
             collected = blockFor(row.columns());
         }
-        if (maxRows == 0 || collectedRows < maxRows) {
+        if (maxRows == 0 || keptRows < maxRows) {
             collected.append(row);
             collectedRows++;
+            keptRows++;
             // One comparison against a field that is zero when nothing is
             // configured - and the difference between an error that names the
             // query and an OutOfMemoryError that names nothing.
@@ -688,10 +697,28 @@ class OraStatement implements Statement, TtcResult.RowHandler {
 
     /** Whether {@link #fetchNextBlock} may still bring rows - the server has not said the result ended. */
     boolean mayFetchNextBlock() throws SQLException {
-        if (!streaming || block == null) {
-            return false;
+        return reading != null && block != null && (maxRows == 0 || keptRows < maxRows);
+    }
+
+    /** What the server still has of this statement's result, or {@code null}. */
+    private OracleSession.Reading reading;
+
+    /** The rows of this result handed out so far, over all its blocks - see setMaxRows. */
+    private int keptRows;
+
+    /** The same, by the result set that is closed. */
+    void endReading(OraResultSet closed) {
+        if (closed == resultSet) {
+            endReading();
         }
-        return connection.session().hasMoreRows();
+    }
+
+    /** Nobody reads the rest: its cursor is free for the next execution of the text. */
+    void endReading() {
+        if (reading != null) {
+            reading.end();
+            reading = null;
+        }
     }
 
     /**
@@ -702,24 +729,25 @@ class OraStatement implements Statement, TtcResult.RowHandler {
      * whole result.
      */
     boolean fetchNextBlock() throws SQLException {
-        if (!streaming || block == null) {
+        if (!mayFetchNextBlock()) {
+            endReading();
             return false;
         }
         OracleSession session = connection.session();
-        if (!session.hasMoreRows()) {
-            return false;
-        }
         collected = block;
         collectedRows = 0;
         block.reset(block.columns());
         try {
-            TtcResult more = session.fetchMore(session.openCursor(), fetchSize, this,
-                    block.columns());
+            TtcResult more = session.fetchMore(reading,
+                    fetchSize > 0 ? fetchSize : FETCH_ROWS, this, block.columns());
             if (more.isFailure()) {
                 throw failure(more);
             }
         } finally {
             collected = null;
+            if (!reading.hasMore()) {
+                reading = null;
+            }
         }
         return block.rowCount() > 0;
     }
@@ -763,6 +791,7 @@ class OraStatement implements Statement, TtcResult.RowHandler {
             resultSet.discard();
             resultSet = null;
         }
+        endReading();
         block = null;
     }
 
