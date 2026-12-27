@@ -44,6 +44,9 @@ Everything merged since the last release, in full - each pull request adds its e
   as often. **Redis: `timeout=0` means none with Lettuce as well**, and `connectTimeout=0` is refused.
 - **NATS and RabbitMQ connect to the hosts of the URL.** Name others the application passes, or the cluster tells of, in
   `cluster-hosts=`. An IP address with the URL's port is the URL's host, with another port it is another broker.
+- **PostgreSQL arrays: an element that does not fit the number asked for is refused** (`22003`) when it is read from
+  `Array.getResultSet()`. `getLong` on a `numeric` of 18446744073709551621 returned 5, and a `float8` past the range its
+  limit. `getBoolean` is true for 0.1, and the metadata names the element's own Java class.
 - **PostgreSQL: a `COPY FROM STDIN` in a prepared batch of several rows is refused** (`0A000`) before anything is sent. It
   cost the connection.
 - **Mail: a connect to another host, port or user than the URL's is refused**, and so is `sasl.authorizationid`. The
@@ -268,6 +271,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Hand-over: a server with `autocommit=0`, a pool that adopts before it has a connection, a PostgreSQL session between two
   transactions, and its catalog.** Behind a transaction pooler it keeps its isolation level and read-only. On MySQL the
   pool goes back to the server's isolation level and not to the driver's guess. `commit()` with `readYourWrites` leaves no transaction open.
+- **PostgreSQL arrays: `java.time` reads keep what the server sent**: microseconds, offsets, and local times in the hour a
+  clock change skips. A slice with a count up to `Integer.MAX_VALUE` ends at the last element.
 - **PostgreSQL: after a rollback to a savepoint that is gone the work stays in its transaction.** A `COPY` in a prepared batch
   is refused, and the reason of a failure is not hidden behind `25P02`.
 - **MariaDB Enterprise is known as MariaDB.**

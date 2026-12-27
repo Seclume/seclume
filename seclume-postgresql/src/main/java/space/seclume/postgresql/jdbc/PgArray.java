@@ -71,7 +71,7 @@ final class PgArray implements java.sql.Array {
     public Object getArray(long index, int count) throws SQLException {
         List<Object> all = elements();
         int from = checkedStart(index, all.size());
-        return build(all, from, Math.min(from + Math.max(count, 0), all.size()));
+        return build(all, from, endOfSlice(from, count, all.size()));
     }
 
     @Override
@@ -94,7 +94,7 @@ final class PgArray implements java.sql.Array {
     public ResultSet getResultSet(long index, int count) throws SQLException {
         List<Object> all = elements();
         int from = checkedStart(index, all.size());
-        return resultSet(all, from, Math.min(from + Math.max(count, 0), all.size()));
+        return resultSet(all, from, endOfSlice(from, count, all.size()));
     }
 
     @Override
@@ -175,14 +175,20 @@ final class PgArray implements java.sql.Array {
 
     private ResultSet resultSet(List<Object> level, int from, int to) throws SQLException {
         List<Object[]> rows = new ArrayList<>(to - from);
+        Class<?> valueClass = componentType();
         for (int i = from; i < to; i++) {
             Object value;
             if (level.get(i) instanceof List<?> inner) {
                 @SuppressWarnings("unchecked")
                 List<Object> nested = (List<Object>) inner;
                 value = build(nested, 0, nested.size());
+                valueClass = value.getClass();
             } else {
-                value = convert((String) level.get(i));
+                String text = (String) level.get(i);
+                value = convert(text);
+                if (value instanceof java.util.Date decoded) {
+                    value = new ListResultSet.TemporalValue(decoded, text);
+                }
             }
             rows.add(new Object[] {(long) (i + 1), value});
         }
@@ -190,7 +196,7 @@ final class PgArray implements java.sql.Array {
                 new String[] {"INDEX", "VALUE"},
                 new int[] {Types.BIGINT, getBaseType()},
                 new String[] {"int8", getBaseTypeName()},
-                rows);
+                rows, new Class<?>[] {Long.class, valueClass});
     }
 
     private Class<?> componentType() {
@@ -257,6 +263,10 @@ final class PgArray implements java.sql.Array {
         int length = (int) text.byteSize();
         return value.startsWith("\\x") ? ByteaText.hex(text, 2, length - 2)
                 : ByteaText.escaped(text, 0, length);
+    }
+
+    private static int endOfSlice(int from, int count, int size) {
+        return from + Math.clamp(count, 0, size - from);
     }
 
     private static int checkedStart(long index, int size) throws SQLException {

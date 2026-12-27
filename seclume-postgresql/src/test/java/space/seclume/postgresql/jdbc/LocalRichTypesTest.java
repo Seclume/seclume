@@ -80,6 +80,55 @@ class LocalRichTypesTest {
     // ---- arrays -----------------------------------------------------------
 
     @Test
+    void typedArrayTimestampsMatchScalarColumnsAcrossTimeZones() throws SQLException {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            statement.execute("set time zone 'Asia/Kathmandu'");
+            try (ResultSet rows = statement.executeQuery("""
+                    select local_value, array[local_value], instant_value, array[instant_value]
+                    from (values (timestamp '2026-03-29 02:30:00.123456',
+                                  timestamptz '1999-12-31 23:59:59.999999+02')) t(local_value, instant_value)
+                    """)) {
+                assertTrue(rows.next());
+                try (ResultSet local = rows.getArray(2).getResultSet();
+                     ResultSet instant = rows.getArray(4).getResultSet()) {
+                    assertTrue(local.next());
+                    assertTrue(instant.next());
+                    assertEquals(rows.getObject(1, java.time.LocalDateTime.class),
+                            local.getObject(2, java.time.LocalDateTime.class));
+                    assertEquals(rows.getObject(3, java.time.OffsetDateTime.class),
+                            instant.getObject(2, java.time.OffsetDateTime.class));
+                    assertEquals(rows.getTimestamp(3), instant.getObject(2));
+                }
+            }
+        }
+    }
+
+    @Test
+    void slicedNumericArrayRejectsOverflowAndPreservesTheNextRow() throws SQLException {
+        try (Connection connection = connect();
+             Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery(
+                     "select array[0, 18446744073709551621, -3.75]::numeric[]")) {
+            assertTrue(rows.next());
+            Array array = rows.getArray(1);
+            BigDecimal large = new BigDecimal("18446744073709551621");
+            assertArrayEquals(new BigDecimal[] {large, new BigDecimal("-3.75")},
+                    (BigDecimal[]) array.getArray(2, Integer.MAX_VALUE));
+            try (ResultSet elements = array.getResultSet(2, Integer.MAX_VALUE)) {
+                assertTrue(elements.next());
+                assertEquals("22003", assertThrows(SQLException.class,
+                        () -> elements.getObject("VALUE", Long.class)).getSQLState());
+                assertEquals(large, elements.getBigDecimal(2));
+                assertTrue(elements.next());
+                assertEquals(-3, elements.getLong(2));
+                assertFalse(elements.next());
+            } finally {
+                array.free();
+            }
+        }
+    }
+
+    @Test
     void readsAnArrayOfEveryElementTypeItClaims() throws Exception {
         try (Connection connection = connect();
              Statement statement = connection.createStatement();

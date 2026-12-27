@@ -21,9 +21,17 @@ import java.util.List;
  */
 public final class ListResultSet extends ReadOnlyResultSet {
 
+    /**
+     * The untyped JDBC value and the original fields for typed reads. Going back
+     * through Time or Timestamp loses fractions, offsets and times in a DST gap.
+     */
+    public record TemporalValue(java.util.Date decoded, String text) {
+    }
+
     private final String[] names;
     private final int[] sqlTypes;
     private final String[] typeNames;
+    private final Class<?>[] columnClasses;
     private final List<Object[]> rows;
     private Object[] current;
 
@@ -33,14 +41,22 @@ public final class ListResultSet extends ReadOnlyResultSet {
         this.names = new String[0];
         this.sqlTypes = new int[0];
         this.typeNames = new String[0];
+        this.columnClasses = null;
         this.rows = List.of();
     }
 
     public ListResultSet(String[] names, int[] sqlTypes, String[] typeNames, List<Object[]> rows) {
+        this(names, sqlTypes, typeNames, rows, null);
+    }
+
+    /** Declared element classes stay available even when a slice contains only nulls. */
+    public ListResultSet(String[] names, int[] sqlTypes, String[] typeNames, List<Object[]> rows,
+                         Class<?>[] columnClasses) {
         super(null);
         this.names = names;
         this.sqlTypes = sqlTypes;
         this.typeNames = typeNames;
+        this.columnClasses = columnClasses;
         this.rows = rows;
     }
 
@@ -66,12 +82,30 @@ public final class ListResultSet extends ReadOnlyResultSet {
 
     @Override
     protected String stringAt(int column) {
-        return String.valueOf(current[column]);
+        Object value = current[column];
+        return value instanceof TemporalValue temporal ? temporal.text() : String.valueOf(value);
     }
 
     @Override
     protected long longAt(int column) throws SQLException {
         Object value = current[column];
+        if (value instanceof BigDecimal decimal) {
+            return TextNumber.whole(decimal);
+        }
+        if (value instanceof java.math.BigInteger integer) { // seclume-allow: an already decoded JDBC array element
+            return TextNumber.whole(new BigDecimal(integer));
+        }
+        if (value instanceof Double || value instanceof Float) {
+            double real = ((Number) value).doubleValue();
+            // Long.MAX_VALUE itself rounds up to 2^63 as a double.
+            if (!(real >= -0x1p63 && real < 0x1p63)) {
+                throw new NumberOutOfRange("out of range for a long");
+            }
+            return (long) real;
+        }
+        if (value instanceof Boolean flag) {
+            return flag ? 1 : 0;
+        }
         if (value instanceof Number number) {
             return number.longValue();
         }
@@ -112,8 +146,11 @@ public final class ListResultSet extends ReadOnlyResultSet {
         if (value instanceof Boolean flag) {
             return flag;
         }
+        if (value instanceof BigDecimal decimal) {
+            return decimal.signum() != 0;
+        }
         if (value instanceof Number number) {
-            return number.longValue() != 0;
+            return number.doubleValue() != 0;
         }
         String text = String.valueOf(value);
         return text.equalsIgnoreCase("t") || text.equalsIgnoreCase("true")
@@ -122,7 +159,8 @@ public final class ListResultSet extends ReadOnlyResultSet {
 
     @Override
     protected Object objectAt(int column) {
-        return current[column];
+        Object value = current[column];
+        return value instanceof TemporalValue temporal ? temporal.decoded() : value;
     }
 
     @Override
@@ -174,6 +212,9 @@ public final class ListResultSet extends ReadOnlyResultSet {
 
         @Override
         public String getColumnClassName(int column) {
+            if (columnClasses != null) {
+                return columnClasses[column - 1].getName();
+            }
             return switch (sqlTypes[column - 1]) {
                 case Types.BIGINT, Types.INTEGER -> Long.class.getName();
                 case Types.DOUBLE, Types.REAL -> Double.class.getName();

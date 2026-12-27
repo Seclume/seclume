@@ -914,21 +914,12 @@ public interface OutParameters extends CallableStatement {
 
     /** The whole part of {@code value}, or a refusal if it does not fit a long. */
     private static long whole(BigDecimal value, int index) throws SQLException {
-        // Digits before the point are counted before setScale, which for
-        // "1e999999999" - or "1e-999999999" - would first work with all of them.
-        int digits = value.precision() - value.scale();
-        if (digits <= 0) { // mutation-equivalent: at 0 digits, setScale below gives 0 as well
-            return 0;                             // below one in size: no whole part
+        try {
+            return TextNumber.whole(value);
+        } catch (NumberOutOfRange tooLarge) {
+            throw new java.sql.SQLDataException("parameter " + index + " holds a number that "
+                    + "does not fit a long - read it with getBigDecimal", "22003", tooLarge);
         }
-        if (digits <= 19) {
-            try {
-                return value.setScale(0, java.math.RoundingMode.DOWN).longValueExact();
-            } catch (ArithmeticException tooLarge) {
-                // nineteen digits, and still past Long.MAX_VALUE - refused below
-            }
-        }
-        throw new java.sql.SQLDataException("parameter " + index + " holds a number that "
-                + "does not fit a long - read it with getBigDecimal", "22003");
     }
 
     private static double parseDouble(String text, int index) throws SQLException {

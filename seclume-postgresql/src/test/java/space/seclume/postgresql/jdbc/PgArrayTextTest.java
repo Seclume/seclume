@@ -2,9 +2,13 @@ package space.seclume.postgresql.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigDecimal;
+import java.sql.SQLDataException;
 import java.sql.SQLException;
 import java.util.List;
 
@@ -134,6 +138,116 @@ class PgArrayTextTest {
         assertArrayEquals(new byte[] {(byte) 0xab, (byte) 0xcd}, decoded[0]);
         assertArrayEquals(new byte[] {0}, decoded[1]);
         assertArrayEquals(new byte[] {'a', 0}, decoded[2]);      // bytea_output=escape
+    }
+
+    @Test
+    void largeSliceCountsStopAtTheLastElementWithoutWrapping() throws SQLException {
+        PgArray array = new PgArray(PgOids.INT4_ARRAY, "{42,NULL,-7}");
+        assertArrayEquals(new Integer[] {null, -7}, (Integer[]) array.getArray(2, Integer.MAX_VALUE));
+        assertArrayEquals(new Integer[0], (Integer[]) array.getArray(4, Integer.MAX_VALUE));
+        try (var rows = array.getResultSet(2, Integer.MAX_VALUE)) {
+            assertTrue(rows.next());
+            assertEquals(2, rows.getInt("INDEX"));
+            assertNull(rows.getObject("VALUE"));
+            assertTrue(rows.next());
+            assertEquals(-7, rows.getInt("VALUE"));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void arrayMetadataMatchesTheValueEvenForNullsAndNestedArrays() throws SQLException {
+        for (PgArray array : List.of(new PgArray(PgOids.INT2_ARRAY, "{1}"),
+                new PgArray(PgOids.INT4_ARRAY, "{1}"), new PgArray(PgOids.FLOAT4_ARRAY, "{1.5}"),
+                new PgArray(PgOids.INT4_ARRAY, "{{1,2},{3,4}}"),
+                new PgArray(PgOids.BOOL_ARRAY, "{t}"), new PgArray(PgOids.TEXT_ARRAY, "{abc}"))) {
+            try (var rows = array.getResultSet()) {
+                var meta = rows.getMetaData();
+                assertTrue(rows.next());
+                assertEquals(Long.class.getName(), meta.getColumnClassName(1));
+                assertEquals(rows.getObject(2).getClass().getName(), meta.getColumnClassName(2));
+            }
+        }
+        try (var rows = new PgArray(PgOids.UUID_ARRAY, "{NULL}").getResultSet()) {
+            assertEquals(java.util.UUID.class.getName(), rows.getMetaData().getColumnClassName(2));
+        }
+    }
+
+    @Test
+    void typedArrayReadsKeepTemporalFieldsThatJdbcObjectsCannotRepresent() throws SQLException {
+        var times = new PgArray(PgOids.TIME_ARRAY, "{12:34:56.123456}");
+        try (var rows = times.getResultSet()) {
+            assertTrue(rows.next());
+            assertEquals(java.sql.Time.class, rows.getObject(2).getClass());
+            assertEquals(java.time.LocalTime.parse("12:34:56.123456"),
+                    rows.getObject(2, java.time.LocalTime.class));
+        }
+        var zoned = new PgArray(PgOids.TIMETZ_ARRAY, "{12:34:56.123456+05:45}");
+        try (var rows = zoned.getResultSet()) {
+            assertTrue(rows.next());
+            assertEquals(java.time.OffsetTime.parse("12:34:56.123456+05:45"),
+                    rows.getObject(2, java.time.OffsetTime.class));
+        }
+        try (var rows = new PgArray(PgOids.DATE_ARRAY, "{infinity,-infinity}").getResultSet()) {
+            assertTrue(rows.next());
+            assertEquals(java.time.LocalDate.MAX, rows.getObject(2, java.time.LocalDate.class));
+            assertTrue(rows.next());
+            assertEquals(java.time.LocalDate.MIN, rows.getObject(2, java.time.LocalDate.class));
+        }
+    }
+
+    @Test
+    void numericTruthDoesNotDependOnTheLowBitsOfTheWholePart() throws SQLException {
+        var decimals = new PgArray(PgOids.NUMERIC_ARRAY, "{0.1,18446744073709551616,1e-500,0}");
+        try (var rows = decimals.getResultSet()) {
+            for (boolean expected : new boolean[] {true, true, true, false}) {
+                assertTrue(rows.next());
+                assertEquals(expected, rows.getBoolean(2));
+            }
+        }
+        try (var rows = new PgArray(PgOids.BOOL_ARRAY, "{t,f}").getResultSet()) {
+            assertTrue(rows.next());
+            assertEquals(1, rows.getInt(2));
+            assertTrue(rows.next());
+            assertEquals(0, rows.getInt(2));
+        }
+    }
+
+    @Test
+    void floatingPointValuesDoNotSaturateWhenReadAsLongs() throws SQLException {
+        var array = new PgArray(PgOids.FLOAT8_ARRAY, "{-0.5,-9223372036854775808,9223372036854775808,"
+                + "-1e30,NaN,Infinity,-Infinity}");
+        try (var rows = array.getResultSet()) {
+            assertTrue(rows.next());
+            assertTrue(rows.getBoolean(2));
+            assertEquals(0, rows.getLong(2));
+            assertTrue(rows.next());
+            assertEquals(Long.MIN_VALUE, rows.getLong(2));
+            for (int i = 0; i < 5; i++) {
+                assertTrue(rows.next());
+                assertEquals("22003", assertThrows(SQLDataException.class,
+                        () -> rows.getLong(2)).getSQLState());
+            }
+        }
+    }
+
+    @Test
+    void numericElementsOutsideLongRangeRemainReadableAsDecimals() throws SQLException {
+        var values = List.of("18446744073709551621", "9223372036854775808", "-9223372036854775809");
+        PgArray array = new PgArray(PgOids.NUMERIC_ARRAY, "{" + String.join(",", values) + ",NULL}");
+        try (var rows = array.getResultSet()) {
+            for (String value : values) {
+                assertTrue(rows.next());
+                assertEquals("22003", assertThrows(SQLDataException.class,
+                        () -> rows.getLong(2)).getSQLState());
+                assertEquals("22003", assertThrows(SQLDataException.class,
+                        () -> rows.getObject("VALUE", Integer.class)).getSQLState());
+                assertEquals(new BigDecimal(value), rows.getBigDecimal(2));
+            }
+            assertTrue(rows.next());
+            assertEquals(0, rows.getLong(2));
+            assertTrue(rows.wasNull());
+        }
     }
 
     @Test
