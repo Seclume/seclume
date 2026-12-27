@@ -1657,6 +1657,72 @@ writing dates and decimals as text. pgjdbc asks for them in binary.
 - SQL Server and Oracle ran in CI only. Windows and macOS code was not looked at.
 - MongoDB, the rest of messaging and admission, the framework modules and the tools were not read in this round.
 
+## Round 26 - 27 December 2026
+
+What round 25 had left: messaging, admission, Kubernetes, cloud, keys, the protocols, both MongoDB modules, logging,
+heap dumps, R2DBC, the Spring Boot starter and `seclume-verify`, read line by line. Beside that passwords with every
+sign a URL has a use for were put into the URLs these modules read, and looked for in what they print and throw.
+
+| # | Component | Finding | Severity |
+|---|---|---|---|
+| 1 | All four drivers | `tlsPin` and `tlsRootCert` behind a `#` were dropped, while the drivers take a `#` for a part of its value. With `user=app#1&tls=require&tlsPin=...` the connection was one to anybody. `--print-pin` and the list of weakened settings read the URL the same way. | medium |
+| 2 | Clients: NATS, RabbitMQ, LDAP, mail, HTTP, search, Kubernetes | The same with everything behind a `#`, a pin among it. | medium |
+| 3 | The same, Redis, MongoDB, secret URIs | The JDK's message for a URL it cannot read is the URL: a `%` or `^` in a password left in it put it into the log. Ports, times and providers that are none were quoted too, in the JDBC drivers `provider=file;password=...`. | medium |
+| 4 | LDAP | The answer to a second bind on a connection was not searched for the password: JNDI's reader waits in its read before that bind goes out. | medium |
+| 5 | SPIFFE | `peer-ids=` with nothing behind it, as a placeholder leaves it, let in every workload of the trust domain. | medium |
+| 6 | Admission webhook | No bound on containers and names: one request of 270 KB, without a login, took the 192 MB heap the chart gives, one of 370 KB 35.6 s. | medium |
+| 7 | Tracing | A statement with a capital dotted I in a quoted name ended in an exception after it had run: a place found in the lower-cased text, which is longer, was used in the other. | medium |
+| 8 | R2DBC | The `options` string could set `endpoint=` and the like, which say where a secret is asked for. | low |
+| 9 | MongoDB | A password was taken where its option was spelt `Password=`, `pwd=` or `token=`, and went into the driver's connection string. | low |
+| 10 | Starter | A password in Spring Boot's own address beside seclume's URL was passed over without a scheme, as RabbitMQ writes it, or as a list in YAML; `spring.ldap.password` always. | low |
+| 11 | `seclume-verify`, all drivers | A password not escaped in a vendor's URL was printed from its own `@` (Oracle), `&` or `?` on. | low |
+| 12 | Log masking | An `OutOfMemoryError` at one reading ended the schedule: no rotated secret was looked for after it. | low |
+| 13 | Mail, LDAP, MongoDB | A line break in what a server says began a line of its own in the log. | low |
+| 14 | MONGODB-AWS | The host a server names was signed with whatever was in it, line breaks included. | low |
+| 15 | Starter | No pool for a container without a password (PostgreSQL with `trust`), and none for a URL with a `#`: the limit on results was put in front of it. | low |
+| 16 | Starter | `allowPublicKeyRetrieval=true`, documented as weakened, was not named at the start, nor was `seclume.ssh.allow-unknown-hosts=true`. | low |
+
+Each has a test that fails without the fix. Those of the starter, R2DBC and Kubernetes ran here against small stand-ins for
+Spring, `r2dbc-spi` and the Kubernetes client, which this machine did not have; CI is the first to run them as they are.
+
+### Speed
+
+Redacting a heap dump looks for further places of every token found. Tokens of one issuer begin alike, and each was compared
+with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1.2 s.
+
+### Open
+
+- **LDAP with Kerberos:** a second bind on a connection. JNDI's reader can take the server's answer; the login then ends
+  with its time limit only, and with `timeout=0` never.
+- **R2DBC:** a subscriber that cancels while a new connection is given its `lockWaitTimeout` or `statementTimeout` leaves that
+  connection open. A `Blob` or `Clob` bound to a parameter that stands in the statement twice is read twice. Both by reading:
+  Reactor was not here.
+- **AWS:** S3 and STS may answer a wrong signature with the request they had, the session token in it.
+  `SessionTokenSocket` does not search answers.
+- **AWS:** endpoints outside of `amazonaws.com` (China, the European Sovereign Cloud) have to be named. A presigned request
+  that signs its payload and has none is signed as `UNSIGNED-PAYLOAD`.
+- **Jedis:** `SeclumeRedisSocketFactory` has the password's length on the heap, and quotes Redis' answer as it comes.
+- **Refused URLs:** what stands behind a `&`, `;`, `,` or `)` of a password that is not escaped is still shown by the drivers. An
+  option without a value looks the same, and those are shown on purpose.
+- **MongoDB:** a misspelt option (`tlsPinn=`) goes to the driver, which only warns.
+- **Kafka:** a consumer whose key deserializer is not wrapped reads the values of records without a key under any key.
+
+### Reviewed, nothing found
+
+- Messaging: the AMQP, NATS and RESP writers, the reply guards, all Kafka classes. Admission: the server and its JSON.
+- Cloud: signing, credential sources, presigning, Azure's and Google's keys. Keys: all but number 5.
+- Protocols: SMTP, IMAP and POP3, SASL, SSH. MongoDB: the whole of `seclume-mongodb`; of the driver `Indexes`, `Bsons`,
+  `EncryptedFields`, `SeclumeDatabase` and the DNS lookup.
+- `SecretMasker` and the logging adapters. Heap dumps: redaction, discovery, attribution, recordings, the watched folder.
+- R2DBC: statements, results, rows, lanes. `seclume-verify`: the report, `--doctor`, `--policy`, `--split`, `--audit-verify`.
+
+### Not covered
+
+- Of the MongoDB driver `Topology`, `OpMsg`, `ServerPool`, `LogicalSession` and the reactive classes; of the starter
+  `SeclumeProperties` and the smaller configurations; the first half of `Migrate`, and `FrameworkMatrix`.
+- No broker, mail server, directory, cloud or cluster was run. The clients spoke to scripts.
+- Micronaut, Quarkus, Helidon, JPA and `seclume-heapcheck` were not read in this round.
+
 ## The next review
 
 ### Earlier backlog
@@ -1664,11 +1730,11 @@ writing dates and decimals as text. pgjdbc asks for them in binary.
 `SeclumeCollection`, `Iterables` and `BatchCursor` of `seclume-mongodb-driver` have been
 read line by line since (findings 29 to 31, each shown failing in the build by its test
 before the fix), except the overloads of `find`, `aggregate`, `distinct` and `watch` that
-only pass their arguments on. Not read line by line in this round: `Indexes`, `Bsons`,
-`SeclumeDatabase` and `EncryptedFields` of that driver. A
+only pass their arguments on. `Indexes`, `Bsons`, `SeclumeDatabase` and `EncryptedFields` of
+that driver were read in round 26. A
 round adds a section here, findings and the sound alike.
 
 After round 16: the open items of rounds 7, 14 and 15 above, and the modules not read in any
 round yet - `seclume-micronaut`, `seclume-helidon`, `seclume-mongodb-reactive`, the Spring
 Boot starter as a whole, and most of the SQL Server and PostgreSQL drivers. Round 21 read
-`seclume-micronaut`.
+`seclume-micronaut`, round 26 most of the starter.

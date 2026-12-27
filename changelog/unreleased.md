@@ -216,6 +216,19 @@ Everything merged since the last release, in full - each pull request adds its e
   `getSubString` still return up to the amount requested. Extending a truncated BLOB
   with a gap fills it with zeroes, just as on a new BLOB.
 
+- **Client URLs: a `#` is refused; write `%23`.** In the URLs of the NATS, RabbitMQ, LDAP, mail, HTTP, search and
+  Kubernetes clients all that stood behind one was dropped without a word. Times below 0 are refused in mail and
+  MongoDB URLs, and MongoDB takes no `Password=`, `pwd=`, `passwd=`, `pass=` or `token=` any more.
+- **SPIFFE: `peer-ids=` with nothing behind it is refused.** Leave it out to accept every workload of the trust domain.
+- **R2DBC: `options` takes no setting of a secret provider**, such as `endpoint=` or `auth-method=`. They go into the URL
+  by their own names.
+- **Admission webhook: a pod with more than 256 containers, or 256 names for them, is let through as it is**, with a
+  warning.
+- **Starter: more of Spring Boot's own passwords stop the start.** Beside `seclume.ldap.url` that is
+  `spring.ldap.password`, beside the RabbitMQ and Elasticsearch URLs an address with a password written without
+  `amqp://` or as a list in YAML.
+- **`seclume-verify --migrate` does not translate an Oracle URL with an `@` in a password that is not in quotes.**
+
 ## Fixes
 
 - **PostgreSQL: `setTimestamp` with a calendar stores the calendar's clock again.** Since parameters are sent with their types,
@@ -701,6 +714,30 @@ Everything merged since the last release, in full - each pull request adds its e
   written as the server spells them; in a database with a binary or a Turkish collation `getTables`, `getColumns`
   and the others ended in "Invalid object name 'information_schema.columns'". `LocalSqlServerTest`.
 
+- **JDBC URLs: a pin, a CA file or a `tls=off` behind a `#` counts.** To the drivers a `#` is a part of its value,
+  but `tlsPin` and `tlsRootCert` were looked for ahead of it only. With `?user=app#1&tls=require&tlsPin=...` the pin was
+  not checked. The starter's list of weakened settings and `--print-pin` read the URL the same way, and in the starter
+  no such data source started. `TrustChoicePinTest`, `WeakenedSettingsTest`, `ResultLimitDefaultTest`.
+- **No password from a client URL in a message.** The JDK's message for a URL it cannot read holds the whole URL: a `%` or
+  `^` in a password somebody had left in it put it into the log, with every client that takes one. A port, a time or a
+  provider that is none is not repeated either, nor is a secret that was put in place of its URI.
+  `ClientUrlTest`, `NatsUrlTest`, `RabbitUrlTest`, `LdapUrlTest`, `MailUrlTest`, `ApiUrlTest`, `RefusedMongoUrlTest`.
+- **`seclume-verify`: the rest of a password behind its own `@`, `&` or `?` is not printed.** It was, for vendors' URLs with a
+  password that is not escaped. The driver's refusal of an Oracle URL did the same. `VerifyTest`, `JdbcUrlRedactEdgeTest`.
+- **LDAP: a password that the server repeats is masked in the answer to every bind.** For a second bind on a connection
+  the answer was not searched. `EchoedBindPasswordTest`.
+- **Mail, LDAP, MongoDB: what a server says stays on one line of the log**, with its control characters escaped.
+  `ServerWordsTest`, `LdapWordsTest`.
+- **MONGODB-AWS signs for a host name only.** A server could name one with a line break in it.
+- **Admission webhook: a review with tens of thousands of containers no longer takes all memory** (270 KB were enough) or
+  half a minute (370 KB). `InjectionTest`.
+- **Log masking: rotated secrets are still looked for after an `OutOfMemoryError`** at one reading. `LogRedactionRetryTest`.
+- **Tracing: a statement with a capital dotted I in a quoted name failed after it had run.** `TracingTest`.
+- **Starter: a container without a password gets its pool.** Testcontainers and Docker Compose give none for PostgreSQL
+  with `trust`. `ConnectionDetailsTest`.
+- **Starter: `allowPublicKeyRetrieval=true` and `seclume.ssh.allow-unknown-hosts=true` are named among the weakened
+  settings.** The first was documented so.
+
 ## Secret manager
 
 - **Its own CA, or its key: `secret-tlsRootCert` and `secret-tlsPin`.** The database's `tlsRootCert` holds for the
@@ -892,6 +929,9 @@ Everything merged since the last release, in full - each pull request adds its e
   and one taken in among the free ones - `detach` and `adopt` for a connection nobody has borrowed. The lifetime
   counts from the login, not from the adoption; a login from before the pool's last rotation is refused, and so
   is every one where the credential ends. While a pool gives connections up it opens none ahead. `IdlePartingTest`.
+
+- **Redacting a heap dump with many tokens of one issuer.** Tokens that begin alike were compared each with each. A pass
+  over 32,000 of them takes 1.2 s, down from 38 s. `ManyEchoesTest`.
 
 ## Observability
 
