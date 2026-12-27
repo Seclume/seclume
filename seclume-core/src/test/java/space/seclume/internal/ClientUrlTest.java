@@ -35,8 +35,9 @@ class ClientUrlTest {
                         refused.getMessage());
             }
         }
-        assertEquals("no RabbitMQ URL", assertThrows(IllegalArgumentException.class,
-                () -> ClientUrl.of(null, "RabbitMQ")).getMessage());
+        assertEquals("the RabbitMQ URL is missing: it is null, and names no server",
+                assertThrows(IllegalArgumentException.class,
+                        () -> ClientUrl.of(null, "RabbitMQ")).getMessage());
     }
 
     @Test

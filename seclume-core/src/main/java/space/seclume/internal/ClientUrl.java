@@ -25,7 +25,7 @@ public final class ClientUrl {
      */
     public static URI of(String url, String kind) {
         if (url == null) {
-            throw new IllegalArgumentException("no " + kind + " URL");
+            throw new IllegalArgumentException("the " + kind + " URL is missing: it is null, and names no server");
         }
         URI uri;
         try {
