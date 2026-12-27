@@ -2,7 +2,6 @@ package space.seclume.logging;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.Arrays;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -13,43 +12,50 @@ import space.seclume.tck.StaticSecretProvider;
 /**
  * A line of 200,000 '&' made the masker look for the end of a character
  * reference from every '&' again - quadratic, seconds per line. It is read
- * once now. Measured as what linear means: twice the line, about twice the
- * time, not four times; and a bound on the line itself, with room for a slow
- * runner.
+ * once now. Measured as what linear means: a line takes about as long as its
+ * parts one after the other; and a bound on the time itself, with room for a
+ * slow runner.
  */
 @Timeout(120)
 class LinearMaskingTest {
 
-    private static long median(SecretMasker masker, String line) {
-        long[] took = new long[7];
-        for (int i = 0; i < took.length; i++) {
+    /**
+     * The fastest of seven rounds, each masking the line {@code times} times. The short line
+     * eight times against the long one once: about the same time where the work is linear,
+     * eight times the time where it is quadratic. One short line against one long one failed
+     * on a busy runner: the short one fits between two turns of another process, the long
+     * one never does.
+     */
+    private static long fastest(SecretMasker masker, String line, int times) {
+        long least = Long.MAX_VALUE;
+        for (int round = 0; round < 7; round++) {
             long started = System.nanoTime();
-            masker.mask(line);
-            took[i] = System.nanoTime() - started;
+            for (int i = 0; i < times; i++) {
+                masker.mask(line);
+            }
+            least = Math.min(least, System.nanoTime() - started);
         }
-        Arrays.sort(took);
-        return took[took.length / 2];
+        return least;
     }
 
     @Test
     void aLineOfAmpersandsStaysLinear() {
         try (SecretMasker masker = new SecretMasker(Map.of("db",
                 new StaticSecretProvider("linear-Pa55word")))) {
-            // Eight times the line: linear is about 8 times the time, quadratic
-            // 64. Twice the line put linear (2) and quadratic (4) so close that a
-            // busy CI runner's noise crossed the line between them.
+            // Eight times the line, not twice: that put linear and quadratic so
+            // close that a busy CI runner's noise crossed the line between them.
             String small = "&".repeat(100_000);
             String large = "&".repeat(800_000);
             for (int i = 0; i < 5; i++) {          // warm up, both sizes
                 masker.mask(small);
                 masker.mask(large);
             }
-            long once = median(masker, small);
-            long twice = median(masker, large);
-            assertTrue(once < 1_000_000_000L, "100,000 '&' took " + once / 1_000_000 + " ms");
-            assertTrue(twice < 20 * once + 5_000_000, "eight times the line took "
-                    + (double) twice / once + " times as long - not linear (" + once / 1_000_000
-                    + " ms, then " + twice / 1_000_000 + " ms)");
+            long parts = fastest(masker, small, 8);
+            long whole = fastest(masker, large, 1);
+            assertTrue(parts < 8_000_000_000L, "800,000 '&' took " + parts / 1_000_000 + " ms");
+            assertTrue(whole < 3 * parts + 5_000_000, "one line took " + (double) whole / parts
+                    + " times as long as its eighth eight times - not linear ("
+                    + whole / 1_000_000 + " ms against " + parts / 1_000_000 + " ms)");
         }
     }
 
@@ -96,11 +102,11 @@ class LinearMaskingTest {
                 masker.mask(small);
                 masker.mask(large);
             }
-            long once = median(masker, small);
-            long eight = median(masker, large);
-            assertTrue(eight < 20 * once + 5_000_000, "eight times the runs took "
-                    + (double) eight / once + " times as long - not linear (" + once / 1_000_000
-                    + " ms, then " + eight / 1_000_000 + " ms)");
+            long parts = fastest(masker, small, 8);
+            long whole = fastest(masker, large, 1);
+            assertTrue(whole < 3 * parts + 5_000_000, "one line took " + (double) whole / parts
+                    + " times as long as its eighth eight times - not linear ("
+                    + whole / 1_000_000 + " ms against " + parts / 1_000_000 + " ms)");
         }
     }
 }
