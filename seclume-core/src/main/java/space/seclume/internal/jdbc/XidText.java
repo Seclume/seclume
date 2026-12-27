@@ -8,7 +8,8 @@ import javax.transaction.xa.Xid;
  * <p>Two-phase commit needs a name the server can keep between the
  * {@code prepare} and the {@code commit} - across a crash of the application,
  * because that is the whole point. PostgreSQL takes that name as a string in
- * {@code PREPARE TRANSACTION}, MySQL as one in {@code XA START}. JTA hands out
+ * {@code PREPARE TRANSACTION}. The other drivers send the parts separately
+ * and only need this text for handover. JTA hands out
  * an {@link Xid} instead: a format id and two byte arrays.
  *
  * <p>So it is written as {@code formatId:gtrid:bqual}, the two arrays in
@@ -22,8 +23,8 @@ import javax.transaction.xa.Xid;
  */
 public final class XidText {
 
-    /** The longest name the servers accept - PostgreSQL stops at 200. */
-    public static final int MAX_LENGTH = 200;
+    /** A signed decimal int, two separators and both XA byte arrays in hex. */
+    public static final int MAX_LENGTH = 11 + 2 + 2 * (Xid.MAXGTRIDSIZE + Xid.MAXBQUALSIZE);
 
     private XidText() {
     }
@@ -36,7 +37,7 @@ public final class XidText {
         text.append(':');
         appendHex(text, xid.getBranchQualifier());
         if (text.length() > MAX_LENGTH) {
-            throw new IllegalArgumentException("this transaction id is too long for the server: "
+            throw new IllegalArgumentException("this transaction id exceeds the XA limit: "
                     + text.length() + " characters, at most " + MAX_LENGTH
                     + " - shorten the global transaction id");
         }

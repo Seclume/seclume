@@ -546,6 +546,10 @@ final class PooledConnection implements Connection,
      * shortly before its server went away goes out unchecked.
      */
     private <T> T call(SqlCall<T> action) throws SQLException {
+        return call(action, true);
+    }
+
+    private <T> T call(SqlCall<T> action, boolean repeatable) throws SQLException {
         checkOpen();
         set(USED, true);
         try {
@@ -554,7 +558,8 @@ final class PooledConnection implements Connection,
             if (!isConnectionFailure(e)) {
                 throw e;
             }
-            if (!canRenew()) {
+            if (!repeatable || space.seclume.TransactionResolutionUnknownException.SQL_STATE
+                    .equals(e.getSQLState()) || !canRenew()) {
                 set(BROKEN, true);
                 throw e;
             }
@@ -604,7 +609,8 @@ final class PooledConnection implements Connection,
      * the pool puts back, a {@code SET} it cannot - it never kept the text.
      */
     private boolean canRenew() {
-        if (is(RENEWED_ONCE) || is(TOO_MANY_STATEMENTS) || is(SAVEPOINT_STANDING) || is(WORK_SINCE_BOUNDARY)) {
+        if (is(BROKEN) || is(RENEWED_ONCE) || is(TOO_MANY_STATEMENTS)
+                || is(SAVEPOINT_STANDING) || is(WORK_SINCE_BOUNDARY)) {
             return false;
         }
         if (!pool.settings().isRenewBrokenConnections()) {
@@ -751,10 +757,14 @@ final class PooledConnection implements Connection,
     }
 
     private void run(SqlAction action) throws SQLException {
+        run(action, true);
+    }
+
+    private void run(SqlAction action, boolean repeatable) throws SQLException {
         call(c -> {
             action.run(c);
             return null;
-        });
+        }, repeatable);
     }
 
     @FunctionalInterface
@@ -852,12 +862,15 @@ final class PooledConnection implements Connection,
     @Override
     public void setAutoCommit(boolean autoCommit) throws SQLException {
         set(TOUCHED_AUTO_COMMIT, true);
-        run(c -> c.setAutoCommit(autoCommit));
-        // Either direction ends whatever was open: switching it on commits on
-        // every server we speak to, switching it off starts from nothing.
-        set(AUTO_COMMIT_ON, autoCommit);
-        set(WORK_SINCE_BOUNDARY, false);
-        set(SAVEPOINT_STANDING, false);
+        boolean changing = autoCommit != is(AUTO_COMMIT_ON);
+        // Turning it on commits. Repeating the current mode leaves even
+        // work inherited from a previous handle and its savepoints intact.
+        run(c -> c.setAutoCommit(autoCommit), !changing || !autoCommit);
+        if (changing) {
+            set(AUTO_COMMIT_ON, autoCommit);
+            set(WORK_SINCE_BOUNDARY, false);
+            set(SAVEPOINT_STANDING, false);
+        }
     }
 
     @Override
@@ -867,7 +880,7 @@ final class PooledConnection implements Connection,
 
     @Override
     public void commit() throws SQLException {
-        run(Connection::commit);
+        run(Connection::commit, false);
         set(WORK_SINCE_BOUNDARY, false);
         set(SAVEPOINT_STANDING, false);
     }

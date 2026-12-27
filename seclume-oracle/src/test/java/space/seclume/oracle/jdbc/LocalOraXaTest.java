@@ -102,6 +102,11 @@ class LocalOraXaTest {
     }
 
     @Test
+    void autoCommitSurvivesBranchHandover() throws Exception {
+        space.seclume.tck.XaBranchContract.check(source().settings(), OraXaDataSource::resource);
+    }
+
+    @Test
     void onePhaseCommitWritesTheRow() throws Exception {
         String table = "xa_one_" + RUN;
         XAConnection xa = source().getXAConnection();

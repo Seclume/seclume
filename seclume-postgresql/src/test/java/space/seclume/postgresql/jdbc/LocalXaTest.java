@@ -77,6 +77,72 @@ class LocalXaTest {
     }
 
     @Test
+    void autoCommitSurvivesBranchHandover() throws Exception {
+        space.seclume.tck.XaBranchContract.check(source().settings(), SeclumeXaDataSource::resource);
+    }
+
+    @Test
+    void aNameTooLongToPrepareIsRefusedBeforeStarting() throws Exception {
+        try (Connection session = source().settings().getConnection()) {
+            var resource = SeclumeXaDataSource.resource(session);
+            for (Xid tooLong : List.of(new XidText.Recovered(10, new byte[64], new byte[34]),
+                    new XidText.Recovered(1, new byte[64], new byte[64]))) {
+                assertEquals(XAException.XAER_INVAL, refusal(() -> resource.start(tooLong, 0)));
+                assertFalse(resource.inBranch());
+                assertTrue(session.getAutoCommit());
+            }
+            Xid fits = new XidText.Recovered(1, new byte[64], new byte[34]);
+            assertEquals(199, XidText.of(fits).length());
+            resource.start(fits, 0);
+            resource.end(fits, XAResource.TMSUCCESS);
+            resource.rollback(fits);
+            assertTrue(session.getAutoCommit());
+        }
+    }
+
+    @Test
+    void manualModeLeavesRoomForRecoveryBeforeTheNextLocalTransaction() throws Exception {
+        checkManualRecovery(true);
+        checkManualRecovery(false);
+    }
+
+    private static void checkManualRecovery(boolean defer) throws Exception {
+        String table = "xa_manual_" + System.nanoTime();
+        SeclumeDataSource settings = source().settings();
+        settings.setDeferSessionState(defer);
+        try (Connection other = settings.getConnection()) {
+            create(other, table);
+            try (Connection session = settings.getConnection()) {
+                session.setAutoCommit(false);
+                var resource = SeclumeXaDataSource.resource(session);
+                for (boolean commit : new boolean[] {false, true}) {
+                    Xid xid = xid(table + commit);
+                    resource.start(xid, XAResource.TMNOFLAGS);
+                    insert(session, table, 1);
+                    resource.end(xid, XAResource.TMSUCCESS);
+                    assumePreparedTransactions(resource, xid);
+                    try {
+                        assertTrue(contains(resource.recover(XAResource.TMSTARTRSCAN), xid));
+                        if (commit) {
+                            resource.commit(xid, false);
+                        } else {
+                            resource.rollback(xid);
+                        }
+                    } catch (Exception | AssertionError failure) {
+                        SeclumeXaDataSource.resource(other).rollback(xid);
+                        throw failure;
+                    }
+                    insert(session, table, 2);
+                    session.rollback();
+                    assertEquals(commit ? 1 : 0, count(other, table));
+                }
+            } finally {
+                drop(other, table);
+            }
+        }
+    }
+
+    @Test
     void onePhaseCommitWritesTheRow() throws Exception {
         String table = "xa_one_" + System.nanoTime();
         XAConnection xa = source().getXAConnection();
