@@ -4,6 +4,12 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Upgrading
 
+- **In-memory JDBC BLOBs and CLOBs validate positions and lengths before narrowing them.**
+  Invalid writes, negative lengths and partial streams outside the value now raise
+  `SQLException`. A large position could overwrite the beginning. `getBytes` and
+  `getSubString` still return up to the amount requested. Extending a truncated BLOB
+  with a gap fills it with zeroes, just as on a new BLOB.
+
 - **R2DBC keeps the active transaction on a second begin.** A new isolation level, a different
   read-only setting or a lock wait timeout is refused with `25001` before any setting changes.
   A rejected begin used to roll back earlier work and turn auto-commit on.

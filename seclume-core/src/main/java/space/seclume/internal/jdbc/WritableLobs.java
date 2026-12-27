@@ -55,6 +55,30 @@ public final class WritableLobs {
         return position - 1;
     }
 
+    /** Leave room for the array header, as StreamValues does for a bound parameter. */
+    private static final int MAX_LENGTH = Integer.MAX_VALUE - 8;
+
+    private static int writeOffset(long position, int count) throws SQLException {
+        long at = start(position);
+        if (at > MAX_LENGTH - count) {
+            throw new SQLException("the write exceeds the maximum LOB length", "22003");
+        }
+        return (int) at;
+    }
+
+    private static void checkSource(int offset, int count, int size) throws SQLException {
+        if (offset < 0 || count < 0 || offset > size - count) {
+            throw new SQLException("the source range is outside the value", "22003");
+        }
+    }
+
+    private static int truncated(long length, int size) throws SQLException {
+        if (length < 0) {
+            throw new SQLException("a LOB length cannot be negative", "22003");
+        }
+        return (int) Math.min(length, size);
+    }
+
     private static final class Text implements NClob {
 
         private StringBuilder value = new StringBuilder(); // seclume-allow: application-written LOB payload
@@ -74,7 +98,7 @@ public final class WritableLobs {
         @Override
         public String getSubString(long position, int length) throws SQLException {
             int from = (int) Math.min(start(position), alive().length());
-            return alive().substring(from, Math.min(alive().length(), from + Math.max(0, length)));
+            return alive().substring(from, Lobs.readEnd(from, length, alive().length()));
         }
 
         @Override
@@ -84,7 +108,9 @@ public final class WritableLobs {
 
         @Override
         public Reader getCharacterStream(long position, long length) throws SQLException {
-            return new StringReader(getSubString(position, (int) length));
+            StringBuilder text = alive();
+            int from = Lobs.streamOffset(position, length, text.length());
+            return new StringReader(text.substring(from, from + (int) length));
         }
 
         @Override
@@ -95,13 +121,20 @@ public final class WritableLobs {
 
         @Override
         public long position(String searched, long start) throws SQLException {
-            int at = alive().indexOf(searched, (int) start(start));
+            StringBuilder text = alive();
+            long from = start(start);
+            if (from > text.length()) {
+                return -1;
+            }
+            int at = text.indexOf(searched, (int) from);
             return at < 0 ? -1 : at + 1;
         }
 
         @Override
         public long position(Clob searched, long start) throws SQLException {
-            return position(searched.getSubString(1, (int) searched.length()), start);
+            long remaining = length() - start(start);
+            long size = searched.length();
+            return size > remaining ? -1 : position(searched.getSubString(1, (int) size), start);
         }
 
         @Override
@@ -112,26 +145,27 @@ public final class WritableLobs {
         @Override
         public int setString(long position, String text, int offset, int length)
                 throws SQLException {
-            int at = (int) start(position);
+            checkSource(offset, length, text.length());
+            int at = writeOffset(position, length);
             StringBuilder target = alive();
             while (target.length() < at) {
                 target.append(' ');
             }
-            String part = text.substring(offset, offset + length);
-            int overlap = Math.min(part.length(), target.length() - at);
-            target.replace(at, at + overlap, part.substring(0, overlap));
-            target.append(part, overlap, part.length());
+            target.replace(at, at + length, text.substring(offset, offset + length));
             return length;
         }
 
         @Override
         public OutputStream setAsciiStream(long position) throws SQLException {
-            long[] at = {start(position) + 1};
+            alive();
+            writeOffset(position, 0);
+            long[] at = {position};
             return new OutputStream() {
                 @Override
                 public void write(int b) throws java.io.IOException {
                     try {
-                        setString(at[0]++, String.valueOf((char) (b & 0x7f)));
+                        setString(at[0], String.valueOf((char) (b & 0x7f)));
+                        at[0]++;
                     } catch (SQLException e) {
                         throw new java.io.IOException(e);
                     }
@@ -141,7 +175,9 @@ public final class WritableLobs {
 
         @Override
         public Writer setCharacterStream(long position) throws SQLException {
-            long[] at = {start(position) + 1};
+            alive();
+            writeOffset(position, 0);
+            long[] at = {position};
             return new Writer() {
                 @Override
                 public void write(char[] buffer, int offset, int length) // seclume-allow: the Writer contract
@@ -168,7 +204,7 @@ public final class WritableLobs {
 
         @Override
         public void truncate(long length) throws SQLException {
-            alive().setLength((int) Math.min(length, alive().length()));
+            alive().setLength(truncated(length, alive().length()));
         }
 
         @Override
@@ -199,7 +235,7 @@ public final class WritableLobs {
         @Override
         public byte[] getBytes(long position, int count) throws SQLException {
             int from = (int) Math.min(start(position), length);
-            return Arrays.copyOfRange(alive(), from, Math.min(length, from + Math.max(0, count)));
+            return Arrays.copyOfRange(alive(), from, Lobs.readEnd(from, count, length));
         }
 
         @Override
@@ -209,14 +245,20 @@ public final class WritableLobs {
 
         @Override
         public InputStream getBinaryStream(long position, long count) throws SQLException {
+            alive();
+            Lobs.streamOffset(position, count, length);
             return new ByteArrayInputStream(getBytes(position, (int) count));
         }
 
         @Override
         public long position(byte[] pattern, long start) throws SQLException {
             byte[] bytes = alive();
+            long from = start(start);
+            if (from > length) {
+                return -1;
+            }
             outer:
-            for (int i = (int) start(start); i <= length - pattern.length; i++) {
+            for (int i = (int) from; i <= length - pattern.length; i++) {
                 for (int j = 0; j < pattern.length; j++) {
                     if (bytes[i + j] != pattern[j]) {
                         continue outer;
@@ -229,7 +271,10 @@ public final class WritableLobs {
 
         @Override
         public long position(Blob pattern, long start) throws SQLException {
-            return position(pattern.getBytes(1, (int) pattern.length()), start); // seclume-allow: Blob.getBytes on application payload
+            long remaining = length() - start(start);
+            long size = pattern.length();
+            return size > remaining ? -1
+                    : position(pattern.getBytes(1, (int) size), start); // seclume-allow: Blob payload
         }
 
         @Override
@@ -240,10 +285,16 @@ public final class WritableLobs {
         @Override
         public int setBytes(long position, byte[] bytes, int offset, int count)
                 throws SQLException {
-            int at = (int) start(position);
+            checkSource(offset, count, bytes.length);
+            int at = writeOffset(position, count);
             int end = at + count;
             if (end > alive().length) {
-                value = Arrays.copyOf(value, Math.max(end, value.length * 2));
+                int capacity = (int) Math.min(MAX_LENGTH, value.length * 2L);
+                value = Arrays.copyOf(value, Math.max(end, capacity));
+            }
+            if (at > length) {
+                // A truncate keeps the storage. The new gap must read as zeroes.
+                Arrays.fill(value, length, at, (byte) 0);
             }
             System.arraycopy(bytes, offset, value, at, count);
             length = Math.max(length, end);
@@ -252,7 +303,9 @@ public final class WritableLobs {
 
         @Override
         public OutputStream setBinaryStream(long position) throws SQLException {
-            long[] at = {start(position) + 1};
+            alive();
+            writeOffset(position, 0);
+            long[] at = {position};
             return new OutputStream() {
                 @Override
                 public void write(int b) throws java.io.IOException {
@@ -274,7 +327,7 @@ public final class WritableLobs {
         @Override
         public void truncate(long newLength) throws SQLException {
             alive();
-            length = (int) Math.min(newLength, length);
+            length = truncated(newLength, length);
         }
 
         @Override

@@ -82,7 +82,7 @@ public final class Lobs {
         @Override
         public String getSubString(long position, int length) throws SQLException {
             int from = offsetOf(position, value.length());
-            return value.substring(from, Math.min(from + Math.max(length, 0), value.length()));
+            return value.substring(from, readEnd(from, length, value.length()));
         }
 
         @Override
@@ -103,12 +103,16 @@ public final class Lobs {
 
         @Override
         public long position(java.sql.Clob searched, long start) throws SQLException {
-            return position(searched.getSubString(1, (int) searched.length()), start);
+            int from = offsetOf(start, value.length());
+            long size = searched.length();
+            return size > value.length() - from ? -1
+                    : position(searched.getSubString(1, (int) size), start);
         }
 
         @Override
         public Reader getCharacterStream(long position, long length) throws SQLException {
-            return new StringReader(getSubString(position, (int) length));
+            int from = streamOffset(position, length, value.length());
+            return new StringReader(value.substring(from, from + (int) length));
         }
 
         @Override
@@ -153,7 +157,7 @@ public final class Lobs {
         @Override
         public byte[] getBytes(long position, int length) throws SQLException {
             int from = offsetOf(position, value.length);
-            int to = Math.min(from + Math.max(length, 0), value.length);
+            int to = readEnd(from, length, value.length);
             byte[] part = new byte[to - from];
             System.arraycopy(value, from, part, 0, part.length);
             return part;
@@ -166,15 +170,15 @@ public final class Lobs {
 
         @Override
         public InputStream getBinaryStream(long position, long length) throws SQLException {
-            byte[] part = getBytes(position, (int) length);
-            return new ByteArrayInputStream(part);
+            int from = streamOffset(position, length, value.length);
+            return new ByteArrayInputStream(value, from, (int) length);
         }
 
         @Override
         public long position(byte[] searched, long start) throws SQLException {
             int from = offsetOf(start, value.length);
             outer:
-            for (int at = from; at + searched.length <= value.length; at++) {
+            for (int at = from; at <= value.length - searched.length; at++) {
                 for (int i = 0; i < searched.length; i++) {
                     if (value[at + i] != searched[i]) {
                         continue outer;
@@ -187,8 +191,10 @@ public final class Lobs {
 
         @Override
         public long position(Blob searched, long start) throws SQLException {
-            // seclume-allow: Blob.getBytes, the caller's own value, not a String's
-            return position(searched.getBytes(1, (int) searched.length()), start);
+            int from = offsetOf(start, value.length);
+            long size = searched.length();
+            return size > value.length - from ? -1
+                    : position(searched.getBytes(1, (int) size), start); // seclume-allow: Blob payload
         }
 
         @Override
@@ -216,6 +222,22 @@ public final class Lobs {
         public void truncate(long length) throws SQLException {
             throw readOnly();
         }
+    }
+
+    /** A value read returns up to the requested amount. Add only what fits. */
+    static int readEnd(int from, int count, int size) throws SQLException {
+        if (count < 0) {
+            throw new SQLException("a LOB read length cannot be negative", "22003");
+        }
+        return from + Math.min(count, size - from);
+    }
+
+    /** A partial stream, in contrast, must cover the exact range requested. */
+    static int streamOffset(long position, long count, int size) throws SQLException {
+        if (position < 1 || position > size || count < 0 || count > size - (position - 1)) {
+            throw new SQLException("the stream range is outside the LOB", "22003");
+        }
+        return (int) (position - 1);
     }
 
     /** JDBC counts a large object's positions from one, not from zero. */
