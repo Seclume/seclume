@@ -1940,7 +1940,7 @@ public final class PgSession implements AutoCloseable {
             WireBuffer out = command(PgProtocol.BIND);
             out.putCString(portal);
             out.putCString(statement);
-            parameters.write(out);
+            writeValues(parameters, out);
             List<Field> asked = writeResultFormats(out, known);
             channel.end();
 
@@ -2537,7 +2537,7 @@ public final class PgSession implements AutoCloseable {
         WireBuffer out = command(PgProtocol.BIND);
         out.putCString("");                       // the unnamed portal
         out.putCString(statement);
-        parameters.write(out);
+        writeValues(parameters, out);
         out.putShort((short) 0);                  // the result in text format
         channel.end();
         out = command(PgProtocol.DESCRIBE);       // the columns, before the rows
@@ -2969,6 +2969,24 @@ public final class PgSession implements AutoCloseable {
                 java.util.Arrays.copyOf(counts, row), refused);
     }
 
+    /**
+     * The values into the Bind under way. What cannot be sent was refused as it was bound;
+     * what fails here - no memory, a number of the application's own class - leaves half a
+     * message in the send buffer. The next statement went out behind it, and the server read
+     * the one as part of the other. The connection ends here instead.
+     */
+    private void writeValues(PgParameters parameters, WireBuffer out) {
+        boolean whole = false;
+        try {
+            parameters.write(out);
+            whole = true;
+        } finally {
+            if (!whole) {
+                channel.close();
+            }
+        }
+    }
+
     /** Bind and Execute for one row - without the Sync that would end the group. */
     private void writeBindAndExecute(String statement, PgParameters parameters)
             throws SQLException {
@@ -2976,7 +2994,7 @@ public final class PgSession implements AutoCloseable {
         out.putCString("");                       // the unnamed portal
         out.putCString(statement);
         alsoSensitive(parameters.sensitive());
-        parameters.write(out);
+        writeValues(parameters, out);
         out.putShort((short) 0);                  // the result in text format
         channel.end();
 

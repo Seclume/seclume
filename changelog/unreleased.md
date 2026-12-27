@@ -288,6 +288,12 @@ Everything merged since the last release, in full - each pull request adds its e
   pool goes back to the server's isolation level and not to the driver's guess. `commit()` with `readYourWrites` leaves no transaction open.
 - **PostgreSQL arrays: `java.time` reads keep what the server sent**: microseconds, offsets, and local times in the hour a
   clock change skips. A slice with a count up to `Integer.MAX_VALUE` ends at the last element.
+- **A decimal with a huge exponent is refused when it is bound** (`22003`), by every driver. `1e999999999` - eleven
+  characters of a user's input - was written out as a billion digits, for a column or for a requested scale: an
+  `OutOfMemoryError`, or a minute of a processor. The limit is PostgreSQL's, 147455 digits.
+- **PostgreSQL and MySQL: a value that fails while it is being written ends the connection.** After an
+  `OutOfMemoryError`, or a number of the application's own class that throws, half a message stayed in the send
+  buffer and the next statement went out behind it; the server read the one as part of the other.
 - **PostgreSQL: after a rollback to a savepoint that is gone the work stays in its transaction.** A `COPY` in a prepared batch
   is refused, and the reason of a failure is not hidden behind `25P02`.
 - **MariaDB Enterprise is known as MariaDB.**

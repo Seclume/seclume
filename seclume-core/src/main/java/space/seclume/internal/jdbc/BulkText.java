@@ -170,7 +170,7 @@ public final class BulkText extends InputStream {
             case String s -> quoted(text, wellFormed(s, column));
             case Character c -> quoted(text, wellFormed(c.toString(), column));
             case Boolean b -> text.append(mysql ? (b ? "1" : "0") : (b ? "t" : "f"));
-            case java.math.BigDecimal d -> text.append(d.toPlainString());
+            case java.math.BigDecimal d -> text.append(TextNumber.writable(d).toPlainString());
             case Double d when mysql && !Double.isFinite(d) -> throw refused(value, column);
             case Float f when mysql && !Float.isFinite(f) -> throw refused(value, column);
             case Byte _, Short _, Integer _, Long _, Float _, Double _,

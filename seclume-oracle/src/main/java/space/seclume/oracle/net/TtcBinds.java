@@ -550,6 +550,9 @@ public final class TtcBinds {
         } catch (SQLException refused) {
             throw new SQLException(refused.getMessage(), "HY004");
         }
+        if (value instanceof BigDecimal decimal) {
+            space.seclume.internal.jdbc.TextNumber.writable(decimal);
+        }
     }
 
     /** The type byte the server is told about. */

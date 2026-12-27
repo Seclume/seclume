@@ -37,6 +37,26 @@ public final class TextNumber {
     private TextNumber() {
     }
 
+    /** PostgreSQL's numeric, the widest there is: 131072 digits before the point and 16383 behind. */
+    static final int MOST_DIGITS = 131_072 + 16_383;
+
+    /**
+     * {@code value}, or a refusal if it would be written with more digits than any database
+     * takes. Asked before a decimal is written out or given another scale: ten characters of
+     * a user's input, {@code 1e99999999}, are a hundred million digits then - minutes of a
+     * processor, or an {@code OutOfMemoryError}.
+     */
+    public static BigDecimal writable(BigDecimal value) throws java.sql.SQLDataException {
+        long behind = Math.max(value.scale(), 0);
+        // A zero is written without the zeroes before its point.
+        long before = value.signum() == 0 ? 1 : Math.max((long) value.precision() - value.scale(), 1);
+        if (before + behind > MOST_DIGITS) {
+            throw new java.sql.SQLDataException("a number of " + (before + behind) + " digits is "
+                    + "more than a database takes", "22003");
+        }
+        return value;
+    }
+
     /** Truncate towards zero, then check the range before narrowing to a long. */
     static long whole(BigDecimal value) {
         // Avoid expanding a large exponent just to discard the fraction or reject it.

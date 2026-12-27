@@ -772,7 +772,13 @@ public final class TdsParameters {
         int scale = number.scale();
         if (scale < 0) {
             // A negative scale means trailing zeroes that are not written out;
-            // SQL Server has no such thing, so it gets the plain form.
+            // SQL Server has no such thing, so it gets the plain form - asked first how
+            // long that is: 1E+999999999 would be a billion digits of it.
+            long digits = (long) number.precision() - scale;
+            if (number.signum() != 0 && digits > MAX_PRECISION) {
+                throw new SQLException("the value has " + digits
+                        + " digits, SQL Server takes at most " + MAX_PRECISION, "22003");
+            }
             return 0;
         }
         if (scale > MAX_PRECISION) {

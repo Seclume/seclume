@@ -73,9 +73,28 @@ class ParameterSettersContractTest {
                 new Class<?>[] {ParameterSetters.class}, bound);
     }
 
+    /** Bound with a type or a scale, a text of ten characters was a hundred million digits. */
+    @Test
+    void aDecimalWithAHugeExponentIsRefusedAsItIsBound() {
+        ParameterSetters set = setters(new Bound());
+        for (Object huge : new Object[] {"1e999999999", "1e-999999999",
+                new BigDecimal("-1e999999999")}) {
+            for (org.junit.jupiter.api.function.Executable bind
+                    : new org.junit.jupiter.api.function.Executable[] {
+                        () -> set.setObject(1, huge, java.sql.Types.NUMERIC),
+                        () -> set.setObject(1, huge, java.sql.Types.DECIMAL, 2)}) {
+                assertEquals("22003", org.junit.jupiter.api.Assertions.assertThrows(
+                        SQLException.class, bind).getSQLState(), String.valueOf(huge));
+            }
+        }
+        assertEquals("22003", org.junit.jupiter.api.Assertions.assertThrows(SQLException.class,
+                () -> ParameterSetters.scaled(new BigDecimal("1e-999999999"),
+                        java.sql.Types.NUMERIC, 2)).getSQLState());
+    }
+
     /** JDBC's scale of a decimal: its digits after the point, half of one rounded up. */
     @Test
-    void theScaleOfADecimalIsKept() {
+    void theScaleOfADecimalIsKept() throws SQLException {
         BigDecimal number = new BigDecimal("1.2350");
         assertEquals(new BigDecimal("1.24"),
                 ParameterSetters.scaled(number, java.sql.Types.NUMERIC, 2));
