@@ -47,6 +47,33 @@ class CoverageMergeTest(unittest.TestCase):
         self.assertEqual([], modules["seclume-oracle"]["exec"])
         self.assertIsNotNone(modules["seclume-oracle"]["classes"])
 
+    def test_of_a_job_that_ran_again_only_the_last_attempt_counts(self):
+        again = self.root / "again"
+        # The first attempts stopped before seclume-http; ten is more than nine.
+        for name, modules in (("core-attempt-1", ["seclume-core"]),
+                              ("core-attempt-9", ["seclume-core"]),
+                              ("core-attempt-10", ["seclume-core", "seclume-http"]),
+                              ("postgresql-windows-x64-attempt-2", ["seclume-postgresql"]),
+                              ("postgresql-attempt-1", ["seclume-postgresql"])):
+            for module in modules:
+                target = again / f"coverage-exec-{name}" / module / "target"
+                (target / "classes").mkdir(parents=True)
+                (target / "jacoco.exec").write_bytes(b"\x01")
+        modules = coverage_merge.plan(again)
+        self.assertEqual(["core"], modules["seclume-core"]["jobs"])
+        self.assertIn("core-attempt-10", str(modules["seclume-core"]["classes"]))
+        self.assertEqual(["core"], modules["seclume-http"]["jobs"])
+        self.assertEqual(["postgresql", "postgresql-windows-x64"],
+                         modules["seclume-postgresql"]["jobs"])
+
+    def test_every_job_uploads_its_data_under_the_name_of_its_attempt(self):
+        workflow = (Path(__file__).parents[1] / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        names = [line.strip() for line in workflow.splitlines()
+                 if line.strip().startswith("name: coverage-exec-")]
+        self.assertGreaterEqual(len(names), 9)
+        for name in names:
+            self.assertTrue(name.endswith("-attempt-${{ github.run_attempt }}"), name)
+
     def test_every_modules_data_goes_into_every_modules_report(self):
         modules = coverage_merge.plan(self.artifacts)
         steps = coverage_merge.commands(modules, self.repository, "cli.jar")

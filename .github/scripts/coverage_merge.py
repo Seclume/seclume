@@ -4,7 +4,9 @@
 The core job runs the unit tests; the drivers' integration tests run in the
 database jobs, each against its own server. Each uploads its JaCoCo execution
 data and the classes it was recorded against as an artifact named
-coverage-exec-<job>. This merges all of them - every job's, every module's -
+coverage-exec-<job>-attempt-<n>. Where a job ran again, the last attempt's
+counts: a failed one stopped somewhere, with modules it never came to. This
+merges all of them - every job's, every module's -
 with JaCoCo's command line, and writes each module's report from that, where
 coverage_report.py reads it:
 
@@ -19,9 +21,24 @@ whose recorded data does not match them is reported, not hidden: JaCoCo
 counts it as not covered, and the run says how many there were.
 """
 
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+
+def newest(artifacts):
+    """{job: its directory}: the last attempt's of every job, sorted by job."""
+    last = {}
+    for artifact in Path(artifacts).iterdir():
+        if not artifact.is_dir():
+            continue
+        name = artifact.name.removeprefix("coverage-exec-")
+        numbered = re.fullmatch(r"(.+)-attempt-([0-9]+)", name)
+        job, attempt = (numbered[1], int(numbered[2])) if numbered else (name, 0)
+        if job not in last or attempt > last[job][0]:
+            last[job] = (attempt, artifact)
+    return {job: last[job][1] for job in sorted(last)}
 
 
 def plan(artifacts):
@@ -31,8 +48,7 @@ def plan(artifacts):
     tests ran there: its code may have run under another module's tests.
     """
     modules = {}
-    for artifact in sorted(p for p in Path(artifacts).iterdir() if p.is_dir()):
-        job = artifact.name.removeprefix("coverage-exec-")
+    for job, artifact in newest(artifacts).items():
         for classes in sorted(artifact.glob("*/target/classes")):
             module = classes.parent.parent.name
             entry = modules.setdefault(module, {"exec": [], "classes": None, "jobs": []})
