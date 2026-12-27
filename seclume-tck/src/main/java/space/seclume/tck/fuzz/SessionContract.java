@@ -200,7 +200,16 @@ public final class SessionContract {
         // like any other, the stream is exactly where the protocol says, and a
         // session that closed itself over a syntax error would be a far worse
         // driver than one that did not.
-        boolean connectionIsGone = String.valueOf(sqlState(thrown)).startsWith("08");
+        //
+        // A server may say why before it hangs up - shut down, terminated, idle
+        // for too long. A driver then throws that error with its own SQLState,
+        // and the end of the stream as a suppressed IOException: the connection
+        // is gone whatever the state says. A fatal error with nothing suppressed
+        // is still a refusal, and closing over it a breach. Found by the nightly
+        // search on 27.12.2026: a PANIC without a code, and then nothing.
+        boolean connectionIsGone = String.valueOf(sqlState(thrown)).startsWith("08")
+                || java.util.Arrays.stream(thrown.getSuppressed())
+                        .anyMatch(IOException.class::isInstance);
         if (connectionIsGone && stillUsable != null && stillUsable.getAsBoolean()) {
             return new Outcome(Ending.BREACHED, thrown,
                     "reported itself usable after the connection failed - its stream is at a "

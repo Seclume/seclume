@@ -114,6 +114,9 @@ class PgDecoderFuzzTest {
         seeds.put("an empty value", join(text, dataRow(new byte[0]), complete, ready));
         seeds.put("no rows", join(text, complete, ready));
         seeds.put("an error", join(error, ready));
+        seeds.put("the server's last word", message('E',
+                "SFATAL\0VFATAL\0C57P01\0Mterminating connection\0\0"
+                        .getBytes(StandardCharsets.UTF_8)));
         seeds.put("a notice then a row", join(notice, text,
                 dataRow("7".getBytes(StandardCharsets.UTF_8)), complete, ready));
         seeds.put("a parameter status then ready", join(parameter, complete, ready));
