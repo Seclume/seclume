@@ -828,11 +828,20 @@ public final class Migrate {
         }
         String address = at < 0 ? rest : rest.substring(at + 1);
         int question = address.indexOf('?');
+        // One more @ that is in no option's value: the password has one and is not in quotes. What
+        // is taken for the server is the rest of the password then, and the refusal showed it.
+        int another = address.indexOf('@');
+        int equals = address.indexOf('=', Math.max(question, 0));
+        if (another >= 0 && (question < 0 || another < question || equals < 0 || another < equals)) { // mutation-equivalent: (<= for <) two characters are not in one place
+            findings.add(new Finding(Level.NOT_TRANSLATED, "an Oracle URL with more than one @ "
+                    + "ahead of its options - a password with an @ goes in double quotes"));
+            return false;
+        }
         if (question >= 0) {
             for (String pair : address.substring(question + 1).split("&")) {
-                int equals = pair.indexOf('=');
-                if (equals > 0) {
-                    parsed.options.put(pair.substring(0, equals), pair.substring(equals + 1));
+                int named = pair.indexOf('=');
+                if (named > 0) {
+                    parsed.options.put(pair.substring(0, named), pair.substring(named + 1));
                 }
             }
             address = address.substring(0, question);

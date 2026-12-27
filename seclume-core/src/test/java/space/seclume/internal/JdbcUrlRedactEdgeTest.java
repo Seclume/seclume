@@ -104,11 +104,20 @@ class JdbcUrlRedactEdgeTest {
         redacts("jdbc:mysql://app:zlAt@Twice@db/x?useSSL=true", "jdbc:mysql://app:?@db/x?useSSL=?");
     }
 
-    /** Oracle's user/password@: the first @ outside quotes ends it, and a quoted password may hold one. */
+    /** Oracle's user/password@: a quoted password may hold an @. */
     @Test
     void anOraclePasswordInQuotesIsHiddenWholeWithItsAtSign() {
         redacts("jdbc:oracle:thin:scott/\"zl@Quoted\"@db:1521/svc", "jdbc:oracle:thin:scott/?@db:1521/svc");
         redacts("jdbc:oracle:thin:@db:1521/svc?password=zlQ", "jdbc:oracle:thin:@db:1521/svc?password=?");
+    }
+
+    /** In quotes is how Oracle wants it. Who has left them out reads the refusal, and so does the log. */
+    @Test
+    void anOraclePasswordWithAnAtSignAndNoQuotesIsHiddenWhole() {
+        redacts("jdbc:oracle:thin:scott/zl@Rest@//db:1521/svc", "jdbc:oracle:thin:scott/?@//db:1521/svc");
+        redacts("jdbc:oracle:thin:scott/zl@Rest@db:1521:sid?a=b@c", "jdbc:oracle:thin:scott/?@db:1521:sid?a=?");
+        redacts("jdbc:oracle:thin:scott/zl@Re//st@db:1521:sid", "jdbc:oracle:thin:scott/?@db:1521:sid");
+        redacts("jdbc:oracle:thin:scott/zl@db:1521/svc?a=b@c", "jdbc:oracle:thin:scott/?@db:1521/svc?a=?");
     }
 
     /** SQL Server's {...}: }} is a brace inside, and the value runs to its own closing brace. */

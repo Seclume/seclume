@@ -595,7 +595,7 @@ public final class Verify {
      */
     static String withoutSecrets(String url) {
         String masked = withoutUserInfoPassword(url);
-        int question = masked.indexOf('?');
+        int question = options(masked);
         String place = question < 0 ? masked : masked.substring(0, question);
         if (place.indexOf('=') >= 0 || place.indexOf('@') >= 0 && masked.equals(url)) {
             // Another driver's: ";password=", "(host=db,password=)", "thin:scott/tiger@db".
@@ -617,7 +617,9 @@ public final class Verify {
             int equals = option.indexOf('=');
             String key = equals < 0 ? option : option.substring(0, equals);
             boolean behindSemicolon = from > 0 && options.charAt(from - 1) == ';';
-            if (equals >= 0 ? !shown(key) : behindSemicolon && !option.isEmpty()) {
+            // Without a = it is a flag of a name that is known, or the rest of a value that had a
+            // & or a ? in it: "password=ab&cd" was shown as "password=***&cd".
+            if (equals >= 0 ? !shown(key) : !option.isEmpty() && (behindSemicolon || !shown(key))) {
                 text.append(equals < 0 ? "" : key + "=").append("***");
             } else {
                 text.append(option);
@@ -628,6 +630,24 @@ public final class Verify {
             from = to + 1;
         }
         return text.toString();
+    }
+
+    /**
+     * Where the options begin, or -1: at the first {@code ?} that no {@code @} follows ahead of a
+     * {@code =}. One ahead of that {@code @} is the password's - {@code thin:scott/ti?er@db} - and
+     * cut there, neither half looked like a login.
+     */
+    private static int options(String url) {
+        int question = url.indexOf('?');
+        while (question >= 0) { // mutation-equivalent: (> for >=) a URL begins with its scheme and not with a ?
+            int at = url.indexOf('@', question);
+            int equals = url.indexOf('=', question);
+            if (at < 0 || equals >= 0 && equals < at) { // mutation-equivalent: (<= for <) two characters are not in one place
+                break;
+            }
+            question = url.indexOf('?', question + 1);
+        }
+        return question;
     }
 
     /** What a secret provider is told that says where a secret is and not what it is. */

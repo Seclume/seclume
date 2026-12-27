@@ -378,8 +378,8 @@ public final class JdbcUrl {
     /**
      * {@code //app:hunter2@db} and Oracle's {@code thin:scott/tiger@db}: the
      * password between the {@code :} or {@code /} and the {@code @}. For the
-     * first, the last {@code @} ahead of the options ends the login; for Oracle the
-     * first {@code @} outside quotes does, before any {@code //}, as its
+     * first, the last {@code @} ahead of the options ends the login; for Oracle too, where the
+     * first {@code @} outside quotes stands before any {@code //}, as its
      * password may be quoted and have one.
      */
     private static void hideLoginPassword(String url, boolean[] hidden) {
@@ -401,7 +401,11 @@ public final class JdbcUrl {
         if (oracleAt >= 0 && (authority < 0 || oracleAt < authority)) {
             int slash = url.indexOf('/');
             if (slash >= 0 && slash < oracleAt) {
-                java.util.Arrays.fill(hidden, slash + 1, oracleAt, true);
+                // To the last one ahead of the options, as below: a password with an @ belongs in
+                // quotes, and one that is in none was shown from its @ on.
+                int equals = url.indexOf('=', oracleAt);
+                int last = url.lastIndexOf('@', equals == -1 ? url.length() : equals);
+                java.util.Arrays.fill(hidden, slash + 1, last, true);
             }
             // No user/password before that @: Oracle's EZConnect "thin:@//"
             // with a user:password@ typed into its authority - the authority's
