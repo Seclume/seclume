@@ -208,12 +208,12 @@ class LocalLateCancelTest {
     private static void refuse(ServerSocket listener, String state) {
         try {
             while (true) {
-                try (Socket client = listener.accept()) {
+                try (Socket client = listener.accept();
+                     DataOutputStream out = new DataOutputStream(client.getOutputStream())) {
                     InputStream in = client.getInputStream();
                     in.readNBytes(java.nio.ByteBuffer.wrap(in.readNBytes(4)).getInt() - 4);
                     byte[] fields = ("SFATAL\0VFATAL\0C" + state + "\0Mnobody gets in\0\0")
                             .getBytes(StandardCharsets.UTF_8);
-                    DataOutputStream out = new DataOutputStream(client.getOutputStream());
                     out.writeByte('E');
                     out.writeInt(fields.length + 4);
                     out.write(fields);

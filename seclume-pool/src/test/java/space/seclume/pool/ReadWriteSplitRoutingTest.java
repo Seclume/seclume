@@ -375,12 +375,16 @@ class ReadWriteSplitRoutingTest {
 
     // ---- read your writes -------------------------------------------------
 
+    private static void startStatement(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertNotNull(statement);
+        }
+    }
+
     private void write() throws SQLException {
         try (Connection connection = split.getConnection()) {
             connection.setAutoCommit(false);
-            try (Statement statement = connection.createStatement()) {
-                assertNotNull(statement);
-            }
+            startStatement(connection);
             connection.commit();
         }
     }
@@ -388,9 +392,7 @@ class ReadWriteSplitRoutingTest {
     private String read() throws SQLException {
         try (Connection connection = split.getConnection()) {
             connection.setReadOnly(true);
-            try (Statement statement = connection.createStatement()) {
-                assertNotNull(statement);
-            }
+            startStatement(connection);
             return connection.toString();
         }
     }
@@ -404,7 +406,7 @@ class ReadWriteSplitRoutingTest {
         split.readYourWrites(Duration.ofMillis(40));
         try (Connection connection = split.getConnection()) {
             connection.setAutoCommit(false);
-            connection.createStatement();
+            startStatement(connection);
             primary.calls.clear();
             connection.commit();
             assertEquals(List.of("commit[]", "setAutoCommit[true]", "createStatement[]",
@@ -415,9 +417,9 @@ class ReadWriteSplitRoutingTest {
         // An open one is not committed for it: what was not committed goes back.
         split.readYourWrites(Duration.ofMillis(40));
         try (Connection connection = split.getConnection()) {
-            connection.createStatement();
+            startStatement(connection);
             connection.setAutoCommit(false);
-            connection.createStatement();
+            startStatement(connection);
             primary.calls.clear();
         }
         assertEquals(List.of("createStatement[]"), primary.calls);
@@ -640,7 +642,7 @@ class ReadWriteSplitRoutingTest {
             replica.replayed = "0/" + (++round) + "000";
             primary.current = replica.replayed;
             try (Connection connection = split.getConnection()) {
-                connection.createStatement().close();
+                startStatement(connection);
                 primary.current = "0/" + round + "800";
                 if (readOnly) {
                     connection.setReadOnly(true);
@@ -656,7 +658,7 @@ class ReadWriteSplitRoutingTest {
         primary.current = "0/9000";
         try (Connection connection = split.getConnection()) {
             connection.setAutoCommit(false);
-            connection.createStatement().close();
+            startStatement(connection);
             connection.setReadOnly(true);
         }
         assertTrue(read().endsWith("replica"));

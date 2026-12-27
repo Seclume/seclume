@@ -149,8 +149,14 @@ final class FakePreparedStatement {
     private static ResultSet rows(PreparedStatement statement) {
         boolean[] closed = {false};
         return (ResultSet) Proxy.newProxyInstance(FakePreparedStatement.class.getClassLoader(),
-                new Class<?>[] {ResultSet.class, VendorResult.class},
+                new Class<?>[] {ResultSet.class, VendorResult.class, space.seclume.Sensitive.class},
                 (self, method, args) -> switch (method.getName()) {
+                    case "length" -> (int) args[0];
+                    case "readInto" -> {
+                        ((java.lang.foreign.MemorySegment) args[1]).set(
+                                java.lang.foreign.ValueLayout.JAVA_BYTE, 0, (byte) 42);
+                        yield 1;
+                    }
                     case "getStatement" -> statement;
                     case "isWrapperFor" -> ((Class<?>) args[0]).isInstance(self);
                     case "unwrap" -> {

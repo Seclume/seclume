@@ -376,8 +376,7 @@ public final class HostList {
             }
         }
         if (refused.isEmpty()) {
-            throw new SQLException("none of the " + hosts.size() + " servers could be reached ("
-                    + hosts + "): " + failure.getMessage(), "08001", failure);
+            throw unreachable(failure);
         }
         String reached = String.join(", ", refused);
         throw new SQLException("no server in " + hosts + " is a " + wanted
@@ -430,8 +429,13 @@ public final class HostList {
                         e.getMessage(), i + 1);
             }
         }
-        throw new SQLException("none of the " + hosts.size() + " servers could be reached ("
-                + hosts + "): " + failure.getMessage(), "08001", failure);
+        throw unreachable(failure);
+    }
+
+    private SQLException unreachable(SQLException failure) {
+        String reason = failure == null ? "no candidate server" : failure.getMessage();
+        return new SQLException("none of the " + hosts.size() + " servers could be reached ("
+                + hosts + "): " + reason, "08001", failure);
     }
 
     /**

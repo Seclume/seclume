@@ -23,9 +23,11 @@ import org.junit.jupiter.api.Test;
  */
 class ServerKeyLimitsTest {
 
-    private static byte[] number(int bytes, int last) {
+    private final Random random = new Random(42);
+
+    private byte[] number(int bytes, int last) {
         byte[] number = new byte[bytes];
-        new Random(bytes).nextBytes(number);
+        random.nextBytes(number);
         number[0] = (byte) 0x81;
         number[bytes - 1] = (byte) last;
         return number;

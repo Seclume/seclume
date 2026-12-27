@@ -227,37 +227,20 @@ public final class PgParameters {
      * "true" and not "t": that is what the server stores where one goes into a text.
      */
     private static byte[] encode(Object value) {
-        String text;
-        if (value instanceof String || value instanceof Integer || value instanceof Long) {
-            text = value.toString();                    // most of them, asked for first
-        } else if (value instanceof Boolean flag) {
-            text = flag ? "true" : "false";
-        } else if (value instanceof BigDecimal decimal) {
-            text = decimal.toPlainString();
-        } else if (value instanceof Timestamp timestamp) {
-            text = PostgresTime.of(timestamp);
-        } else if (value instanceof Date date) {
-            text = PostgresTime.of(date);
-        } else if (value instanceof Time time) {
-            text = time.toLocalTime().toString();
-        } else if (value instanceof LocalDateTime dateTime) {
-            text = PostgresTime.of(dateTime);
-        } else if (value instanceof OffsetDateTime dateTime) {
-            text = PostgresTime.of(dateTime);
-        } else if (value instanceof LocalDate date) {
-            text = PostgresTime.of(date);
-        } else if (value instanceof LocalTime time) {
-            text = time.toString();
-        } else if (value instanceof UUID uuid) {
-            text = uuid.toString();
-        } else if (value instanceof Number || value instanceof CharSequence
-                || value instanceof Character) {
-            text = value.toString();
-        } else {
-            throw new IllegalArgumentException(
+        String text = switch (value) {
+            case String _, Integer _, Long _ -> value.toString();
+            case BigDecimal decimal -> decimal.toPlainString();
+            case Timestamp timestamp -> PostgresTime.of(timestamp);
+            case Date date -> PostgresTime.of(date);
+            case Time time -> time.toLocalTime().toString();
+            case LocalDateTime dateTime -> PostgresTime.of(dateTime);
+            case OffsetDateTime dateTime -> PostgresTime.of(dateTime);
+            case LocalDate date -> PostgresTime.of(date);
+            case Boolean _, LocalTime _, UUID _, Number _, CharSequence _, Character _ -> value.toString();
+            default -> throw new IllegalArgumentException(
                     "seclume does not know how to send a " + value.getClass().getName()
                     + " - convert it yourself, or ask for the type");
-        }
+        };
         return text.getBytes(StandardCharsets.UTF_8); // seclume-allow: user payload, not a database password
     }
 

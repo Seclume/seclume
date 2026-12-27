@@ -184,20 +184,30 @@ class LocalResultsInTurnsTest {
     void aResultGivenUpClosesItsPortal() throws Exception {
         try (Connection connection = connect("")) {
             connection.setAutoCommit(false);
-            Statement statement = streaming(connection, 2);
             String sql = "select g from generate_series(1, 9) g";
-            ResultSet closed = statement.executeQuery(sql);
-            assertTrue(closed.next());
-            closed.close();
-            assertEquals(0, portals(connection), "the result was closed");
-            assertTrue(statement.executeQuery(sql).next());
-            assertEquals(1, portals(connection), "this one is being read");
-            assertTrue(statement.executeQuery(sql).next());
-            assertEquals(1, portals(connection), "the statement ran again");
-            statement.close();
-            assertEquals(0, portals(connection), "the statement was closed");
+            try (Statement statement = streaming(connection, 2)) {
+                try (ResultSet closed = statement.executeQuery(sql)) {
+                    assertTrue(closed.next());
+                }
+                assertEquals(0, portals(connection), "the result was closed");
+                try (ResultSet first = statement.executeQuery(sql)) {
+                    assertTrue(first.next());
+                    assertEquals(1, portals(connection), "this one is being read");
+                    try (ResultSet next = statement.executeQuery(sql)) {
+                        assertTrue(next.next());
+                        assertTrue(first.isClosed());
+                        assertEquals(1, portals(connection), "the statement ran again");
+                        closeWithOpenResult(statement, connection);
+                    }
+                }
+            }
             connection.rollback();
         }
+    }
+
+    private static void closeWithOpenResult(Statement statement, Connection connection) throws SQLException {
+        statement.close();
+        assertEquals(0, portals(connection), "the statement was closed");
     }
 
     /** The transaction took the rest with it; to end there without a word would be a short answer. */

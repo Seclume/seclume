@@ -66,11 +66,46 @@ final class HandedResultSet implements java.sql.ResultSet {
     /** A driver object behind the result can lead to its statement and connection: see RAW. */
     @Override
     public <T> T unwrap(java.lang.Class<T> a0) throws java.sql.SQLException {
-        if (!a0.isInstance(this) && handle != null && handle.isClosed()) {
+        if (a0.isInstance(this)) {
+            return a0.cast(this);
+        }
+        checkBorrow();
+        if (a0 == space.seclume.Sensitive.class) {
+            return a0.cast(reader(space.seclume.Sensitive.of(rows)));
+        }
+        return PooledConnection.unwrapStatement(handle, this, rows, a0);
+    }
+
+    private void checkBorrow() throws java.sql.SQLException {
+        if (handle != null && handle.isClosed()) {
             throw new java.sql.SQLException(
                     "this result's connection was returned to the pool", "08003");
         }
-        return PooledConnection.unwrapStatement(handle, this, rows, a0);
+    }
+
+    /** A native read must not hand out the driver's result or retire the connection. */
+    private space.seclume.Sensitive reader(space.seclume.Sensitive driver) {
+        return new space.seclume.Sensitive() {
+            private void open() throws java.sql.SQLException {
+                checkBorrow();
+                if (statement.isClosed() || rows.isClosed()) {
+                    throw new java.sql.SQLException("this result set was closed", "HY010");
+                }
+            }
+
+            @Override
+            public int length(int column) throws java.sql.SQLException {
+                open();
+                return driver.length(column);
+            }
+
+            @Override
+            public int readInto(int column, java.lang.foreign.MemorySegment target)
+                    throws java.sql.SQLException {
+                open();
+                return driver.readInto(column, target);
+            }
+        };
     }
 
     @Override

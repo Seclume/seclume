@@ -3700,8 +3700,12 @@ public final class MySession implements AutoCloseable {
     /** By its numbers, the words are in the server's language; 1 where rows were replaced. */
     static int insertedRows(String info) {
         java.util.regex.Matcher numbers = INSERT_INFO.matcher(info);
-        return numbers.matches() && Integer.parseInt(numbers.group(2)) == 0
-                ? Integer.parseInt(numbers.group(1)) : 1;
+        try {
+            return numbers.matches() && Integer.parseInt(numbers.group(2)) == 0
+                    ? Integer.parseInt(numbers.group(1)) : 1;
+        } catch (NumberFormatException invalid) {
+            return 1;
+        }
     }
 
     private int insertedRows = 1;
@@ -3721,7 +3725,18 @@ public final class MySession implements AutoCloseable {
             answer[0] = row.getString(0);
             answer[1] = row.getString(1);
         });
-        return Long.toUnsignedString(first).equals(answer[0]) ? Long.parseLong(answer[1]) : 0;
+        return keyStep(first, answer[0], answer[1]);
+    }
+
+    static long keyStep(long first, String lastId, String increment) throws SQLException {
+        if (!Long.toUnsignedString(first).equals(lastId)) {
+            return 0;
+        }
+        try {
+            return Long.parseLong(increment);
+        } catch (NumberFormatException invalid) {
+            throw new SQLException("invalid auto_increment_increment from the server", "22018");
+        }
     }
 
     private void readOkOrError(String what) throws SQLException, IOException {
@@ -3964,8 +3979,12 @@ public final class MySession implements AutoCloseable {
         if (!mariaDb.lookingAt()) {
             return false;
         }
-        int major = Integer.parseInt(mariaDb.group(1));
-        return major < 11 || major == 11 && Integer.parseInt(mariaDb.group(2)) < 1;
+        try {
+            int major = Integer.parseInt(mariaDb.group(1));
+            return major < 11 || major == 11 && Integer.parseInt(mariaDb.group(2)) < 1;
+        } catch (NumberFormatException invalid) {
+            return false;
+        }
     }
 
     /**

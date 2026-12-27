@@ -60,7 +60,8 @@ class CredentialSocketTest {
         relay = new ServerSocket(0, 5, InetAddress.getLoopbackAddress());
         Thread.ofPlatform().daemon().start(() -> {
             try (Socket from = relay.accept();
-                 Socket to = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort())) {
+                 Socket to = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
+                 DataInputStream in = new DataInputStream(from.getInputStream())) {
                 Thread.ofPlatform().daemon().start(() -> {
                     try {
                         to.getInputStream().transferTo(from.getOutputStream());
@@ -68,7 +69,6 @@ class CredentialSocketTest {
                         // the test is
                     }
                 });
-                DataInputStream in = new DataInputStream(from.getInputStream());
                 OutputStream out = to.getOutputStream();
                 while (true) {
                     byte[] header = new byte[5];
@@ -160,9 +160,10 @@ class CredentialSocketTest {
     void howeverTheWritesFallTheBytesAreTheSame() throws Exception {
         OutputStream out = connect().getOutputStream();
         String placeholder = placeholder("the-token");
+        String body = "hello world";
         String request = "PUT /d HTTP/1.1\r\nX-Api-Key: " + placeholder
                 + "\r\nTransfer-Encoding: chunked\r\n\r\n" + CHUNKS
-                + "POST /e HTTP/1.1\r\nContent-Length: 11\r\n\r\nhello world"
+                + "POST /e HTTP/1.1\r\nContent-Length: " + body.length() + "\r\n\r\n" + body
                 + "GET /f HTTP/1.1\r\n\r\n";
         String expected = request.replace(placeholder, "the-token");
         for (int size : new int[] {1, 2, 7, 40, 90, 1000}) {

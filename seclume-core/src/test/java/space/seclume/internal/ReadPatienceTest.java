@@ -58,7 +58,9 @@ class ReadPatienceTest {
             }
             // Bytes that are there are taken as they are, and more than one array of them.
             byte[] sent = new byte[9000];
-            new java.util.Random(3).nextBytes(sent);
+            for (int i = 0; i < sent.length; i++) {
+                sent[i] = (byte) (i ^ (i >>> 8));
+            }
             pair.server().write(ByteBuffer.wrap(sent));
             while (into.position() < sent.length) {
                 assertTrue(pair.client().read(into) > 0);

@@ -16,6 +16,8 @@ import java.time.Duration;
 
 import org.junit.jupiter.api.Test;
 
+import space.seclume.Sensitive;
+
 /**
  * A result set names the statement the borrower was handed, not the driver's. The driver's
  * statement of a cached prepared statement stays open in the connection's cache across the
@@ -33,6 +35,35 @@ class ResultSetsNameTheViewTest {
         settings.setMinimumIdle(0);
         settings.setConnectionTimeout(Duration.ofSeconds(2));
         return settings;
+    }
+
+    @Test
+    void aNativeReaderStaysWithItsBorrowAndTheConnectionStaysInThePool() throws Exception {
+        StubDataSource source = new StubDataSource();
+        source.beforeReturn(connection -> connection.cacheable = true);
+        try (SeclumePool pool = new SeclumePool(source, settings());
+             var arena = java.lang.foreign.Arena.ofConfined()) {
+            var target = arena.allocate(1);
+            Sensitive kept;
+            try (Connection handle = pool.getConnection();
+                 PreparedStatement prepared = handle.prepareStatement(SQL)) {
+                try (ResultSet rows = prepared.executeQuery()) {
+                    kept = Sensitive.of(rows);
+                    assertEquals(2, kept.length(2));
+                    assertEquals(1, kept.readInto(1, target));
+                    assertEquals(42, target.get(java.lang.foreign.ValueLayout.JAVA_BYTE, 0));
+                    assertFalse(kept instanceof ResultSet, "the reader must not expose the driver");
+                }
+                assertThrows(SQLException.class, () -> kept.length(2));
+            }
+            try (Connection next = pool.getConnection()) {
+                assertFalse(next.isClosed());
+                assertEquals(1, source.handedOut().size());
+                assertEquals("08003", assertThrows(SQLException.class, () -> kept.length(2)).getSQLState());
+                assertEquals("08003", assertThrows(SQLException.class,
+                        () -> kept.readInto(1, target)).getSQLState());
+            }
+        }
     }
 
     @Test

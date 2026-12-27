@@ -1,8 +1,8 @@
 # Code reviews
 
 What has been reviewed in seclume, what was found and where it was fixed - and what was looked
-at and found sound. This is a record of **internal** reviews by the maintainers, done with an AI
-assistant (Claude); it is not an external audit. seclume has had none yet - [AUDIT.md](AUDIT.md)
+at and found sound. This is a record of **internal** reviews by the maintainers, done with AI
+assistance (Claude and Codex). Seclume has had no external audit yet. [AUDIT.md](AUDIT.md)
 is the guide for one, and [SECURITY.md](SECURITY.md) says how to report what you find.
 
 **How a review is done here.** A component is read against what it claims (its Javadoc,
@@ -1554,6 +1554,22 @@ workflows.
 - PKCS#11, the certificate store and the kernel's AES were read. OkHttp, gRPC, JGit, Logback,
   Quarkus and Micronaut run in CI only.
 - The long workflows were searched for the points above, not read line by line.
+
+## Follow-up to round 24, 26 December 2026
+
+The [pull request](https://github.com/Seclume/seclume/pulls?q=is%3Apr+head%3Afix%2Fsensitive-reads-masking-r2dbc)
+covers these findings from the comparison with v0.18.0. All three regression tests
+failed before the fixes. Each case was also checked against PostgreSQL 15 with synthetic data.
+
+- **High** — Masking sensitive parameters must cover all matching ranges before an error
+  becomes text. `SensitiveEchoTest` checks both parameter orders in UTF-8 and UTF-16LE.
+- **High** — Rejecting a conflicting R2DBC transaction definition rolled back pending work.
+  `ConnectionTest` checks that the original transaction and its settings survive.
+- **Medium** — Reading a sensitive column retired the physical connection on return.
+  `ResultSetsNameTheViewTest` checks reuse and the lifetime of the reader.
+
+The PostgreSQL handover and pool adoption tests passed, including the checks for
+session state and pending work. No reset was added to either migration path.
 
 ## The next review
 

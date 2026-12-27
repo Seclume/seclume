@@ -100,7 +100,11 @@ final class OraXaResource extends AbstractXaResource {
     /** What the function said, out of the error {@link #call} makes of it; 0 for another. */
     private static int returned(SQLException failure) {
         java.util.regex.Matcher code = RETURNED.matcher(String.valueOf(failure.getMessage()));
-        return code.find() ? Integer.parseInt(code.group(1)) : 0;
+        try {
+            return code.find() ? Integer.parseInt(code.group(1)) : 0;
+        } catch (NumberFormatException invalid) {
+            return 0;
+        }
     }
 
     @Override

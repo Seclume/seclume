@@ -69,10 +69,17 @@ public record ConnectionFacts(boolean autoCommit, boolean readOnly, int isolatio
 
     /** The result limit written down, or none. */
     public ResultLimit limit() {
-        String bytes = option("maxResultBytes");
-        String rows = option("maxResultRows");
-        return ResultLimit.of(bytes == null ? 0 : Long.parseLong(bytes),
-                rows == null ? 0 : Long.parseLong(rows));
+        return ResultLimit.of(limitValue("maxResultBytes"), limitValue("maxResultRows"));
+    }
+
+    private long limitValue(String name) {
+        String value = option(name);
+        try {
+            return value == null ? 0 : Long.parseLong(value);
+        } catch (NumberFormatException invalid) {
+            // A malformed handover must never disable a result limit.
+            throw new IllegalArgumentException("invalid result limit for " + name);
+        }
     }
 
     /** What a fresh connection would have - auto-commit on, nothing named yet. */

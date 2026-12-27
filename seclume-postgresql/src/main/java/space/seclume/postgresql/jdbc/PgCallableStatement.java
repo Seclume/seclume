@@ -241,11 +241,17 @@ final class PgCallableStatement extends PgPreparedStatement implements OutParame
     /** PostgreSQL has procedures, and CALL, from 11 on. */
     private boolean beforeProcedures() throws SQLException {
         String version = connection.session().parameters().getOrDefault("server_version", "");
+        int major = 0;
         int end = 0;
-        while (end < version.length() && Character.isDigit(version.charAt(end))) {
+        while (end < version.length() && end < 4) {
+            int digit = Character.digit(version.charAt(end), 10);
+            if (digit < 0) {
+                break;
+            }
+            major = major * 10 + digit;
             end++;
         }
-        return end > 0 && end < 4 && Integer.parseInt(version.substring(0, end)) < 11;
+        return end > 0 && end < 4 && major < 11;
     }
 
     /** An identifier as the catalog has it: in lower case unless it is quoted. */

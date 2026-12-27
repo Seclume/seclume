@@ -182,6 +182,7 @@ class RecordProtectionEdgesTest {
     @Test
     void theSameRecordComesOutOfNativeMemoryAndOfAnArray() throws Exception {
         for (boolean tls12 : new boolean[] {false, true}) {
+            var random = new java.util.Random(42);
             try (Arena arena = Arena.ofConfined();
                     RecordProtection one = tls12 ? tls12(arena) : tls13(arena);
                     RecordProtection other = tls12 ? tls12(arena) : tls13(arena);
@@ -189,7 +190,7 @@ class RecordProtectionEdgesTest {
                 for (int length : new int[] {0, 1, 15, 16, 17, 31, 1022, 1023, 1024, 1025, 4096,
                     16_384, 7}) {
                     byte[] text = new byte[length + 3];
-                    new java.util.Random(length).nextBytes(text);
+                    random.nextBytes(text);
                     MemorySegment nativePlain = arena.allocate(text.length);
                     MemorySegment.copy(text, 0, nativePlain, ValueLayout.JAVA_BYTE, 0, text.length);
                     int overhead = RecordProtection.HEADER + 8 + 1 + TAG;

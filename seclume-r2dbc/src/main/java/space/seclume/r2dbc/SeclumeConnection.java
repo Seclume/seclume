@@ -105,6 +105,16 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
             if (lockWait != null && limit == null) {
                 throw noLockWait();
             }
+            // Only a transaction started here may be rolled back by undoTheBegin.
+            // A repeated begin with the same settings has nothing to do.
+            if (!jdbc.getAutoCommit()) {
+                if (limit != null || (level != null && !level.equals(isolation))
+                        || (readOnly != null && readOnly != jdbc.isReadOnly())) {
+                    throw new java.sql.SQLException("cannot change the definition of an active "
+                            + "transaction", "25001");
+                }
+                return;
+            }
             try {
                 if (level != null && !level.equals(isolation)) {
                     IsolationLevel before = isolation;
