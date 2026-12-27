@@ -46,8 +46,12 @@ final class Http2Requests {
     private static final int END_HEADERS = 0x4;
     private static final int PADDED = 0x8;
     private static final int PRIORITY = 0x20;
-    /** Every server takes frames of this size - the smallest SETTINGS_MAX_FRAME_SIZE there is. */
-    private static final int FRAME = 16384;
+    /**
+     * What goes into one frame. Every server takes 16384 bytes, the smallest
+     * SETTINGS_MAX_FRAME_SIZE there is, and the five of the priority count: with a full piece
+     * behind them the first frame was five bytes too long, and the server ended the connection.
+     */
+    private static final int FRAME = 16384 - 5;
     private static final int MAX_BLOCK = 1 << 20;
 
     private final Sink sink;
