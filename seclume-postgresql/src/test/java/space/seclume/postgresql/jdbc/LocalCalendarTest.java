@@ -159,13 +159,19 @@ class LocalCalendarTest {
     @Test
     void anOpenEndIsOneWithACalendarToo() throws Exception {
         for (String end : new String[] {"infinity", "-infinity"}) {
-            try (Statement statement = connection.createStatement();
-                 ResultSet row = statement.executeQuery("select '" + end + "'::timestamp, '"
-                         + end + "'::timestamptz, '" + end + "'::date")) {
-                row.next();
-                assertEquals(end, stored("ts", s -> s.setTimestamp(1, row.getTimestamp(1, utc), utc)));
-                assertEquals(end, stored("tsz", s -> s.setTimestamp(1, row.getTimestamp(2, utc), utc)));
-                assertEquals(end, stored("d", s -> s.setDate(1, row.getDate(3, utc), utc)));
+            try (PreparedStatement query = connection.prepareStatement(
+                    "select ?::timestamp, ?::timestamptz, ?::date")) {
+                for (int i = 1; i <= 3; i++) {
+                    query.setString(i, end);
+                }
+                try (ResultSet row = query.executeQuery()) {
+                    row.next();
+                    assertEquals(end,
+                            stored("ts", s -> s.setTimestamp(1, row.getTimestamp(1, utc), utc)));
+                    assertEquals(end,
+                            stored("tsz", s -> s.setTimestamp(1, row.getTimestamp(2, utc), utc)));
+                    assertEquals(end, stored("d", s -> s.setDate(1, row.getDate(3, utc), utc)));
+                }
             }
         }
     }

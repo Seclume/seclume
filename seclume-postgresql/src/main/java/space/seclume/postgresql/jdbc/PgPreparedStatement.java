@@ -128,6 +128,7 @@ class PgPreparedStatement extends PgStatement
         }
         parsedBefore = prepared;
         if (prepared) {
+            parameters.announced(types);
             return;
         }
         PgConnection.Idle idle = connection.takePlan(planSql, wanted);
@@ -146,6 +147,7 @@ class PgPreparedStatement extends PgStatement
             session.parseLater(name, sql, types);
             parsedIn = session.deallocations();
         }
+        parameters.announced(types);
         prepared = true;
     }
 
@@ -476,6 +478,7 @@ class PgPreparedStatement extends PgStatement
         // are the application's, and after the batch they are what it set
         // last - not the batch's last row, sent again by the next execute.
         PgParameters sending = new PgParameters(Math.max(parameters.count(), 8));
+        sending.announced(types);
         PgSession.BatchBinder binder = index -> sending.take(rows.get(index));
         long[] counts;
         PgSession session = connection.session();

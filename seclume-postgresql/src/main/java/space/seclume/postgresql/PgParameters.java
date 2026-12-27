@@ -33,6 +33,7 @@ public final class PgParameters {
 
     /** Format tag: 0 = text, 1 = binary. */
     static final short TEXT_FORMAT = 0;
+    static final short BINARY_FORMAT = 1;
 
     private Object[] values;
     private int count;
@@ -109,6 +110,7 @@ public final class PgParameters {
     public static final int ANY = -1;
     /** Left to the server: a text, a date - what stands beside the parameter says what it is. */
     public static final int UNSAID = 0;
+    private static final int BYTEA = 17;
     /** {@code text}, for a parameter with nothing beside it that would say. */
     public static final int TEXT = 25;
 
@@ -137,7 +139,7 @@ public final class PgParameters {
             case Double _ -> 701;                                       // float8
             case Float _ -> 700;                                        // float4
             case Boolean _ -> 16;                                       // bool
-            case byte[] _ -> 17;                                        // bytea
+            case byte[] _ -> BYTEA;
             case UUID _ -> 2950;                                        // uuid
             // As pgjdbc says them; a java.sql one is left to the server there, too.
             case LocalDate _ -> 1082;                                   // date
@@ -193,11 +195,42 @@ public final class PgParameters {
         return found;
     }
 
-    /** Writes the values into the Bind message. */
-    void write(WireBuffer out) {
+    /** What the plan these values go to was announced with, or null where nobody said. */
+    private int[] announced;
+
+    /**
+     * The types of the plan the values go to next. Bytes for a parameter that is a
+     * {@code bytea} there go as they are: in text each of them is two hex digits, on the
+     * network, under the encryption and to the server. For any other parameter they stay a
+     * text, which is what the server makes a value of another type from.
+     */
+    public void announced(int[] types) {
+        announced = types;
+    }
+
+    private boolean asBytes(int index) {
+        return announced != null && index < announced.length && announced[index] == BYTEA
+                && values[index] instanceof byte[]; // seclume-allow: user payload, not a database password
+    }
+
+    private void writeFormats(WireBuffer out) {
+        for (int i = 0; i < count; i++) {
+            if (asBytes(i)) {
+                out.putShort((short) count);
+                for (int k = 0; k < count; k++) {
+                    out.putShort(asBytes(k) ? BINARY_FORMAT : TEXT_FORMAT);
+                }
+                return;
+            }
+        }
         // All parameters in the same format - one format tag is enough.
         out.putShort((short) 1);
         out.putShort(TEXT_FORMAT);
+    }
+
+    /** Writes the values into the Bind message. */
+    void write(WireBuffer out) {
+        writeFormats(out);
         out.putShort((short) count);
         for (int i = 0; i < count; i++) {
             Object value = values[i];
@@ -214,7 +247,12 @@ public final class PgParameters {
                 continue;
             }
             if (value instanceof byte[] bytes) {
-                putBytea(out, bytes);
+                if (asBytes(i)) {
+                    out.putInt(bytes.length);
+                    out.putBytes(java.lang.foreign.MemorySegment.ofArray(bytes), 0, bytes.length);
+                } else {
+                    putBytea(out, bytes);
+                }
                 continue;
             }
             byte[] text = encode(value); // seclume-allow: user payload, not a database password
