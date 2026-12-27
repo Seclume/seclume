@@ -58,4 +58,37 @@ class LogRedactionRetryTest {
             assertTrue(redaction.masker().mask("x retried-Pa55word").contains("[redacted:db]"));
         }
     }
+
+    /** No memory at one reading: the next one is made all the same, and finds what was rotated. */
+    @Test
+    void anErrorEndsNoSchedule() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger readings = new java.util.concurrent.atomic.AtomicInteger();
+        SecretProvider rotated = new SecretProvider() {
+            @Override
+            public int writeSecret(MemorySegment target) {
+                if (readings.incrementAndGet() == 2) {
+                    throw new OutOfMemoryError("thrown by this test");
+                }
+                byte[] now = readings.get() == 1 ? "earlier-Pa55word".getBytes(StandardCharsets.UTF_8)
+                        : SECRET;
+                MemorySegment.copy(now, 0, target, ValueLayout.JAVA_BYTE, 0, now.length);
+                return now.length;
+            }
+
+            @Override
+            public int maxSecretLength() {
+                return 64;
+            }
+        };
+        try (SeclumeLogRedactionAutoConfiguration.LogRedaction redaction =
+                     new SeclumeLogRedactionAutoConfiguration.LogRedaction(
+                             () -> Map.of("db", rotated), Duration.ofMillis(50), false)) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (readings.get() < 4 && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            assertTrue(redaction.masker().mask("x retried-Pa55word").contains("[redacted:db]"),
+                    "read " + readings.get() + " times");
+        }
+    }
 }
