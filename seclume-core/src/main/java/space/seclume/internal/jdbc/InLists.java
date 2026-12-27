@@ -2,9 +2,7 @@ package space.seclume.internal.jdbc;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -106,16 +104,14 @@ public final class InLists {
         if (!isList(value)) {
             return null;
         }
-        List<Object> elements = new ArrayList<>();
-        if (value instanceof Collection<?> collection) {
-            elements.addAll(collection);
-        } else {
-            elements.addAll(java.util.Arrays.asList((Object[]) value));
-        }
+        Collection<?> elements = value instanceof Collection<?> collection
+                ? collection : java.util.Arrays.asList((Object[]) value);
         Kind kind = null;
         int integerDigits = 1;
         int scale = 0;
-        List<String> texts = new ArrayList<>(elements.size());
+        boolean postgres = dialect == Dialect.POSTGRESQL;
+        StringBuilder out = new StringBuilder(Math.min(elements.size(), 8192) * 8 + 2); // seclume-allow: list values an application bound, not a secret; mutation-equivalent: initial capacity only
+        out.append(postgres ? '{' : '[');
         for (Object element : elements) {
             if (element == null) {
                 throw new SQLException("a list bound to in (?) holds a null - refused, because "
@@ -124,23 +120,29 @@ public final class InLists {
             Kind own;
             String text;
             if (element instanceof Long || element instanceof Integer
-                    || element instanceof Short || element instanceof Byte) {
-                own = Kind.INTEGER;
+                    || element instanceof Short || element instanceof Byte
+                    || element instanceof java.math.BigInteger) { // seclume-allow: a list value an application bound, never a secret
+                own = element instanceof java.math.BigInteger big && big.bitLength() >= 64 // seclume-allow: a list value an application bound, never a secret
+                        ? Kind.DECIMAL : Kind.INTEGER;
                 text = element.toString();
-            } else if (element instanceof java.math.BigInteger big) { // seclume-allow: a list value an application bound, never a secret
-                own = big.bitLength() < 64 ? Kind.INTEGER : Kind.DECIMAL;
-                text = big.toString();
+                int digits = text.length() - (text.charAt(0) == '-' ? 1 : 0);
+                integerDigits = Math.max(integerDigits, digits);
             } else if (element instanceof BigDecimal || element instanceof Double
                     || element instanceof Float) {
-                BigDecimal decimal = element instanceof BigDecimal d ? d
-                        : BigDecimal.valueOf(((Number) element).doubleValue());
-                if (element instanceof Double d && (d.isNaN() || d.isInfinite())
-                        || element instanceof Float f && (f.isNaN() || f.isInfinite())) {
+                if (element instanceof Double d && !Double.isFinite(d)
+                        || element instanceof Float f && !Float.isFinite(f)) {
                     throw new SQLException("a list bound to in (?) holds " + element
                             + ", which no database column can equal", "22003");
                 }
+                BigDecimal decimal = element instanceof BigDecimal d ? d
+                        : BigDecimal.valueOf(((Number) element).doubleValue());
                 own = Kind.DECIMAL;
                 text = TextNumber.writable(decimal).toPlainString();
+                scale = Math.max(scale, decimal.scale());
+                // Zero with a positive exponent is still written as just 0.
+                if (decimal.signum() != 0) {
+                    integerDigits = Math.max(integerDigits, decimal.precision() - decimal.scale());
+                }
             } else if (element instanceof CharSequence || element instanceof Character) {
                 own = Kind.TEXT;
                 text = element.toString();
@@ -151,14 +153,18 @@ public final class InLists {
                 throw new SQLException("a list bound to in (?) may hold whole numbers, decimals, "
                         + "strings or UUIDs - not " + element.getClass().getName(), "22023");
             }
-            if (own == Kind.DECIMAL || own == Kind.INTEGER) {
-                BigDecimal number = new BigDecimal(text);
-                int ownScale = Math.max(number.scale(), 0);
-                scale = Math.max(scale, ownScale);
-                integerDigits = Math.max(integerDigits, number.precision() - number.scale());
-            }
             kind = merge(kind, own);
-            texts.add(text);
+            // Only integers can be promoted later and their spelling stays the same.
+            if (out.length() > 1) {
+                out.append(',');
+            }
+            if (postgres && own == Kind.TEXT) {
+                quoteArrayElement(out, text);
+            } else if (!postgres && (own == Kind.TEXT || own == Kind.UUID)) {
+                quoteJson(out, text);
+            } else {
+                out.append(text);
+            }
         }
         if (kind == null) {
             kind = Kind.INTEGER;                    // empty: any type does, this one is cheapest
@@ -171,7 +177,7 @@ public final class InLists {
                         + " digits, more than the " + most + " this server's decimal has", "22003");
             }
         }
-        String payload = dialect == Dialect.POSTGRESQL ? arrayLiteral(kind, texts) : json(kind, texts);
+        String payload = out.append(postgres ? '}' : ']').toString();
         return new Bound(kind, payload, precision, scale);
     }
 
@@ -184,22 +190,6 @@ public final class InLists {
         }
         throw new SQLException("a list bound to in (?) mixes " + so.name().toLowerCase(Locale.ROOT)
                 + " and " + now.name().toLowerCase(Locale.ROOT) + " elements", "22023");
-    }
-
-    private static String json(Kind kind, List<String> texts) {
-        StringBuilder out = new StringBuilder(texts.size() * 8 + 2); // seclume-allow: list values an application bound, not a secret; mutation-equivalent: a capacity, not a length
-        out.append('[');
-        for (int i = 0; i < texts.size(); i++) {
-            if (i > 0) {
-                out.append(',');
-            }
-            if (kind == Kind.INTEGER || kind == Kind.DECIMAL) {
-                out.append(texts.get(i));
-            } else {
-                quoteJson(out, texts.get(i));
-            }
-        }
-        return out.append(']').toString();
     }
 
     private static void quoteJson(StringBuilder out, String text) {
@@ -224,31 +214,18 @@ public final class InLists {
         out.append('"');
     }
 
-    private static String arrayLiteral(Kind kind, List<String> texts) {
-        StringBuilder out = new StringBuilder(texts.size() * 8 + 2); // seclume-allow: list values an application bound, not a secret; mutation-equivalent: a capacity, not a length
-        out.append('{');
-        for (int i = 0; i < texts.size(); i++) {
-            if (i > 0) {
-                out.append(',');
+    private static void quoteArrayElement(StringBuilder out, String text) {
+        // Quoted always: an unquoted NULL, a blank or a comma would
+        // mean something else inside the braces.
+        out.append('"');
+        for (int c = 0; c < text.length(); c++) {
+            char ch = text.charAt(c);
+            if (ch == '"' || ch == '\\') {
+                out.append('\\');
             }
-            if (kind == Kind.TEXT) {
-                // Quoted always: an unquoted NULL, a blank or a comma would
-                // mean something else inside the braces.
-                out.append('"');
-                String text = texts.get(i);
-                for (int c = 0; c < text.length(); c++) {
-                    char ch = text.charAt(c);
-                    if (ch == '"' || ch == '\\') {
-                        out.append('\\');
-                    }
-                    out.append(ch);
-                }
-                out.append('"');
-            } else {
-                out.append(texts.get(i));
-            }
+            out.append(ch);
         }
-        return out.append('}').toString();
+        out.append('"');
     }
 
     /**
@@ -286,13 +263,13 @@ public final class InLists {
             // of the bracket is not the operator.
             if (inStart < 0 || !code[inStart] || !code[inStart + 1]
                     || !sql.regionMatches(true, inStart, "in", 0, 2)
-                    || inStart > 0 && Character.isLetterOrDigit(sql.charAt(inStart - 1))) {
+                    || inStart > 0 && Character.isJavaIdentifierPart(sql.codePointBefore(inStart))) {
                 throw notInList(index);
             }
             int notEnd = back(sql, code, inStart - 1) + 1;
             boolean negated = notEnd >= 3 && sql.regionMatches(true, notEnd - 3, "not", 0, 3)
                     && code[notEnd - 3]
-                    && (notEnd == 3 || !Character.isLetterOrDigit(sql.charAt(notEnd - 4)));
+                    && (notEnd == 3 || !Character.isJavaIdentifierPart(sql.codePointBefore(notEnd - 3)));
             if (out == null) {
                 out = new StringBuilder(sql.length() + 96); // seclume-allow: statement text, no values in it
             }
