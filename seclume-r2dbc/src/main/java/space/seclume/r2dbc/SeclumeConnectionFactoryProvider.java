@@ -203,7 +203,7 @@ public final class SeclumeConnectionFactoryProvider implements ConnectionFactory
             String normal = key.replace("-", "").toLowerCase(Locale.ROOT);
             boolean own = PASSED_ON.stream().anyMatch(name -> name.toLowerCase(Locale.ROOT)
                     .equals(normal));
-            if (own || normal.startsWith("tls") || normal.startsWith("ssl")
+            if (own || ofASecret(normal) || normal.startsWith("tls") || normal.startsWith("ssl")
                     || normal.startsWith("secrettls")
                     || normal.startsWith("vault") || normal.startsWith("client")
                     || java.util.Set.of("user", "password", "command", "verify", "url",
@@ -218,6 +218,17 @@ public final class SeclumeConnectionFactoryProvider implements ConnectionFactory
             }
         }
         return query;
+    }
+
+    /**
+     * Whether {@code normal} - lower case, no hyphens - is a setting of a secret provider:
+     * {@code endpoint=} sent a signed request to whatever server the string named, and took the
+     * password from its answer.
+     */
+    private static boolean ofASecret(String normal) {
+        return OF_PROVIDERS.stream().anyMatch(name -> name.replace("-", "").equals(normal))
+                || PREFIXES.stream().anyMatch(prefix -> normal.startsWith(
+                        prefix.replace("-", "").toLowerCase(Locale.ROOT)));
     }
 
     @Override
