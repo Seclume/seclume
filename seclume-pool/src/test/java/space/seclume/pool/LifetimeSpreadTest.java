@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.Connection;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.Set;
@@ -59,5 +60,40 @@ class LifetimeSpreadTest {
             assertFalse(entry(HALF_AN_HOUR.plusDays(9)).isPastLifetime(Duration.ZERO, now));
         }
         assertEquals(Set.of(true, false), answers);
+    }
+
+    @Test
+    void theLastInstantOfALifetimeIsPartOfIt() throws Exception {
+        Duration most = Duration.ofSeconds(5);        // short: without a spread
+        PoolEntry entry = entry(Duration.ZERO);
+        long created = -entry.ageNanos(0);
+        assertFalse(entry.isPastLifetime(most, created + most.toNanos()));
+        assertTrue(entry.isPastLifetime(most, created + most.toNanos() + 1));
+    }
+
+    /** Housekeeping does not come by in this test: the return and the borrow look themselves. */
+    @Test
+    void aConnectionPastItsLifetimeIsNeitherKeptNorLent() throws Exception {
+        PoolSettings settings = new PoolSettings();
+        settings.setMaximumPoolSize(1);
+        settings.setMinimumIdle(0);
+        settings.setValidationTimeout(Duration.ofMinutes(1));
+        settings.setValidationBypassWindow(Duration.ofMinutes(1));
+        settings.setIdleTimeout(Duration.ZERO);
+        settings.setMaxLifetime(Duration.ofMillis(400));
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool pool = new SeclumePool(source, settings)) {
+            pool.getConnection().close();
+            assertEquals(1, pool.idleCount(), "young: it is kept");
+            Thread.sleep(500);
+            try (Connection lent = pool.getConnection()) {
+                assertTrue(source.handedOut().get(0).closed.get(), "it was lent past its lifetime");
+                assertEquals(2, source.openedCount());
+                Thread.sleep(500);
+                assertFalse(lent.isClosed(), "a borrow is not cut short");
+            }
+            assertEquals(0, pool.idleCount(), "it was kept past its lifetime");
+            assertTrue(source.handedOut().get(1).closed.get());
+        }
     }
 }
