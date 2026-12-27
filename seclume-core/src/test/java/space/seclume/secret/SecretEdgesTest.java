@@ -99,7 +99,7 @@ class SecretEdgesTest {
         assertEquals("", settings.get("c"));
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> SecretProviders.settingsOf("file:/x?flag"));
-        assertEquals("a secret URI setting without a value: 'flag'", e.getMessage());
+        assertEquals("a setting of the secret URI has no value - write name=value", e.getMessage());
     }
 
     @Test

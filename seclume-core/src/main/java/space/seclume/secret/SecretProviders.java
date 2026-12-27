@@ -64,7 +64,7 @@ public final class SecretProviders {
         String path = colon < 0 ? "" : head.substring(colon + 1).trim();
         if (provider.isEmpty()) {
             throw new IllegalArgumentException("a secret URI starts with its provider, as in "
-                    + "file:/run/secrets/db - this one does not: " + uri);
+                    + "file:/run/secrets/db");
         }
         Map<String, String> settings = new java.util.LinkedHashMap<>();
         settings.put("provider", provider);
@@ -83,8 +83,10 @@ public final class SecretProviders {
             }
             int equals = pair.indexOf('=');
             if (equals < 0) {
-                throw new IllegalArgumentException("a secret URI setting without a value: '"
-                        + pair + "'");
+                // Not quoted, nor is a provider nobody knows: where the secret itself was put into
+                // the place of its URI, that is what stands there.
+                throw new IllegalArgumentException("a setting of the secret URI has no value - "
+                        + "write name=value");
             }
             settings.put(pair.substring(0, equals).trim(), pair.substring(equals + 1).trim());
         }
@@ -388,8 +390,7 @@ public final class SecretProviders {
             // NoSecretProvider for why this is a word and not an absence.
             case "none" -> NoSecretProvider.INSTANCE;
             default -> throw new IllegalArgumentException(
-                    "unknown secret provider " + space.seclume.internal.ClientUrl.shown(kind)
-                    + " - known are file, env-file, "
+                    "unknown secret provider - known are file, env-file, "
                     + "unix-socket, process, dpapi, credential-manager, libsecret, keychain, "
                     + "rds-iam, encrypted, "
                     + "vault, vault-transit, kms-decrypt, aws-secrets-manager, azure-key-vault, "

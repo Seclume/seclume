@@ -126,10 +126,9 @@ final class SeclumeDataSources {
         LOG.log(System.Logger.Level.INFO, "seclume.datasources." + name + ": results are "
                 + "limited to " + (limit >> 20) + " MB (a quarter of the heap) - set "
                 + "maxResultBytes in the URL for another limit, maxResultBytes=0 for none");
-        int hash = url.indexOf('#');
-        String head = hash < 0 ? url : url.substring(0, hash);
-        String tail = hash < 0 ? "" : url.substring(hash);
-        return head + (head.contains("?") ? "&" : "?") + "maxResultBytes=" + limit + tail;
+        // At the very end: to the drivers a # is a character of a value, and put in front of one
+        // the limit was the number 268435456#x, which no data source started with.
+        return url + (url.contains("?") ? "&" : "?") + "maxResultBytes=" + limit;
     }
 
     /**
@@ -139,14 +138,12 @@ final class SeclumeDataSources {
      * and set no limit.
      */
     static boolean hasOption(String url, String key) {
-        int hash = url.indexOf('#');
-        String head = hash < 0 ? url : url.substring(0, hash);
-        int question = head.indexOf('?');
+        int question = url.indexOf('?');
         if (question < 0) {
             return false;
         }
         String wanted = space.seclume.internal.JdbcUrl.normalize(key);
-        for (String pair : head.substring(question + 1).split("&")) {
+        for (String pair : url.substring(question + 1).split("&")) {
             int equals = pair.indexOf('=');
             String name = java.net.URLDecoder.decode(equals < 0 ? pair : pair.substring(0, equals),
                     java.nio.charset.StandardCharsets.UTF_8);

@@ -80,12 +80,23 @@ class ClientUrlTest {
 
     /** {@code ...?provider=file;password=...}: in the message of every driver and client. */
     @Test
-    void anUnknownProviderIsNamedOnlyIfItIsAWord() {
-        assertTrue(refusal("vaultt").startsWith("unknown secret provider 'vaultt' - known are"),
-                refusal("vaultt"));
-        String other = refusal("file;password=" + CANARY);
-        assertFalse(other.contains(CANARY), other);
-        assertTrue(other.startsWith("unknown secret provider what is written there"), other);
+    void anUnknownProviderIsNotNamed() {
+        for (String wrong : List.of("file;password=" + CANARY, CANARY)) {
+            String refusal = refusal(wrong);
+            assertFalse(refusal.contains(CANARY), refusal);
+            assertTrue(refusal.startsWith("unknown secret provider - known are file, "), refusal);
+        }
+    }
+
+    /** {@code secret-uri: ${DB_PASSWORD}}: the secret, where the URI says where it is. */
+    @Test
+    void aSecretInThePlaceOfItsUriIsNotQuoted() {
+        for (String wrong : List.of(":" + CANARY, "?" + CANARY, "x?" + CANARY, "x?a=1&" + CANARY,
+                CANARY)) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> SecretProviders.of(SecretProviders.settingsOf(wrong)), wrong);
+            assertFalse(refused.getMessage().contains(CANARY), refused.getMessage());
+        }
     }
 
     private static String refusal(String provider) {
