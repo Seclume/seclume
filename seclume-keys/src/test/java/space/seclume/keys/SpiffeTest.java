@@ -269,6 +269,24 @@ class SpiffeTest {
                 "there is no agent, and nothing else is wrong");
     }
 
+    /**
+     * {@code peer-ids=${PEERS}} with nothing in the variable was taken for no {@code peer-ids}: every
+     * workload of the trust domain was a peer, and a warning said that none were named.
+     */
+    @Test
+    void peerIdsThatNameNobodyAreRefused() throws Exception {
+        try (FakeWorkloadApi agent = new FakeWorkloadApi(socket("nobody"),
+                () -> payments.answer(PAYMENTS))) {
+            for (String nobody : new String[] {"", ",", "%20", "%20,%20"}) {
+                IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                        () -> SeclumeKeys.spiffe("socket=unix://" + agent.socket() + "&peer-ids="
+                                + nobody), "peer-ids=" + nobody);
+                assertTrue(refused.getMessage().contains("peer-ids= names nobody"),
+                        refused.getMessage());
+            }
+        }
+    }
+
     /** The SVID as a database connection's client certificate, with seclume's own TLS. */
     @Test
     void theSvidLogsADatabaseConnectionIn() throws Exception {
