@@ -4,6 +4,19 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Upgrading
 
+- **SQL Server: `getBoolean` of a text is true for `1`, and for what begins with `t` or `y`**, as in the other three
+  drivers. Everything but `0` and `false` was true, the `N` of a flag in a `char(1)` and `FALSE` among it. A decimal or a
+  float is true when it is not 0; 0.5 was refused as a decimal and false as a float.
+- **A value that does not fit is refused** (`22003`): `getLong` of a binary float past the longs on MySQL and Oracle. It was
+  `Long.MAX_VALUE`, and 0 for Oracle's NaN.
+- **An output parameter read with a calendar is in the calendar's zone**, as a column is. The calendar was left aside.
+- **A `java.sql.Date` before Christ is what it says.** PostgreSQL and Oracle were sent one of the year 44 for one of 44 BC and
+  stored it. SQL Server and MySQL have no such days, and were sent the wrong one as well. The one's driver refuses it now,
+  the other's server does, in its strict mode.
+- **PostgreSQL: a `timestamptz` before 1583 read as a `Timestamp` has the fields it was written with**, as pgjdbc reads it;
+  an `Instant`, an `OffsetDateTime` and everything later are as before.
+- **The pool ends each connection up to a fortieth before `maxLifetime`**, where that is more than ten seconds. Never later.
+
 - **The pool never retries a commit or SQLState `08007` on a replacement connection.**
   This includes turning auto-commit on. Repeating the current mode preserves pending
   work and savepoints, including after adoption. Check the outcome before retrying.
@@ -199,6 +212,25 @@ Everything merged since the last release, in full - each pull request adds its e
   withholds every line.
 
 ## Fixes
+
+- **PostgreSQL: `setTimestamp` with a calendar stores the calendar's clock again.** Since parameters are sent with their types,
+  a value for a `timestamp` column was moved into the session's zone: 10:00 with a calendar in UTC was stored as 12:00 by
+  a JVM in Berlin, and looked for as 12:00. That is how Hibernate writes with `hibernate.jdbc.time_zone`. Not in a release.
+  - `setTime` with a calendar says its offset too, so that a `timetz` is the moment meant.
+- **PostgreSQL: a `Timestamp` before October 1582 can be bound.** `0001-01-01`, a usual "no date", threw a
+  `DateTimeException` as the message was written, and the connection ended with its transaction. A day that no calendar
+  of today has, the 29th of February 1500, is refused as it is bound (`22008`).
+- **`infinity` with a calendar is infinity.** `getTimestamp` threw an `ArithmeticException`, and `-infinity` was a day in the
+  far future. `getDate` and `getTime` with a calendar take the day and the time a `timestamptz` has in that zone.
+- **MySQL gives one answer in both protocols.** Through a `PreparedStatement`, `getBoolean` of a `Y` in a `char(1)` was refused, of
+  0.1 false, and `getDouble` of a `bigint unsigned` past the longs refused; through a `Statement`, `getDouble` of a `bit` and
+  `getInt` of 1.1 were.
+- **Oracle: `getBoolean` of a `BINARY_DOUBLE` is true when it is not 0.** Only what begins with a 1 was.
+- **A value that is no number is not in the message**, nor in its cause: `getLong` and `getDouble` on a text quoted the text.
+- **An HTTP/2 request with priority fields and more than 16 KB of headers is taken.** Its first frame was five bytes too long,
+  for which a server ends the connection.
+- **`getAsciiStream` has a `?` for a character outside of Latin-1.** It had the low byte of its number: a line feed for one, a
+  quote for another.
 
 - A failed AWS role refresh can reuse cached credentials only until they expire, even
   during the retry delay. Empty or expired answers cannot replace a valid key, and a
@@ -785,6 +817,10 @@ Everything merged since the last release, in full - each pull request adds its e
   - `LaterAnswerTest` (PostgreSQL), `LocalLaterAnswerTest` (MySQL, SQL Server, Oracle).
 
 ## Performance
+
+- **Connections that were opened together are not all replaced together.** With one lifetime for all, a pool of twenty logged
+  in twenty times within the same second, every half an hour, each with its call to the secret source. Each lives up to a
+  fortieth less than `maxLifetime` now, a share of its own.
 
 - **MySQL and MariaDB: a batch takes half the time.** 1000 rows over TLS on one machine 12.4 ms instead of 22.8: the
   server's answers are read together, and no longer each by itself.

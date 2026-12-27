@@ -1595,6 +1595,52 @@ The PostgreSQL 15 checks preserved pending work and session settings across pool
 detach and adoption. The XA tests replace the resource over a live session. Transport
 of the branch description between processes is outside these tests.
 
+## Round 25 - 27 December 2026
+
+A round of comparison more than of reading. Every getter and setter of the PostgreSQL driver was run beside pgjdbc
+42.7.2 - 101 values through 42 getters, 632 ways to bind a value into 28 types of column - and MySQL's two protocols beside each
+other, on a JVM in Berlin, a session in New York and calendars in UTC. **In CI all three are UTC**, where most of what is
+below looks right. The suites of the core, the four drivers and the pool were run once with a JVM in
+St. John's and in Turkish: nothing.
+
+| # | Component | Finding | Severity |
+|---|---|---|---|
+| 1 | PostgreSQL | `setTimestamp(i, value, calendar)` stored another time in a `timestamp` column, and looked for another, whenever the session's zone was not the calendar's. The type said with a parameter since round 24 made the server convert what it had taken as it stood. Not in a release. | high |
+| 2 | PostgreSQL | A `Timestamp` before October 1582, `0001-01-01` for one, ended the connection and its transaction as it was sent. | medium |
+| 3 | All four drivers | A `java.sql.Date` before Christ was sent as one after: the JDK's `toLocalDate` leaves out the era. PostgreSQL and Oracle stored it. | medium |
+| 4 | SQL Server | `getBoolean` was true for `N`, `no` and `FALSE`, and not for 0.5. | medium |
+| 5 | MySQL, Oracle | `getLong` of a binary float past the longs was `Long.MAX_VALUE`, of a NaN 0. SQL Server and PostgreSQL refuse it. | medium |
+| 6 | MySQL | The two protocols answered differently: `getBoolean` of `Y` and of 0.1, `getDouble` of an unsigned long, `getInt` of 1.1, all numbers of a `bit`. | medium |
+| 7 | All four drivers | An output parameter left the calendar aside it was asked for with. | medium |
+| 8 | PostgreSQL | `infinity` with a calendar threw an unchecked exception, `-infinity` was a day in the far future. A day before Christ came back as one after, and the day of a `timestamptz` was the JVM's in the calendar's zone. | low |
+| 9 | Oracle | `getBoolean` of a `BINARY_DOUBLE` of 5 was false. | low |
+| 10 | PostgreSQL, MySQL, Oracle, output parameters | `getLong` and `getDouble` on a text put the text into the message or its cause, which are logged. | low |
+| 11 | Pool | Connections opened in one burst ran out in one: a login and a call to the secret source for each, in the same second. | low |
+| 12 | HTTP/2 | A first frame with priority fields and a full piece of headers was five bytes past what a server must take. | low |
+| 13 | JDBC | `getAsciiStream` made another character of one outside of Latin-1, a line feed or a quote among them. | low |
+
+Each has a test that fails without the fix. `LocalCalendarTest` sets a zone of its own for the JVM and the
+session, so that it says the same in CI.
+
+### Open
+
+- SQL Server and Oracle are sent `setTimestamp` with a calendar as a type with an offset. A column without one takes the
+  calendar's clock, which is right; a comparison with such a column is made with the offset, on Oracle in the session's
+  zone. By the documentation of both, not run here.
+- `setTime` without a calendar goes to a `timetz` without an offset and gets the session's of today: an hour beside what
+  `getTime` reads in summer.
+
+### Reviewed, nothing found
+
+- Pool: borrowing, returning, renewal, adoption, lanes, credential times and housekeeping, line by line.
+- HTTP/1.1 framing, placeholders and HPACK, line by line, but for number 12.
+- The changes since round 24 (#440 to #444 and the XA outcomes).
+
+### Not covered
+
+- SQL Server and Oracle ran in CI only. Windows and macOS code was not looked at.
+- MongoDB, messaging, admission, the framework modules and the tools were not read in this round.
+
 ## The next review
 
 ### Earlier backlog
