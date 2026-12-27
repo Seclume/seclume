@@ -229,10 +229,12 @@ public final class MongoAws {
         if (serverNonce.asSlice(0, NONCE).mismatch(clientNonce) != -1) {
             throw new SSLException("the server's MONGODB-AWS nonce does not begin with ours");
         }
-        if (stsHost == null || stsHost.isEmpty() || stsHost.length() > 255
-                || stsHost.startsWith(".") || stsHost.endsWith(".") || stsHost.contains("..")) {
+        // Letters, digits, hyphens and the dots between: it goes into the request that is
+        // signed as it is, and with a line break in it the server wrote headers of its own there.
+        if (stsHost == null || stsHost.length() > 255
+                || !stsHost.matches("[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*")) {
             throw new SSLException("the server named an STS host that is not a host name: "
-                    + stsHost);
+                    + space.seclume.internal.ServerText.printable(stsHost));
         }
     }
 
