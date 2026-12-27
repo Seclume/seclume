@@ -260,15 +260,7 @@ final class LdapSocket extends Socket {
                     return copy;
                 }
             }
-            SecretProvider guarded = echoGuard;
-            if (guarded != null) {
-                return readMasked(target, offset, length, guarded);
-            }
-            int n = open().read(ByteBuffer.wrap(target, offset, length));
-            if (n > 0) {
-                answers.follow(MemorySegment.ofArray(target).asSlice(offset, n));
-            }
-            return n;
+            return readMasked(target, offset, length);
         }
 
         @Override
@@ -294,9 +286,12 @@ final class LdapSocket extends Socket {
      * with {@code *} ({@link space.seclume.internal.EchoMask}), and only then
      * do they reach JNDI's buffer. Where the secret cannot be read again, the
      * bytes are withheld: the connection ends rather than pass them on.
+     *
+     * <p>Whether there was a bind is asked when the read is done. JNDI's reader waits for the
+     * next answer from the moment it took the last one: a context that binds once more on the
+     * connection it has sends that bind while the read that takes its answer is under way.
      */
-    private int readMasked(byte[] target, int offset, int length, SecretProvider guarded)
-            throws IOException {
+    private int readMasked(byte[] target, int offset, int length) throws IOException {
         try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
             MemorySegment landing = arena.allocate(length);
             int n = open().read(landing.asByteBuffer());
@@ -304,6 +299,11 @@ final class LdapSocket extends Socket {
                 return n;
             }
             java.util.List<LdapAnswers.Range> answer = answers.follow(landing.asSlice(0, n));
+            SecretProvider guarded = echoGuard;
+            if (guarded == null) {
+                MemorySegment.copy(landing, ValueLayout.JAVA_BYTE, 0, target, offset, n);
+                return n;
+            }
             if (answers.lost()) {
                 // No LDAP any more: nothing says where an echo could be, or where it ends.
                 answer = java.util.List.of(new LdapAnswers.Range(0, n, false));
@@ -746,7 +746,9 @@ final class LdapSocket extends Socket {
         byte[] matchedDn = Arrays.copyOfRange(buf, mdn[0], mdn[1]);
         int[] diag = element(buf, mdn[1], opEnd);
         byte[] diagBytes = Arrays.copyOfRange(buf, diag[0], diag[1]);
-        String diagnostic = new String(diagBytes, StandardCharsets.UTF_8); // seclume-allow: LDAP diagnostic text, not a secret
+        // For messages: StartTLS is answered in the clear, by whoever is on the way.
+        String diagnostic = space.seclume.internal.ServerText.printable(
+                new String(diagBytes, StandardCharsets.UTF_8)); // seclume-allow: LDAP diagnostic text, not a secret
         int pos = diag[1];
         byte[] serverSaslCreds = null;
         while (pos < opEnd) {
