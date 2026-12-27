@@ -200,16 +200,6 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
-- **Oracle: `READ COMMITTED` is really back after `SERIALIZABLE`.** The driver sent `read_committed` with an
-  underscore. The server refused it (ORA-02183), nobody read the refusal, and the session stayed serializable while
-  `getTransactionIsolation()` said otherwise - also for the pool's next borrower. ORA-08177 and stale reads followed.
-- **Oracle: savepoints and `isValid` no longer leave a cursor open each.** A few hundred of them on one connection
-  ended in ORA-01000. What the server refuses - a schema that is not there (ORA-01435), a savepoint that is gone
-  (ORA-01086) - is now reported instead of ignored. `LocalDriverCommandsTest`.
-- **SQL Server: metadata and named procedure parameters work under every collation.** The catalog's names are
-  written as the server spells them; in a database with a binary or a Turkish collation `getTables`, `getColumns`
-  and the others ended in "Invalid object name 'information_schema.columns'". `LocalSqlServerTest`.
-
 - A failed AWS role refresh can reuse cached credentials only until they expire, even
   during the retry delay. Empty or expired answers cannot replace a valid key, and a
   delayed refresh cannot overwrite newer credentials. `AwsInstanceRoleRefreshTest`.
@@ -664,6 +654,15 @@ Everything merged since the last release, in full - each pull request adds its e
   `+01:00`, made every line about 80 times slower.
 - **Logback reported masking in use when any one converter was seclume's**, so strict passed while stack traces
   (a pattern without a stack-trace word) or a second appender (a JSON encoder) went out unmasked.
+- **Oracle: `READ COMMITTED` is really back after `SERIALIZABLE`.** The driver sent `read_committed` with an
+  underscore. The server refused it (ORA-02183), nobody read the refusal, and the session stayed serializable while
+  `getTransactionIsolation()` said otherwise - also for the pool's next borrower. ORA-08177 and stale reads followed.
+- **Oracle: savepoints and `isValid` no longer leave a cursor open each.** A few hundred of them on one connection
+  ended in ORA-01000. What the server refuses - a schema that is not there (ORA-01435), a savepoint that is gone
+  (ORA-01086) - is now reported instead of ignored. `LocalDriverCommandsTest`.
+- **SQL Server: metadata and named procedure parameters work under every collation.** The catalog's names are
+  written as the server spells them; in a database with a binary or a Turkish collation `getTables`, `getColumns`
+  and the others ended in "Invalid object name 'information_schema.columns'". `LocalSqlServerTest`.
 
 ## Secret manager
 
