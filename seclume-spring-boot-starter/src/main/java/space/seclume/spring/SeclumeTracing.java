@@ -175,7 +175,6 @@ public final class SeclumeTracing implements StatementListener, AutoCloseable {
         if (fingerprint == null) {
             return operation;
         }
-        String lower = fingerprint.toLowerCase(Locale.ROOT);
         String after = switch (operation) {
             case "SELECT", "DELETE" -> " from ";
             case "INSERT", "MERGE" -> " into ";
@@ -185,21 +184,24 @@ public final class SeclumeTracing implements StatementListener, AutoCloseable {
         if (after == null) {
             return operation;
         }
-        int at = lower.indexOf(after);
-        if (at < 0) {
-            return operation;
+        // Not in a lower-cased copy: a capital I with a dot is two characters there, so that a
+        // place in it was none in the text - and the statement, which had run, ended in an exception.
+        int at = 0;
+        while (!fingerprint.regionMatches(true, at, after, 0, after.length())) {
+            if (++at >= fingerprint.length()) { // mutation-equivalent: (> for >=) nothing matches at the end either
+                return operation;
+            }
         }
         int start = at + after.length();
-        while (start < lower.length() && Character.isWhitespace(lower.charAt(start))) {
+        while (start < fingerprint.length() && Character.isWhitespace(fingerprint.charAt(start))) {
             start++;
         }
         int end = start;
-        while (end < lower.length() && (Character.isLetterOrDigit(lower.charAt(end))
-                || lower.charAt(end) == '_' || lower.charAt(end) == '.'
-                || lower.charAt(end) == '"' || lower.charAt(end) == '`')) {
+        while (end < fingerprint.length() && (Character.isLetterOrDigit(fingerprint.charAt(end))
+                || "_.\"`".indexOf(fingerprint.charAt(end)) >= 0)) {
             end++;
         }
-        if (end == start || lower.charAt(start) == '(') {
+        if (end == start) {
             return operation;
         }
         return operation + " " + fingerprint.substring(start, end).replace("\"", "")
