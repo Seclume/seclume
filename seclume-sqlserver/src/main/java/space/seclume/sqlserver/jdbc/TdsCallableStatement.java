@@ -123,12 +123,12 @@ final class TdsCallableStatement extends TdsStatement implements TdsSetters, Out
      * application may pass the name with it or without.
      */
     private static final String PARAMETER_QUERY = """
-            select p.specific_name, p.parameter_name, p.ordinal_position
-              from information_schema.parameters p
-             where lower(p.specific_name) = lower(?)
+            select p.SPECIFIC_NAME, p.PARAMETER_NAME, p.ORDINAL_POSITION
+              from INFORMATION_SCHEMA.PARAMETERS p
+             where lower(p.SPECIFIC_NAME) = lower(?)
                and (%s)
-               and p.ordinal_position > 0
-             order by p.ordinal_position""";
+               and p.ORDINAL_POSITION > 0
+             order by p.ORDINAL_POSITION""";
 
     private ParameterNames names;
 
@@ -150,7 +150,7 @@ final class TdsCallableStatement extends TdsStatement implements TdsSetters, Out
             routine = routine.substring(dot + 1);
         }
         String sql = PARAMETER_QUERY.formatted(
-                schema == null ? "1 = 1" : "lower(p.specific_schema) = lower(?)");
+                schema == null ? "1 = 1" : "lower(p.SPECIFIC_SCHEMA) = lower(?)");
         int arguments = call.parameters() - (call.returnsValue() ? 1 : 0);
         try (java.sql.PreparedStatement ask = connection.prepareStatement(sql)) {
             ask.setString(1, unquoted(routine));

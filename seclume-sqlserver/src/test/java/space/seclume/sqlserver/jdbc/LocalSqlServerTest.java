@@ -76,6 +76,59 @@ class LocalSqlServerTest {
                 + password.toString().replace('\\', '/');
     }
 
+    /**
+     * Catalog names follow the database's collation: under a binary one {@code information_schema}
+     * is another name than {@code INFORMATION_SCHEMA}, and under a Turkish one its {@code i} is.
+     */
+    @Test
+    void theCatalogIsFoundUnderEveryCollation() throws Exception {
+        for (String collation : List.of("Latin1_General_100_BIN2", "Turkish_100_CI_AS")) {
+            String database = "zl_" + collation;
+            try (Connection connection = connect(); Statement s = connection.createStatement()) {
+                s.execute("drop database if exists " + database);
+                s.execute("create database " + database + " collate " + collation);
+                try (Connection there = DriverManager.getConnection(
+                        url.replace("/master?", "/" + database + "?"));
+                     Statement t = there.createStatement()) {
+                    t.execute("create table Items (Id int primary key, Title nvarchar(9))");
+                    t.execute("create procedure Twice @Inp int, @Res int out as "
+                            + "set @Res = 2 * @Inp");
+                    DatabaseMetaData about = there.getMetaData();
+                    assertEquals(1, count(about.getTables(null, "dbo", "Items",
+                            new String[] {"TABLE"})), collation);
+                    assertEquals(2, count(about.getColumns(null, "dbo", "Items", null)),
+                            collation);
+                    assertEquals(1, count(about.getPrimaryKeys(null, "dbo", "Items")), collation);
+                    assertEquals(1, count(about.getIndexInfo(null, "dbo", "Items", true, false)),
+                            collation);
+                    assertEquals(1, count(about.getProcedures(null, "dbo", "Twice")), collation);
+                    assertEquals(2, count(about.getProcedureColumns(null, "dbo", "Twice", null)),
+                            collation);
+                    try (CallableStatement call = there.prepareCall("{call Twice(?, ?)}")) {
+                        call.setInt("Inp", 21);
+                        call.registerOutParameter("Res", Types.INTEGER);
+                        call.execute();
+                        assertEquals(42, call.getInt("Res"), collation);
+                    }
+                } finally {
+                    s.execute("alter database " + database
+                            + " set single_user with rollback immediate");
+                    s.execute("drop database " + database);
+                }
+            }
+        }
+    }
+
+    private static int count(ResultSet rows) throws SQLException {
+        try (rows) {
+            int n = 0;
+            while (rows.next()) {
+                n++;
+            }
+            return n;
+        }
+    }
+
     private static Connection connect() throws SQLException {
         return DriverManager.getConnection(url);
     }

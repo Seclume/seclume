@@ -61,7 +61,7 @@ final class TdsDatabaseMetaData implements DatabaseMetaData {
      * that a long type.
      */
     private static final String SQL_TYPE_CASE = """
-            case c.data_type
+            case c.DATA_TYPE
                  when 'bit' then -7          -- BIT, as ResultSetMetaData and mssql-jdbc say
                  when 'tinyint' then -6
                  when 'smallint' then 5
@@ -83,14 +83,14 @@ final class TdsDatabaseMetaData implements DatabaseMetaData {
                  when 'nchar' then -15
                  when 'uniqueidentifier' then 1
                  when 'varchar' then
-                      case when c.character_maximum_length = -1 then -1 else 12 end
+                      case when c.CHARACTER_MAXIMUM_LENGTH = -1 then -1 else 12 end
                  when 'nvarchar' then
-                      case when c.character_maximum_length = -1 then -16 else -9 end
+                      case when c.CHARACTER_MAXIMUM_LENGTH = -1 then -16 else -9 end
                  when 'text' then -1
                  when 'ntext' then -16
                  when 'binary' then -2
                  when 'varbinary' then
-                      case when c.character_maximum_length = -1 then -4 else -3 end
+                      case when c.CHARACTER_MAXIMUM_LENGTH = -1 then -4 else -3 end
                  when 'image' then -4
                  when 'xml' then 2009
                  else 1111
@@ -154,11 +154,11 @@ final class TdsDatabaseMetaData implements DatabaseMetaData {
                 kinds.append(literal("TABLE".equals(name) ? "BASE TABLE" : name));
             }
         }
-        String kindFilter = kinds.length() == 0 ? "1 = 1" : "t.table_type in (" + kinds + ")";
+        String kindFilter = kinds.length() == 0 ? "1 = 1" : "t.TABLE_TYPE in (" + kinds + ")";
         return query("""
-                select t.table_catalog as [TABLE_CAT], t.table_schema as [TABLE_SCHEM],
-                       t.table_name as [TABLE_NAME],
-                       case t.table_type when 'BASE TABLE' then 'TABLE' else t.table_type end
+                select t.TABLE_CATALOG as [TABLE_CAT], t.TABLE_SCHEMA as [TABLE_SCHEM],
+                       t.TABLE_NAME as [TABLE_NAME],
+                       case t.TABLE_TYPE when 'BASE TABLE' then 'TABLE' else t.TABLE_TYPE end
                            as [TABLE_TYPE],
                        cast(null as varchar(1)) as [REMARKS],
                        cast(null as varchar(1)) as [TYPE_CAT],
@@ -166,11 +166,11 @@ final class TdsDatabaseMetaData implements DatabaseMetaData {
                        cast(null as varchar(1)) as [TYPE_NAME],
                        cast(null as varchar(1)) as [SELF_REFERENCING_COL_NAME],
                        cast(null as varchar(1)) as [REF_GENERATION]
-                from information_schema.tables t
+                from INFORMATION_SCHEMA.TABLES t
                 where %s and %s and %s
-                order by t.table_type, t.table_schema, t.table_name
-                """.formatted(like("t.table_schema", schemaPattern),
-                        like("t.table_name", tableNamePattern), kindFilter));
+                order by t.TABLE_TYPE, t.TABLE_SCHEMA, t.TABLE_NAME
+                """.formatted(like("t.TABLE_SCHEMA", schemaPattern),
+                        like("t.TABLE_NAME", tableNamePattern), kindFilter));
     }
 
     /**
@@ -190,9 +190,9 @@ final class TdsDatabaseMetaData implements DatabaseMetaData {
                                 String columnNamePattern) throws SQLException {
         requireCurrentCatalog(catalog);
         return query("""
-                select c.table_catalog as [TABLE_CAT], c.table_schema as [TABLE_SCHEM],
-                       c.table_name as [TABLE_NAME], c.column_name as [COLUMN_NAME],
-                       %s as [DATA_TYPE], c.data_type as [TYPE_NAME],
+                select c.TABLE_CATALOG as [TABLE_CAT], c.TABLE_SCHEMA as [TABLE_SCHEM],
+                       c.TABLE_NAME as [TABLE_NAME], c.COLUMN_NAME as [COLUMN_NAME],
+                       %s as [DATA_TYPE], c.DATA_TYPE as [TYPE_NAME],
                        -- information_schema has a length for the character
                        -- types and a precision for the numeric ones, and
                        -- nothing at all for a bit, a date or a
@@ -200,61 +200,61 @@ final class TdsDatabaseMetaData implements DatabaseMetaData {
                        -- those while ResultSetMetaData answered 1, 10 and 36.
                        -- Third driver, same mistake; the widths are the
                        -- printed ones. Hibernate and Flyway read this.
-                       coalesce(c.character_maximum_length, c.numeric_precision,
-                                case c.data_type
+                       coalesce(c.CHARACTER_MAXIMUM_LENGTH, c.NUMERIC_PRECISION,
+                                case c.DATA_TYPE
                                      when 'bit' then 1
                                      when 'uniqueidentifier' then 36
                                      when 'date' then 10
                                      when 'smalldatetime' then 16
                                      when 'datetime' then 23
                                      when 'time' then
-                                          8 + case when c.datetime_precision > 0
-                                                   then c.datetime_precision + 1 else 0 end
+                                          8 + case when c.DATETIME_PRECISION > 0
+                                                   then c.DATETIME_PRECISION + 1 else 0 end
                                      when 'datetime2' then
-                                          19 + case when c.datetime_precision > 0
-                                                    then c.datetime_precision + 1 else 0 end
+                                          19 + case when c.DATETIME_PRECISION > 0
+                                                    then c.DATETIME_PRECISION + 1 else 0 end
                                      when 'datetimeoffset' then
-                                          26 + case when c.datetime_precision > 0
-                                                    then c.datetime_precision + 1 else 0 end
+                                          26 + case when c.DATETIME_PRECISION > 0
+                                                    then c.DATETIME_PRECISION + 1 else 0 end
                                 end,
                                 0) as [COLUMN_SIZE],
                        cast(null as int) as [BUFFER_LENGTH],
-                       coalesce(c.numeric_scale, c.datetime_precision, 0) as [DECIMAL_DIGITS],
+                       coalesce(c.NUMERIC_SCALE, c.DATETIME_PRECISION, 0) as [DECIMAL_DIGITS],
                        -- real and float are binary floating point, so their
                        -- digits are counted in base two. Answering 10 for
                        -- them said they were decimal, which they are not.
-                       case when c.data_type in ('real', 'float') then 2
-                            when c.data_type in ('tinyint', 'smallint', 'int',
+                       case when c.DATA_TYPE in ('real', 'float') then 2
+                            when c.DATA_TYPE in ('tinyint', 'smallint', 'int',
                                                  'bigint', 'decimal', 'numeric',
                                                  'money', 'smallmoney') then 10
                             -- A radix is a property of a number. For a date
                             -- or a blob there is none, and saying 10 claimed
                             -- there was.
                             else null end as [NUM_PREC_RADIX],
-                       case when c.is_nullable = 'YES' then 1 else 0 end as [NULLABLE],
+                       case when c.IS_NULLABLE = 'YES' then 1 else 0 end as [NULLABLE],
                        cast(null as varchar(1)) as [REMARKS],
-                       c.column_default as [COLUMN_DEF],
+                       c.COLUMN_DEFAULT as [COLUMN_DEF],
                        cast(null as int) as [SQL_DATA_TYPE],
                        cast(null as int) as [SQL_DATETIME_SUB],
-                       c.character_octet_length as [CHAR_OCTET_LENGTH],
-                       c.ordinal_position as [ORDINAL_POSITION],
-                       c.is_nullable as [IS_NULLABLE],
+                       c.CHARACTER_OCTET_LENGTH as [CHAR_OCTET_LENGTH],
+                       c.ORDINAL_POSITION as [ORDINAL_POSITION],
+                       c.IS_NULLABLE as [IS_NULLABLE],
                        cast(null as varchar(1)) as [SCOPE_CATALOG],
                        cast(null as varchar(1)) as [SCOPE_SCHEMA],
                        cast(null as varchar(1)) as [SCOPE_TABLE],
                        cast(null as smallint) as [SOURCE_DATA_TYPE],
-                       case when columnproperty(object_id(quotename(c.table_schema)
-                                + '.' + quotename(c.table_name)), c.column_name,
+                       case when columnproperty(object_id(quotename(c.TABLE_SCHEMA)
+                                + '.' + quotename(c.TABLE_NAME)), c.COLUMN_NAME,
                                 'IsIdentity') = 1 then 'YES' else 'NO' end as [IS_AUTOINCREMENT],
-                       case when columnproperty(object_id(quotename(c.table_schema)
-                                + '.' + quotename(c.table_name)), c.column_name,
+                       case when columnproperty(object_id(quotename(c.TABLE_SCHEMA)
+                                + '.' + quotename(c.TABLE_NAME)), c.COLUMN_NAME,
                                 'IsComputed') = 1 then 'YES' else 'NO' end as [IS_GENERATEDCOLUMN]
-                from information_schema.columns c
+                from INFORMATION_SCHEMA.COLUMNS c
                 where %s and %s and %s
-                order by c.table_schema, c.table_name, c.ordinal_position
-                """.formatted(SQL_TYPE_CASE, like("c.table_schema", schemaPattern),
-                        like("c.table_name", tableNamePattern),
-                        like("c.column_name", columnNamePattern)));
+                order by c.TABLE_SCHEMA, c.TABLE_NAME, c.ORDINAL_POSITION
+                """.formatted(SQL_TYPE_CASE, like("c.TABLE_SCHEMA", schemaPattern),
+                        like("c.TABLE_NAME", tableNamePattern),
+                        like("c.COLUMN_NAME", columnNamePattern)));
     }
 
     @Override
@@ -262,16 +262,16 @@ final class TdsDatabaseMetaData implements DatabaseMetaData {
             throws SQLException {
         requireCurrentCatalog(catalog);
         return query("""
-                select k.table_catalog as [TABLE_CAT], k.table_schema as [TABLE_SCHEM],
-                       k.table_name as [TABLE_NAME], k.column_name as [COLUMN_NAME],
-                       k.ordinal_position as [KEY_SEQ], k.constraint_name as [PK_NAME]
-                from information_schema.key_column_usage k
-                join information_schema.table_constraints c
-                     on c.constraint_name = k.constraint_name
-                    and c.constraint_schema = k.constraint_schema
-                where c.constraint_type = 'PRIMARY KEY' and %s and %s
-                order by k.column_name
-                """.formatted(equals("k.table_schema", schema), equals("k.table_name", table)));
+                select k.TABLE_CATALOG as [TABLE_CAT], k.TABLE_SCHEMA as [TABLE_SCHEM],
+                       k.TABLE_NAME as [TABLE_NAME], k.COLUMN_NAME as [COLUMN_NAME],
+                       k.ORDINAL_POSITION as [KEY_SEQ], k.CONSTRAINT_NAME as [PK_NAME]
+                from INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
+                join INFORMATION_SCHEMA.TABLE_CONSTRAINTS c
+                     on c.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+                    and c.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA
+                where c.CONSTRAINT_TYPE = 'PRIMARY KEY' and %s and %s
+                order by k.COLUMN_NAME
+                """.formatted(equals("k.TABLE_SCHEMA", schema), equals("k.TABLE_NAME", table)));
     }
 
     @Override
@@ -438,21 +438,21 @@ final class TdsDatabaseMetaData implements DatabaseMetaData {
             throws SQLException {
         requireCurrentCatalog(catalog);
         return query("""
-                select r.specific_catalog as [PROCEDURE_CAT],
-                       r.specific_schema as [PROCEDURE_SCHEM],
-                       r.specific_name as [PROCEDURE_NAME],
+                select r.SPECIFIC_CATALOG as [PROCEDURE_CAT],
+                       r.SPECIFIC_SCHEMA as [PROCEDURE_SCHEM],
+                       r.SPECIFIC_NAME as [PROCEDURE_NAME],
                        cast(null as varchar(1)) as [RESERVED_1],
                        cast(null as varchar(1)) as [RESERVED_2],
                        cast(null as varchar(1)) as [RESERVED_3],
                        cast(null as varchar(1)) as [REMARKS],
-                       cast(case r.routine_type when 'PROCEDURE' then 1 else 2 end as smallint)
+                       cast(case r.ROUTINE_TYPE when 'PROCEDURE' then 1 else 2 end as smallint)
                            as [PROCEDURE_TYPE],
-                       r.specific_name as [SPECIFIC_NAME]
-                from information_schema.routines r
+                       r.SPECIFIC_NAME as [SPECIFIC_NAME]
+                from INFORMATION_SCHEMA.ROUTINES r
                 where %s and %s
-                order by r.specific_schema, r.specific_name
-                """.formatted(like("r.specific_schema", schemaPattern),
-                        like("r.specific_name", namePattern)));
+                order by r.SPECIFIC_SCHEMA, r.SPECIFIC_NAME
+                """.formatted(like("r.SPECIFIC_SCHEMA", schemaPattern),
+                        like("r.SPECIFIC_NAME", namePattern)));
     }
 
     /**
@@ -473,37 +473,37 @@ final class TdsDatabaseMetaData implements DatabaseMetaData {
             String namePattern, String columnPattern) throws SQLException {
         requireCurrentCatalog(catalog);
         return query("""
-                select c.specific_catalog as [PROCEDURE_CAT],
-                       c.specific_schema as [PROCEDURE_SCHEM],
-                       c.specific_name as [PROCEDURE_NAME],
-                       coalesce(c.parameter_name, '') as [COLUMN_NAME],
-                       cast(case when c.ordinal_position = 0 then 5
-                                 when c.parameter_mode = 'IN' then 1
-                                 when c.parameter_mode = 'INOUT' then 2
-                                 when c.parameter_mode = 'OUT' then 4
+                select c.SPECIFIC_CATALOG as [PROCEDURE_CAT],
+                       c.SPECIFIC_SCHEMA as [PROCEDURE_SCHEM],
+                       c.SPECIFIC_NAME as [PROCEDURE_NAME],
+                       coalesce(c.PARAMETER_NAME, '') as [COLUMN_NAME],
+                       cast(case when c.ORDINAL_POSITION = 0 then 5
+                                 when c.PARAMETER_MODE = 'IN' then 1
+                                 when c.PARAMETER_MODE = 'INOUT' then 2
+                                 when c.PARAMETER_MODE = 'OUT' then 4
                                  else 0 end as smallint) as [COLUMN_TYPE],
-                       %s as [DATA_TYPE], c.data_type as [TYPE_NAME],
-                       coalesce(c.character_maximum_length, c.numeric_precision, 0)
+                       %s as [DATA_TYPE], c.DATA_TYPE as [TYPE_NAME],
+                       coalesce(c.CHARACTER_MAXIMUM_LENGTH, c.NUMERIC_PRECISION, 0)
                            as [PRECISION],
-                       coalesce(c.character_maximum_length, c.numeric_precision, 0)
+                       coalesce(c.CHARACTER_MAXIMUM_LENGTH, c.NUMERIC_PRECISION, 0)
                            as [LENGTH],
-                       cast(coalesce(c.numeric_scale, 0) as smallint) as [SCALE],
+                       cast(coalesce(c.NUMERIC_SCALE, 0) as smallint) as [SCALE],
                        cast(10 as smallint) as [RADIX],
                        cast(2 as smallint) as [NULLABLE],
                        cast(null as varchar(1)) as [REMARKS],
                        cast(null as varchar(1)) as [COLUMN_DEF],
                        cast(null as int) as [SQL_DATA_TYPE],
                        cast(null as int) as [SQL_DATETIME_SUB],
-                       c.character_octet_length as [CHAR_OCTET_LENGTH],
-                       c.ordinal_position as [ORDINAL_POSITION],
+                       c.CHARACTER_OCTET_LENGTH as [CHAR_OCTET_LENGTH],
+                       c.ORDINAL_POSITION as [ORDINAL_POSITION],
                        '' as [IS_NULLABLE],
-                       c.specific_name as [SPECIFIC_NAME]
-                from information_schema.parameters c
+                       c.SPECIFIC_NAME as [SPECIFIC_NAME]
+                from INFORMATION_SCHEMA.PARAMETERS c
                 where %s and %s and %s
-                order by c.specific_schema, c.specific_name, c.ordinal_position
-                """.formatted(SQL_TYPE_CASE, like("c.specific_schema", schemaPattern),
-                        like("c.specific_name", namePattern),
-                        like("c.parameter_name", columnPattern)));
+                order by c.SPECIFIC_SCHEMA, c.SPECIFIC_NAME, c.ORDINAL_POSITION
+                """.formatted(SQL_TYPE_CASE, like("c.SPECIFIC_SCHEMA", schemaPattern),
+                        like("c.SPECIFIC_NAME", namePattern),
+                        like("c.PARAMETER_NAME", columnPattern)));
     }
 
     @Override
