@@ -1,6 +1,7 @@
 package space.seclume.spring;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -140,6 +141,10 @@ class DataServicesAutoConfigurationTest {
         assertTrue(refusal(() -> context(SeclumeSearchAutoConfiguration.class,
                 "seclume.elasticsearch.url=" + url, "spring.elasticsearch.password=x").close())
                 .contains("spring.elasticsearch.password is set"));
+        assertTrue(refusal(() -> context(SeclumeSearchAutoConfiguration.class,
+                "seclume.elasticsearch.url=" + url,
+                "spring.elasticsearch.uris[0]=https://app:hunter2@es:9200").close())
+                .contains("spring.elasticsearch.uris carries a password"));
     }
 
     /** Against the fixture of search_fixtures.sh, when it is there: the key really is written in. */
@@ -174,6 +179,30 @@ class DataServicesAutoConfigurationTest {
         assertTrue(refusal(() -> context(SeclumeMessagingAutoConfiguration.class,
                 "seclume.rabbitmq.url=" + url, "spring.rabbitmq.password=guest").close())
                 .contains("spring.rabbitmq.password is set"));
+        // Spring takes an address without a scheme, and several of them, as a text or as a list.
+        for (String addresses : List.of("spring.rabbitmq.addresses=app:hunter2@mq:5672",
+                "spring.rabbitmq.addresses=mq1:5672, app:hunter2@mq2:5672",
+                "spring.rabbitmq.addresses[0]=amqp://app:hunter2@mq:5672")) {
+            assertTrue(refusal(() -> context(SeclumeMessagingAutoConfiguration.class,
+                    "seclume.rabbitmq.url=" + url, addresses).close())
+                    .contains("spring.rabbitmq.addresses carries a password"), addresses);
+        }
+    }
+
+    /** Where a password stands in one, and where what looks like it is something else. */
+    @Test
+    void aPasswordInAnAddressIsSeen() {
+        for (String uri : List.of("mongodb://app:hunter2@db/shop", "redis://:hunter2@cache",
+                "app:hunter2@mq", "mq1:5672,app:hunter2@mq2:5672", "mq1, app:hunter2@mq2",
+                "amqp://mq1:5672,app:hunter2@mq2", "https://app:hunter2@es:9200/?x=y",
+                "https://app:hunt,er2@es:9200")) {
+            assertTrue(InlineSecrets.withPassword(uri), uri);
+        }
+        for (String uri : List.of("mongodb://app@db:27017,db2:27017/shop", "mq1:5672,mq2:5672", "mq",
+                "https://es:9200/a@b", "app@mq", "", "mongodb://app@db/?authMechanismProperties="
+                        + "SERVICE_NAME:x,SERVICE_REALM:svc@EXAMPLE.COM")) {
+            assertFalse(InlineSecrets.withPassword(uri), uri);
+        }
     }
 
     @Test

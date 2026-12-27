@@ -22,6 +22,8 @@ import space.seclume.ldap.SeclumeLdap;
  * real one (see {@link SeclumeLdap}). Spring Boot's own LDAP configuration
  * steps aside for it and makes its {@code LdapTemplate} on it, and Spring
  * Security's LDAP authentication takes it as its context source.
+ *
+ * <p>{@code spring.ldap.password} is refused while this is on (see {@link InlineSecrets}).
  */
 @AutoConfiguration
 @AutoConfigureBefore(name = "org.springframework.boot.ldap.autoconfigure.LdapAutoConfiguration")
@@ -32,6 +34,7 @@ public class SeclumeLdapAutoConfiguration {
 
     @Bean
     public LdapContextSource ldapContextSource(Environment environment) {
+        InlineSecrets.refuse(environment, "seclume.ldap.url", new String[] {"spring.ldap.password"});
         SeclumeLdap ldap = SeclumeLdap.of(environment.getRequiredProperty("seclume.ldap.url"))
                 .serviceBindsOnly();
         // The context source's own contexts are the service account's; a

@@ -796,7 +796,8 @@ the rest on it - templates, repositories, listener containers, caches:
 | `seclume.redis.url` | Spring Data Redis's `LettuceConnectionFactory` (standalone, Sentinel) | `RedisTemplate`, repositories, the cache |
 
 A password in Spring Boot's own settings for the same service - `spring.mongodb.password`,
-`spring.elasticsearch.password`, `spring.rabbitmq.password`, `spring.data.redis.password`, or a
+`spring.elasticsearch.password`, `spring.rabbitmq.password`, `spring.data.redis.password`,
+`spring.ldap.password` beside `seclume.ldap.url`, or a
 URI with a password in it - stops the application at start: it would be a `String` in the
 `Environment` for as long as the application runs, and it would not be used. Jedis is not offered
 for Spring Data Redis, which gives Jedis no socket factory; use Lettuce, or `SeclumeRedisSocketFactory`
@@ -1814,7 +1815,7 @@ SshClient client = SeclumeSsh.withIdentity(SshClient.setUpDefaultClient(),
   it reaches a socket.
 - **Spring Boot:** `seclume.ssh.key` makes a started `SshClient` bean.
   - Host keys are checked against `seclume.ssh.known-hosts`. An unknown server is refused
-    unless `seclume.ssh.allow-unknown-hosts=true`.
+    unless `seclume.ssh.allow-unknown-hosts=true`, which is named among the weakened settings.
   - With `seclume.sftp.host`, `.port` and `.user` there is also Spring Integration's
     `DefaultSftpSessionFactory` on that client.
 - **Tests:** they use SSHD's own SFTP server. Keys come from `ssh-keygen`, and each public key

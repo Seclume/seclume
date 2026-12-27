@@ -1,7 +1,11 @@
 package space.seclume.spring;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Pattern;
 
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.env.Environment;
 
 /**
@@ -12,8 +16,12 @@ import org.springframework.core.env.Environment;
  */
 final class InlineSecrets {
 
-    /** {@code scheme://user:password@...} - a password in a connection URI. */
-    private static final Pattern PASSWORD_IN_URI = Pattern.compile("://[^/@?#]*:[^/@?#]*@");
+    /**
+     * {@code scheme://user:password@...} - a password in a connection URI; and without the scheme,
+     * as {@code spring.rabbitmq.addresses} takes it, for each of several.
+     */
+    private static final Pattern PASSWORD_IN_URI =
+            Pattern.compile("(?:^|,\\s*|://)[^/@?#,:]*:[^/@?#]*@");
 
     private InlineSecrets() {
     }
@@ -34,12 +42,25 @@ final class InlineSecrets {
             }
         }
         for (String key : uris) {
-            String uri = environment.getProperty(key);
-            if (uri != null && PASSWORD_IN_URI.matcher(uri).find()) {
+            // A list in YAML has no property of the name itself; and one that is a single text
+            // is looked at whole too, since a password may have a comma in it.
+            List<String> given = new ArrayList<>(Binder.get(environment)
+                    .bind(key, Bindable.listOf(String.class)).orElse(List.of()));
+            String whole = environment.getProperty(key);
+            if (whole != null) {
+                given.add(whole);
+            }
+            if (given.stream().anyMatch(InlineSecrets::withPassword)) {
                 throw new IllegalStateException(key + " carries a password, and " + setting
                         + " is set as well. That password is a String in the Environment, and "
                         + "it is not used. Remove " + key);
             }
         }
+    }
+
+    /** Whether a password stands in {@code uri}, ahead of its options: one of those may have an @ too. */
+    static boolean withPassword(String uri) {
+        int question = uri.indexOf('?');
+        return PASSWORD_IN_URI.matcher(question < 0 ? uri : uri.substring(0, question)).find();
     }
 }
