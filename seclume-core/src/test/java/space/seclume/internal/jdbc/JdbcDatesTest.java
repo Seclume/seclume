@@ -21,8 +21,10 @@ import java.util.TimeZone;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 /** The fields of the java.sql classes, before Christ and in the calendar of before 1582 too. */
+@Isolated("sets the JVM's default time zone")
 class JdbcDatesTest {
 
     private final TimeZone before = TimeZone.getDefault();

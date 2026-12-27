@@ -59,7 +59,7 @@ class UnquotedCauseTest {
     /** The low byte of a character with two was a character of its own: a quote, a line feed. */
     @Test
     void anAsciiStreamMakesNoOtherCharacterOfOne() throws Exception {
-        assertEquals("a\u00e9???b", new String(Lobs.asciiStream("a\u00e9\u0127\u010a\u20acb").readAllBytes(),
+        assertEquals("a\u00e9\u00ff???b", new String(Lobs.asciiStream("a\u00e9\u00ff\u0127\u010a\u20acb").readAllBytes(),
                 java.nio.charset.StandardCharsets.ISO_8859_1));
     }
 

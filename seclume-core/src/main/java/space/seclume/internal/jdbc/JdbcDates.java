@@ -118,7 +118,7 @@ public final class JdbcDates {
 
     /** A moment as a {@code Timestamp} that says its fields: an old one counts as those do. */
     static Timestamp stamp(OffsetDateTime at) {
-        if (at.getYear() >= 1583) {
+        if (at.getYear() >= 1583) { // mutation-equivalent: (>= to >) in 1583 the two calendars agree already
             return Timestamp.from(at.toInstant());
         }
         Timestamp stamp = new Timestamp(millis(at.toLocalDateTime(), new java.util.SimpleTimeZone(

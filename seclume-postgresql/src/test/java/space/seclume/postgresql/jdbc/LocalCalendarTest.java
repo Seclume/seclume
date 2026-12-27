@@ -27,12 +27,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Isolated;
 
 /**
  * Dates and times with a calendar, in a session whose zone is neither the calendar's nor the
  * JVM's, as every Hibernate with {@code hibernate.jdbc.time_zone} has it. In UTC all of it
  * looked right: the expected values are pgjdbc's.
  */
+@Isolated("sets the JVM's default time zone")
 @Timeout(120)
 class LocalCalendarTest {
 
