@@ -474,8 +474,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 }
                 boolean stale = settings.getValidationBypassWindow().isZero()
                         || candidate.idleNanos(now) > settings.getValidationBypassWindow().toNanos();
-                boolean expired = (!settings.getMaxLifetime().isZero()
-                        && candidate.ageNanos(now) > settings.getMaxLifetime().toNanos())
+                boolean expired = isPastLifetime(candidate, now)
                         || candidate.credentialExpired(now) || candidate.isRetiringUnlent();
                 if (!answered(candidate) || stale || expired) {
                     if (passedOver == null) {
@@ -878,8 +877,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         if (entry.isRetiringUnlent()) {
             return false;                        // see rotateSecret: never out again
         }
-        if (!settings.getMaxLifetime().isZero()
-                && entry.ageNanos(now) > settings.getMaxLifetime().toNanos()) {
+        if (isPastLifetime(entry, now)) {
             return false;
         }
         if (entry.credentialExpired(now)) {
@@ -1478,8 +1476,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     }
 
     private boolean isPastLifetime(PoolEntry entry, long now) {
-        return !settings.getMaxLifetime().isZero()
-                && entry.ageNanos(now) > settings.getMaxLifetime().toNanos();
+        return entry.isPastLifetime(settings.getMaxLifetime(), now);
     }
 
     // ---- handing a connection on ------------------------------------------
@@ -1979,8 +1976,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 continue;      // borrowed in the meantime
             }
             entry.set(PoolEntry.State.RESERVED);
-            boolean tooOld = !settings.getMaxLifetime().isZero()
-                    && entry.ageNanos(now) > settings.getMaxLifetime().toNanos();
+            boolean tooOld = isPastLifetime(entry, now);
             boolean idleTooLong = spare > 0 && !settings.getIdleTimeout().isZero()
                     && entry.idleNanos(now) > settings.getIdleTimeout().toNanos();
             // The credential, not the connection, is what ran out here - and
