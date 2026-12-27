@@ -274,5 +274,8 @@ class TextNumberTest {
         }
         assertTrue(assertThrows(java.sql.SQLException.class, () -> TextNumber.writable(
                 new java.math.BigDecimal("12E+999999"))).getMessage().contains(" 1000001 digits"));
+        // Those behind the point count as well, together with the zero before it.
+        assertTrue(assertThrows(java.sql.SQLException.class, () -> TextNumber.writable(
+                new java.math.BigDecimal("1E-999999"))).getMessage().contains(" 1000000 digits"));
     }
 }
