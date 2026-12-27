@@ -750,7 +750,9 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
       # The execution data and the classes it was recorded against, for the
-      # coverage job, which merges every job's into one report.
+      # coverage job, which merges every job's into one report. The attempt is in
+      # the name: of two artifacts of one name download-artifact takes the higher
+      # id, and after a re-run that was the failed attempt's, cut short.
       - name: Coverage data
         if: success() || failure()
         run: echo "${{ github.job }}" > coverage-job.txt
@@ -758,7 +760,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-exec-core
+          name: coverage-exec-core-attempt-${{ github.run_attempt }}
           path: |
             coverage-job.txt
             */target/jacoco.exec
@@ -845,7 +847,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-exec-platform-${{ matrix.platform }}
+          name: coverage-exec-platform-${{ matrix.platform }}-attempt-${{ github.run_attempt }}
           path: |
             coverage-job.txt
             seclume-core/target/jacoco.exec
@@ -981,7 +983,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-exec-postgresql-${{ matrix.platform }}
+          name: coverage-exec-postgresql-${{ matrix.platform }}-attempt-${{ github.run_attempt }}
           path: |
             coverage-job.txt
             */target/jacoco.exec
@@ -1101,7 +1103,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-exec-mysql-${{ matrix.platform }}
+          name: coverage-exec-mysql-${{ matrix.platform }}-attempt-${{ github.run_attempt }}
           path: |
             coverage-job.txt
             */target/jacoco.exec
@@ -1209,7 +1211,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-exec-mongodb-${{ matrix.platform }}
+          name: coverage-exec-mongodb-${{ matrix.platform }}-attempt-${{ github.run_attempt }}
           path: |
             coverage-job.txt
             */target/jacoco.exec
@@ -1874,7 +1876,7 @@ jobs:
         if: (success() || failure()) && matrix.version == '18' && matrix.arch == 'x64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-exec-postgresql
+          name: coverage-exec-postgresql-attempt-${{ github.run_attempt }}
           path: |
             coverage-job.txt
             */target/jacoco.exec
@@ -2271,7 +2273,7 @@ jobs:
         if: (success() || failure()) && matrix.server == 'mysql:8.4' && matrix.arch != 'arm64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-exec-mysql
+          name: coverage-exec-mysql-attempt-${{ github.run_attempt }}
           path: |
             coverage-job.txt
             */target/jacoco.exec
@@ -2430,7 +2432,7 @@ jobs:
         if: (success() || failure()) && matrix.version == '2022'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-exec-sqlserver
+          name: coverage-exec-sqlserver-attempt-${{ github.run_attempt }}
           path: |
             coverage-job.txt
             */target/jacoco.exec
@@ -2572,7 +2574,7 @@ jobs:
         if: (success() || failure()) && matrix.arch == 'x64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-exec-oracle
+          name: coverage-exec-oracle-attempt-${{ github.run_attempt }}
           path: |
             coverage-job.txt
             */target/jacoco.exec
