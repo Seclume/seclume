@@ -239,7 +239,7 @@ public interface OutParameters extends CallableStatement {
         try {
             return new BigDecimal(value.toString().trim());
         } catch (NumberFormatException e) {
-            throw new SQLException("parameter " + index + " is not a number: " + value, e);
+            throw new SQLException("parameter " + index + " is not a number", SqlErrors.unquoted(e));
         }
     }
 
@@ -313,6 +313,9 @@ public interface OutParameters extends CallableStatement {
         if (value instanceof Date date) {
             return new Timestamp(date.getTime());
         }
+        if (value instanceof java.time.OffsetDateTime moment) {
+            return JdbcDates.stamp(moment);         // SQL Server's datetimeoffset
+        }
         try {
             return Timestamp.valueOf(value.toString().trim());
         } catch (IllegalArgumentException e) {
@@ -357,19 +360,42 @@ public interface OutParameters extends CallableStatement {
                 + value.getClass().getSimpleName() + " and cannot be read as a " + type.getName());
     }
 
+    /**
+     * Whether an output's type says a moment by itself, with a zone or an offset. A calendar
+     * reads fields that have none, and moves no other.
+     */
+    default boolean outIsMoment(int index) throws SQLException {
+        return outValue(index) instanceof java.time.OffsetDateTime;
+    }
+
+    /**
+     * The output's fields, read in the calendar's zone, as
+     * {@link ReadOnlyResultSet#getTimestamp(int, Calendar)} reads a column's. The calendar was
+     * left aside, and a procedure's {@code timestamp} came back hours off with the calendar in
+     * UTC an application reads all its others with.
+     */
     @Override
     default Date getDate(int index, Calendar calendar) throws SQLException {
-        return getDate(index);
+        Timestamp moment = JdbcDates.isDefault(calendar) || !outIsMoment(index) ? null
+                : getTimestamp(index);
+        return moment == null ? JdbcDates.standing(getDate(index), calendar)
+                : new Date(JdbcDates.millis(JdbcDates.fieldsIn(moment, calendar).toLocalDate()
+                        .atStartOfDay(), calendar.getTimeZone()));
     }
 
     @Override
     default Time getTime(int index, Calendar calendar) throws SQLException {
-        return getTime(index);
+        Timestamp moment = JdbcDates.isDefault(calendar) || !outIsMoment(index) ? null
+                : getTimestamp(index);
+        return moment == null ? JdbcDates.standing(getTime(index), calendar)
+                : new Time(JdbcDates.millis(JdbcDates.fieldsIn(moment, calendar).toLocalTime()
+                        .atDate(java.time.LocalDate.EPOCH), calendar.getTimeZone()));
     }
 
     @Override
     default Timestamp getTimestamp(int index, Calendar calendar) throws SQLException {
-        return getTimestamp(index);
+        Timestamp value = getTimestamp(index);
+        return value == null || outIsMoment(index) ? value : JdbcDates.standing(value, calendar);
     }
 
     @Override
@@ -906,7 +932,7 @@ public interface OutParameters extends CallableStatement {
             try {
                 decimal = new BigDecimal(text);
             } catch (NumberFormatException another) {
-                throw new SQLException("parameter " + index + " is not a number: " + text, e);
+                throw new SQLException("parameter " + index + " is not a number", SqlErrors.unquoted(e));
             }
             return whole(decimal, index);
         }
@@ -926,7 +952,7 @@ public interface OutParameters extends CallableStatement {
         try {
             return Double.parseDouble(text);
         } catch (NumberFormatException e) {
-            throw new SQLException("parameter " + index + " is not a number: " + text, e);
+            throw new SQLException("parameter " + index + " is not a number", SqlErrors.unquoted(e));
         }
     }
 }

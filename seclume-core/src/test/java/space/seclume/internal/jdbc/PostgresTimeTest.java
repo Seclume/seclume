@@ -77,4 +77,26 @@ class PostgresTimeTest {
         Timestamp early = Timestamp.valueOf("1969-12-31 23:59:59.25");
         assertEquals("1969-12-31 23:59:59.25+01:00", PostgresTime.of(early));
     }
+
+    /**
+     * Before 1583 the fields of a Timestamp are days beside java.time's, and before Christ
+     * the JDK leaves out the era. The offset between the two was no offset, and binding
+     * 0001-01-01 - a usual "no date" - ended the connection; 44 BC was stored as the year 44.
+     */
+    @Test
+    void aTimestampOfTheOldCalendarKeepsItsFields() {
+        TimeZone.setDefault(TimeZone.getTimeZone("GMT+01:00"));
+        for (String text : new String[] {"0001-01-01 00:00:00", "1500-03-01 10:00:00",
+                "1582-10-04 23:59:59", "1582-10-15 00:00:00", "1582-12-31 23:59:59",
+                "1583-01-01 00:00:00", "1583-01-02 01:00:00"}) {
+            assertEquals(text + "+01:00", PostgresTime.of(Timestamp.valueOf(text)));
+            assertEquals(text.substring(0, 10),
+                    PostgresTime.of(java.sql.Date.valueOf(text.substring(0, 10))));
+        }
+        assertEquals("0044-03-15 01:02:03.5+01:00 BC", PostgresTime.of(
+                Timestamp.valueOf(LocalDateTime.of(-43, 3, 15, 1, 2, 3, 500_000_000))));
+        assertEquals("0044-03-15 BC",
+                PostgresTime.of(java.sql.Date.valueOf(LocalDate.of(-43, 3, 15))));
+        assertEquals("22:30:00Z", PostgresTime.of(java.time.OffsetTime.parse("22:30Z")));
+    }
 }

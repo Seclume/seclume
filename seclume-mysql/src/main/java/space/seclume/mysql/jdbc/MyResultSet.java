@@ -198,20 +198,29 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
             // A bit column carries its bits in both protocols, not digits.
             return BinaryValues.toLong(block, column);
         }
+        if (isFloating(column)) {
+            // 1.1 is 1 in the binary protocol, and was refused as a text.
+            return space.seclume.internal.jdbc.TextNumber.whole(doubleAt(column));
+        }
         try {
             return block.decimalAt(block.offset(column), block.length(column));
         } catch (space.seclume.internal.jdbc.NumberOutOfRange e) {
             throw new java.sql.SQLDataException("column " + (column + 1) + " holds a number too "
                     + "large for a long - read it with getBigDecimal", "22003", e);
         } catch (NumberFormatException e) {
-            throw new SQLException("column " + (column + 1) + " is not an integer: "
-                    + stringAt(column), "22018");
+            // Without the value: it may be anything, and messages are logged.
+            throw new SQLException("column " + (column + 1) + " is not an integer", "22018");
         }
+    }
+
+    private boolean isFloating(int column) {
+        int type = block.fields().get(column).type();
+        return type == MyTypes.FLOAT || type == MyTypes.DOUBLE;
     }
 
     @Override
     protected double doubleAt(int column) {
-        if (block.isBinary()) {
+        if (block.isBinary() || block.fields().get(column).type() == MyTypes.BIT) {
             return BinaryValues.toDouble(block, column);
         }
         return block.decimalDoubleAt(block.offset(column), block.length(column));
@@ -219,8 +228,12 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
 
     @Override
     protected java.math.BigDecimal decimalAt(int column) throws SQLException {
-        if (block.fields().get(column).type() == MyTypes.YEAR) {
+        int kind = block.fields().get(column).type();
+        if (kind == MyTypes.YEAR || kind == MyTypes.BIT) {
             return java.math.BigDecimal.valueOf(longAt(column));
+        }
+        if (isFloating(column)) {
+            return super.decimalAt(column);      // by way of Java's text for it, in both protocols
         }
         if (block.isBinary()) {
             // The binary protocol sends a DECIMAL as text inside the row, as
@@ -265,7 +278,16 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
     @Override
     protected boolean booleanAt(int column) throws SQLException {
         int type = block.fields().get(column).type();
-        if (block.isBinary() || type == MyTypes.BIT || MyTypes.binaryFixedLength(type) > 0) {
+        if (isFloating(column)) {
+            // Not by way of a long: 0.1 is not zero, and was false.
+            return doubleAt(column) != 0;
+        }
+        if (type == MyTypes.NEWDECIMAL || type == MyTypes.DECIMAL) {
+            return decimalAt(column).signum() != 0;
+        }
+        // By the type and not by the protocol: a text comes as text in both, and the 'Y' of
+        // a char(1) was refused where the statement was prepared.
+        if (type == MyTypes.BIT || MyTypes.binaryFixedLength(type) > 0) {
             return longAt(column) != 0;
         }
         int offset = block.offset(column);

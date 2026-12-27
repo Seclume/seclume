@@ -28,6 +28,28 @@ public final class SqlErrors {
     }
 
     /**
+     * The parse failure behind an SQLException, without the text it failed on.
+     *
+     * <p>{@code Long.parseLong} and java.time's parsers quote what they were given. An
+     * exception's cause is logged with it, and the text is a column's or a parameter's value:
+     * it may be anything. The stack is kept.
+     */
+    public static RuntimeException unquoted(RuntimeException cause) {
+        String said = cause.getMessage();
+        if (cause instanceof java.time.format.DateTimeParseException) {
+            return bare(new IllegalArgumentException("no date or time"), cause);
+        }
+        return cause instanceof NumberFormatException && said != null
+                && said.startsWith("For input string") ? bare(new NumberFormatException("no number"), cause)
+                : cause;
+    }
+
+    private static RuntimeException bare(RuntimeException without, RuntimeException cause) {
+        without.setStackTrace(cause.getStackTrace());
+        return without;
+    }
+
+    /**
      * The exception for this state: the JDBC 4 subclass of its class where
      * there is one, the plain {@code SQLException} otherwise.
      *

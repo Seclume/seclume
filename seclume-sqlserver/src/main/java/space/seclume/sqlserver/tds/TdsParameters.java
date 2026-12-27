@@ -434,7 +434,7 @@ public final class TdsParameters {
                     ? "varbinary(max)" : "varbinary(" + MAX_VARBINARY_BYTES + ")";
             case float[] vector -> "vector(" + vector.length + ")";
             case java.sql.Date date -> {
-                checkYear(date.toLocalDate().getYear());
+                checkYear(space.seclume.internal.jdbc.JdbcDates.day(date).getYear());
                 yield "date";
             }
             case LocalDate date -> {
@@ -444,7 +444,7 @@ public final class TdsParameters {
             case java.sql.Time _ -> "time(" + TIME_SCALE + ")";
             case LocalTime _ -> "time(" + TIME_SCALE + ")";
             case java.sql.Timestamp stamp -> {
-                checkYear(stamp.toLocalDateTime().getYear());
+                checkYear(space.seclume.internal.jdbc.JdbcDates.fields(stamp).getYear());
                 yield "datetime2(" + TIME_SCALE + ")";
             }
             case LocalDateTime stamp -> {
@@ -501,11 +501,13 @@ public final class TdsParameters {
             case String text -> putText(out, text);
             case byte[] bytes -> putBinary(out, bytes);
             case float[] vector -> putVector(out, vector);
-            case java.sql.Date date -> putDate(out, date.toLocalDate());
+            case java.sql.Date date -> putDate(out,
+                    space.seclume.internal.jdbc.JdbcDates.day(date));
             case LocalDate date -> putDate(out, date);
             case java.sql.Time time -> putTime(out, time.toLocalTime());
             case LocalTime time -> putTime(out, time);
-            case java.sql.Timestamp stamp -> putDateTime2(out, stamp.toLocalDateTime());
+            case java.sql.Timestamp stamp -> putDateTime2(out,
+                    space.seclume.internal.jdbc.JdbcDates.fields(stamp));
             case LocalDateTime stamp -> putDateTime2(out, stamp);
             case OffsetDateTime stamp -> putDateTimeOffset(out, stamp);
             case java.util.UUID id -> putGuid(out, id);

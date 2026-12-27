@@ -630,7 +630,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
                     cause);
         }
         return new java.sql.SQLDataException("column " + columnIndex + " cannot be read as "
-                + what, "22018", cause);
+                + what, "22018", SqlErrors.unquoted(cause));
     }
 
     /**
@@ -711,7 +711,8 @@ public abstract class ReadOnlyResultSet implements ResultSet {
      */
     private static SQLException unreadable(int columnIndex, String what, RuntimeException cause) {
         return new java.sql.SQLDataException("column " + columnIndex + " cannot be read as "
-                + what, cause instanceof NumberFormatException ? "22018" : "22007", cause);
+                + what, cause instanceof NumberFormatException ? "22018" : "22007",
+                SqlErrors.unquoted(cause));
     }
 
     @Override
@@ -937,7 +938,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         if (temporal().read(text) && temporal.hasDate()) {
             // A date is its midnight, as JDBC's conversion table has it; a year before
             // Christ or beyond 9999 is one like any other.
-            return temporal.hasOffset() ? Timestamp.from(temporal.zoned().toInstant())
+            return temporal.hasOffset() ? JdbcDates.stamp(temporal.zoned())
                     : Timestamp.valueOf(temporal.fields());
         }
         int infinity = PostgresTime.infinity(text);
@@ -1087,6 +1088,9 @@ public abstract class ReadOnlyResultSet implements ResultSet {
                 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
             return null;
         }
+        if (year < 1583) {
+            return null;                          // in the old calendar: see JdbcDates.stamp
+        }
         long seconds = epochDay(year, month, day) * 86_400L + hour * 3600L + minute * 60L
                 + second - sign * (offsetHours * 3600L + offsetMinutes * 60L);
         Timestamp stamp = new Timestamp(seconds * 1000);
@@ -1213,7 +1217,11 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             }
             case "java.time.Instant" -> {
                 Timestamp timestamp = getTimestamp(columnIndex);
-                yield timestamp == null ? null : timestamp.toInstant();
+                // An old one is counted in the calendar of java.sql, days beside the moment.
+                java.time.OffsetDateTime moment = timestamp == null
+                        || JdbcDates.modern(timestamp.getTime()) ? null : momentAt(columnIndex);
+                yield moment != null ? moment.toInstant()
+                        : timestamp == null ? null : timestamp.toInstant();
             }
             case "java.time.OffsetTime" -> {
                 java.time.LocalTime clock = localTime(columnIndex);
@@ -1289,7 +1297,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             return infinity > 0 ? java.time.LocalDate.MAX : java.time.LocalDate.MIN; // mutation-equivalent: (> to >=) 0 is no infinity, and asked before
         }
         Date date = getDate(columnIndex);
-        return date == null ? null : date.toLocalDate();
+        return date == null ? null : JdbcDates.day(date);
     }
 
     /** The time of day, to the nanosecond; in the JVM's zone for a moment. */
@@ -1353,7 +1361,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             return zoned.toLocalDateTime();
         }
         Timestamp timestamp = fieldsTimestamp(columnIndex);
-        return timestamp == null ? null : timestamp.toLocalDateTime();
+        return timestamp == null ? null : JdbcDates.fields(timestamp);
     }
 
     /** The point in time with the offset the column says, or the zone's it is read in. */
@@ -1575,10 +1583,14 @@ public abstract class ReadOnlyResultSet implements ResultSet {
     @Override
     public final Date getDate(int columnIndex, Calendar calendar) throws SQLException {
         Date value = getDate(columnIndex);
-        if (value == null || isDefaultCalendar(calendar)) {
+        if (value == null || JdbcDates.isDefault(calendar)) {
             return value;
         }
-        return new Date(shifted(value.toLocalDate().atStartOfDay(), calendar));
+        // A moment is on the day it has in the calendar's zone, and not on this JVM's.
+        java.time.OffsetDateTime moment = momentAt(columnIndex);
+        return moment == null ? JdbcDates.standing(value, calendar)
+                : new Date(JdbcDates.millis(moment.atZoneSameInstant(calendar.getTimeZone()
+                        .toZoneId()).toLocalDate().atStartOfDay(), calendar.getTimeZone()));
     }
 
     @Override
@@ -1589,11 +1601,19 @@ public abstract class ReadOnlyResultSet implements ResultSet {
     @Override
     public final Time getTime(int columnIndex, Calendar calendar) throws SQLException {
         Time value = getTime(columnIndex);
-        if (value == null || isDefaultCalendar(calendar)) {
+        if (value == null || JdbcDates.isDefault(calendar)) {
             return value;
         }
-        return new Time(shifted(value.toLocalTime().atDate(java.time.LocalDate.EPOCH),
-                calendar));
+        java.time.OffsetDateTime moment = momentAt(columnIndex);
+        if (moment != null) {
+            return new Time(JdbcDates.millis(moment.atZoneSameInstant(calendar.getTimeZone()
+                    .toZoneId()).toLocalTime().atDate(java.time.LocalDate.EPOCH),
+                    calendar.getTimeZone()));
+        }
+        // PostgreSQL's timetz: getTime has made the moment on the epoch day of it.
+        String text = getString(columnIndex);
+        return text != null && temporal().read(text) && temporal.hasOffset() ? value
+                : JdbcDates.standing(value, calendar);
     }
 
     @Override
@@ -1620,7 +1640,8 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         // A calendar names the zone itself, and it wins over a connection's
         // (wallClockZone), as with Connector/J: the fields, read in its zone.
         Timestamp value = fieldsTimestamp(columnIndex);
-        if (value == null || isDefaultCalendar(calendar)) {
+        if (value == null || JdbcDates.isDefault(calendar)
+                || JdbcDates.infinite(value.getTime())) {
             return value;
         }
         String text = getString(columnIndex);
@@ -1628,9 +1649,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
                 : withOffset(text) != null)) {
             return value;
         }
-        Timestamp shifted = new Timestamp(shifted(standing(columnIndex, value), calendar));
-        shifted.setNanos(value.getNanos());
-        return shifted;
+        return JdbcDates.standing(standing(columnIndex, value), calendar);
     }
 
     @Override
@@ -1639,32 +1658,20 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         return getTimestamp(findColumn(columnLabel), calendar);
     }
 
-    /** Whether the calendar asks for anything the value does not already say. */
-    private static boolean isDefaultCalendar(Calendar calendar) {
-        return calendar == null
-                || calendar.getTimeZone().equals(java.util.TimeZone.getDefault());
-    }
-
-    /** The epoch milliseconds of wall-clock fields read in the calendar's zone. */
-    private static long shifted(java.time.LocalDateTime fields, Calendar calendar) {
-        // In the calendar Timestamp itself counts in - Julian before 1582 -
-        // not java.time's proleptic Gregorian one: the fields came out of a
-        // Timestamp, and 0001-01-01 read through java.time landed two days
-        // off from what Connector/J answers (found with a zero date ROUNDed).
-        // From 1583 on the two agree, and java.time is the cheaper way.
-        if (fields.getYear() > 1582) {
-            return fields.atZone(calendar.getTimeZone().toZoneId()).toInstant().toEpochMilli();
+    /**
+     * The moment a value names that says its own offset, or null for one without. A time with
+     * an offset and no date has none: it is a moment on no day.
+     */
+    private java.time.OffsetDateTime momentAt(int columnIndex) throws SQLException {
+        if (temporalAt(columnIndex - 1) instanceof java.time.OffsetDateTime decoded) {
+            return decoded;
         }
-        java.util.GregorianCalendar wall = new java.util.GregorianCalendar(calendar.getTimeZone());
-        wall.clear();
-        int year = fields.getYear();
-        if (year <= 0) { // mutation-equivalent: a lenient GregorianCalendar reads AD year 0 as 1 BC and BC year -n as AD n+1, so the era set here or not names the same instant
-            wall.set(Calendar.ERA, java.util.GregorianCalendar.BC);
-            year = 1 - year;
+        String text = getString(columnIndex);
+        if (text == null) {
+            return null;
         }
-        wall.set(year, fields.getMonthValue() - 1, fields.getDayOfMonth(), fields.getHour(),
-                fields.getMinute(), fields.getSecond());
-        return wall.getTimeInMillis();
+        return temporal().read(text) ? temporal.hasDate() && temporal.hasOffset()
+                ? temporal.zoned() : null : withOffset(text);
     }
 
     // ---- state -----------------------------------------------------------

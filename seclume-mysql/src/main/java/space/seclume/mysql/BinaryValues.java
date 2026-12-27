@@ -1,5 +1,7 @@
 package space.seclume.mysql;
 
+import space.seclume.internal.jdbc.TextNumber;
+
 /**
  * The reading of the binary values from {@code COM_STMT_EXECUTE}.
  *
@@ -50,13 +52,15 @@ public final class BinaryValues {
                 yield value;
             }
             case MyTypes.BIT -> bits(row, at, length);
-            case MyTypes.FLOAT -> (long) Float.intBitsToFloat((int) row.unsignedAt(at, 4));
-            case MyTypes.DOUBLE -> (long) Double.longBitsToDouble(row.unsignedAt(at, 8));
+            case MyTypes.FLOAT -> TextNumber.whole(
+                    Float.intBitsToFloat((int) row.unsignedAt(at, 4)));
+            case MyTypes.DOUBLE -> TextNumber.whole(
+                    Double.longBitsToDouble(row.unsignedAt(at, 8)));
             default -> {
                 // Everything else arrives as text, in the binary protocol
                 // too - decimal, bit, blob and the strings.
-                String text = row.textAt(at, length);
-                yield Long.parseLong(text.trim());
+                // Nothing is 0, as in the text protocol and with Connector/J.
+                yield length == 0 ? 0 : Long.parseLong(row.textAt(at, length).trim());
             }
         };
     }
@@ -91,8 +95,15 @@ public final class BinaryValues {
         return switch (field.type()) {
             case MyTypes.FLOAT -> Float.intBitsToFloat((int) row.unsignedAt(at, 4));
             case MyTypes.DOUBLE -> Double.longBitsToDouble(row.unsignedAt(at, 8));
+            // A BIGINT UNSIGNED past the longs is a double like any other: the text protocol
+            // read it, and the binary one refused it.
+            case MyTypes.LONGLONG -> {
+                long value = row.unsignedAt(at, 8);
+                // Halved to fit, the bit that falls out kept for the rounding.
+                yield field.unsigned() && value < 0 ? (value >>> 1 | value & 1) * 2.0 : value;
+            }
             case MyTypes.TINY, MyTypes.SHORT, MyTypes.YEAR, MyTypes.LONG,
-                 MyTypes.INT24, MyTypes.LONGLONG, MyTypes.BIT -> toLong(row, column);
+                 MyTypes.INT24, MyTypes.BIT -> toLong(row, column);
             default -> row.decimalDoubleAt(at, row.length(column));
         };
     }

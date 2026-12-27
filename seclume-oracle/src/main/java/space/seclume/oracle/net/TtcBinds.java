@@ -489,7 +489,8 @@ public final class TtcBinds {
             case java.sql.Time time -> putTimestamp(out,
                     time.toLocalTime().atDate(java.time.LocalDate.EPOCH));
             case LocalDateTime stamp -> putTimestamp(out, stamp);
-            case java.sql.Date date -> putDate(out, date.toLocalDate().atStartOfDay());
+            case java.sql.Date date -> putDate(out,
+                    space.seclume.internal.jdbc.JdbcDates.day(date).atStartOfDay());
             case java.sql.Timestamp stamp -> putTimestamp(out, localFields(stamp, messageRules()));
             case java.time.OffsetDateTime stamp -> putZonedTimestamp(out, stamp);
             case java.time.Instant instant -> putZonedTimestamp(out,
@@ -553,6 +554,7 @@ public final class TtcBinds {
         if (value instanceof BigDecimal decimal) {
             space.seclume.internal.jdbc.TextNumber.writable(decimal);
         }
+        space.seclume.internal.jdbc.JdbcDates.sendable(value);
     }
 
     /** The type byte the server is told about. */
@@ -799,7 +801,7 @@ public final class TtcBinds {
                                      java.time.zone.ZoneRules rules) {
         long millis = stamp.getTime();
         if (millis < SINCE_1900) {
-            return stamp.toLocalDateTime();
+            return space.seclume.internal.jdbc.JdbcDates.fields(stamp);
         }
         java.time.ZoneOffset offset = offsetAt(millis, rules);
         return LocalDateTime.ofEpochSecond(Math.floorDiv(millis, 1000L), stamp.getNanos(),

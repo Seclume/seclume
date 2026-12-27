@@ -62,7 +62,13 @@ public final class Lobs {
 
             @Override
             public int read() {
-                return at < value.length() ? value.charAt(at++) & 0xFF : -1;
+                if (at >= value.length()) {
+                    return -1;
+                }
+                // The low byte of a character with two is another character: a Latin h with a
+                // stroke was a quote, and a C with a dot above a line feed.
+                char c = value.charAt(at++);
+                return c > 0xFF ? '?' : c;
             }
 
             @Override

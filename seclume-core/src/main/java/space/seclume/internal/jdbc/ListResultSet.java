@@ -96,12 +96,7 @@ public final class ListResultSet extends ReadOnlyResultSet {
             return TextNumber.whole(new BigDecimal(integer));
         }
         if (value instanceof Double || value instanceof Float) {
-            double real = ((Number) value).doubleValue();
-            // Long.MAX_VALUE itself rounds up to 2^63 as a double.
-            if (!(real >= -0x1p63 && real < 0x1p63)) {
-                throw new NumberOutOfRange("out of range for a long");
-            }
-            return (long) real;
+            return TextNumber.whole(((Number) value).doubleValue());
         }
         if (value instanceof Boolean flag) {
             return flag ? 1 : 0;

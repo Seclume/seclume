@@ -120,10 +120,10 @@ final class SeclumeRow implements Row {
             }
         }
         if (value instanceof java.sql.Timestamp timestamp) {
-            return timestamp.toLocalDateTime();
+            return space.seclume.internal.jdbc.JdbcDates.fields(timestamp);
         }
         if (value instanceof java.sql.Date date) {
-            return date.toLocalDate();
+            return space.seclume.internal.jdbc.JdbcDates.day(date);
         }
         if (value instanceof java.sql.Time time) {
             return time.toLocalTime();

@@ -36,7 +36,7 @@ public final class PostgresTime {
 
     public static String of(java.sql.Date date) {
         long at = date.getTime();
-        return at == INFINITY || at == MINUS_INFINITY ? infinite(at > 0) : of(date.toLocalDate()); // mutation-equivalent: (> to >=) neither infinity is 0
+        return at == INFINITY || at == MINUS_INFINITY ? infinite(at > 0) : of(JdbcDates.day(date)); // mutation-equivalent: (> to >=) neither infinity is 0
     }
 
     public static String of(LocalDate date) {
@@ -78,7 +78,11 @@ public final class PostgresTime {
         // The offset its fields have, and not the one java.time gives the zone at that moment:
         // for the years before a zone kept a standard time the two differ by minutes, and the
         // value was stored that much beside itself.
-        LocalDateTime fields = at.toLocalDateTime();
+        LocalDateTime fields = JdbcDates.fields(at);
+        if (!JdbcDates.modern(millis)) {
+            // Counted in the old calendar, the fields are days beside the moment.
+            return zoned(fields, JdbcDates.offset(millis, java.util.TimeZone.getDefault()));
+        }
         long offset = fields.toEpochSecond(ZoneOffset.UTC) - Math.floorDiv(millis, 1000L);
         return zoned(fields, ZoneOffset.ofTotalSeconds((int) offset));
     }
@@ -86,6 +90,11 @@ public final class PostgresTime {
     /** Seconds always written: {@code LocalTime.toString} leaves them out at :00. */
     public static String of(LocalTime time) {
         return time.format(DateTimeFormatter.ISO_LOCAL_TIME);
+    }
+
+    /** A time of day with its offset, as a {@code timetz} has it. */
+    public static String of(java.time.OffsetTime time) {
+        return of(time.toLocalTime()) + time.getOffset().getId();
     }
 
     private static String zoned(LocalDateTime at, ZoneOffset offset) {

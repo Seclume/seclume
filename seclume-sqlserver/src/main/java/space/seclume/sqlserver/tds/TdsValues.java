@@ -326,13 +326,19 @@ public final class TdsValues {
             return asBoolean(in, inner.type(), inner.at(), inner.length(), inner.scale());
         }
         if (TdsTypes.isUnicodeText(type) || TdsTypes.isSingleByteText(type)) {
+            // What the other three drivers take for true, and nothing else. All but "0" and
+            // "false" was: the 'N' of a char(1), "no" and "FALSE" too.
             String text = asText(in, type, at, length, 0).trim();
-            return !text.isEmpty() && !text.equals("0")
-                    && (text.charAt(0) == 't' || text.charAt(0) == 'T'
-                        || text.charAt(0) == 'y' || text.charAt(0) == 'Y'
-                        || !text.equals("false"));
+            return !text.isEmpty() && "1tTyY".indexOf(text.charAt(0)) >= 0;
         }
-        return asLong(in, type, at, length, scale) != 0;
+        // Not by way of a long: 0.5 is not zero, and was false as a float and refused as a decimal.
+        return switch (type) {
+            case TdsTypes.FLT4, TdsTypes.FLT8, TdsTypes.FLTN -> asDouble(in, type, at, length, 0) != 0;
+            case TdsTypes.DECIMAL, TdsTypes.DECIMALN, TdsTypes.NUMERIC, TdsTypes.NUMERICN,
+                 TdsTypes.MONEY, TdsTypes.MONEY4, TdsTypes.MONEYN ->
+                    asBigDecimal(in, type, at, length, scale).signum() != 0;
+            default -> asLong(in, type, at, length, scale) != 0;
+        };
     }
 
     // ---- the individual formats ------------------------------------------

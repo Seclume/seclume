@@ -76,6 +76,7 @@ public final class PgParameters {
         if (value instanceof BigDecimal decimal) {
             space.seclume.internal.jdbc.TextNumber.writable(decimal);
         }
+        space.seclume.internal.jdbc.JdbcDates.sendable(value);
         values[index - 1] = value;
         count = Math.max(count, index);
     }

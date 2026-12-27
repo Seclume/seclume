@@ -18,7 +18,6 @@ import java.sql.SQLXML;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.util.Calendar;
-import java.util.TimeZone;
 
 /**
  * The {@code set...} methods of {@code PreparedStatement}, written once.
@@ -138,18 +137,16 @@ public interface ParameterSetters extends PreparedStatement {
      */
     @Override
     default void setDate(int index, Date value, Calendar calendar) throws SQLException {
-        if (value == null || isDefaultCalendar(calendar)) {
+        if (value == null || JdbcDates.isDefault(calendar)) {
             setParameter(index, value);
             return;
         }
-        setParameter(index, java.time.LocalDateTime.ofInstant(
-                java.time.Instant.ofEpochMilli(value.getTime()),
-                calendar.getTimeZone().toZoneId()).toLocalDate());
+        setParameter(index, JdbcDates.dayIn(value, calendar));
     }
 
     @Override
     default void setTime(int index, Time value, Calendar calendar) throws SQLException {
-        if (value == null || isDefaultCalendar(calendar)) {
+        if (value == null || JdbcDates.isDefault(calendar)) {
             setParameter(index, value);
             return;
         }
@@ -160,7 +157,7 @@ public interface ParameterSetters extends PreparedStatement {
 
     @Override
     default void setTimestamp(int index, Timestamp value, Calendar calendar) throws SQLException {
-        if (value == null || isDefaultCalendar(calendar)) {
+        if (value == null || JdbcDates.isDefault(calendar)) {
             setParameter(index, value);
             return;
         }
@@ -169,13 +166,7 @@ public interface ParameterSetters extends PreparedStatement {
         // would otherwise read them in the session's zone and move the value
         // by the machine's offset. A column without a zone takes the fields
         // and drops the offset, which is what the calendar asked for.
-        setParameter(index, value.toInstant().atZone(calendar.getTimeZone().toZoneId())
-                .toOffsetDateTime());
-    }
-
-    /** Whether the calendar asks for anything the plain value does not already say. */
-    private static boolean isDefaultCalendar(Calendar calendar) {
-        return calendar == null || calendar.getTimeZone().equals(TimeZone.getDefault());
+        setParameter(index, JdbcDates.momentIn(value, calendar));
     }
 
     @Override
