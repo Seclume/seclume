@@ -687,6 +687,11 @@ public final class TrustChoice {
         }
         int hash = url.indexOf('#', Math.max(0, url.indexOf('?')));
         String written = JdbcUrl.written(hash == -1 ? url : url.substring(0, hash), name);
+        if (written == null && hash != -1) { // mutation-equivalent: (true for the second) without a # it finds none again
+            // Behind the # as well: for the drivers it belongs to the value it is in. A user "app#1"
+            // took the pin behind it along, and the connection was one to anybody.
+            written = JdbcUrl.written(url, name);
+        }
         // A pin is taken as written (see parsePin); a path may be escaped.
         if (written == null) {
             return null;

@@ -215,7 +215,8 @@ public final class Verify {
     /** The URL with its own trust settings replaced by encryption without checking. */
     static String uncheckedTls(String url) {
         int question = url.indexOf('?');
-        int hash = url.indexOf('#');
+        // Behind the last option alone: a # in one before it is that value's, as the drivers read it.
+        int hash = url.indexOf('#', Math.max(question, url.lastIndexOf('&')));
         String tail = hash < 0 ? "" : url.substring(hash);
         String base = question < 0 ? (hash < 0 ? url : url.substring(0, hash))
                 : url.substring(0, question);

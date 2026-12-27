@@ -115,7 +115,7 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
                 found.add("datasource " + source.getKey() + ": trustServerCertificate=true");
             }
             for (String allow : new String[] {"allowLegacyHashOverUnverifiedTls",
-                    "allowCleartextOverUnverifiedTls"}) {
+                    "allowCleartextOverUnverifiedTls", "allowPublicKeyRetrieval"}) {
                 if ("true".equalsIgnoreCase(option(source.getValue(), allow))) {
                     found.add("datasource " + source.getKey() + ": " + allow + "=true");
                 }
@@ -133,6 +133,7 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
         flag(found, setting, "seclume.crypto-policy.enabled", "false");
         flag(found, setting, "seclume.crypto-policy.on-start", "off");
         flag(found, setting, "seclume.crypto-policy.on-start", "false");
+        flag(found, setting, "seclume.ssh.allow-unknown-hosts", "true");
         flag(found, systemProperty, "seclume.crac.holdSecrets", "false");
         flag(found, systemProperty, "seclume.crac.holdExpiry", "release");
         flag(found, systemProperty, "seclume.allowUnverifiedSecretSources", "true");
@@ -194,14 +195,16 @@ public class SeclumeWeakenedSettingsAutoConfiguration {
         if (question < 0) {
             return null;
         }
-        int hash = url.indexOf('#', question);
+        // Behind the last option alone: one before it is a part of that value for the drivers, and
+        // a tls=off behind a user "app#1" was not named.
+        int hash = url.indexOf('#', Math.max(question, url.lastIndexOf('&')));
         String query = hash < 0 ? url.substring(question + 1) : url.substring(question + 1, hash);
         for (String pair : query.split("&")) {
             int equals = pair.indexOf('=');
             if (equals > 0 && normalized(name).equals(normalized(java.net.URLDecoder.decode(
                     pair.substring(0, equals), java.nio.charset.StandardCharsets.UTF_8)))) {
                 return java.net.URLDecoder.decode(pair.substring(equals + 1),
-                        java.nio.charset.StandardCharsets.UTF_8).toLowerCase(java.util.Locale.ROOT);
+                        java.nio.charset.StandardCharsets.UTF_8).strip().toLowerCase(java.util.Locale.ROOT);
             }
         }
         return null;
