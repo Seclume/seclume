@@ -74,7 +74,13 @@ public final class UrlOptions extends LinkedHashMap<String, String> {
     }
 
     private static String decode(String text, boolean plus) {
-        return URLDecoder.decode(plus ? text.replace("+", "%2B") : text, StandardCharsets.UTF_8);
+        try {
+            return URLDecoder.decode(plus ? text.replace("+", "%2B") : text, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            // Without the JDK's words: they quote what follows the sign.
+            throw new IllegalArgumentException("an option of the URL has a % that two "
+                    + "hexadecimal digits do not follow - write %25 for the sign itself");
+        }
     }
 
     /** The options under a prefix, without it: a part's own, whose names are watched as well. */

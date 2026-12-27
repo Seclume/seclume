@@ -4,6 +4,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
+import space.seclume.internal.ClientUrl;
 import space.seclume.internal.KnownHosts;
 import space.seclume.internal.TrustChoice;
 import space.seclume.internal.UrlOptions;
@@ -80,7 +81,7 @@ final class NatsSettings {
     }
 
     static NatsSettings of(String spec) {
-        URI uri = URI.create(spec);
+        URI uri = ClientUrl.of(spec, "NATS");
         String scheme = uri.getScheme();
         boolean tls;
         if ("tls".equalsIgnoreCase(scheme) || "natss".equalsIgnoreCase(scheme)) {
@@ -120,8 +121,8 @@ final class NatsSettings {
             throw new IllegalArgumentException("user= is only for password logins, not auth="
                     + auth);
         }
-        int connectTimeout = number(options.remove("connectTimeout"), 10_000, "connectTimeout");
-        int timeout = number(options.remove("timeout"), 0, "timeout");
+        int connectTimeout = ClientUrl.number(options.remove("connectTimeout"), 10_000, "connectTimeout");
+        int timeout = ClientUrl.number(options.remove("timeout"), 0, "timeout");
         java.util.List<String> clusterHosts = KnownHosts.list(options.remove("cluster-hosts"));
         TrustChoice.Choice trust = TrustChoice.take(options, "");
         if (!tls && trust != null) {
@@ -181,26 +182,9 @@ final class NatsSettings {
             case "token" -> AuthMode.TOKEN;
             case "nkey" -> AuthMode.NKEY;
             case "creds", "credentials", "jwt" -> AuthMode.CREDS;
-            default -> throw new IllegalArgumentException("unknown NATS auth=" + auth
-                    + " (expected password, token, nkey or creds)");
+            default -> throw new IllegalArgumentException("auth is password, token, nkey or creds, not "
+                    + ClientUrl.shown(auth));
         };
-    }
-
-    private static int number(String text, int otherwise, String name) {
-        if (text == null) {
-            return otherwise;
-        }
-        int value;
-        try {
-            value = Integer.parseInt(text);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(name + " is a number of milliseconds, not '"
-                    + text + "'", e);
-        }
-        if (value < 0) {
-            throw new IllegalArgumentException(name + " is 0 or more, not " + value);
-        }
-        return value;
     }
 
     private static String decode(String text) {

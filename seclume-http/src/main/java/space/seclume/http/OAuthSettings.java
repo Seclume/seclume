@@ -4,6 +4,7 @@ import java.net.URI;
 import java.util.Locale;
 import java.util.Map;
 
+import space.seclume.internal.ClientUrl;
 import space.seclume.internal.TrustChoice;
 
 /**
@@ -97,14 +98,14 @@ final class OAuthSettings {
                         + "cannot hold control characters");
             }
         }
-        URI uri = URI.create(tokenUrl);
+        URI uri = ClientUrl.of(tokenUrl, "token endpoint's");
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) {
             throw new IllegalArgumentException("token-url begins with https:// and names a "
                     + "host - the client secret is never sent in the clear, not to "
                     + uri.getScheme() + "://" + uri.getHost());
         }
-        if (uri.getRawUserInfo() != null || uri.getRawFragment() != null) {
-            throw new IllegalArgumentException("token-url takes no user info and no fragment");
+        if (uri.getRawUserInfo() != null) {
+            throw new IllegalArgumentException("token-url takes no user info");
         }
         ClientAuth clientAuth = switch (clientAuthName == null ? "basic"
                 : clientAuthName.toLowerCase(Locale.ROOT)) {
@@ -112,7 +113,7 @@ final class OAuthSettings {
             case "post" -> ClientAuth.POST;
             case "private_key_jwt", "private-key-jwt" -> ClientAuth.PRIVATE_KEY_JWT;
             default -> throw new IllegalArgumentException("client-auth is basic, post or "
-                    + "private_key_jwt, not '" + clientAuthName + "'");
+                    + "private_key_jwt, not " + ClientUrl.shown(clientAuthName));
         };
         String x5tS256 = null;
         if (clientAuth == ClientAuth.PRIVATE_KEY_JWT) {

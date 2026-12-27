@@ -4,6 +4,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
+import space.seclume.internal.ClientUrl;
 import space.seclume.internal.KnownHosts;
 import space.seclume.internal.TrustChoice;
 import space.seclume.internal.UrlOptions;
@@ -61,7 +62,7 @@ final class RabbitSettings {
     }
 
     static RabbitSettings of(String url) {
-        URI uri = URI.create(url);
+        URI uri = ClientUrl.of(url, "RabbitMQ");
         if (!"amqps".equalsIgnoreCase(uri.getScheme())) {
             throw new IllegalArgumentException("a RabbitMQ URL begins with amqps://, not "
                     + uri.getScheme() + "://: the login is never sent in the clear");
@@ -82,8 +83,8 @@ final class RabbitSettings {
         if (user.indexOf('\0') >= 0) {
             throw new IllegalArgumentException("the user name holds a NUL");
         }
-        int connectTimeout = number(options.remove("connectTimeout"), 10_000, "connectTimeout");
-        int timeout = number(options.remove("timeout"), 60_000, "timeout");
+        int connectTimeout = ClientUrl.number(options.remove("connectTimeout"), 10_000, "connectTimeout");
+        int timeout = ClientUrl.number(options.remove("timeout"), 60_000, "timeout");
         java.util.List<String> clusterHosts = KnownHosts.list(options.remove("cluster-hosts"));
         TrustChoice.Choice trust = TrustChoice.take(options, "");
         if (!options.containsKey("provider")) {
@@ -96,23 +97,6 @@ final class RabbitSettings {
         return new RabbitSettings(uri.getHost(), uri.getPort() >= 0 ? uri.getPort() : 5671,
                 virtualHost, user, trust, connectTimeout, timeout, SecretProviders.of(options),
                 clusterHosts);
-    }
-
-    private static int number(String text, int otherwise, String name) {
-        if (text == null) {
-            return otherwise;
-        }
-        int value;
-        try {
-            value = Integer.parseInt(text);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(name + " is a number of milliseconds, not '"
-                    + text + "'", e);
-        }
-        if (value < 0) {
-            throw new IllegalArgumentException(name + " is 0 or more, not " + value);
-        }
-        return value;
     }
 
     private static String decode(String text) {

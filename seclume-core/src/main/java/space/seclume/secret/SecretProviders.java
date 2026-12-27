@@ -388,7 +388,8 @@ public final class SecretProviders {
             // NoSecretProvider for why this is a word and not an absence.
             case "none" -> NoSecretProvider.INSTANCE;
             default -> throw new IllegalArgumentException(
-                    "unknown secret provider '" + kind + "' - known are file, env-file, "
+                    "unknown secret provider " + space.seclume.internal.ClientUrl.shown(kind)
+                    + " - known are file, env-file, "
                     + "unix-socket, process, dpapi, credential-manager, libsecret, keychain, "
                     + "rds-iam, encrypted, "
                     + "vault, vault-transit, kms-decrypt, aws-secrets-manager, azure-key-vault, "

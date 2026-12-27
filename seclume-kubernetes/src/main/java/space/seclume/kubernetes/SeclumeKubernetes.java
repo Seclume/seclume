@@ -41,8 +41,8 @@ public final class SeclumeKubernetes {
     /** {@code host:port} of the API server, as a placeholder's servers are named; 443 if none is given. */
     private static java.util.List<String> apiServer(URI uri) {
         if (uri.getHost() == null) {
-            throw new IllegalArgumentException("no host in the API server's URL: https://"
-                    + uri.getRawAuthority());
+            throw new IllegalArgumentException("no host in the API server's URL: "
+                    + "https://host:port?...");
         }
         return java.util.List.of(uri.getHost() + ":" + (uri.getPort() < 0 ? 443 : uri.getPort()));
     }
@@ -71,7 +71,7 @@ public final class SeclumeKubernetes {
      * token's secret provider.
      */
     public static ApiClient client(String url) {
-        URI uri = URI.create(url);
+        URI uri = space.seclume.internal.ClientUrl.of(url, "API server's");
         if (!"https".equalsIgnoreCase(uri.getScheme())) {
             throw new IllegalArgumentException("the API server is reached over https://, not "
                     + uri.getScheme() + "://");
