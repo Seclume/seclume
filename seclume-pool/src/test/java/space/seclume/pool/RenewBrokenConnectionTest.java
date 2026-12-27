@@ -132,6 +132,40 @@ class RenewBrokenConnectionTest {
     }
 
     @Test
+    void aSuccessfulSwitchToAutoCommitEndsAdoptedWorkAndSavepoints() throws SQLException {
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool pool = new SeclumePool(source, settings())) {
+            Connection handle = pool.getConnection();
+            handle.setAutoCommit(false);
+            try (Connection adopted = pool.adopt(pool.detach(handle))) {
+                adopted.setSavepoint("after handover");
+                adopted.setAutoCommit(true);
+                source.handedOut().getFirst().broken = true;
+                try (Statement next = adopted.createStatement()) {
+                    assertFalse(next.isClosed());
+                }
+                assertTrue(adopted.getAutoCommit());
+                assertEquals(1, pool.statistics().renewed());
+            }
+        }
+    }
+
+    @Test
+    void anUnknownOutcomeCannotBeRenewedByTheNextCallEither() throws SQLException {
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool pool = new SeclumePool(source, settings());
+             Connection connection = pool.getConnection()) {
+            connection.setAutoCommit(false);
+            source.handedOut().getFirst().brokenState = "08007";
+            source.handedOut().getFirst().broken = true;
+            assertEquals("08007", assertThrows(SQLException.class, connection::commit).getSQLState());
+            source.handedOut().getFirst().brokenState = "08006";
+            assertThrows(SQLException.class, connection::createStatement);
+            assertEquals(0, pool.statistics().renewed());
+        }
+    }
+
+    @Test
     void aLostCommitOnAnAdoptedTransactionIsNeverRepeated() throws SQLException {
         assertNoRenewal(true, "08007", Connection::commit);
         assertNoRenewal(true, "08007", connection -> connection.setAutoCommit(true));

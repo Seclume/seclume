@@ -177,6 +177,18 @@ class XaCodesTest {
     }
 
     @Test
+    void aDecisionMustNameTheFailedBranchBeforeRollingItBack() throws Exception {
+        Branch branch = new Branch();
+        branch.start(ONE, 0);
+        branch.end(ONE, XAResource.TMFAIL);
+        assertEquals(XAException.XAER_NOTA, code(branch, null, r -> r.prepare(TWO)));
+        assertEquals(XAException.XAER_NOTA, code(branch, null, r -> r.commit(TWO, true)));
+        assertEquals(List.of("begin", "finish"), branch.ran);
+        branch.rollback(ONE);
+        assertEquals("rollback open", branch.ran.getLast());
+    }
+
+    @Test
     void aFailedRollbackDoesNotReportSuccessOrPermitALaterCommit() throws Exception {
         Branch branch = new Branch();
         branch.start(ONE, 0);
@@ -248,10 +260,34 @@ class XaCodesTest {
         branch.commit(ONE, true);
         Xid unqualified = new XidText.Recovered(1, new byte[] {1}, null);
         branch.start(unqualified, 0);
+        assertEquals(XAException.XAER_NOTA, code(branch, null, r -> r.prepare(ONE)));
+        branch.end(unqualified, XAResource.TMSUCCESS);
         Branch next = new Branch();
         next.continueBranch(branch.branch());
         next.rollback(unqualified);
         assertEquals(List.of("rollback open"), next.ran);
+        next.start(ONE, 0);
+        assertEquals(XAException.XAER_NOTA, code(next, null, r -> r.prepare(unqualified)));
+        assertEquals(XAException.XA_RBROLLBACK, code(next,
+                new SQLException("rolled back", "XA", XAException.XA_RBROLLBACK), r -> r.commit(ONE, true)));
+        assertFalse(next.inBranch());
+    }
+
+    @Test
+    void theLongestXaNameRoundTripsWithItsHighNibbles() {
+        byte[] global = new byte[Xid.MAXGTRIDSIZE];
+        byte[] qualifier = new byte[Xid.MAXBQUALSIZE];
+        global[0] = (byte) 0xf1;
+        qualifier[qualifier.length - 1] = (byte) 0xa2;
+        Xid xid = new XidText.Recovered(Integer.MIN_VALUE, global, qualifier);
+        String text = XidText.of(xid);
+        assertEquals(269, text.length());
+        assertTrue(text.startsWith("-2147483648:f1"));
+        assertTrue(text.endsWith("a2"));
+        Xid recovered = XidText.parse(text);
+        assertEquals(xid.getFormatId(), recovered.getFormatId());
+        assertArrayEquals(global, recovered.getGlobalTransactionId());
+        assertArrayEquals(qualifier, recovered.getBranchQualifier());
     }
 
     @Test
