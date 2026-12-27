@@ -289,10 +289,10 @@ public final class WritableLobs {
             int at = writeOffset(position, count);
             int end = at + count;
             if (end > alive().length) {
-                int capacity = (int) Math.min(MAX_LENGTH, value.length * 2L);
+                int capacity = (int) Math.min(MAX_LENGTH, value.length * 2L); // mutation-equivalent: a capacity, not a length
                 value = Arrays.copyOf(value, Math.max(end, capacity));
             }
-            if (at > length) {
+            if (at > length) { // mutation-equivalent: (> to >=) at the end there is nothing between to fill
                 // A truncate keeps the storage. The new gap must read as zeroes.
                 Arrays.fill(value, length, at, (byte) 0);
             }
