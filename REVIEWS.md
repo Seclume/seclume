@@ -1622,6 +1622,21 @@ St. John's and in Turkish: nothing.
 Each has a test that fails without the fix. `LocalCalendarTest` sets a zone of its own for the JVM and the
 session, so that it says the same in CI.
 
+### Speed
+
+Beside pgjdbc 42.7.2 and MariaDB's driver 2.7.6 on the same servers, TLS on both sides, two cores - the best of
+eight runs each, good for the order of size:
+
+| | before | after |
+|---|---|---|
+| PostgreSQL: writing `bytea`, 1 MB values | 1.7 times | 0.96 times |
+| PostgreSQL: a batch of 100 rows with 10 KB of `bytea` | 1.8 times | 1.1 times |
+| MySQL: `getObject`, 20 000 rows of seven columns | 27 ms, 37 MB | 15 ms, 4.6 MB |
+
+As fast or faster: one row by its key, a batch of 1000 inserts, MySQL's rows. Slower are PostgreSQL's
+large results, 1.2 to 1.4 times, and `timestamptz` as an `OffsetDateTime`, 2.0 times: nearly all of it is the server
+writing dates and decimals as text. pgjdbc asks for them in binary.
+
 ### Open
 
 - SQL Server and Oracle are sent `setTimestamp` with a calendar as a type with an offset. A column without one takes the
@@ -1635,11 +1650,12 @@ session, so that it says the same in CI.
 - Pool: borrowing, returning, renewal, adoption, lanes, credential times and housekeeping, line by line.
 - HTTP/1.1 framing, placeholders and HPACK, line by line, but for number 12.
 - The changes since round 24 (#440 to #444 and the XA outcomes).
+- The admission webhook's server: limits, time-outs, what it logs. The RabbitMQ socket's login.
 
 ### Not covered
 
 - SQL Server and Oracle ran in CI only. Windows and macOS code was not looked at.
-- MongoDB, messaging, admission, the framework modules and the tools were not read in this round.
+- MongoDB, the rest of messaging and admission, the framework modules and the tools were not read in this round.
 
 ## The next review
 

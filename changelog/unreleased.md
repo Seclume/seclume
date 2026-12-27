@@ -821,6 +821,11 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Connections that were opened together are not all replaced together.** With one lifetime for all, a pool of twenty logged
   in twenty times within the same second, every half an hour, each with its call to the secret source. Each lives up to a
   fortieth less than `maxLifetime` now, a share of its own.
+- **PostgreSQL: `bytea` is sent as it is**, where a parameter is announced as one: `setBytes`, unless
+  `parameterTypes=unspecified`. In text it was two hex digits for a byte. Writing 1 MB takes as long as with pgjdbc instead
+  of 1.7 times, and half the bytes on the network.
+- **MySQL: `getObject` reads a `datetime`, a `timestamp` and a `decimal` from the row**, not by way of a text: 20 000 rows of
+  seven columns take 4.6 MB instead of 37, and half the time.
 
 - **MySQL and MariaDB: a batch takes half the time.** 1000 rows over TLS on one machine 12.4 ms instead of 22.8: the
   server's answers are read together, and no longer each by itself.

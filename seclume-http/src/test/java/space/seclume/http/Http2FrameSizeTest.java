@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -90,17 +91,19 @@ class Http2FrameSizeTest {
                 requests.consume(request, 0, request.length);
                 List<Integer> sizes = new ArrayList<>();
                 ByteArrayOutputStream headers = new ByteArrayOutputStream();
-                byte[] sent = wire.toByteArray();
-                int at = 24;                           // behind the preface
+                ByteBuffer sent = ByteBuffer.wrap(wire.toByteArray()).position(24);  // the preface
                 int flags = 0;
-                while (at < sent.length) {
-                    int size = (sent[at] & 0xff) << 16 | (sent[at + 1] & 0xff) << 8 | sent[at + 2] & 0xff;
-                    assertEquals(sizes.isEmpty() ? 1 : 9, sent[at + 3]);
-                    flags = sent[at + 4];
+                while (sent.hasRemaining()) {
+                    int start = sent.getInt();         // the size, and the type behind it
+                    int size = start >>> 8;
+                    assertEquals(sizes.isEmpty() ? 1 : 9, start & 0xff);
+                    flags = sent.get();
+                    assertEquals(1, sent.getInt(), "the stream");
+                    byte[] payload = new byte[size];
+                    sent.get(payload);
                     int skip = (flags & 32) != 0 ? 5 : 0;
-                    headers.write(sent, at + 9 + skip, size - skip);
+                    headers.write(payload, skip, size - skip);
                     sizes.add(size);
-                    at += 9 + size;
                 }
                 assertEquals(4, flags & 4, "the last frame ends the headers");
                 assertTrue(sizes.stream().allMatch(size -> size <= LARGEST), length + ": " + sizes);

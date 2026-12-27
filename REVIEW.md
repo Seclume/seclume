@@ -18,6 +18,8 @@ others need none. Each was seen to fail on the code before.
 | **Messages**: no value in them, nor in their cause. | `UnquotedCauseTest`, `OutParametersTest`, `OraNumberGettersTest`. |
 | **Pool**: a share of its own of `maxLifetime` for each connection. | `LifetimeSpreadTest`. |
 | **HTTP/2**: no frame past 16384 bytes. | `Http2FrameSizeTest`. |
+| **PostgreSQL**: `bytea` parameters in binary where the plan announced a `bytea`, in text everywhere else. | `ByteaParameterTest` (the bytes on the wire), `LocalByteaTest`: one by one, in batches, rewritten, mixed with texts, without types. |
+| **MySQL**: `getObject` from the row's fields. | `LocalSameInBothProtocolsTest.anObjectIsTheSameInBoth`; 6552 reads beside MariaDB's driver were the same before and after. |
 
 ## Worth a look
 

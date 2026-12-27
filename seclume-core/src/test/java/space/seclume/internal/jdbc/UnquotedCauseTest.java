@@ -6,8 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
@@ -16,10 +19,25 @@ class UnquotedCauseTest {
 
     @Test
     void whatTheJdkQuotesIsLeftOut() {
-        for (RuntimeException quoting : new RuntimeException[] {
-                assertThrows(RuntimeException.class, () -> Long.parseLong("hunter2")),
-                assertThrows(RuntimeException.class, () -> Double.parseDouble("hunter2")),
-                assertThrows(RuntimeException.class, () -> LocalDate.parse("hunter2"))}) {
+        List<RuntimeException> all = new ArrayList<>();
+        try {
+            Long.parseLong("hunter2");
+        } catch (NumberFormatException quoting) {
+            all.add(quoting);
+        }
+        try {
+            Double.parseDouble("hunter2");
+        } catch (NumberFormatException quoting) {
+            all.add(quoting);
+        }
+        try {
+            LocalDate.parse("hunter2");
+        } catch (java.time.format.DateTimeParseException quoting) {
+            all.add(quoting);
+        }
+        assertEquals(3, all.size());
+        for (RuntimeException quoting : all) {
+            assertTrue(quoting.getMessage().contains("hunter2"), quoting.getMessage());
             RuntimeException bare = SqlErrors.unquoted(quoting);
             assertFalse(bare.toString().contains("hunter2"), bare.toString());
             assertArrayEquals(quoting.getStackTrace(), bare.getStackTrace());
