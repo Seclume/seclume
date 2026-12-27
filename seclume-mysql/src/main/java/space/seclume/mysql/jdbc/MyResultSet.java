@@ -345,19 +345,17 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
                     : (Object) longAt(column);
             case MyTypes.FLOAT -> (float) doubleAt(column);
             case MyTypes.DOUBLE -> doubleAt(column);
-            case MyTypes.DECIMAL, MyTypes.NEWDECIMAL ->
-                    new java.math.BigDecimal(stringAt(column).trim());
+            case MyTypes.DECIMAL, MyTypes.NEWDECIMAL -> decimalAt(column);
             case MyTypes.DATE, MyTypes.NEWDATE -> zeroDateAt(column) == ZeroDate.ROUND
                     ? getDate(column + 1) : java.sql.Date.valueOf(stringAt(column));
             case MyTypes.TIME -> java.sql.Time.valueOf(shortTime(stringAt(column)));
             // DATETIME has no zone and so is a LocalDateTime, as in Connector/J
             // since 8.0.23; TIMESTAMP stays a Timestamp there as well.
-            case MyTypes.DATETIME -> zeroDateAt(column) == ZeroDate.ROUND
-                    ? getObject(column + 1, java.time.LocalDateTime.class)
-                    : java.time.LocalDateTime.parse(stringAt(column).replace(' ', 'T'));
+            // From the fields, as the typed getters read them: by way of a text and a parser it
+            // was a kilobyte for each value.
+            case MyTypes.DATETIME -> getObject(column + 1, java.time.LocalDateTime.class);
             // A point in time, so in the connection's zone, as getTimestamp.
-            case MyTypes.TIMESTAMP -> zone != null || zeroDateAt(column) == ZeroDate.ROUND
-                    ? getTimestamp(column + 1) : java.sql.Timestamp.valueOf(stringAt(column));
+            case MyTypes.TIMESTAMP -> getTimestamp(column + 1);
             case MyTypes.TINY_BLOB, MyTypes.MEDIUM_BLOB, MyTypes.LONG_BLOB, MyTypes.BLOB,
                  MyTypes.VARCHAR, MyTypes.VAR_STRING, MyTypes.STRING, MyTypes.GEOMETRY ->
                     // The character set decides, not the BINARY flag: MySQL

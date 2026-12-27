@@ -109,6 +109,49 @@ class LocalSameInBothProtocolsTest {
         }
     }
 
+    /** getObject reads the fields and no text of them; the values are what they were. */
+    @Test
+    void anObjectIsTheSameInBoth() throws Exception {
+        String sql = "select cast('2024-03-31 02:30:00.123400' as datetime(6)), "
+                + "cast('2024-06-01 10:00:00' as datetime), cast('2024-06-01 10:00:00' as datetime(6)), "
+                + "cast('0001-01-01 00:00:00' as datetime), cast(-12.340 as decimal(10, 3)), "
+                + "cast('99999999999999999999.5' as decimal(30, 1)), timestamp '2024-06-01 10:00:00.5', "
+                + "date '2024-02-29'";
+        Object[] expected = {java.time.LocalDateTime.parse("2024-03-31T02:30:00.1234"),
+                java.time.LocalDateTime.parse("2024-06-01T10:00"),
+                java.time.LocalDateTime.parse("2024-06-01T10:00"),
+                java.time.LocalDateTime.parse("0001-01-01T00:00"),
+                new java.math.BigDecimal("-12.340"),
+                new java.math.BigDecimal("99999999999999999999.5"),
+                java.time.LocalDateTime.parse("2024-06-01T10:00:00.5"), Date.valueOf("2024-02-29")};
+        try (Connection connection = DriverManager.getConnection(url);
+             Statement plain = connection.createStatement()) {
+            plain.execute("create temporary table seclume_stamps (s timestamp(3) null)");
+            plain.execute("insert into seclume_stamps values ('2024-06-01 10:00:00.125'), (null)");
+            try (ResultSet text = plain.executeQuery(sql);
+                 PreparedStatement prepared = connection.prepareStatement(sql);
+                 ResultSet binary = prepared.executeQuery()) {
+                for (ResultSet row : new ResultSet[] {text, binary}) {
+                    row.next();
+                    for (int i = 0; i < expected.length; i++) {
+                        assertEquals(expected[i], row.getObject(i + 1), "column " + (i + 1));
+                    }
+                }
+            }
+            String stamps = "select s from seclume_stamps order by s is null";
+            try (ResultSet text = plain.executeQuery(stamps);
+                 PreparedStatement prepared = connection.prepareStatement(stamps);
+                 ResultSet binary = prepared.executeQuery()) {
+                for (ResultSet row : new ResultSet[] {text, binary}) {
+                    row.next();
+                    assertEquals(java.sql.Timestamp.valueOf("2024-06-01 10:00:00.125"), row.getObject(1));
+                    row.next();
+                    assertEquals(null, row.getObject(1));
+                }
+            }
+        }
+    }
+
     /** MySQL has no days before Christ. It was given one in the year 44. */
     @Test
     void aDayBeforeChristIsNotStoredAsAnother() throws Exception {
