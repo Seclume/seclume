@@ -421,4 +421,44 @@ class InjectionTest {
                         Duration.ofSeconds(10), false, "1Mi", null, "d", "/run/spire", "/m", "s"));
         assertTrue(host.getMessage().contains("--spiffe-namespaces"), host.getMessage());
     }
+
+    /** A pod that asks for both, with {@code containers} of them, and two annotations' values. */
+    private static Injection.Result of(int containers, String named, String secretVolumes) {
+        StringBuilder all = new StringBuilder();
+        for (int i = 0; i < containers; i++) {
+            all.append(i == 0 ? "" : ",").append("{\"name\":\"c").append(i).append("\"}");
+        }
+        Map<String, Object> annotations = new java.util.LinkedHashMap<>();
+        annotations.put(Injection.REDACT, "true");
+        annotations.put(Injection.SPIFFE, "true");
+        annotations.put(Injection.CONTAINERS, named);
+        annotations.put(Injection.SECRET_VOLUMES, secretVolumes);
+        return Injection.mutate(Map.of("metadata", Map.of("annotations", annotations), "spec",
+                pod("{\"securityContext\":{\"runAsUser\":1},\"containers\":[" + all + "]}")),
+                SETTINGS);
+    }
+
+    private static String names(int count) {
+        return "c0" + ",c0".repeat(count - 1);
+    }
+
+    /**
+     * Each container is a patch, and each name that is not there a warning, of hundreds of bytes: a
+     * review of a few hundred KB took the webhook's whole heap or half a minute of its time, and
+     * while it did the pods of others went in without what they had asked for.
+     */
+    @Test
+    void whatNoPodHasIsNotLookedAt() {
+        int most = Injection.MOST;
+        assertEquals(List.of("redact-dumps", "spiffe"), of(most, null, null).injected());
+        assertEquals(List.of("redact-dumps", "spiffe"),
+                of(1, names(most), names(most)).injected());
+        for (Injection.Result much : List.of(of(most + 1, null, null), of(1, names(most + 1), null),
+                of(1, null, names(most + 1)))) {
+            assertEquals(List.of(), much.patch());
+            assertEquals(List.of(), much.injected());
+            assertEquals(1, much.warnings().size(), "one warning, whatever the size");
+            assertTrue(much.warnings().get(0).contains("is not changed"), much.warnings().get(0));
+        }
+    }
 }

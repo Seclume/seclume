@@ -63,6 +63,13 @@ final class Injection {
     static final String JVM_OPTIONS = "-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=" + DUMPS;
 
     /**
+     * More containers than any pod has, and more names than an annotation has use for. Each one
+     * costs a patch or a warning of hundreds of bytes: a review of 270 KB, from whoever can reach
+     * the webhook, took all of the heap the chart gives it, and one of 370 KB half a minute.
+     */
+    static final int MOST = 256;
+
+    /**
      * How the webhook injects.
      *
      * @param sidecarImage    the image the sidecar runs, with Java 25 and the heapcheck jar
@@ -155,6 +162,11 @@ final class Injection {
         if (!dumps && !spiffe) {
             return new Result(List.of(), List.of(), List.of());
         }
+        if (patch.containers.size() > MOST || more(annotations.get(CONTAINERS))
+                || more(annotations.get(SECRET_VOLUMES))) {
+            return new Result(List.of(), List.of("seclume: the pod is not changed - it has more "
+                    + "than " + MOST + " containers, or names more in an annotation"), List.of());
+        }
         List<Integer> targets = patch.targets(Json.asString(annotations.get(CONTAINERS)));
         List<String> injected = new ArrayList<>();
         if (dumps && patch.redactDumps(targets, Json.asString(annotations.get(SECRET_VOLUMES)),
@@ -183,6 +195,18 @@ final class Injection {
         }
         return new Result(List.copyOf(patch.ops), List.copyOf(patch.warnings),
                 List.copyOf(injected));
+    }
+
+    /** Whether an annotation lists more than {@value #MOST} names - counted, not cut apart. */
+    private static boolean more(Object annotation) {
+        int names = 1;
+        if (annotation instanceof String list) {
+            for (int at = list.indexOf(','); at >= 0 && names <= MOST;
+                    at = list.indexOf(',', at + 1)) {
+                names++;
+            }
+        }
+        return names > MOST;
     }
 
     private static final String INJECTED_PATH = "/metadata/annotations/" + pointer(INJECTED);
