@@ -3,6 +3,7 @@ package space.seclume.internal.jdbc;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Arrays;
 
 import javax.transaction.xa.XAException;
 import javax.transaction.xa.XAResource;
@@ -30,24 +31,42 @@ public abstract class AbstractXaResource implements XAResource {
     private Xid active;
     /** {@link #end} was called on the open branch: its work is over, its outcome open. */
     private boolean ended;
+    private boolean rollbackOnly;
+    private boolean autoCommitBefore = true;
     /** One of this resource's own steps is running: the connection lets it commit. */
     private volatile boolean deciding;
     private int timeoutSeconds;
 
     /**
      * The branch open on a connection, as text - what another process needs to
-     * carry the branch on when the session itself is handed to it: the Xid, and
-     * whether its work was ended already. Nothing secret: a Xid is a name the
-     * transaction manager chose.
+     * carry the branch on when the session itself is handed to it. Transfer
+     * all four fields. The current session mode alone cannot tell us which
+     * mode to restore when the branch finishes.
      *
      * @param xid   {@link XidText#of} of the branch's Xid
      * @param ended whether {@code end} was called on it
+     * @param rollbackOnly whether a participant ended with {@code TMFAIL}
+     * @param autoCommitBefore the mode to restore on drivers that disable auto-commit
      */
-    public record Branch(String xid, boolean ended) {
+    public record Branch(String xid, boolean ended, boolean rollbackOnly, boolean autoCommitBefore) {
+        /** Defaults used by older callers that only supplied the name and end state. */
+        public Branch(String xid, boolean ended) {
+            this(xid, ended, false, true);
+        }
     }
 
     protected AbstractXaResource(Connection connection) {
         this.connection = connection;
+    }
+
+    /** For drivers that run the branch with auto-commit temporarily disabled. */
+    protected final void disableAutoCommit() throws SQLException {
+        autoCommitBefore = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+    }
+
+    protected final void restoreAutoCommit() throws SQLException {
+        connection.setAutoCommit(autoCommitBefore);
     }
 
     /** Opens the branch on the server - the transaction starts here. */
@@ -161,6 +180,10 @@ public abstract class AbstractXaResource implements XAResource {
             throw error(XAException.XAER_PROTO,
                     "this connection is already in a distributed transaction");
         }
+        if (xid == null || tooLong(xid.getGlobalTransactionId(), Xid.MAXGTRIDSIZE)
+                || tooLong(xid.getBranchQualifier(), Xid.MAXBQUALSIZE)) {
+            throw error(XAException.XAER_INVAL, "missing or oversized transaction id");
+        }
         guard();
         deciding = true;
         try {
@@ -172,6 +195,11 @@ public abstract class AbstractXaResource implements XAResource {
         }
         active = xid;
         ended = false;
+        rollbackOnly = false;
+    }
+
+    private static boolean tooLong(byte[] part, int limit) {
+        return part != null && part.length > limit;
     }
 
     /**
@@ -201,6 +229,9 @@ public abstract class AbstractXaResource implements XAResource {
     @Override
     public final void end(Xid xid, int flags) throws XAException {
         require(xid);
+        if (flags == TMFAIL) {
+            rollbackOnly = true;               // sticky across a rejoin or a failed finish
+        }
         try {
             deciding(() -> finish(xid));
         } catch (SQLException e) {
@@ -209,9 +240,18 @@ public abstract class AbstractXaResource implements XAResource {
         ended = true;
     }
 
+    /** Report a rollback only once the driver has actually performed it. */
+    private void requireCommittable(Xid xid) throws XAException {
+        require(xid);
+        if (rollbackOnly) {
+            rollback(xid);
+            throw error(XAException.XA_RBROLLBACK, "a participant ended the branch with TMFAIL");
+        }
+    }
+
     @Override
     public final int prepare(Xid xid) throws XAException {
-        require(xid);
+        requireCommittable(xid);
         try {
             wroteNothing = false;
             deciding(() -> prepareBranch(xid));
@@ -229,10 +269,13 @@ public abstract class AbstractXaResource implements XAResource {
     public final void commit(Xid xid, boolean onePhase) throws XAException {
         try {
             if (onePhase) {
-                require(xid);
+                requireCommittable(xid);
                 deciding(() -> commitOnePhase(xid));
                 active = null;
                 return;
+            }
+            if (active != null && sameXid(active, xid)) {
+                throw error(XAException.XAER_PROTO, "this branch has not been prepared");
             }
             deciding(() -> commitPrepared(xid));
         } catch (SQLException e) {
@@ -258,7 +301,8 @@ public abstract class AbstractXaResource implements XAResource {
                 active = null;
             }
         } catch (SQLException e) {
-            throw refused("the rollback failed", e);
+            XAException failure = refused("the rollback failed", e);
+            throw open ? over(failure) : failure;
         }
     }
 
@@ -268,11 +312,8 @@ public abstract class AbstractXaResource implements XAResource {
      */
     @Override
     public final Xid[] recover(int flag) throws XAException {
-        if ((flag & (TMSTARTRSCAN | TMENDRSCAN)) == 0 && flag != TMNOFLAGS) {
-            return new Xid[0];
-        }
-        if (flag == TMENDRSCAN) {
-            return new Xid[0];                   // the scan was one call, it is over
+        if ((flag & TMSTARTRSCAN) == 0) {
+            return new Xid[0];                   // scan() returned the entire set on start
         }
         try {
             return scan();
@@ -328,7 +369,8 @@ public abstract class AbstractXaResource implements XAResource {
      * inside the branch.
      */
     public final Branch branch() {
-        return active == null ? null : new Branch(XidText.of(active), ended);
+        return active == null ? null
+                : new Branch(XidText.of(active), ended, rollbackOnly, autoCommitBefore);
     }
 
     /**
@@ -351,6 +393,8 @@ public abstract class AbstractXaResource implements XAResource {
         guard();
         active = xid;
         ended = branch.ended();
+        rollbackOnly = branch.rollbackOnly();
+        autoCommitBefore = branch.autoCommitBefore();
     }
 
     /** What a driver keeps of its own about a branch that was carried on - see continueBranch. */
@@ -385,7 +429,17 @@ public abstract class AbstractXaResource implements XAResource {
     }
 
     private static boolean sameXid(Xid one, Xid other) {
-        return XidText.of(one).equals(XidText.of(other));
+        return other != null && one.getFormatId() == other.getFormatId()
+                && samePart(one.getGlobalTransactionId(), other.getGlobalTransactionId())
+                && samePart(one.getBranchQualifier(), other.getBranchQualifier());
+    }
+
+    /** The handover format represents a missing qualifier as an empty one. */
+    private static boolean samePart(byte[] one, byte[] other) {
+        if (one == null || other == null) {
+            return (one == null || one.length == 0) && (other == null || other.length == 0);
+        }
+        return Arrays.equals(one, other);
     }
 
     /** An XA error that keeps the cause - a manager logs one, a human reads both. */

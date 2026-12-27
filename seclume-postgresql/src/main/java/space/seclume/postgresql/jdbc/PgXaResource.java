@@ -41,12 +41,13 @@ final class PgXaResource extends AbstractXaResource {
 
     @Override
     protected void begin(Xid xid) throws SQLException {
-        before = session.getAutoCommit();
-        session.setAutoCommit(false);
+        // PREPARE TRANSACTION requires fewer than 200 bytes. XidText is ASCII.
+        if (XidText.of(xid).length() >= 200) {
+            throw new Refused(XAException.XAER_INVAL,
+                    "PostgreSQL requires a transaction name shorter than 200 bytes");
+        }
+        disableAutoCommit();
     }
-
-    /** What the connection was set to outside of the branch. */
-    private boolean before = true;
 
     /** The same transaction is still open: there is nothing to take up. */
     @Override
@@ -87,7 +88,12 @@ final class PgXaResource extends AbstractXaResource {
         if (session.session().transactionStatus() != 'I') {
             session.rollback();
         }
-        session.setAutoCommit(before);
+        restoreAutoCommit();
+        // PREPARE ends the server transaction without going through JDBC
+        // commit() or rollback(). Manual mode still needs its next BEGIN.
+        if (!session.getAutoCommit() && session.session().transactionStatus() == 'I') {
+            session.session().queueBegin();
+        }
     }
 
     @Override
@@ -112,12 +118,12 @@ final class PgXaResource extends AbstractXaResource {
     protected void commitOnePhase(Xid xid) throws SQLException {
         refuseIfFailed();
         decide(session::commit);
-        session.setAutoCommit(before);
+        restoreAutoCommit();
     }
 
     @Override
     protected void commitPrepared(Xid xid) throws SQLException {
-        run("commit prepared " + quoted(XidText.of(xid)));
+        finishPrepared("commit prepared ", xid);
     }
 
     @Override
@@ -126,11 +132,23 @@ final class PgXaResource extends AbstractXaResource {
             leave();
             return;
         }
-        run("rollback prepared " + quoted(XidText.of(xid)));
+        finishPrepared("rollback prepared ", xid);
+    }
+
+    /** A prepared transaction must be finished outside the next local one. */
+    private void finishPrepared(String command, Xid xid) throws SQLException {
+        session.session().aheadOfTransaction(() -> {
+            run(command + quoted(XidText.of(xid)));
+            return null;
+        });
     }
 
     @Override
     protected Xid[] scan() throws SQLException {
+        return session.session().aheadOfTransaction(this::preparedTransactions);
+    }
+
+    private Xid[] preparedTransactions() throws SQLException {
         List<Xid> found = new ArrayList<>();
         try (Statement statement = session.createStatement();
              ResultSet rows = statement.executeQuery("select gid from pg_prepared_xacts")) {

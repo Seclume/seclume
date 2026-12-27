@@ -96,39 +96,27 @@ public final class TransactionResolutionUnknownException extends SQLNonTransient
     /**
      * Whether a statement can be trusted to have written nothing.
      *
-     * <p>Deliberately narrow, and every doubt is resolved towards "it may
-     * write":
-     *
-     * <ul>
-     *   <li>{@code select}, {@code show}, {@code explain}, {@code describe},
-     *       {@code desc}, {@code values} read - unless the text contains
-     *       {@code into}, because {@code select ... into} creates a table on
-     *       PostgreSQL and SQL Server and writes a file on MySQL;</li>
-     *   <li>{@code with} reads only if none of {@code insert}, {@code update},
-     *       {@code delete}, {@code merge} or {@code into} appears as a word -
-     *       PostgreSQL's data-modifying common table expressions start with
-     *       {@code with} as well;</li>
-     *   <li>everything else - {@code call}, {@code exec}, an anonymous block,
-     *       anything not recognised - may write.</li>
-     * </ul>
-     *
-     * <p>A word inside a string literal counts too, which can only make a
-     * read look like a write. That is the harmless direction. The case that
-     * remains is a {@code select} calling a function that writes; it reads as
-     * a read here, and the CHANGELOG says so.
+     * <p>Only trust a single read. A separator or a keyword inside a literal
+     * can make a read look like a write, which is the safe direction on
+     * this failure path. ANALYZE executes the statement it explains.
      */
     static boolean onlyReads(String sql) {
         String text = sql.toLowerCase(java.util.Locale.ROOT);
         int at = skipNoise(text, 0);
+        int separator = text.indexOf(';', at);
+        if (separator >= 0 && !text.substring(separator + 1).isBlank()) {
+            return false;
+        }
         int end = at;
         while (end < text.length() && Character.isLetter(text.charAt(end))) {
             end++;
         }
         String first = text.substring(at, end);
         return switch (first) {
-            case "values" -> !hasWord(text, "into");
-            case "select" -> !hasWord(text, "into") && !callsSomethingUnknown(text);
-            case "show", "explain", "describe", "desc" -> true;
+            case "values", "select" -> !hasWord(text, "into") && !callsSomethingUnknown(text);
+            case "explain" -> !hasWord(text, "analyze") && !hasWord(text, "analyse")
+                    && !hasWord(text, "plan");
+            case "show", "describe", "desc" -> true;
             case "with" -> !hasWord(text, "insert") && !hasWord(text, "update")
                     && !hasWord(text, "delete") && !hasWord(text, "merge")
                     && !hasWord(text, "into") && !callsSomethingUnknown(text);
@@ -159,10 +147,19 @@ public final class TransactionResolutionUnknownException extends SQLNonTransient
      * gap was named, and then closed here.
      */
     private static boolean callsSomethingUnknown(String text) {
+        int comment = text.indexOf("--", skipNoise(text, 0));
         for (int open = text.indexOf('('); open >= 0; open = text.indexOf('(', open + 1)) {
+            if (comment >= 0 && comment < open) {
+                return true;                           // a line comment can hide the callee
+            }
             int end = open;
             while (end > 0 && Character.isWhitespace(text.charAt(end - 1))) {
                 end--;
+            }
+            // Delimited identifiers and intervening comments can hide the callee.
+            if (end > 0 && ("\"`]".indexOf(text.charAt(end - 1)) >= 0
+                    || text.startsWith("*/", end - 2))) {
+                return true;
             }
             int start = end;
             while (start > 0 && isWordChar(text.charAt(start - 1))) {
@@ -172,13 +169,14 @@ public final class TransactionResolutionUnknownException extends SQLNonTransient
                 continue;                               // a parenthesis that only groups
             }
             String name = text.substring(start, end);
-            if (GROUPING.contains(name)) {
-                continue;
+            while (start > 0 && Character.isWhitespace(text.charAt(start - 1))) {
+                start--;
             }
-            // A qualified name - app.archive(...) - is somebody's function
-            // whatever it is called.
-            boolean qualified = start > 0 && text.charAt(start - 1) == '.';
-            if (qualified || !PURE.contains(name)) {
+            if (start > 0 && (text.charAt(start - 1) == '.' || text.charAt(start - 1) == '$'
+                    || text.startsWith("*/", start - 2))) {
+                return true;                           // even app.count(...) is user-defined
+            }
+            if (!GROUPING.contains(name) && !PURE.contains(name)) {
                 return true;
             }
         }

@@ -2195,6 +2195,14 @@ public final class PgSession implements AutoCloseable {
             execute(beginStatement);
             return;
         }
+        queueBegin();
+    }
+
+    /**
+     * Leave room for XA recovery and a prepared decision before the next
+     * application statement, even with session state deferral switched off.
+     */
+    public void queueBegin() {
         if (!pending.contains("BEGIN")) {
             pending.add("BEGIN");
         }

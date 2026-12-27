@@ -1,5 +1,6 @@
 package space.seclume.internal.jdbc;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -150,6 +151,121 @@ class XaCodesTest {
         }
         branch.rollback(ONE);
         assertFalse(branch.inBranch());
+    }
+
+    @Test
+    void failedWorkCanOnlyRollBackEvenAfterHandover() throws Exception {
+        for (boolean move : new boolean[] {false, true}) {
+            for (Call decision : List.<Call>of(r -> r.prepare(ONE), r -> r.commit(ONE, true))) {
+                Branch first = new Branch();
+                first.start(ONE, 0);
+                first.end(ONE, XAResource.TMFAIL);
+                Branch owner = move ? new Branch() : first;
+                if (move) {
+                    owner.continueBranch(first.branch());
+                }
+                assertEquals(XAException.XA_RBROLLBACK, code(owner, null, decision));
+                assertEquals(move ? List.of("rollback open") : List.of("begin", "finish", "rollback open"),
+                        owner.ran);
+                assertFalse(owner.inBranch());
+                owner.start(TWO, 0);
+                owner.end(TWO, XAResource.TMSUCCESS);
+                owner.commit(TWO, true);
+                assertEquals("commitOnePhase", owner.ran.getLast());
+            }
+        }
+    }
+
+    @Test
+    void aFailedRollbackDoesNotReportSuccessOrPermitALaterCommit() throws Exception {
+        Branch branch = new Branch();
+        branch.start(ONE, 0);
+        branch.end(ONE, XAResource.TMFAIL);
+        assertEquals(XAException.XAER_RMFAIL, code(branch, new SQLException("lost", "08006"),
+                r -> r.prepare(ONE)));
+        assertTrue(branch.inBranch());
+        assertEquals(XAException.XA_RBROLLBACK, code(branch, null, r -> r.commit(ONE, true)));
+        assertEquals(List.of("begin", "finish", "rollback open", "rollback open"), branch.ran);
+    }
+
+    @Test
+    void aRejoinCannotClearAFailureOrCommitTheOpenBranchAsPrepared() throws Exception {
+        Branch branch = new Branch() {
+            @Override
+            protected void rejoin(Xid xid, int flags) {
+                ran.add("rejoin");
+            }
+        };
+        branch.start(ONE, 0);
+        branch.end(ONE, XAResource.TMFAIL);
+        branch.start(ONE, XAResource.TMJOIN);
+        branch.end(ONE, XAResource.TMSUCCESS);
+        assertEquals(XAException.XAER_PROTO, code(branch, null, r -> r.commit(ONE, false)));
+        branch.commit(TWO, false);
+        assertEquals(XAException.XA_RBROLLBACK, code(branch, null, r -> r.prepare(ONE)));
+        assertEquals(List.of("begin", "finish", "rejoin", "finish", "commitPrepared", "rollback open"),
+                branch.ran);
+    }
+
+    @Test
+    void invalidXidPartsAreRefusedBeforeStarting() {
+        Branch branch = new Branch();
+        for (Xid tooLong : List.of(new XidText.Recovered(1, new byte[65], new byte[0]),
+                new XidText.Recovered(1, new byte[1], new byte[65]))) {
+            assertEquals(XAException.XAER_INVAL, code(branch, null, r -> r.start(tooLong, 0)));
+        }
+        assertTrue(branch.ran.isEmpty());
+    }
+
+    @Test
+    void aCompleteScanIsReturnedOnlyOnce() throws Exception {
+        Branch branch = new Branch() {
+            @Override
+            protected Xid[] scan() throws SQLException {
+                super.scan();
+                return new Xid[] {ONE, TWO};
+            }
+        };
+        for (int flags : new int[] {XAResource.TMSTARTRSCAN, XAResource.TMSTARTRSCAN,
+                XAResource.TMSTARTRSCAN | XAResource.TMENDRSCAN}) {
+            assertArrayEquals(new Xid[] {ONE, TWO}, branch.recover(flags));
+            assertEquals(0, branch.recover(XAResource.TMNOFLAGS).length);
+            assertEquals(0, branch.recover(XAResource.TMNOFLAGS).length);
+            assertEquals(0, branch.recover(XAResource.TMENDRSCAN).length);
+        }
+        assertEquals(List.of("scan", "scan", "scan"), branch.ran);
+    }
+
+    @Test
+    void formatAndBothPartsIdentifyTheBranch() throws Exception {
+        Branch branch = new Branch();
+        branch.start(ONE, 0);
+        for (Xid different : List.of(TWO, new XidText.Recovered(2, new byte[] {1}, new byte[] {1}),
+                new XidText.Recovered(1, new byte[] {1}, new byte[] {2}))) {
+            assertEquals(XAException.XAER_NOTA, code(branch, null,
+                    r -> r.end(different, XAResource.TMFAIL)));
+        }
+        branch.commit(ONE, true);
+        Xid unqualified = new XidText.Recovered(1, new byte[] {1}, null);
+        branch.start(unqualified, 0);
+        Branch next = new Branch();
+        next.continueBranch(branch.branch());
+        next.rollback(unqualified);
+        assertEquals(List.of("rollback open"), next.ran);
+    }
+
+    @Test
+    void fullLengthIdsCanBeEndedCarriedAndRolledBack() throws Exception {
+        Branch branch = new Branch();
+        Xid xid = new XidText.Recovered(1, new byte[64], new byte[64]);
+        branch.start(xid, 0);
+        branch.end(new XidText.Recovered(1, new byte[64], new byte[64]), XAResource.TMSUCCESS);
+        assertEquals(259, branch.branch().xid().length());
+        Branch owner = new Branch();
+        owner.continueBranch(branch.branch());
+        owner.rollback(xid);
+        assertEquals(List.of("rollback open"), owner.ran);
+        assertFalse(owner.inBranch());
     }
 
     /** A manager commits what was prepared, and this one is not there any more. */

@@ -100,6 +100,50 @@ class RenewBrokenConnectionTest {
         }
     }
 
+    @FunctionalInterface
+    private interface Call {
+        void run(Connection connection) throws SQLException;
+    }
+
+    private static void assertNoRenewal(boolean adopt, String state, Call call) throws SQLException {
+        StubDataSource source = new StubDataSource();
+        try (SeclumePool pool = new SeclumePool(source, settings())) {
+            Connection handle = pool.getConnection();
+            handle.setAutoCommit(false);
+            if (adopt) {
+                handle.setSavepoint("before handover");
+                handle = pool.adopt(pool.detach(handle));
+            }
+            try (Connection connection = handle) {
+                connection.setAutoCommit(false);
+                source.handedOut().getFirst().brokenState = state;
+                source.handedOut().getFirst().broken = true;
+                SQLException failure = assertThrows(SQLException.class, () -> call.run(connection));
+                assertEquals(state, failure.getSQLState());
+                assertEquals(1, source.openedCount());
+                assertEquals(0, pool.statistics().renewed());
+            }
+        }
+    }
+
+    @Test
+    void settingTheSameModeKeepsAdoptedWork() throws SQLException {
+        assertNoRenewal(true, "08006", Connection::createStatement);
+    }
+
+    @Test
+    void aLostCommitOnAnAdoptedTransactionIsNeverRepeated() throws SQLException {
+        assertNoRenewal(true, "08007", Connection::commit);
+        assertNoRenewal(true, "08007", connection -> connection.setAutoCommit(true));
+    }
+
+    @Test
+    void neitherCommitNorAnUnknownOutcomeIsRetriedEvenBeforeTheFirstStatement() throws SQLException {
+        assertNoRenewal(false, "08006", Connection::commit);
+        assertNoRenewal(false, "08006", connection -> connection.setAutoCommit(true));
+        assertNoRenewal(false, "08007", Connection::createStatement);
+    }
+
     /** And what it kept on the way: the settings this connection was given. */
     @Test
     void theNewConnectionIsSetUpLikeTheOldOne() throws SQLException {
@@ -223,6 +267,7 @@ class RenewBrokenConnectionTest {
              Connection connection = pool.getConnection()) {
             connection.setAutoCommit(false);
             connection.setSavepoint("half-way");
+            connection.setAutoCommit(false);
             source.handedOut().get(0).broken = true;
 
             assertThrows(SQLException.class, connection::createStatement);

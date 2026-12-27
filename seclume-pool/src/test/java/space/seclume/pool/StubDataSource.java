@@ -40,6 +40,7 @@ final class StubDataSource implements DataSource {
         final AtomicInteger validations = new AtomicInteger();
         /** From now on every call fails the way a dropped socket fails. */
         volatile boolean broken;
+        String brokenState = "08006";
         volatile String catalog;
         volatile String schema;
         volatile int holdability = java.sql.ResultSet.CLOSE_CURSORS_AT_COMMIT;
@@ -174,7 +175,7 @@ final class StubDataSource implements DataSource {
                     && !method.getName().equals("isClosed")
                     && !method.getName().equals("isWrapperFor")
                     && !method.getName().equals("unwrap")) {
-                throw new SQLException("the connection to the server was lost", "08006");
+                throw new SQLException("the connection to the server was lost", state.brokenState);
             }
             return switch (method.getName()) {
                 case "isWrapperFor" -> (args[0] == space.seclume.SessionReset.class

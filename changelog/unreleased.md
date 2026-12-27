@@ -4,6 +4,23 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Upgrading
 
+- **The pool never retries a commit or SQLState `08007` on a replacement connection.**
+  This includes turning auto-commit on. Repeating the current mode preserves pending
+  work and savepoints, including after adoption. Check the outcome before retrying.
+- **A lost auto-commit reply can now report `08007` for more statements.** These include
+  multiple statements, `EXPLAIN ANALYZE`, and calls to unknown or quoted functions in
+  `VALUES` and `SELECT`. The check errs on the side of a possible write.
+- **XA honours `TMFAIL` through handover.** Prepare and one-phase commit roll the branch
+  back and report `XA_RBROLLBACK` on successful rollback. PostgreSQL and Oracle restore
+  the original auto-commit mode. Handover adapters must carry `rollbackOnly` and
+  `autoCommitBefore` along with `xid` and `ended`. The two-argument `Branch` constructor
+  assumes the old defaults of `false` and `true` for the two new fields.
+- **Start each XA recovery scan with `TMSTARTRSCAN`.** The entire result arrives on
+  that call, including when combined with `TMENDRSCAN`. Continuations return no rows.
+- **PostgreSQL rejects transaction names of 200 bytes or more at XA start** with
+  `XAER_INVAL`. Existing names keep their encoding. Drivers that send the Xid parts
+  separately accept up to 64 bytes per part, including for handover and rollback.
+
 - **R2DBC keeps the active transaction on a second begin.** A new isolation level, a different
   read-only setting or a lock wait timeout is refused with `25001` before any setting changes.
   A rejected begin used to roll back earlier work and turn auto-commit on.

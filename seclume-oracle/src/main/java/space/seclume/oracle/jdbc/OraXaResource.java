@@ -45,8 +45,7 @@ final class OraXaResource extends AbstractXaResource {
     protected void begin(Xid xid) throws SQLException {
         // ORA-02089: inside an XA branch the session may not commit on its
         // own, and autocommit is exactly that.
-        before = session.getAutoCommit();
-        session.setAutoCommit(false);
+        disableAutoCommit();
         try {
             call("dbms_xa.xa_start(" + xid(xid) + ", dbms_xa.tmnoflags)");
         } catch (SQLException refused) {
@@ -57,16 +56,13 @@ final class OraXaResource extends AbstractXaResource {
         }
     }
 
-    /** What the connection was set to outside of the branch. */
-    private boolean before = true;
-
     /**
      * Back to what the connection was set to. It stayed without auto-commit, and what an
      * application wrote on it behind the branch was never committed.
      */
     private void leave() throws SQLException {
         session.session().nothingOpen();
-        session.setAutoCommit(before);
+        restoreAutoCommit();
     }
 
     @Override

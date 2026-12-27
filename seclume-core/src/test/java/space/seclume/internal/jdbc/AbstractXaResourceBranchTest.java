@@ -217,6 +217,8 @@ class AbstractXaResourceBranchTest {
         here.continueBranch(new AbstractXaResource.Branch(XidText.of(xid(5)), false));
         assertEquals(Boolean.FALSE, here.continuedEnded);
         assertFalse(here.branch().ended());
+        assertFalse(here.branch().rollbackOnly());
+        assertTrue(here.branch().autoCommitBefore());
         here.end(xid(5), XAResource.TMSUCCESS);
         assertTrue(here.branch().ended());
     }

@@ -1571,6 +1571,30 @@ failed before the fixes. Each case was also checked against PostgreSQL 15 with s
 The PostgreSQL handover and pool adoption tests passed, including the checks for
 session state and pending work. No reset was added to either migration path.
 
+## JDBC transaction outcomes and XA, 27 December 2026
+
+The [pull request](https://github.com/Seclume/seclume/pulls?q=is%3Apr+head%3Afix%2Fjdbc-xa-transaction-outcomes)
+covers six findings. The regression tests reproduced each on the previous code.
+
+- **High** — Repeating `setAutoCommit(false)` after adoption let the pool retry a lost
+  commit and report success on a new session. `RenewBrokenConnectionTest` covers both
+  explicit and implicit commits and verifies the renewal count.
+- **High** — A branch ended with `TMFAIL` could still prepare or commit. `XaCodesTest`
+  checks the driver calls, including a failed rollback, a rejoin and a handover.
+- **High** — Replacing the XA resource lost the mode to restore. `XaBranchContract`
+  checks PostgreSQL and Oracle, with a second session observing the rows. It also
+  caught PostgreSQL failing to start the next manual transaction after prepare.
+- **Medium** — Each XA recovery continuation repeated the full scan. `XaCodesTest`
+  checks two branches and counts the scans across continuations and restarts.
+- **Medium** — Some auto-commit writes looked safe to retry. `ReadOnlyStatementTest`
+  checks the SQLState after a lost reply and keeps ordinary reads as controls.
+- **Medium** — Comparing Xids through a server name could prevent rollback.
+  `XaCodesTest` and `LocalXaTest` cover full XA identifiers and the PostgreSQL limit.
+
+The PostgreSQL 15 checks preserved pending work and session settings across pool
+detach and adoption. The XA tests replace the resource over a live session. Transport
+of the branch description between processes is outside these tests.
+
 ## The next review
 
 ### Earlier backlog

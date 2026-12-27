@@ -1,7 +1,12 @@
 package space.seclume;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.sql.SQLException;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +31,24 @@ class ReadOnlyStatementTest {
         assertTrue(TransactionResolutionUnknownException.onlyReads("values (1), (2)"));
         assertTrue(TransactionResolutionUnknownException.onlyReads(
                 "with recent as (select * from orders) select count(*) from recent"));
+    }
+
+    @Test
+    void aLostAnswerMayHideAWriteBehindARead() {
+        SQLException lost = new SQLException("lost", "08006");
+        for (String sql : List.of("EXPLAIN ANALYZE DELETE FROM t", "explain (analyse, buffers) select f()",
+                "select 1; delete from t", "show tables; update t set n = 1", "values (app.save_order(42))",
+                "values (\"save order\"(42))", "select \"count\"(1)", "select [save](1)",
+                "select `save`(1)", "select app . count(1)", "select save_order /* comment */ (1)",
+                "select save_order -- 1\n(1)", "select app./* note */count(1)", "select save$count(1)")) {
+            SQLException failure = TransactionResolutionUnknownException.duringAutoCommit(lost, sql);
+            assertEquals("08007", failure.getSQLState(), sql);
+            assertSame(lost, failure.getCause());
+        }
+        for (String sql : List.of("select 1;  ", "explain select 1", "values (abs(-1))",
+                "-- report;\nselect count(*) from orders")) {
+            assertSame(lost, TransactionResolutionUnknownException.duringAutoCommit(lost, sql), sql);
+        }
     }
 
     /** What an ORM or a hand puts in front of the first keyword. */
