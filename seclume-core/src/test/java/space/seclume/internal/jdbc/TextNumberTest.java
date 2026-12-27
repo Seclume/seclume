@@ -255,4 +255,27 @@ class TextNumberTest {
             assertEquals(null, TextNumber.smallDecimal(buffer, 0, text.length()), text);
         }
     }
+
+    /** A few characters of input that would be a billion digits, and the widest a database takes. */
+    @Test
+    void aDecimalNoDatabaseTakesIsRefusedBeforeItIsWrittenOut() throws java.sql.SQLException {
+        int most = 131_072 + 16_383;
+        for (java.math.BigDecimal fits : new java.math.BigDecimal[] {
+                new java.math.BigDecimal("-12.50"), new java.math.BigDecimal("1E+" + (most - 1)),
+                java.math.BigDecimal.ONE.movePointLeft(most - 1),
+                new java.math.BigDecimal("0E+999999999")}) {
+            org.junit.jupiter.api.Assertions.assertSame(fits, TextNumber.writable(fits));
+        }
+        for (String wide : new String[] {"1E+" + most, "1E-" + most, "-1E+2147483647",
+                "1E-2147483647", "0E-999999999"}) {
+            java.sql.SQLException refused = assertThrows(java.sql.SQLDataException.class,
+                    () -> TextNumber.writable(new java.math.BigDecimal(wide)), wide);
+            assertEquals("22003", refused.getSQLState(), wide);
+        }
+        assertTrue(assertThrows(java.sql.SQLException.class, () -> TextNumber.writable(
+                new java.math.BigDecimal("12E+999999"))).getMessage().contains(" 1000001 digits"));
+        // Those behind the point count as well, together with the zero before it.
+        assertTrue(assertThrows(java.sql.SQLException.class, () -> TextNumber.writable(
+                new java.math.BigDecimal("1E-999999"))).getMessage().contains(" 1000000 digits"));
+    }
 }

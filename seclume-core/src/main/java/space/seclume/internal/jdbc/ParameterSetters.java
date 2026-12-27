@@ -195,15 +195,18 @@ public interface ParameterSetters extends PreparedStatement {
     /** Convert a numeric input before applying a requested scale, including text bindings. */
     private static Object decimalValue(Object value, int type) throws SQLException {
         if ((type != java.sql.Types.DECIMAL && type != java.sql.Types.NUMERIC)
-                || value == null || value instanceof BigDecimal) {
+                || value == null) {
             return value;
+        }
+        if (value instanceof BigDecimal decimal) {
+            return TextNumber.writable(decimal);
         }
         if (value instanceof Boolean flag) {
             return flag ? BigDecimal.ONE : BigDecimal.ZERO;
         }
         if (value instanceof Number || value instanceof String || value instanceof Character) {
             try {
-                return new BigDecimal(value.toString().strip());
+                return TextNumber.writable(new BigDecimal(value.toString().strip()));
             } catch (NumberFormatException invalid) {
                 // A parameter may be sensitive, including in an exception's cause.
                 throw new java.sql.SQLDataException("invalid decimal parameter", "22018");
@@ -224,11 +227,12 @@ public interface ParameterSetters extends PreparedStatement {
      * {@code NUMERIC} and {@code DECIMAL}, rounded half up as the vendors' drivers round.
      * It was left aside, and a column without a scale of its own stored every digit.
      */
-    static Object scaled(Object value, int targetSqlType, int scale) {
+    static Object scaled(Object value, int targetSqlType, int scale) throws SQLException {
         boolean decimal = targetSqlType == java.sql.Types.NUMERIC
                 || targetSqlType == java.sql.Types.DECIMAL;
         return decimal && scale >= 0 && value instanceof java.math.BigDecimal number
-                ? number.setScale(scale, java.math.RoundingMode.HALF_UP) : value;
+                ? TextNumber.writable(number).setScale(scale, java.math.RoundingMode.HALF_UP)
+                : value;
     }
 
     /**

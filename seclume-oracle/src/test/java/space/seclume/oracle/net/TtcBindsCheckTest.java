@@ -35,6 +35,14 @@ class TtcBindsCheckTest {
         assertEquals(3, TtcBinds.alike(uneven, 0));
     }
 
+    /** A billion digits, were it written out to be measured. */
+    @Test
+    void aDecimalWithAHugeExponentIsRefusedAsItIsBound() {
+        org.junit.jupiter.api.Assertions.assertEquals("22003",
+                org.junit.jupiter.api.Assertions.assertThrows(SQLException.class, () ->
+                        TtcBinds.check(new java.math.BigDecimal("1e999999999"))).getSQLState());
+    }
+
     /** The shorter forms write what the whole one does. */
     @Test
     void theDescriptionIsTheSameHoweverItIsAskedFor() throws SQLException {

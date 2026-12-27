@@ -72,4 +72,16 @@ class PgTargetTest {
             assertFalse(refused.getMessage().contains(String.valueOf(c[0])), refused.getMessage());
         }
     }
+
+    /** Turned into a whole number first, it was one of a billion digits. */
+    @Test
+    void aNumberWithAHugeExponentIsRefusedForEveryNumericType() {
+        for (int type : new int[] {Types.SMALLINT, Types.INTEGER, Types.BIGINT, Types.NUMERIC}) {
+            for (Object huge : new Object[] {"1e999999999", new BigDecimal("-1e999999999"),
+                    "1e-999999999"}) {
+                assertEquals("22003", assertThrows(SQLException.class,
+                        () -> PgTarget.of(huge, type)).getSQLState(), huge + " as " + type);
+            }
+        }
+    }
 }

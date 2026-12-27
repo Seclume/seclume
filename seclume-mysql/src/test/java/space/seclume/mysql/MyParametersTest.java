@@ -91,4 +91,52 @@ class MyParametersTest {
         assertEquals(MyTypes.NEWDECIMAL, write(plan(), BigInteger.TEN.pow(64)));
         assertEquals(MyTypes.VAR_STRING, write(plan(), BigInteger.TEN.pow(65)));
     }
+
+    @Test
+    void aDecimalWithAHugeExponentIsRefusedAsItIsBound() {
+        assertEquals("22003", org.junit.jupiter.api.Assertions.assertThrows(SQLException.class,
+                () -> new MyParameters(1).set(1, new BigDecimal("1e999999999"))).getSQLState());
+    }
+
+    /** Half a command cannot be sent, and the next one must not go out behind it. */
+    @Test
+    void aValueThatFailsWhileItIsWrittenEndsTheConnection() throws SQLException {
+        MyParameters parameters = new MyParameters(1);
+        parameters.set(1, new Number() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public String toString() {
+                throw new IllegalStateException("no text");
+            }
+
+            @Override
+            public int intValue() {
+                return 0;
+            }
+
+            @Override
+            public long longValue() {
+                return 0;
+            }
+
+            @Override
+            public float floatValue() {
+                return 0;
+            }
+
+            @Override
+            public double doubleValue() {
+                return 0;
+            }
+        });
+        try (MySession session = MySession.resume(
+                space.seclume.tck.fuzz.HostileTransport.of(new byte[0]), 0, 1)) {
+            assertTrue(session.isOpen());
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                    () -> session.executePrepared(new MySession.Prepared(1, 1, List.of()),
+                            parameters, row -> { }));
+            assertFalse(session.isOpen());
+        }
+    }
 }

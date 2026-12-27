@@ -72,6 +72,9 @@ public final class MyParameters {
                     "seclume does not know how to send a " + value.getClass().getName()
                     + " - convert it yourself, or ask for the type", "HY004");
         }
+        if (value instanceof BigDecimal decimal) {
+            space.seclume.internal.jdbc.TextNumber.writable(decimal);
+        }
         values[index - 1] = value;
         count = Math.max(count, index);
     }

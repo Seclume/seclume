@@ -306,7 +306,7 @@ public final class TdsBulk {
             return "a text of " + text.length() + " characters";
         }
         if (value instanceof BigDecimal number) {
-            return "the decimal " + number.toPlainString();
+            return "the decimal " + number;       // not toPlainString: 1E+999999999 is refused here
         }
         return "a " + value.getClass().getSimpleName();
     }

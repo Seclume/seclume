@@ -125,6 +125,23 @@ class TdsParametersTest {
                 hex(parameters));
     }
 
+    /** Counted before it is written out: 1E+999999999 would be a billion digits. */
+    @Test
+    void aDecimalWithTooManyDigitsBeforeThePointIsRefused() throws SQLException {
+        for (String wide : new String[] {"1E+38", "1E+999999999", "-1E+2147483647"}) {
+            TdsParameters parameters = new TdsParameters();
+            parameters.set(1, new BigDecimal(wide));
+            assertEquals("22003", org.junit.jupiter.api.Assertions.assertThrows(
+                    SQLException.class, parameters::declaration).getSQLState(), wide);
+        }
+        for (String fits : new String[] {"1E+37", "0E+999999999"}) {
+            TdsParameters parameters = new TdsParameters();
+            parameters.set(1, new BigDecimal(fits));
+            assertEquals("@P0 decimal(38,0)", parameters.declaration(), fits);
+            hex(parameters);
+        }
+    }
+
     /** A date is three bytes of days since 0001-01-01 - and no scale. */
     @Test
     void writesADateAsThreeBytes() throws SQLException {

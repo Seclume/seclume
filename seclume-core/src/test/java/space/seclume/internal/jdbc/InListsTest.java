@@ -47,6 +47,13 @@ class InListsTest {
     }
 
     @Test
+    void aDecimalWithAHugeExponentIsRefused() {
+        assertEquals("22003", assertThrows(SQLException.class, () -> InLists.of(
+                List.of(new java.math.BigDecimal("1e999999999")), Dialect.POSTGRESQL))
+                .getSQLState());
+    }
+
+    @Test
     void aListOutsideInIsRefused() throws SQLException {
         for (String sql : List.of("select min(?)", "select 1 where x = (?)", "select join(?)",
                 "select 1 where x in (?, 2)")) {

@@ -140,7 +140,7 @@ public final class InLists {
                             + ", which no database column can equal", "22003");
                 }
                 own = Kind.DECIMAL;
-                text = decimal.toPlainString();
+                text = TextNumber.writable(decimal).toPlainString();
             } else if (element instanceof CharSequence || element instanceof Character) {
                 own = Kind.TEXT;
                 text = element.toString();

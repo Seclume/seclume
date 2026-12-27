@@ -46,14 +46,15 @@ final class PgTarget {
         return value instanceof Boolean flag ? flag ? "1" : "0" : value.toString().strip();
     }
 
-    private static BigDecimal number(Object value) {
-        return value instanceof BigDecimal decimal ? decimal
+    private static BigDecimal number(Object value) throws SQLException {
+        return space.seclume.internal.jdbc.TextNumber.writable(
+                value instanceof BigDecimal decimal ? decimal
                 : value instanceof BigInteger integer ? new BigDecimal(integer) // seclume-allow: a statement parameter, user payload
-                : new BigDecimal(text(value));
+                : new BigDecimal(text(value)));
     }
 
     /** What stands behind the point is cut off, as Java's own conversion does. */
-    private static BigInteger whole(Object value) { // seclume-allow: a statement parameter, user payload
+    private static BigInteger whole(Object value) throws SQLException { // seclume-allow: a statement parameter, user payload
         return number(value).toBigInteger(); // seclume-allow: a statement parameter, user payload
     }
 

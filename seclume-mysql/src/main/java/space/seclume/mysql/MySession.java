@@ -2314,7 +2314,7 @@ public final class MySession implements AutoCloseable {
             out.putIntLe(statement.statementId());
             out.putByte((byte) 0);                   // no cursor
             out.putIntLe(1);                         // iterations, always 1
-            parameters.write(out, statement);
+            writeValues(parameters, out, statement);
             endCommand();
             channel.flush();
             readResult(handler, true);
@@ -2485,7 +2485,7 @@ public final class MySession implements AutoCloseable {
         out.putIntLe(statement.statementId());
         out.putByte((byte) 0);                    // no cursor
         out.putIntLe(1);                          // one repetition
-        parameters.write(out, statement);
+        writeValues(parameters, out, statement);
         endCommand();
         pipelineGroup++;
         pipelineSql.add(sql);
@@ -2693,7 +2693,7 @@ public final class MySession implements AutoCloseable {
             out.putIntLe(statement.statementId());
             out.putByte(CURSOR_TYPE_READ_ONLY);
             out.putIntLe(1);                         // one repetition
-            parameters.write(out, statement);
+            writeValues(parameters, out, statement);
             endCommand();
             channel.flush();
             readResult(null, true);
@@ -2785,7 +2785,7 @@ public final class MySession implements AutoCloseable {
                     out.putIntLe(statement.statementId());
                     out.putByte((byte) 0);               // no cursor
                     out.putIntLe(1);                     // iterations, always 1
-                    parameters.write(out, statement);
+                    writeValues(parameters, out, statement);
                     refused = dropIfTooLong();
                     if (refused != null) {
                         break;
@@ -2999,6 +2999,24 @@ public final class MySession implements AutoCloseable {
         // was prepared inside the block. A site added later cannot forget it.
         flushPipeline();
         return channel.beginCommand(command);
+    }
+
+    /**
+     * The values into the command under way. What cannot be sent was refused as it was bound;
+     * what fails here - no memory, a number of the application's own class - leaves half a
+     * command in the send buffer, behind the rows of a batch perhaps. The next one went out
+     * behind it, and the server read the one as part of the other. The connection ends here.
+     */
+    private void writeValues(MyParameters parameters, WireBuffer out, Prepared statement) {
+        boolean whole = false;
+        try {
+            parameters.write(out, statement);
+            whole = true;
+        } finally {
+            if (!whole) {
+                channel.close();
+            }
+        }
     }
 
     /** Ends the command being written, or takes it back out of the buffer and refuses it. */
