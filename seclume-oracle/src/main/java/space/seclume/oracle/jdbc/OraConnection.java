@@ -918,10 +918,9 @@ public final class OraConnection implements Connection, space.seclume.internal.j
                     if (loginOwed) {
                         settleReset();
                     }
-                    // Through a statement: its cursor is kept and used again.
-                    try (Statement statement = createStatement()) {
-                        statement.execute("select 1 from dual");
-                    }
+                    // Not through a statement: between two borrows the connection refuses those,
+                    // and a pool that asks took every idle connection for dead.
+                    command("select 1 from dual");
                 });
     }
 
