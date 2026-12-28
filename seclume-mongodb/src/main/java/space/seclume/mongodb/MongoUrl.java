@@ -51,6 +51,10 @@ public record MongoUrl(String host, int port, String user, String authSource,
             "connecttimeout", "timeout", "sockettimeout", "transport"
     );
 
+    // TLS options understood by the Java driver. Its other options remain extensible.
+    private static final Set<String> DRIVER_TLS = Set.of("tls", "ssl", "tlsinsecure",
+            "tlsallowinvalidhostnames", "sslinvalidhostnameallowed");
+
     /** Options that would be the secret itself, in lower case. */
     private static final Set<String> INLINE_SECRETS = Set.of("password", "passwd", "pwd", "pass",
             "secret", "value", "token");
@@ -219,6 +223,9 @@ public record MongoUrl(String host, int port, String user, String authSource,
             if (isSeclume) {
                 seclumeSettings.put(key, val);
             } else {
+                if ((lower.startsWith("tls") || lower.startsWith("ssl")) && !DRIVER_TLS.contains(lower)) {
+                    throw new IllegalArgumentException("unknown MongoDB TLS option");
+                }
                 driverOptions.put(key, val);
             }
         }

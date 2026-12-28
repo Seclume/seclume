@@ -229,6 +229,9 @@ Everything merged since the last release, in full - each pull request adds its e
   `amqp://` or as a list in YAML.
 - **`seclume-verify --migrate` does not translate an Oracle URL with an `@` in a password that is not in quotes.**
 
+- MongoDB refuses unknown `tls` and `ssl` options during URL parsing. Check the
+  spelling of server trust settings before upgrading.
+
 ## Fixes
 
 - **PostgreSQL: `setTimestamp` with a calendar stores the calendar's clock again.** Since parameters are sent with their types,

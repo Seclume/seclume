@@ -1681,6 +1681,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 14 | MONGODB-AWS | The host a server names was signed with whatever was in it, line breaks included. | low |
 | 15 | Starter | No pool for a container without a password (PostgreSQL with `trust`), and none for a URL with a `#`: the limit on results was put in front of it. | low |
 | 16 | Starter | `allowPublicKeyRetrieval=true`, documented as weakened, was not named at the start, nor was `seclume.ssh.allow-unknown-hosts=true`. | low |
+| 16a | MongoDB | The driver received a misspelt TLS option and could ignore it. Unknown TLS and SSL options now fail during URL parsing (#465). | low |
 
 Each has a test that fails without the fix. Those of the starter, R2DBC and Kubernetes ran here against small stand-ins for
 Spring, `r2dbc-spi` and the Kubernetes client, which this machine did not have; CI is the first to run them as they are.
@@ -1704,7 +1705,7 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
 - **Jedis:** `SeclumeRedisSocketFactory` has the password's length on the heap, and quotes Redis' answer as it comes.
 - **Refused URLs:** what stands behind a `&`, `;`, `,` or `)` of a password that is not escaped is still shown by the drivers. An
   option without a value looks the same, and those are shown on purpose.
-- **MongoDB:** a misspelt option (`tlsPinn=`) goes to the driver, which only warns.
+- **MongoDB:** outside the TLS and SSL namespaces, driver extensions still pass through. There is no general option check.
 - **Kafka:** a consumer whose key deserializer is not wrapped reads the values of records without a key under any key.
 
 ### Reviewed, nothing found
