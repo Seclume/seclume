@@ -328,6 +328,8 @@ Everything merged since the last release, in full - each pull request adds its e
   commit after a hand-over sent nothing. The pool puts back a network timeout that came along.
 - **All drivers: `isValid` keeps to its time, and the query timeout holds for batches and calls.** An interrupt flag from
   before no longer costs the connection.
+- **MongoDB change streams keep unread events on resume.** Calling `hasNext()` can buffer an event. Its resume
+  token becomes visible only when `next()` or `tryNext()` delivers the event.
 - **MongoDB: a transaction whose first statement lost its answer is known to the server**, and its commit asks it. A commit
   sent again goes to another router. A server that is not there is waited for once, a command to a secondary needs no
   primary, `withTransaction` aborts after an `Error`, and connections to servers that left the set are closed.
