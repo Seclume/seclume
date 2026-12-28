@@ -1673,6 +1673,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 6 | Admission webhook | No bound on containers and names: one request of 270 KB, without a login, took the 192 MB heap the chart gives, one of 370 KB 35.6 s. | medium |
 | 7 | Tracing | A statement with a capital dotted I in a quoted name ended in an exception after it had run: a place found in the lower-cased text, which is longer, was used in the other. | medium |
 | 8 | R2DBC | The `options` string could set `endpoint=` and the like, which say where a secret is asked for. | low |
+| 8a | R2DBC | Repeated occurrences of a bound Blob or Clob subscribed to the same stream twice. Read once per binding (#456). | low |
 | 9 | MongoDB | A password was taken where its option was spelt `Password=`, `pwd=` or `token=`, and went into the driver's connection string. | low |
 | 10 | Starter | A password in Spring Boot's own address beside seclume's URL was passed over without a scheme, as RabbitMQ writes it, or as a list in YAML; `spring.ldap.password` always. | low |
 | 11 | `seclume-verify`, all drivers | A password not escaped in a vendor's URL was printed from its own `@` (Oracle), `&` or `?` on. | low |

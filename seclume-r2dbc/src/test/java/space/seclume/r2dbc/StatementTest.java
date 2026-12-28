@@ -107,6 +107,28 @@ class StatementTest {
     }
 
     @Test
+    void everyOccurrenceOfAParameterGetsTheSameLobFromOneSubscription() {
+        var binary = new java.util.concurrent.atomic.AtomicInteger();
+        var text = new java.util.concurrent.atomic.AtomicInteger();
+        var blob = io.r2dbc.spi.Blob.from(Flux.defer(() -> {
+            binary.incrementAndGet();
+            return Flux.just(ByteBuffer.wrap(new byte[] {1, 2}));
+        }));
+        var clob = io.r2dbc.spi.Clob.from(Flux.defer(() -> {
+            text.incrementAndGet();
+            return Flux.just("one", " two");
+        }));
+        jdbc.answer(1L);
+        counts(statement("insert into t values ($1, $2, $1, $2)", Placeholders.Dialect.POSTGRESQL)
+                .bind(0, blob).bind(1, Parameters.in(R2dbcType.CLOB, clob)));
+        assertEquals(1, binary.get());
+        assertEquals(1, text.get());
+        assertTrue(jdbc.calls.containsAll(List.of("setObject 1 bytes[1, 2]",
+                "setObject 3 bytes[1, 2]", "setObject 2 one two type " + Types.CLOB,
+                "setObject 4 one two type " + Types.CLOB)), jdbc.calls.toString());
+    }
+
+    @Test
     void boundValuesReachJdbcInItsForm() {
         jdbc.answer(1L);
         counts(statement("insert into t values ($1, $2)", Placeholders.Dialect.POSTGRESQL)

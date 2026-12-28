@@ -392,6 +392,8 @@ Everything merged since the last release, in full - each pull request adds its e
   no longer damages the next request. Decimals keep all their places. `setBytes(null)` works.
 - **Oracle: outputs over 252 bytes, `DATE` and `TIMESTAMP` outputs, `IN OUT` text registered as a number, CLOBs of
   single-byte databases, `RETURNING` over several rows**, and escaped patterns in `getTables` and `getColumns`.
+- **R2DBC reads a Blob or Clob once per binding.** Each occurrence of the parameter receives
+  the same bytes or text, including when a SQL type was specified.
 - **R2DBC: `Result.flatMap` hands each mapping its own row**, also when it answers later.
 - **The echo masks for LDAP and Kafka cover the answer to the login alone** and leave data that follows as it is.
 - **Access log: checkpoints signed by a key service verify**, and signing no longer blocks threads that read secrets.
