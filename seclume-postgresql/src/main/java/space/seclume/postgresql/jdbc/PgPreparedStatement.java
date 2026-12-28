@@ -24,6 +24,8 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
 
+import space.seclume.internal.jdbc.JdbcDates;
+import space.seclume.internal.jdbc.PostgresTime;
 import space.seclume.internal.jdbc.StreamValues;
 import space.seclume.postgresql.PgParameters;
 import space.seclume.postgresql.PgSession;
@@ -126,6 +128,7 @@ class PgPreparedStatement extends PgStatement
         }
         parsedBefore = prepared;
         if (prepared) {
+            parameters.announced(types);
             return;
         }
         PgConnection.Idle idle = connection.takePlan(planSql, wanted);
@@ -144,6 +147,7 @@ class PgPreparedStatement extends PgStatement
             session.parseLater(name, sql, types);
             parsedIn = session.deallocations();
         }
+        parameters.announced(types);
         prepared = true;
     }
 
@@ -474,6 +478,7 @@ class PgPreparedStatement extends PgStatement
         // are the application's, and after the batch they are what it set
         // last - not the batch's last row, sent again by the next execute.
         PgParameters sending = new PgParameters(Math.max(parameters.count(), 8));
+        sending.announced(types);
         PgSession.BatchBinder binder = index -> sending.take(rows.get(index));
         long[] counts;
         PgSession session = connection.session();
@@ -748,28 +753,26 @@ class PgPreparedStatement extends PgStatement
      */
     @Override
     public void setDate(int index, Date value, Calendar calendar) throws SQLException {
-        if (value == null || isDefaultCalendar(calendar)) {
+        if (value == null || JdbcDates.isDefault(calendar) || JdbcDates.infinite(value.getTime())) {
             set(index, value);
             return;
         }
-        set(index, java.time.LocalDateTime.ofInstant(
-                java.time.Instant.ofEpochMilli(value.getTime()),
-                calendar.getTimeZone().toZoneId()).toLocalDate());
+        set(index, JdbcDates.dayIn(value, calendar));
     }
 
+    /** With the offset, as {@link #setTimestamp(int, Timestamp, Calendar)} has it. */
     @Override
     public void setTime(int index, Time value, Calendar calendar) throws SQLException {
-        if (value == null || isDefaultCalendar(calendar)) {
+        if (value == null || JdbcDates.isDefault(calendar)) {
             set(index, value);
             return;
         }
-        set(index, java.time.LocalDateTime.ofInstant(
-                java.time.Instant.ofEpochMilli(value.getTime()),
-                calendar.getTimeZone().toZoneId()).toLocalTime());
+        set(index, PostgresTime.of(java.time.Instant.ofEpochMilli(value.getTime())
+                .atZone(calendar.getTimeZone().toZoneId()).toOffsetDateTime().toOffsetTime()));
     }
 
     /**
-     * With the offset written out, not as bare fields.
+     * With the offset written out, not as bare fields, and as text.
      *
      * <p>PostgreSQL reads a value without a zone into a
      * {@code timestamptz} column <b>in the session's time zone</b>, so
@@ -778,15 +781,20 @@ class PgPreparedStatement extends PgStatement
      * at 09:29Z came back as 07:29Z on a machine two hours ahead. With the
      * offset there is nothing to guess; a column without a zone takes the
      * fields and drops it, which is what the calendar asked for anyway.
+     *
+     * <p><b>But only from a text.</b> Of a parameter that is said to be a {@code timestamptz}
+     * a column without a zone takes the wall clock of the <i>session's</i> zone: 10:00 with a
+     * calendar in UTC was stored as 12:00 by a JVM in Berlin. That is how Hibernate writes
+     * with {@code hibernate.jdbc.time_zone}. So the type is left to the server, as pgjdbc
+     * leaves it.
      */
     @Override
     public void setTimestamp(int index, Timestamp value, Calendar calendar) throws SQLException {
-        if (value == null || isDefaultCalendar(calendar)) {
+        if (value == null || JdbcDates.isDefault(calendar) || JdbcDates.infinite(value.getTime())) {
             set(index, value);
             return;
         }
-        set(index, value.toInstant().atZone(calendar.getTimeZone().toZoneId())
-                .toOffsetDateTime());
+        set(index, PostgresTime.of(JdbcDates.momentIn(value, calendar)));
     }
 
     @Override
@@ -883,12 +891,6 @@ class PgPreparedStatement extends PgStatement
     /** What has been bound so far - the callable checks its outputs against it. */
     PgParameters parameters() {
         return parameters;
-    }
-
-    /** Whether the calendar asks for anything the value does not already say. */
-    private static boolean isDefaultCalendar(Calendar calendar) {
-        return calendar == null
-                || calendar.getTimeZone().equals(java.util.TimeZone.getDefault());
     }
 
     // ---- metadata --------------------------------------------------------

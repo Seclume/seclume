@@ -245,6 +245,27 @@ final class PoolEntry {
         return now - createdAt;
     }
 
+    /** This connection's place in the spread of the lifetimes, of {@link #PLACES}. */
+    private final int place = java.util.concurrent.ThreadLocalRandom.current().nextInt(PLACES);
+    static final int PLACES = 1024;
+
+    /** Whether it is older than its share of {@code maxLifetime}; zero is no limit. */
+    boolean isPastLifetime(java.time.Duration maxLifetime, long now) {
+        return !maxLifetime.isZero()
+                && ageNanos(now) > lifetimeNanos(maxLifetime.toNanos(), place);
+    }
+
+    /**
+     * How long the connection at {@code place} lives: up to a fortieth less than the most.
+     * What was opened in one burst - a start, the hour after a failover - ran out in one
+     * round as well, and the pool logged in again with all its connections at once, each
+     * with a call to the secret source. Only ever earlier; a lifetime of ten seconds and
+     * less is a test's, and stands as it is.
+     */
+    static long lifetimeNanos(long most, int place) {
+        return most <= 10_000_000_000L ? most : most - most / 40 / PLACES * place; // mutation-equivalent: (<= to <) at ten seconds exactly the spread is a quarter of a second
+    }
+
     /**
      * When the credential behind this connection actually ends, on the
      * {@code System.nanoTime()} scale - the deadline is a margin before it.

@@ -255,10 +255,52 @@ class OutParametersTest {
         assertSame(stamp, holding(stamp).getTimestamp(1));
         assertEquals(new Timestamp(date.getTime()), holding(date).getTimestamp(1));
         assertEquals(stamp, holding("2026-11-13 10:11:12.5").getTimestamp(1));
-        Calendar utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
-        assertSame(date, holding(date).getDate(1, utc));
-        assertSame(time, holding(time).getTime(1, utc));
-        assertSame(stamp, holding(stamp).getTimestamp(1, utc));
+        assertSame(date, holding(date).getDate(1, Calendar.getInstance()));
+        assertSame(time, holding(time).getTime(1, null));
+        assertSame(stamp, holding(stamp).getTimestamp(1, Calendar.getInstance()));
+    }
+
+    /**
+     * An output's fields are read in the calendar's zone, as a column's are. The calendar was
+     * left aside: with the one in UTC an application reads everything with, a procedure's
+     * timestamp came back hours off.
+     */
+    @Test
+    void anOutputIsReadInTheCalendarsZone() throws Exception {
+        TimeZone there = TimeZone.getTimeZone("Pacific/Kiritimati");
+        Calendar calendar = Calendar.getInstance(there);
+        java.time.LocalDateTime fields = java.time.LocalDateTime.of(2026, 11, 13, 10, 11, 12, 500);
+        assertEquals(fields.atZone(there.toZoneId()).toInstant(),
+                holding(Timestamp.valueOf(fields)).getTimestamp(1, calendar).toInstant());
+        assertEquals(fields.toLocalDate().atStartOfDay(there.toZoneId()).toInstant().toEpochMilli(),
+                holding(Date.valueOf("2026-11-13")).getDate(1, calendar).getTime());
+        assertEquals(java.time.LocalTime.of(10, 11, 12).atDate(java.time.LocalDate.EPOCH)
+                        .atZone(there.toZoneId()).toInstant().toEpochMilli(),
+                holding(Time.valueOf("10:11:12")).getTime(1, calendar).getTime());
+        assertNull(holding(null).getTimestamp(1, calendar));
+        assertNull(holding(null).getDate(1, calendar));
+        assertNull(holding(null).getTime(1, calendar));
+        // One that says its own offset is a moment, which no calendar moves.
+        java.time.OffsetDateTime moment = java.time.OffsetDateTime.parse("2026-11-13T23:30:00Z");
+        assertEquals(moment.toInstant(), holding(moment).getTimestamp(1).toInstant());
+        assertEquals(moment.toInstant(), holding(moment).getTimestamp(1, calendar).toInstant());
+        assertEquals(java.time.LocalDate.of(2026, 11, 14).atStartOfDay(there.toZoneId()).toInstant()
+                .toEpochMilli(), holding(moment).getDate(1, calendar).getTime());
+        assertEquals(java.time.LocalTime.of(13, 30).atDate(java.time.LocalDate.EPOCH)
+                .atZone(there.toZoneId()).toInstant().toEpochMilli(),
+                holding(moment).getTime(1, calendar).getTime());
+    }
+
+    /** Neither the message nor the cause that is logged with it has the text. */
+    @Test
+    void textThatIsNoNumberIsNotQuoted() {
+        for (org.junit.jupiter.api.function.Executable read : List.<org.junit.jupiter.api.function.Executable>of(
+                () -> holding("hunter2").getLong(1), () -> holding("hunter2").getDouble(1),
+                () -> holding("hunter2").getBigDecimal(1))) {
+            java.io.StringWriter logged = new java.io.StringWriter();
+            assertThrows(SQLException.class, read).printStackTrace(new java.io.PrintWriter(logged));
+            assertFalse(logged.toString().contains("hunter2"), logged.toString());
+        }
     }
 
     /** Text that is no date is the statement's error - an SQLException, not an unchecked one. */

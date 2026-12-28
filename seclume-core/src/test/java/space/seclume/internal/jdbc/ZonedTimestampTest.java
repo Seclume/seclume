@@ -32,6 +32,11 @@ class ZonedTimestampTest {
             }
             for (String text : spellings(value)) {
                 Timestamp fast = ReadOnlyResultSet.zonedTimestamp(text);
+                if (value.getYear() < 1583) {
+                    // Counted in the calendar of java.sql, see JdbcDatesTest.
+                    assertNull(fast, text);
+                    continue;
+                }
                 Timestamp expected = Timestamp.from(value.toInstant());
                 assertEquals(expected, fast, text);
                 assertEquals(expected.getNanos(), fast.getNanos(), text);

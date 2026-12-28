@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.UUID;
 
 import space.seclume.internal.WireBuffer;
+import space.seclume.internal.jdbc.JdbcDates;
 
 /**
  * The columns of a bulk load ({@code INSERT BULK}) and how their values go on
@@ -208,8 +209,8 @@ public final class TdsBulk {
     private static boolean representable(Object value, long number, Column column)
             throws SQLException {
         String why = switch (value) {
-            case java.sql.Timestamp t -> year(t.toLocalDateTime().getYear());
-            case java.sql.Date d -> year(d.toLocalDate().getYear());
+            case java.sql.Timestamp t -> year(JdbcDates.fields(t).getYear());
+            case java.sql.Date d -> year(JdbcDates.day(d).getYear());
             case LocalDateTime t -> year(t.getYear());
             case LocalDate d -> year(d.getYear());
             case OffsetDateTime t -> {
@@ -514,7 +515,7 @@ public final class TdsBulk {
                 out.putIntLe(0);
             }
             case DATE -> {
-                LocalDate date = value instanceof java.sql.Date sql ? sql.toLocalDate()
+                LocalDate date = value instanceof java.sql.Date sql ? JdbcDates.day(sql)
                         : (LocalDate) value;
                 out.putByte((byte) 3);
                 out.putUnsignedLe(date.toEpochDay() + DAYS_1970, 3);
@@ -527,7 +528,7 @@ public final class TdsBulk {
             }
             case DATETIME2 -> {
                 LocalDateTime stamp = value instanceof java.sql.Timestamp sql
-                        ? sql.toLocalDateTime() : (LocalDateTime) value;
+                        ? JdbcDates.fields(sql) : (LocalDateTime) value;
                 out.putByte((byte) 8);
                 out.putUnsignedLe(stamp.toLocalTime().toNanoOfDay() / 100, 5);
                 out.putUnsignedLe(stamp.toLocalDate().toEpochDay() + DAYS_1970, 3);

@@ -190,8 +190,7 @@ final class MyPreparedStatement extends MyStatement
             setTimestamp(index, value);
             return;
         }
-        setParameter(index, java.time.LocalDateTime.ofInstant(value.toInstant(),
-                calendar.getTimeZone().toZoneId()));
+        setParameter(index, space.seclume.internal.jdbc.JdbcDates.fieldsIn(value, calendar));
     }
 
     @Override

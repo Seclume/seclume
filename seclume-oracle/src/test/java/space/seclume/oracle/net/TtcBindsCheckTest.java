@@ -43,6 +43,18 @@ class TtcBindsCheckTest {
                         TtcBinds.check(new java.math.BigDecimal("1e999999999"))).getSQLState());
     }
 
+    /** The 29th of February 1500 is a day of the old calendar's, and of no server's. */
+    @Test
+    void aDayNobodyHasIsRefusedAsItIsBound() {
+        long day = new java.util.GregorianCalendar(1500, java.util.Calendar.FEBRUARY, 29)
+                .getTimeInMillis();
+        assertEquals("22008", assertThrows(SQLException.class,
+                () -> TtcBinds.check(new java.sql.Date(day))).getSQLState());
+        assertEquals("22008", assertThrows(SQLException.class,
+                () -> TtcBinds.check(new java.sql.Timestamp(day))).getSQLState());
+        assertDoesNotThrow(() -> TtcBinds.check(java.sql.Date.valueOf("1500-03-01")));
+    }
+
     /** The shorter forms write what the whole one does. */
     @Test
     void theDescriptionIsTheSameHoweverItIsAskedFor() throws SQLException {

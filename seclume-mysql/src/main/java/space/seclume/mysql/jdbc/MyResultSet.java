@@ -198,20 +198,29 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
             // A bit column carries its bits in both protocols, not digits.
             return BinaryValues.toLong(block, column);
         }
+        if (isFloating(column)) {
+            // 1.1 is 1 in the binary protocol, and was refused as a text.
+            return space.seclume.internal.jdbc.TextNumber.whole(doubleAt(column));
+        }
         try {
             return block.decimalAt(block.offset(column), block.length(column));
         } catch (space.seclume.internal.jdbc.NumberOutOfRange e) {
             throw new java.sql.SQLDataException("column " + (column + 1) + " holds a number too "
                     + "large for a long - read it with getBigDecimal", "22003", e);
         } catch (NumberFormatException e) {
-            throw new SQLException("column " + (column + 1) + " is not an integer: "
-                    + stringAt(column), "22018");
+            // Without the value: it may be anything, and messages are logged.
+            throw new SQLException("column " + (column + 1) + " is not an integer", "22018");
         }
+    }
+
+    private boolean isFloating(int column) {
+        int type = block.fields().get(column).type();
+        return type == MyTypes.FLOAT || type == MyTypes.DOUBLE;
     }
 
     @Override
     protected double doubleAt(int column) {
-        if (block.isBinary()) {
+        if (block.isBinary() || block.fields().get(column).type() == MyTypes.BIT) {
             return BinaryValues.toDouble(block, column);
         }
         return block.decimalDoubleAt(block.offset(column), block.length(column));
@@ -219,8 +228,12 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
 
     @Override
     protected java.math.BigDecimal decimalAt(int column) throws SQLException {
-        if (block.fields().get(column).type() == MyTypes.YEAR) {
+        int kind = block.fields().get(column).type();
+        if (kind == MyTypes.YEAR || kind == MyTypes.BIT) {
             return java.math.BigDecimal.valueOf(longAt(column));
+        }
+        if (isFloating(column)) {
+            return super.decimalAt(column);      // by way of Java's text for it, in both protocols
         }
         if (block.isBinary()) {
             // The binary protocol sends a DECIMAL as text inside the row, as
@@ -265,7 +278,16 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
     @Override
     protected boolean booleanAt(int column) throws SQLException {
         int type = block.fields().get(column).type();
-        if (block.isBinary() || type == MyTypes.BIT || MyTypes.binaryFixedLength(type) > 0) {
+        if (isFloating(column)) {
+            // Not by way of a long: 0.1 is not zero, and was false.
+            return doubleAt(column) != 0;
+        }
+        if (type == MyTypes.NEWDECIMAL || type == MyTypes.DECIMAL) {
+            return decimalAt(column).signum() != 0;
+        }
+        // By the type and not by the protocol: a text comes as text in both, and the 'Y' of
+        // a char(1) was refused where the statement was prepared.
+        if (type == MyTypes.BIT || MyTypes.binaryFixedLength(type) > 0) {
             return longAt(column) != 0;
         }
         int offset = block.offset(column);
@@ -323,19 +345,17 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
                     : (Object) longAt(column);
             case MyTypes.FLOAT -> (float) doubleAt(column);
             case MyTypes.DOUBLE -> doubleAt(column);
-            case MyTypes.DECIMAL, MyTypes.NEWDECIMAL ->
-                    new java.math.BigDecimal(stringAt(column).trim());
+            case MyTypes.DECIMAL, MyTypes.NEWDECIMAL -> decimalAt(column);
             case MyTypes.DATE, MyTypes.NEWDATE -> zeroDateAt(column) == ZeroDate.ROUND
                     ? getDate(column + 1) : java.sql.Date.valueOf(stringAt(column));
             case MyTypes.TIME -> java.sql.Time.valueOf(shortTime(stringAt(column)));
             // DATETIME has no zone and so is a LocalDateTime, as in Connector/J
             // since 8.0.23; TIMESTAMP stays a Timestamp there as well.
-            case MyTypes.DATETIME -> zeroDateAt(column) == ZeroDate.ROUND
-                    ? getObject(column + 1, java.time.LocalDateTime.class)
-                    : java.time.LocalDateTime.parse(stringAt(column).replace(' ', 'T'));
+            // From the fields, as the typed getters read them: by way of a text and a parser it
+            // was a kilobyte for each value.
+            case MyTypes.DATETIME -> getObject(column + 1, java.time.LocalDateTime.class);
             // A point in time, so in the connection's zone, as getTimestamp.
-            case MyTypes.TIMESTAMP -> zone != null || zeroDateAt(column) == ZeroDate.ROUND
-                    ? getTimestamp(column + 1) : java.sql.Timestamp.valueOf(stringAt(column));
+            case MyTypes.TIMESTAMP -> getTimestamp(column + 1);
             case MyTypes.TINY_BLOB, MyTypes.MEDIUM_BLOB, MyTypes.LONG_BLOB, MyTypes.BLOB,
                  MyTypes.VARCHAR, MyTypes.VAR_STRING, MyTypes.STRING, MyTypes.GEOMETRY ->
                     // The character set decides, not the BINARY flag: MySQL

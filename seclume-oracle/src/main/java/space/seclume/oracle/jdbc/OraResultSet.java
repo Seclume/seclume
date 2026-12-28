@@ -561,8 +561,8 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
             }
         }
         if (OracleFloat.isBinaryFloat(description.type())) {
-            return (long) OracleFloat.toDouble(block.data().segment(), block.offset(column),
-                    block.length(column));
+            return space.seclume.internal.jdbc.TextNumber.whole(OracleFloat.toDouble(
+                    block.data().segment(), block.offset(column), block.length(column)));
         }
         if (description.type() == OracleColumn.TYPE_BOOLEAN) {
             return block.length(column) > 0
@@ -571,8 +571,8 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
         try {
             return Long.parseLong(stringAt(column).trim());
         } catch (NumberFormatException e) {
-            throw new SQLException("column " + (column + 1) + " is not an integer: "
-                    + stringAt(column), "22018", e);
+            throw new SQLException("column " + (column + 1) + " is not an integer",
+                    "22018", space.seclume.internal.jdbc.SqlErrors.unquoted(e));
         }
     }
 
@@ -590,8 +590,8 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
         try {
             return Double.parseDouble(stringAt(column));
         } catch (NumberFormatException e) {
-            throw new SQLException("column " + (column + 1) + " is not a number: "
-                    + stringAt(column), "22018", e);
+            throw new SQLException("column " + (column + 1) + " is not a number",
+                    "22018", space.seclume.internal.jdbc.SqlErrors.unquoted(e));
         }
     }
 
@@ -625,6 +625,9 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
             // Not by way of a long: 0.5 is not zero, and was false.
             return !space.seclume.oracle.net.OracleNumber.isZero(block.data().segment(),
                     block.offset(column), block.length(column));
+        }
+        if (OracleFloat.isBinaryFloat(description.type())) {
+            return doubleAt(column) != 0;                  // 5.0 began with no 1, and was false
         }
         String text = stringAt(column).trim();
         if (text.isEmpty()) {

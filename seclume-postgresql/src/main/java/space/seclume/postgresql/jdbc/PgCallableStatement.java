@@ -49,6 +49,8 @@ final class PgCallableStatement extends PgPreparedStatement implements OutParame
     /** Registered outputs in ascending order - the order the row's columns arrive in. */
     private final List<Integer> outputs = new ArrayList<>(2);
     private Object[] values = new Object[0];
+    /** Which of them are a {@code timestamptz}: a Timestamp as well, and a moment by itself. */
+    private final java.util.BitSet moments = new java.util.BitSet();
     private boolean lastWasNull;
 
     PgCallableStatement(PgConnection connection, CallSyntax call) throws SQLException {
@@ -186,6 +188,11 @@ final class PgCallableStatement extends PgPreparedStatement implements OutParame
         Object value = values[at];
         lastWasNull = value == null;
         return value;
+    }
+
+    @Override
+    public boolean outIsMoment(int index) {
+        return moments.get(Math.max(outputs.indexOf(index), 0));
     }
 
     @Override
@@ -380,9 +387,14 @@ final class PgCallableStatement extends PgPreparedStatement implements OutParame
         }
         List<Object> read = new ArrayList<>(outputs.size());
         if (result.next()) {
-            int columns = result.getMetaData().getColumnCount();
-            for (int column = 1; column <= columns; column++) {
-                read.add(result.getObject(column));
+            java.sql.ResultSetMetaData columns = result.getMetaData();
+            moments.clear();
+            for (int column = 1; column <= columns.getColumnCount(); column++) {
+                Object value = result.getObject(column);
+                read.add(value);
+                if (value instanceof java.sql.Timestamp) {
+                    moments.set(column - 1, "timestamptz".equals(columns.getColumnTypeName(column)));
+                }
             }
         }
         values = read.toArray();

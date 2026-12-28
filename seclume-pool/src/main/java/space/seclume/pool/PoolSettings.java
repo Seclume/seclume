@@ -195,6 +195,10 @@ public final class PoolSettings {
      * connections eventually on their own, and a connection the pool replaces
      * on schedule bothers nobody - one the server throws away bothers a
      * user.
+     *
+     * <p>The longest one lives, that is: of more than ten seconds each connection
+     * lives up to a fortieth less, a share of its own, so that those opened
+     * together are not all replaced together.
      */
     public Duration getMaxLifetime() {
         return maxLifetime;

@@ -34,6 +34,9 @@ class CalendarAndColumnZoneTest {
         private final String[] texts;
         private final ZoneId[] zones;
         private boolean on;
+        /** What the driver has decoded, and of which column. */
+        private OffsetDateTime decoded;
+        private int decodedColumn;
 
         Cells(String[] texts, ZoneId[] zones) {
             super(null);
@@ -44,6 +47,11 @@ class CalendarAndColumnZoneTest {
         @Override
         protected ZoneId wallClockZone(int column) {
             return column >= 0 && column < zones.length ? zones[column] : null;
+        }
+
+        @Override
+        protected Object temporalAt(int column) {
+            return column == decodedColumn ? decoded : null;
         }
 
         @Override
@@ -187,6 +195,83 @@ class CalendarAndColumnZoneTest {
         String text = "2026-07-01 10:00:00+02:00";
         try (Cells cells = row(new String[] {text})) {
             assertEquals(cells.getTimestamp(1), cells.getTimestamp(1, Calendar.getInstance(zone)));
+        }
+    }
+
+    /** The day and the time of a moment are those of the calendar's zone, not of the JVM's. */
+    @Test
+    void theDayAndTheTimeOfAMomentAreTheCalendars() throws Exception {
+        for (String id : new String[] {"Pacific/Kiritimati", "America/Los_Angeles"}) {
+            ZoneId zone = ZoneId.of(id);
+            Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone(zone));
+            java.time.ZonedDateTime there = OffsetDateTime.parse("2026-07-01T10:00:00Z")
+                    .atZoneSameInstant(zone);
+            long day = there.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli();
+            long time = there.toLocalTime().atDate(java.time.LocalDate.EPOCH).atZone(zone)
+                    .toInstant().toEpochMilli();
+            try (Cells cells = row(new String[] {"2026-07-01 10:00:00+00"})) {
+                assertEquals(day, cells.getDate(1, calendar).getTime(), id);
+                assertEquals(time, cells.getTime(1, calendar).getTime(), id);
+            }
+            // And one the driver has decoded already: its own column's, not a neighbour's.
+            try (Cells cells = row(new String[] {"2026-07-01 10:00:00", "2026-07-01 10:00:00",
+                    "2026-07-01 10:00:00"})) {
+                cells.decoded = OffsetDateTime.parse("2026-07-01T10:00:00Z");
+                cells.decodedColumn = 0;
+                assertEquals(day, cells.getDate(1, calendar).getTime(), id);
+                assertEquals(time, cells.getTime(1, calendar).getTime(), id);
+            }
+            // A timetz is a moment on the epoch day already.
+            try (Cells cells = row(new String[] {"10:00:00+05:30"})) {
+                assertEquals(java.time.LocalTime.of(4, 30).toSecondOfDay() * 1000L,
+                        cells.getTime(1, calendar).getTime(), id);
+            }
+        }
+    }
+
+    /** With a calendar, infinity overflowed and -infinity was a day in the far future. */
+    @Test
+    void anOpenEndIsOneWithACalendarToo() throws Exception {
+        Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone(notTheJvms(JULY)));
+        try (Cells cells = row(new String[] {"infinity", "-infinity"})) {
+            for (int column = 1; column <= 2; column++) {
+                assertEquals(cells.getTimestamp(column), cells.getTimestamp(column, calendar));
+                assertEquals(cells.getDate(column), cells.getDate(column, calendar));
+            }
+            assertTrue(cells.getTimestamp(2, calendar).getTime() < 0);
+        }
+    }
+
+    /** At ten in the morning of London it was still the day before on Kiritimati, by the sun. */
+    @Test
+    void aMomentBeforeChristIsOnTheCalendarsDayToo() throws Exception {
+        TimeZone zone = TimeZone.getTimeZone("Pacific/Kiritimati");
+        java.time.LocalDate there = OffsetDateTime.parse("-0043-03-15T10:00:00Z")
+                .atZoneSameInstant(zone.toZoneId()).toLocalDate();
+        assertEquals(14, there.getDayOfMonth());
+        try (Cells cells = row(new String[] {"0044-03-15 10:00:00+00 BC"})) {
+            assertEquals(julianOrGregorian(there.atStartOfDay(), zone),
+                    cells.getDate(1, Calendar.getInstance(zone)).getTime());
+        }
+    }
+
+    @Test
+    void aDayBeforeChristIsOneWithACalendarToo() throws Exception {
+        TimeZone zone = TimeZone.getTimeZone("Asia/Tokyo");
+        try (Cells cells = row(new String[] {"0044-03-15 BC"})) {
+            assertEquals(julianOrGregorian(LocalDateTime.of(-43, 3, 15, 0, 0), zone),
+                    cells.getDate(1, Calendar.getInstance(zone)).getTime());
+        }
+    }
+
+    /** What a Timestamp of before 1583 was written with is what it is read as. */
+    @Test
+    void anOldMomentIsReadInTheCalendarOfTimestamp() throws Exception {
+        String written = PostgresTime.of(Timestamp.valueOf("1331-06-08 15:40:16.93"));
+        try (Cells cells = row(new String[] {written})) {
+            assertEquals(Timestamp.valueOf("1331-06-08 15:40:16.93"), cells.getTimestamp(1));
+            assertEquals(OffsetDateTime.parse(written.replace(' ', 'T')).toInstant(),
+                    cells.getObject(1, java.time.Instant.class));
         }
     }
 

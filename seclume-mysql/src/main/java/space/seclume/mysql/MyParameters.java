@@ -75,6 +75,7 @@ public final class MyParameters {
         if (value instanceof BigDecimal decimal) {
             space.seclume.internal.jdbc.TextNumber.writable(decimal);
         }
+        space.seclume.internal.jdbc.JdbcDates.sendable(value);
         values[index - 1] = value;
         count = Math.max(count, index);
     }
@@ -304,10 +305,10 @@ public final class MyParameters {
             return decimal.toPlainString();
         }
         if (value instanceof Timestamp timestamp) {
-            return timestamp.toLocalDateTime().toString().replace('T', ' ');
+            return space.seclume.internal.jdbc.JdbcDates.fields(timestamp).toString().replace('T', ' ');
         }
         if (value instanceof Date date) {
-            return date.toLocalDate().toString();
+            return space.seclume.internal.jdbc.JdbcDates.day(date).toString();
         }
         if (value instanceof Time time) {
             return time.toLocalTime().toString();

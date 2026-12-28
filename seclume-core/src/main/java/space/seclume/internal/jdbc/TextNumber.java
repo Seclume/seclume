@@ -57,6 +57,18 @@ public final class TextNumber {
         return value;
     }
 
+    /**
+     * The whole part of a binary float. Java's own cast has no refusal: 1e300 was
+     * {@code Long.MAX_VALUE}, and what is no number 0.
+     */
+    public static long whole(double value) {
+        // Long.MAX_VALUE itself rounds up to 2^63 as a double.
+        if (!(value >= -0x1p63 && value < 0x1p63)) {
+            throw new NumberOutOfRange("out of range for a long");
+        }
+        return (long) value;
+    }
+
     /** Truncate towards zero, then check the range before narrowing to a long. */
     static long whole(BigDecimal value) {
         // Avoid expanding a large exponent just to discard the fraction or reject it.

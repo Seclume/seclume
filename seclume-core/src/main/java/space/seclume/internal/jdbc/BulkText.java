@@ -182,10 +182,10 @@ public final class BulkText extends InputStream {
                             .append(Character.forDigit(b & 0xf, 16));
                 }
             }
-            case java.sql.Timestamp t -> quoted(text, mysql ? dateTime(t.toLocalDateTime())
+            case java.sql.Timestamp t -> quoted(text, mysql ? dateTime(JdbcDates.fields(t))
                     : PostgresTime.of(t));
-            case java.sql.Date d -> quoted(text, mysql ? d.toLocalDate().toString()
-                    : PostgresTime.of(d.toLocalDate()));
+            case java.sql.Date d -> quoted(text, mysql ? JdbcDates.day(d).toString()
+                    : PostgresTime.of(d));
             case java.sql.Time t -> quoted(text, time(t.toLocalTime()));
             case java.time.LocalDate d -> quoted(text, mysql ? d.toString()
                     : PostgresTime.of(d));

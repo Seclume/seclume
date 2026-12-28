@@ -16,6 +16,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import space.seclume.internal.WireBuffer;
+import space.seclume.internal.jdbc.JdbcDates;
 import space.seclume.internal.jdbc.NativeValue;
 
 /**
@@ -496,7 +497,7 @@ public final class ParameterEncryption {
             }
             case DATE -> {
                 LocalDate date = switch (value) {
-                    case java.sql.Date d -> d.toLocalDate();
+                    case java.sql.Date d -> JdbcDates.day(d);
                     case LocalDate d -> d;
                     default -> throw refused(value, type);
                 };
@@ -509,7 +510,7 @@ public final class ParameterEncryption {
                 LocalTime time = switch (value) {
                     case java.sql.Time t -> t.toLocalTime();
                     case LocalTime t -> t;
-                    case java.sql.Timestamp t -> t.toLocalDateTime().toLocalTime();
+                    case java.sql.Timestamp t -> JdbcDates.fields(t).toLocalTime();
                     case LocalDateTime t -> t.toLocalTime();
                     default -> throw refused(value, type);
                 };
@@ -732,7 +733,7 @@ public final class ParameterEncryption {
 
     private static LocalDateTime stamp(Object value, String type) throws SQLException {
         return switch (value) {
-            case java.sql.Timestamp t -> t.toLocalDateTime();
+            case java.sql.Timestamp t -> JdbcDates.fields(t);
             case LocalDateTime t -> t;
             default -> throw refused(value, type);
         };
