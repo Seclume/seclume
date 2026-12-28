@@ -1704,6 +1704,8 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
   that signs its payload and has none is signed as `UNSIGNED-PAYLOAD`.
 - **Jedis:** `SeclumeRedisSocketFactory` has the password's length on the heap, and quotes Redis' answer as it comes.
 - **Refused URLs:** a fragment that itself looks like a complete name=value option is ambiguous. JDBC still shows option names.
+- **Refused URLs:** what stands behind a `&`, `;`, `,` or `)` of a password that is not escaped is still shown by the drivers. An
+  option without a value looks the same, and those are shown on purpose.
 - **MongoDB:** a misspelt option (`tlsPinn=`) goes to the driver, which only warns.
 - **Kafka:** a consumer whose key deserializer is not wrapped reads the values of records without a key under any key.
 
