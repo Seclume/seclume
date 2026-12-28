@@ -130,6 +130,57 @@ class LoginGateTest {
     }
 
     @Test
+    void aTimeIsQuietWhenNobodyLogsInAndItLastedLongerThanThat() {
+        LoginGate gate = new LoginGate(20);
+        long now = 0;
+        for (int i = 0; i < 6; i++) {
+            round(gate, now += 100 * MILLI, 10 * MILLI);
+        }
+        long ended = now + 10 * MILLI;
+        assertTrue(gate.tryEnter(ended + LoginGate.QUIET_NANOS));
+        assertEquals(20, gate.allowed(), "just as long is not longer");
+        assertTrue(gate.tryEnter(ended + 3 * LoginGate.QUIET_NANOS));
+        assertEquals(20, gate.allowed(), "a login was still under way");
+    }
+
+    /** What is allowed after logins one after the other, each beginning when the last one ended. */
+    private static int allowedAfter(long... took) {
+        LoginGate gate = new LoginGate(20);
+        long now = 0;
+        for (long one : took) {
+            assertTrue(gate.tryEnter(now));
+            gate.succeeded(now, now + one);
+            now += one;
+        }
+        return gate.allowed();
+    }
+
+    @Test
+    void slowIsMoreThanFourTimesTheUsualAndFiftyMilliseconds() {
+        assertEquals(4, allowedAfter(10 * MILLI, 90 * MILLI));
+        assertEquals(2, allowedAfter(10 * MILLI, 90 * MILLI + 1));
+    }
+
+    @Test
+    void whatIsUsualDriftsUpByAnEighthAndNeverStandsStill() {
+        long usual = 800 + 800 / 8 + 1;
+        assertEquals(4, allowedAfter(800, MILLI, 4 * usual + 50 * MILLI));
+        assertEquals(2, allowedAfter(800, MILLI, 4 * usual + 50 * MILLI + 1));
+    }
+
+    @Test
+    void aLoginThatBeganWhenItWasLoweredIsOfTheNextRound() {
+        assertEquals(1, allowedAfter(10 * MILLI, 400 * MILLI, 400 * MILLI));
+    }
+
+    @Test
+    void aPlaceThatIsTakenIsNotFree() {
+        LoginGate gate = new LoginGate(20);
+        assertTrue(gate.tryEnter(0));
+        assertEquals(3, gate.free(0));
+    }
+
+    @Test
     void aFailureThatIsNotAboutLoadChangesNothing() {
         LoginGate gate = new LoginGate(20);
         assertTrue(gate.tryEnter(0));
@@ -151,6 +202,17 @@ class LoginGateTest {
             gate.succeeded(began, System.nanoTime());
             assertTrue(waiting.get(5, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void whoHasToHaveAPlaceGetsItWhenThePauseIsOverAndNotAtTheDeadline() throws Exception {
+        LoginGate gate = new LoginGate(1);
+        long began = System.nanoTime();
+        assertTrue(gate.tryEnter(began));
+        gate.refused(began, began + 200 * MILLI, BUSY);   // nobody before then
+        assertTrue(gate.enter(began + TimeUnit.SECONDS.toNanos(20)));
+        long took = System.nanoTime() - began;
+        assertTrue(took >= 200 * MILLI && took < TimeUnit.SECONDS.toNanos(10), "" + took);
     }
 
     // ---- in a pool ---------------------------------------------------------

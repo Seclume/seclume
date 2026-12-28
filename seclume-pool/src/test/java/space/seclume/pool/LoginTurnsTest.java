@@ -164,6 +164,11 @@ class LoginTurnsTest {
             assertEquals(0, forStock.get(), "a second login at once");
             slow.countDown();
             assertTrue(served.await(10, TimeUnit.SECONDS));
+            CountDownLatch others = new CountDownLatch(2);
+            borrower(pool, others);
+            borrower(pool, others);
+            assertTrue(others.await(10, TimeUnit.SECONDS),
+                    "a round whose turn it was not kept a connection's permit");
             letGo.countDown();
         }
     }
@@ -255,8 +260,56 @@ class LoginTurnsTest {
             assertTrue(broke.getSuppressed()[0].getMessage().contains("no login could begin"),
                     broke.getSuppressed()[0].getMessage());
             assertEquals(2, logins.get(), "it logged in without a turn");
+            assertEquals(1, pool.statistics().timeouts());
             slow.countDown();
             letGo.countDown();
+        }
+    }
+
+    @Test
+    void whoWaitsIsWokenWhenABrokenConnectionHasBeenReplaced() throws Exception {
+        CountDownLatch slow = new CountDownLatch(1);
+        CountDownLatch begun = new CountDownLatch(1);
+        AtomicInteger logins = new AtomicInteger();
+        try (SeclumePool pool = new SeclumePool(source(housekeeper -> {
+            if (logins.incrementAndGet() == 2) {
+                begun.countDown();
+                hold(slow);
+            }
+        }), settings(0, Duration.ofSeconds(50)));
+             Connection mine = pool.getConnection()) {
+            behind.handedOut().getFirst().broken = true;
+            Future<Boolean> renewed = threads.submit(() -> {
+                try (Statement statement = mine.createStatement()) {
+                    return statement != null;
+                }
+            });
+            assertTrue(begun.await(10, TimeUnit.SECONDS));
+            CountDownLatch served = new CountDownLatch(1);
+            borrower(pool, served);
+            untilWaiting(pool, 1);
+            slow.countDown();
+            assertTrue(renewed.get(10, TimeUnit.SECONDS));
+            assertTrue(served.await(10, TimeUnit.SECONDS), "a place was free and a waiter slept");
+            letGo.countDown();
+        }
+    }
+
+    @Test
+    void aBrokenConnectionThatCannotBeReplacedGivesItsTurnBack() throws Exception {
+        AtomicInteger logins = new AtomicInteger();
+        try (SeclumePool pool = new SeclumePool(source(housekeeper -> {
+            if (logins.incrementAndGet() == 2) {
+                throw new SQLException("the password is not that any more", "28P01");
+            }
+        }), settings(0, Duration.ofSeconds(5)));
+             Connection mine = pool.getConnection()) {
+            behind.handedOut().getFirst().broken = true;
+            assertThrows(SQLException.class, mine::createStatement);
+            assertEquals(2, logins.get());
+            try (Connection next = pool.getConnection()) {
+                assertFalse(next.isClosed());
+            }
         }
     }
 }

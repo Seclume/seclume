@@ -751,16 +751,24 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     }
 
     /**
-     * Opens one for stock, on a permit the caller has: not while the server refuses logins, or
-     * others that are waited for take every place.
+     * A permit and a turn for a login for stock: not while the server refuses logins, or others
+     * that are waited for take every place.
      *
-     * @return {@code null} when not now
+     * @return {@code false} when not now, with neither kept
      */
-    private PoolEntry openForStock() throws SQLException {
-        long began = System.nanoTime();
-        if (!logins.tryEnter(began)) {
-            return null;
+    private boolean reserveLoginForStock(long began) {
+        if (!reserveIdleLogin()) {
+            return false;
         }
+        if (logins.tryEnter(began)) {
+            return true;
+        }
+        permits.release();
+        return false;
+    }
+
+    /** Opens one for stock, in the turn of {@link #reserveLoginForStock}; the caller has the permit. */
+    private PoolEntry openForStock(long began) throws SQLException {
         try {
             PoolEntry entry = newEntry();
             logins.succeeded(began, System.nanoTime());
@@ -2043,16 +2051,12 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             }
         }
         for (int i = 0; i < lapsing && !closed; i++) {
-            if (!reserveIdleLogin()) {
-                return;        // at the maximum: the sweep does it the old way
+            long began = System.nanoTime();
+            if (!reserveLoginForStock(began)) {
+                return;        // at the maximum, or not its turn: the sweep does it the old way
             }
             try {
-                PoolEntry entry = openForStock();
-                if (entry == null) {
-                    permits.release();
-                    return;
-                }
-                park(entry);
+                park(openForStock(began));
                 prewarmed.increment();
             } catch (SQLException | RuntimeException | Error cannot) {
                 // Stock keeping, not an order. Whoever actually needs a
@@ -2157,15 +2161,12 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
         int missing = settings.getMinimumIdle() - idleCount();
         for (int i = 0; i < missing && !closed; i++) {
-            if (!reserveIdleLogin()) {
-                return;        // every connection is out
+            long began = System.nanoTime();
+            if (!reserveLoginForStock(began)) {
+                return;        // every connection is out, or not its turn: the next round
             }
             try {
-                PoolEntry entry = openForStock();
-                if (entry == null) {
-                    permits.release();
-                    return;
-                }
+                PoolEntry entry = openForStock(began);
                 park(entry);
                 // The permit stays with the connection - it counts what is
                 // alive, not what is borrowed. Giving it back here would let

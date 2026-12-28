@@ -52,8 +52,8 @@ final class LoginGate {
 
     /** Takes a place for a login, if there is one now. Every {@code true} is ended by one of the three. */
     synchronized boolean tryEnter(long now) {
-        if (running == 0 && allowed > FIRST && now - lastEnded > QUIET_NANOS) {
-            allowed = Math.min(FIRST, most);
+        if (running == 0 && now - lastEnded > QUIET_NANOS) {
+            allowed = Math.min(allowed, FIRST);
         }
         if (pauseLeft(now) > 0 || running >= allowed) {
             return false;
@@ -73,8 +73,8 @@ final class LoginGate {
             if (tryEnter(now)) {
                 return true;
             }
-            long left = deadline - now;
-            if (left <= 0) {
+            long left = Math.max(0, deadline - now);
+            if (left == 0) {
                 return false;
             }
             long pausing = pauseLeft(now);
