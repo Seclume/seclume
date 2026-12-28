@@ -1640,6 +1640,9 @@ writing dates and decimals as text. pgjdbc asks for them in binary.
 
 ### Open
 
+- SQL Server and Oracle are sent `setTimestamp` with a calendar as a type with an offset. A column without one takes the
+  calendar's clock, which is right; a comparison with such a column is made with the offset, on Oracle in the session's
+  zone. By the documentation of both, not run here.
 - `setTime` without a calendar goes to a `timetz` without an offset and gets the session's of today: an hour beside what
   `getTime` reads in summer.
 
