@@ -157,7 +157,9 @@ class LeastTransportTest {
             for (int i = 0; i < 4; i++) {
                 try (Connection c = pool.getConnection()) {
                     String now = ask(c, db.identity());
-                    assertEquals(session == null ? now : session, now, "another session");
+                    if (session != null) {
+                        SessionResetTest.assertSessionIdentity(db, session, now);
+                    }
                     session = now;
                 }
                 Thread.sleep(20);

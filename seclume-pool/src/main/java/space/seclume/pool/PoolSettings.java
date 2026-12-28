@@ -87,6 +87,7 @@ public final class PoolSettings {
     private boolean warmup;
     private int statementCacheSize = 64;
     private boolean renewBrokenConnections = true;
+    private int maximumConcurrentLogins;
 
     /** Defaults; frameworks fill in from here through the setters. */
     public PoolSettings() {
@@ -421,6 +422,27 @@ public final class PoolSettings {
 
     public boolean isRenewBrokenConnections() {
         return renewBrokenConnections;
+    }
+
+    /**
+     * The most logins this pool has under way at once; 0, the default, for no limit but the
+     * pool's size.
+     *
+     * <p>Below it the pool finds the number itself: it begins with four, opens more at once as
+     * long as the database answers as fast as usual, and fewer when it refuses or slows down -
+     * so that a cold start or a database that has just come back is not met by every
+     * connection of every instance in one moment. A limit is worth setting where many
+     * instances share a small database.
+     */
+    public void setMaximumConcurrentLogins(int maximumConcurrentLogins) {
+        if (maximumConcurrentLogins < 0) {
+            throw new IllegalArgumentException("maximumConcurrentLogins must not be negative");
+        }
+        this.maximumConcurrentLogins = maximumConcurrentLogins;
+    }
+
+    public int getMaximumConcurrentLogins() {
+        return maximumConcurrentLogins;
     }
 
     public void setWarmup(boolean warmup) {

@@ -516,7 +516,7 @@ class SessionResetTest {
                 : Connection.TRANSACTION_READ_COMMITTED;
     }
 
-    private static void assertSessionIdentity(Db db, String before, String after) {
+    static void assertSessionIdentity(Db db, String before, String after) {
         if (db.name().equals("Oracle")) {
             assertNotEquals(before, after, "Oracle must give the next borrower a new session");
         } else {
