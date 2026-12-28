@@ -246,7 +246,7 @@ public final class CommitMarker {
                     + dialect.longAgo)) {
                 for (String one : gone) {
                     delete.setString(1, one);
-                    delete.executeUpdate();
+                    delete.executeUpdate(); // nosemgrep - the name is quoted by the server: make()
                 }
             }
         } catch (SQLException another) {
