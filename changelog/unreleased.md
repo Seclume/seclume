@@ -139,6 +139,9 @@ Everything merged since the last release, in full - each pull request adds its e
   close the process and only warned, and `jmx-config-file` (INFO) where the management agent takes its settings from
   a file. A JDWP agent that dials out to another machine is HIGH now. With `-XX:+DisableAttachMechanism`,
   `dynamic-agents` is no longer reported.
+- **AWS session tokens.** On an HTTP 4xx or 5xx response to a request with a token, the SDK sees
+  the status code and an empty body. The connection closes. Server details, including service
+  error codes, request IDs and retry hints, can contain request data and are discarded.
 - **On Windows a redacted heap dump is its owner's only**, as it already was elsewhere (mode 0600). Copy it to share it.
 - **heapcheck refuses a process whose mount namespace it cannot read** unless `--in-target`, `--dump-dir` or
   `--keep-dump` says where the dump goes, as for a process in another container. A process that closed itself
