@@ -1700,7 +1700,8 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
   Reactor was not here.
 - **AWS:** S3 and STS may answer a wrong signature with the request they had, the session token in it.
   `SessionTokenSocket` does not search answers.
-- **AWS:** a presigned request that signs its payload and has none is signed as `UNSIGNED-PAYLOAD`.
+- **AWS:** endpoints outside of `amazonaws.com` (China, the European Sovereign Cloud) have to be named. A presigned request
+  that signs its payload and has none is signed as `UNSIGNED-PAYLOAD`.
 - **Jedis:** `SeclumeRedisSocketFactory` has the password's length on the heap, and quotes Redis' answer as it comes.
 - **Refused URLs:** what stands behind a `&`, `;`, `,` or `)` of a password that is not escaped is still shown by the drivers. An
   option without a value looks the same, and those are shown on purpose.
