@@ -161,7 +161,7 @@ class SeclumeEnvironmentPostProcessorTest {
     void aSettingWithoutAValueIsRefused() {
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
                 () -> SeclumeEnvironmentPostProcessor.parse("file:/x?key", "main"));
-        assertTrue(refused.getMessage().contains("without a value"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("has no value"), refused.getMessage());
     }
 
     @Test
