@@ -58,6 +58,43 @@ class InListsBoundaryTest {
         assertEquals(Kind.INTEGER, list(List.of(1, 2L, (short) 3), Dialect.SQLSERVER).kind());
     }
 
+    @Test
+    void nonFiniteNumbersHaveTheSqlStateOfAnOutOfRangeValue() {
+        for (Number value : List.of(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY,
+                Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            SQLException failure = assertThrows(SQLException.class,
+                    () -> list(List.of(1, value), Dialect.POSTGRESQL));
+            assertEquals("22003", failure.getSQLState());
+        }
+    }
+
+    @Test
+    void precisionCountsDigitsAsWrittenWithoutTheSign() throws SQLException {
+        Bound mixed = list(new Number[] {Long.MIN_VALUE, -0.5f, new BigDecimal("-0.00100")},
+                Dialect.SQLSERVER);
+        assertEquals(new Bound(Kind.DECIMAL, "[-9223372036854775808,-0.5,-0.00100]", 24, 5), mixed);
+        assertEquals(new Bound(Kind.DECIMAL, "{-12000,0}", 5, 0),
+                list(List.of(new BigDecimal("-1.2E+4"), new BigDecimal("0E+70")), Dialect.POSTGRESQL));
+        assertEquals(new Bound(Kind.DECIMAL, "[0.001]", 4, 3),
+                list(List.of(new BigDecimal("0.001")), Dialect.MYSQL));
+        assertEquals(new Bound(Kind.DECIMAL, "[-10000000000000000000]", 20, 0),
+                list(List.of(new java.math.BigInteger("-10000000000000000000")), Dialect.SQLSERVER));
+        assertEquals(new Bound(Kind.INTEGER, "{-123,0,45}", 3, 0),
+                list(List.of((short) -123, (byte) 0, 45L), Dialect.POSTGRESQL));
+    }
+
+    @Test
+    void eachDialectKeepsItsQuotingAndEmptyList() throws SQLException {
+        java.util.UUID id = java.util.UUID.fromString("12345678-9abc-def0-1234-56789abcdef0");
+        assertEquals("{" + id + "}", list(List.of(id), Dialect.POSTGRESQL).payload());
+        assertEquals("[\"" + id + "\"]", list(List.of(id), Dialect.SQLSERVER).payload());
+        assertEquals("{}", list(List.of(), Dialect.POSTGRESQL).payload());
+        assertEquals("[]", list(List.of(), Dialect.ORACLE).payload());
+        assertEquals("{\"a\",\"b\"}", list(new Character[] {'a', 'b'}, Dialect.POSTGRESQL).payload());
+        assertEquals("22004", assertThrows(SQLException.class,
+                () -> list(new Integer[] {1, null}, Dialect.MYSQL)).getSQLState());
+    }
+
     private static BigDecimal digits(int count) {
         return new BigDecimal("9".repeat(count));
     }
@@ -115,6 +152,16 @@ class InListsBoundaryTest {
         // "knot" is no "not".
         assertEquals("knot = any(cast(? as bigint[]))",
                 InLists.apply("knot in (?)", ONE_LIST, Dialect.POSTGRESQL));
+    }
+
+    @Test
+    void anIdentifierSuffixIsNeitherInNorNot() throws SQLException {
+        for (String prefix : List.of("flag_", "flag$", "a1")) {
+            assertEquals(prefix + "not = any(cast(? as bigint[]))",
+                    InLists.apply(prefix + "not in (?)", ONE_LIST, Dialect.POSTGRESQL));
+            assertEquals("22023", assertThrows(SQLException.class,
+                    () -> InLists.apply(prefix + "in(?)", ONE_LIST, Dialect.POSTGRESQL)).getSQLState());
+        }
     }
 
     @Test

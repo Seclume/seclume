@@ -67,6 +67,12 @@ class InListTest {
                     }
                 }
                 if (target.name().equals("PostgreSQL")) {
+                    try (PreparedStatement names = c.prepareStatement(
+                            "select count(*) from (select id as flag_not from seclume_inlist) t "
+                                    + "where flag_not in (?)")) {
+                        names.setObject(1, List.of(1, 2));
+                        assertEquals(2, one(names));
+                    }
                     try (Statement s = c.createStatement();
                          ResultSet rows = s.executeQuery("select count(*) from "
                                  + "pg_prepared_statements where statement like '%and name <> $2%'")) {
@@ -93,6 +99,9 @@ class InListTest {
             withNull.add(null);
             SQLException nulls = assertThrows(SQLException.class, () -> s.setObject(1, withNull));
             assertEquals("22004", nulls.getSQLState(), nulls.getMessage());
+            SQLException nonFinite = assertThrows(SQLException.class,
+                    () -> s.setObject(1, List.of(Double.NaN)));
+            assertEquals("22003", nonFinite.getSQLState());
             s.setObject(1, List.of(1));
             SQLException batch = assertThrows(SQLException.class, s::addBatch);
             assertTrue(batch.getMessage().contains("batch"), batch.getMessage());
