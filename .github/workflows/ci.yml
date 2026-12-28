@@ -2636,6 +2636,24 @@ jobs:
           done
           docker logs oracle | tail -50
           exit 1
+      # The listener counts the logins it hands on and hears of the logoffs only when the instance
+      # reports in, up to a minute later. The image allows 200 processes and Oracle itself takes
+      # some 90: about 110 logins within that minute, one after the other and each closed again,
+      # and the next is refused with ORA-12516. The tests log in more often than that on a fast
+      # runner. The limit is read at the start only, hence the restart, a few seconds.
+      - name: More logins than the image allows for
+        run: |
+          printf '%s\n' 'whenever sqlerror exit failure' \
+            'alter system set processes=1000 scope=spfile;' 'shutdown immediate' 'startup' \
+            "select 'processes=' || value from v\$parameter where name = 'processes';" \
+            'exit' | docker exec -i oracle sqlplus -s / as sysdba | tee "$RUNNER_TEMP/restart.txt"
+          grep -qx 'processes=1000' "$RUNNER_TEMP/restart.txt"
+          for i in $(seq 1 60); do
+            docker exec oracle lsnrctl services | grep -qi 'service "freepdb1"' && exit 0
+            sleep 2
+          done
+          docker logs oracle | tail -50
+          exit 1
       # LocalLogInAgainTest proves the reset clears an application context;
       # creating one needs this privilege, which APP_USER does not get.
       # LocalSessionThroughTest needs a user the login may connect through to.

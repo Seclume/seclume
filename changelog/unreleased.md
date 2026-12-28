@@ -1061,3 +1061,6 @@ Everything merged since the last release, in full - each pull request adds its e
 
 - **The Quarkus extension is tested in CI.** Its tests ran in no job. A job of its own now starts all four
   databases for them and fails if one of the tests is skipped.
+- **The Oracle job no longer fails now and then with ORA-12516.** The listener refused logins after about 110 within
+  a minute, although each had been closed again: it hears of the logoffs late, and the image allows 200 processes. The
+  job now gives the instance 1,000.
