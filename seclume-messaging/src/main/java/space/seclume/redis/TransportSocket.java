@@ -3,7 +3,6 @@ package space.seclume.redis;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.net.InetSocketAddress;
@@ -14,7 +13,7 @@ import java.nio.ByteBuffer;
 
 import space.seclume.internal.SocketTransport;
 import space.seclume.internal.TlsLayer;
-import space.seclume.secret.SecretProvider;
+import space.seclume.secret.SecretScope;
 
 /**
  * A {@link Socket} for Jedis over a seclume connection - plain, or through
@@ -113,16 +112,10 @@ final class TransportSocket extends Socket {
         }
     }
 
-    /**
-     * One line of an answer, without its CRLF - for the login, before Jedis
-     * reads anything. Read into native memory, and an error searched there
-     * for the secrets before it becomes a {@code String}: a server that does
-     * not know the command answers with its arguments, the password among
-     * them (see {@link RespReplyGuard}).
-     */
-    String readLine(SecretProvider... secrets) throws IOException {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment line = arena.allocate(LONGEST_LINE + 2);
+    /** Only fixed AUTH results cross from native memory into a diagnostic. */
+    String loginResult() throws IOException {
+        try (SecretScope reply = SecretScope.allocate(LONGEST_LINE + 2)) {
+            MemorySegment line = reply.segment();
             ByteBuffer view = line.asByteBuffer();
             int length = 0;
             while (true) {
@@ -145,31 +138,33 @@ final class TransportSocket extends Socket {
             if (length > 0 && line.get(ValueLayout.JAVA_BYTE, length - 1) == '\r') {
                 length--;
             }
-            int end = length;
-            if (end > 0 && line.get(ValueLayout.JAVA_BYTE, 0) == '-') {
-                RespReplyGuard.mask(new RespReplyGuard.Bytes() {
-                    @Override
-                    public int length() {
-                        return end;
-                    }
-
-                    @Override
-                    public byte get(int index) {
-                        return line.get(ValueLayout.JAVA_BYTE, index);
-                    }
-
-                    @Override
-                    public void set(int index, byte value) {
-                        line.set(ValueLayout.JAVA_BYTE, index, value);
-                    }
-                }, 1, end, secrets);
+            if (length == 3 && startsWith(line, length, "+OK")) {
+                return "+OK";
             }
-            StringBuilder text = new StringBuilder(end); // seclume-allow: a server's status line, the secret masked out of it
-            for (int i = 0; i < end; i++) {
-                text.append((char) (line.get(ValueLayout.JAVA_BYTE, i) & 0xff));
+            for (String reason : LOGIN_ERRORS) {
+                if (startsWith(line, length, reason) && (length == reason.length()
+                        || line.get(ValueLayout.JAVA_BYTE, reason.length()) == ' ')) {
+                    return reason;
+                }
             }
-            return text.toString();
+            return "unexpected AUTH response";
         }
+    }
+
+    private static final String[] LOGIN_ERRORS = {
+            "-WRONGPASS", "-NOAUTH", "-NOPERM", "-ERR unknown command", "-ERR"
+    };
+
+    private static boolean startsWith(MemorySegment line, int length, String prefix) {
+        if (length < prefix.length()) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length(); i++) {
+            if (line.get(ValueLayout.JAVA_BYTE, i) != prefix.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static final int LONGEST_LINE = 512;

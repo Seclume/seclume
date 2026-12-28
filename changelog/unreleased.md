@@ -728,6 +728,8 @@ Everything merged since the last release, in full - each pull request adds its e
   the answer was not searched. `EchoedBindPasswordTest`.
 - **Mail, LDAP, MongoDB: what a server says stays on one line of the log**, with its control characters escaped.
   `ServerWordsTest`, `LdapWordsTest`.
+- Jedis login errors use fixed reasons such as `WRONGPASS`. The RESP password
+  length is written directly in native memory.
 - **MONGODB-AWS signs for a host name only.** A server could name one with a line break in it.
 - **Admission webhook: a review with tens of thousands of containers no longer takes all memory** (270 KB were enough) or
   half a minute (370 KB). `InjectionTest`.

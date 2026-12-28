@@ -140,7 +140,8 @@ class EchoedPasswordTest {
                     assertThrows(JedisConnectionException.class, sockets::createSocket);
             String told = everyMessage(refused);
             assertTrue(server.echoed.get() > 0, "the server was not sent the password: " + told);
-            assertTrue(told.contains("unknown command"), told);
+            assertTrue(told.contains("unknown command"), "the reason should still be recognisable");
+            assertFalse(told.contains("args beginning"), "the login error copied server text");
             assertFalse(told.contains(password()),
                     "the password came back in the server's answer and into the exception");
         }

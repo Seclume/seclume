@@ -1680,6 +1680,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 13 | Mail, LDAP, MongoDB | A line break in what a server says began a line of its own in the log. | low |
 | 14 | MONGODB-AWS | The host a server names was signed with whatever was in it, line breaks included. | low |
 | 15 | Starter | No pool for a container without a password (PostgreSQL with `trust`), and none for a URL with a `#`: the limit on results was put in front of it. | low |
+| 15a | Jedis | The AUTH failure included arbitrary server text. The login now returns fixed reasons and shares the native RESP password framing (#464). | low |
 | 16 | Starter | `allowPublicKeyRetrieval=true`, documented as weakened, was not named at the start, nor was `seclume.ssh.allow-unknown-hosts=true`. | low |
 
 Each has a test that fails without the fix. Those of the starter, R2DBC and Kubernetes ran here against small stand-ins for
@@ -1701,7 +1702,6 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
   `SessionTokenSocket` does not search answers.
 - **AWS:** endpoints outside of `amazonaws.com` (China, the European Sovereign Cloud) have to be named. A presigned request
   that signs its payload and has none is signed as `UNSIGNED-PAYLOAD`.
-- **Jedis:** `SeclumeRedisSocketFactory` has the password's length on the heap, and quotes Redis' answer as it comes.
 - **Refused URLs:** what stands behind a `&`, `;`, `,` or `)` of a password that is not escaped is still shown by the drivers. An
   option without a value looks the same, and those are shown on purpose.
 - **MongoDB:** a misspelt option (`tlsPinn=`) goes to the driver, which only warns.
