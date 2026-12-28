@@ -476,7 +476,7 @@ final class SessionTokenSocket extends SSLSocket {
                 if (code < 200) {
                     skipInterim(start);
                     String line = "HTTP/1.1 " + code + (code == 100 ? " Continue" : " Interim") + "\r\n\r\n";
-                    prefix = ByteBuffer.wrap(line.getBytes(StandardCharsets.US_ASCII));
+                    prefix = ByteBuffer.wrap(line.getBytes(StandardCharsets.US_ASCII)); // seclume-allow: a status line built here - no secret
                     return;
                 }
                 awaitingStatus = false;
@@ -484,9 +484,9 @@ final class SessionTokenSocket extends SSLSocket {
                     ended = true;
                     close();
                     String line = "HTTP/1.1 " + code + " AWS error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                    prefix = ByteBuffer.wrap(line.getBytes(StandardCharsets.US_ASCII));
+                    prefix = ByteBuffer.wrap(line.getBytes(StandardCharsets.US_ASCII)); // seclume-allow: a status line built here - no secret
                 } else {
-                    prefix = ByteBuffer.allocate(13).put(start).flip();
+                    prefix = ByteBuffer.allocate(13).put(start).flip(); // seclume-allow: the checked status of a success - no secret
                 }
             }
         }
