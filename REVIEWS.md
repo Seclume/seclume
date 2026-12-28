@@ -1738,17 +1738,34 @@ These are pull requests with local regression tests. Their links track the statu
 | JDBC | PostgreSQL time offset (#457), calendar comparisons on Oracle and SQL Server (#458), JDBC URL diagnostics (#466) and a three-zone PostgreSQL CI check (#467) |
 | LDAP and R2DBC | Repeated bind (#454), cancellation while applying timeouts (#455), repeated LOB bindings (#456) and placeholder parsing (#459) |
 | Cloud and clients | AWS response handling (#462), presigning (#463), regional endpoints (#472), Jedis diagnostics (#464) and MongoDB URL options (#465) |
-| MongoDB driver | Bulk results (#468), change stream checkpoints (#469) and reactive cursor demand (#470) |
+| MongoDB driver | Bulk results (#468), change stream checkpoints (#469), reactive cursor demand (#470) and session pool shutdown (#476) |
 | Diagnostics and testing | Listener failures (#460), Gson escapes (#461), framework counts (#471), Windows fixture paths (#473) and JFR event order (#474) |
 
-The MongoDB tests ran against a local three-member replica set, including session hand-off,
-change streams and the reactive API. The code review sampled server selection, pooling,
+**MongoDB session pool, low (#476).** A closed client could start another session.
+A return during `endSessions` could also refill the pool after shutdown had drained it.
+Two tests reproduced this on the base commit. One calls `startSession()` after close.
+The other holds the connection for `endSessions` open while a second session returns.
+
+The combined MongoDB run passed 98 cases, including session hand-off, change streams
+and the reactive API on a local three-member replica set. Seven optional reactive TCK
+cases were skipped. The code review sampled server selection, pooling,
 session lifecycle and message handling. The generated reactive forwarding methods were
 compared with their synchronous targets. The starter checks covered data sources, pool
-metrics, CBOM and CRaC registration. The PostgreSQL checks included Helidon SE, Helidon MP
-and Quarkus. The JPA converters, migration and framework reporting tests ran locally.
+metrics, CBOM and CRaC registration. The PostgreSQL checks included Helidon SE and Helidon MP.
+All six Quarkus datasource tests passed on Windows with PostgreSQL, MySQL, SQL Server
+and Oracle in Docker, including the heap check after all four logins.
+The JPA converters, migration and framework reporting tests ran locally.
 All 24 selected heap-check cases passed in a Linux container, including seven skipped
 by the Windows run.
+
+The CRaC module passed its 23 tests and the four process tests it repeats with
+secret holding disabled and scope tracing enabled. The tests drive the resource
+callbacks in a running JVM.
+
+A local Spring test replaced a two-day certificate with a sixteen-day certificate,
+then replaced the key. During the mismatch, Micrometer and OpenTelemetry kept the
+old expiry and reported renewal failure. Both reported the new expiry and cleared
+the failure once the matching key arrived.
 
 ### Open
 
@@ -1757,12 +1774,10 @@ by the Windows run.
 - JDBC URL diagnostics still show option names. A fragment that looks like a complete
   `name=value` option remains ambiguous. MongoDB extensions outside TLS and SSL still
   pass through to the underlying driver.
-- Check the lifetime of a pooled logical session released while a MongoDB topology closes.
-  The hand-off tests do not establish the outcome of this interleaving.
-- Verify certificate gauge updates across a live renewal and the full checkpoint and restore
-  lifecycle. Registration alone does not establish either.
-- Exercise the remaining Quarkus database combinations with their fixtures. AWS endpoint
-  tests used no live service.
+- Run a real JVM checkpoint and restore with a CRaC-enabled runtime.
+- The ordinary-buffer control in `WorkingValuesInSecretMemoryTest` failed on Linux
+  ARM64 in #456. It passed in the local Linux x64 container. The cause is still open.
+- AWS endpoint tests used no live service.
 
 ### Earlier backlog
 
