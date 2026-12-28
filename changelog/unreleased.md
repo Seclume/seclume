@@ -54,6 +54,9 @@ Everything merged since the last release, in full - each pull request adds its e
 - **A connection that is loading rows takes no other statement** (`55000`). One whose rows are read from the
   connection itself waited for good.
 - **MySQL: `getGeneratedKeys` after an insert of several rows returns a key for each.**
+- **MongoDB rejects new sessions as soon as the client starts closing.** Calling
+  `startSession()` on a closed client now throws `IllegalStateException` immediately.
+  Sessions returned during shutdown stay out of the pool.
 - **A URL whose options stand behind `;` is refused.** seclume's stand behind `?`, with `&` between them.
 - **`seclume-verify`:** `--audit-verify` with a key ends with 3 for an empty log, `--policy` and `--quantum` with 2 for
   an inventory without a cryptographic asset. **heapcheck** ends with 2 for a dump or a recording that is packed, cut

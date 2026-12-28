@@ -97,6 +97,14 @@ class ClosedSessionTest {
     }
 
     @Test
+    void aClosedClientRefusesNewSessions() {
+        ClientSession last = client.startSession();
+        client.close();
+        last.close();
+        refused("startSession", client::startSession);
+    }
+
+    @Test
     void aClosedSessionCannotTouchTheNextBorrowersTransaction() {
         ClientSession first = client.startSession();
         BsonDocument lsid = first.getServerSession().getIdentifier();

@@ -2,14 +2,20 @@ package space.seclume.mongodb.driver.internal;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import org.bson.BsonArray;
 import org.bson.BsonBoolean;
@@ -142,5 +148,35 @@ class TopologyHelloTest {
     void closingDoesNotWaitForAServerThatIsNotThere() {
         topology.release(topology.acquire(false, false));
         assertTimeoutPreemptively(Duration.ofSeconds(10), topology::close);
+    }
+
+    @Test
+    void aSessionReturnedDuringEndSessionsCannotBeBorrowedAgain(@TempDir Path dir)
+            throws Exception {
+        // The only connection this unmonitored client opens is for endSessions.
+        // Hold its handshake open while a second session is given back.
+        Path token = Files.writeString(dir.resolve("oidc"), "a.test.token");
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+             Topology client = Topology.unmonitored(MongoUrl.parse("mongodb://127.0.0.1:"
+                     + server.getLocalPort() + "/?directConnection=true&authMechanism=MONGODB-OIDC"
+                     + "&token-provider=file&token-path=" + token.toString().replace('\\', '/')))) {
+            server.setSoTimeout(10_000);
+            client.heard(new ServerAddress("127.0.0.1", server.getLocalPort()),
+                    OfflinePrimary.hello(), 1_000_000);
+            LogicalSession late = client.acquire(true, true);
+            client.release(client.acquire(false, false));
+            FutureTask<Void> closing = new FutureTask<>(client::close, null);
+            Thread.ofPlatform().daemon().start(closing);
+            try (var _ = server.accept()) {
+                assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                    client.release(late);
+                    assertThrows(IllegalStateException.class, late::checkOpen);
+                    assertThrows(IllegalStateException.class, () -> client.acquire(false, false));
+                    assertFalse(closing.isDone());
+                });
+            } finally {
+                closing.get(10, TimeUnit.SECONDS);
+            }
+        }
     }
 }
