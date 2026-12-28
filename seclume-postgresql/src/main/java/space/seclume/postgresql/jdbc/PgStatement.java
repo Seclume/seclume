@@ -142,6 +142,15 @@ class PgStatement implements Statement, PgSession.RowHandler {
     private final space.seclume.internal.jdbc.CancelGate gate =
             new space.seclume.internal.jdbc.CancelGate();
 
+    /** The number of the transaction is asked for along with what writes first in it. */
+    final void aheadOf(String sql) throws SQLException {
+        if (sql != null && !connection.autoCommitNow()
+                && connection.session().asksForTransactionIds()
+                && space.seclume.internal.jdbc.CommitMarker.mayWrite(sql)) {
+            connection.session().aboutToWrite();
+        }
+    }
+
     /**
      * Runs one statement under this statement's time limit.
      *
@@ -159,6 +168,8 @@ class PgStatement implements Statement, PgSession.RowHandler {
                              () -> connection.session().cancel(run),
                              () -> connection.session().transport().close())) {
             try {
+                connection.ran(sql);
+                aheadOf(sql);
                 body.run();
             } catch (SQLException failed) {
                 throw inDoubt(deadline.explain(failed), sql);
@@ -183,7 +194,8 @@ class PgStatement implements Statement, PgSession.RowHandler {
      */
     final SQLException inDoubt(SQLException failure, String sql) {
         return connection.autoCommitNow()
-                ? space.seclume.TransactionResolutionUnknownException.duringAutoCommit(failure, sql)
+                ? space.seclume.TransactionResolutionUnknownException.duringAutoCommit(failure, sql,
+                        space.seclume.postgresql.PgException.isPanic(failure))
                 : connection.afterFailure(failure);
     }
 

@@ -21,3 +21,4 @@ space.seclume.spring.SeclumeAccessLogAutoConfiguration
 space.seclume.spring.SeclumeCryptoPolicyAutoConfiguration
 space.seclume.spring.SeclumeWeakenedSettingsAutoConfiguration
 space.seclume.spring.SeclumeCracAutoConfiguration
+space.seclume.spring.SeclumeTransactionRetryAutoConfiguration

@@ -575,6 +575,11 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         return autoCommit;
     }
 
+    /** Whether the server ended the session with this error - asked of a connection that broke. */
+    boolean wasEndedBy(SQLException failure) {
+        return session.wasEndedBy(failure);
+    }
+
     /**
      * SQL Server has no {@code autocommit} switch - it has the opposite one.
      * With {@code implicit_transactions on} the server opens a transaction at
@@ -592,11 +597,10 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         if (value && session.transactionDescriptor() != 0) {
             // Switching back with a transaction still open would silently
             // leave it hanging until the connection is closed.
-            try {
-                session.execute("commit tran");
-            } catch (SQLException failure) {
-                throw space.seclume.TransactionResolutionUnknownException.duringCommit(failure);
-            }
+            commitNow("commit tran");
+        }
+        if (!value && marker != null) {
+            marker.prepare(this);
         }
         // Rides along with the next statement: on its own this is a round
         // trip in which the database does nothing, and a framework sends it
@@ -630,13 +634,22 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
             // word to the server - and the writes went with the connection.
             return;
         }
+        commitNow("if @@trancount > 0 commit tran");
+    }
+
+    private void commitNow(String text) throws SQLException {
+        if (marker != null && marker.due()) {
+            marker.commit(this, session::execute, session::wasEndedBy);
+            return;
+        }
         try {
             // A failure from here on is after COMMIT began to go out, and a
             // lost connection then means nobody knows whether it applied -
             // see TransactionResolutionUnknownException.
-            session.execute("if @@trancount > 0 commit tran");
+            session.execute(text);
         } catch (SQLException failure) {
-            throw space.seclume.TransactionResolutionUnknownException.duringCommit(failure);
+            throw space.seclume.TransactionResolutionUnknownException
+                    .duringCommit(failure, session.wasEndedBy(failure));
         }
     }
 
@@ -645,8 +658,31 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
         space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "rollback()");
         checkOpen();
         requireManualCommit("rollback");
+        if (marker != null) {
+            marker.rolledBack();
+        }
         session.rollingBack();
         session.execute("if @@trancount > 0 rollback tran");
+    }
+
+    private space.seclume.internal.jdbc.CommitMarker marker;
+
+    /** What is done about a lost COMMIT - see CommitMarker. */
+    void outcome(space.seclume.internal.jdbc.OutcomeMode mode, TdsSession.Settings to,
+                 space.seclume.internal.jdbc.CommitMarker.Opener opener) {
+        if (mode == space.seclume.internal.jdbc.OutcomeMode.TABLE) {
+            marker = new space.seclume.internal.jdbc.CommitMarker(
+                    space.seclume.internal.jdbc.CommitMarker.Dialect.SQLSERVER,
+                    to.host() + ":" + to.port() + "/" + to.database() + "|" + to.user(), opener,
+                    null);
+        }
+    }
+
+    /** Said by a statement about to run. */
+    void ran(String sql) {
+        if (marker != null && !autoCommit) {
+            marker.ran(sql);
+        }
     }
 
     private void requireManualCommit(String what) throws SQLException {

@@ -49,7 +49,12 @@ public final class TdsDriver implements Driver {
         return space.seclume.internal.jdbc.ConnectFailures.translated(() -> open(url, properties));
     }
 
-    private Connection open(String url, Properties properties) throws SQLException {
+    private static Connection open(String url, Properties properties) throws SQLException {
+        return open(url, properties, TdsUrl.commitOutcome(url, properties));
+    }
+
+    private static Connection open(String url, Properties properties, space.seclume.internal.jdbc.OutcomeMode outcome)
+            throws SQLException {
         TdsSession.Settings settings = TdsUrl.settings(url, properties);
         boolean varchar = TdsUrl.varcharParameters(url, properties);
         boolean rewrite = TdsUrl.rewriteBatchedInserts(url, properties);
@@ -68,6 +73,7 @@ public final class TdsDriver implements Driver {
         connection.varcharParameters(varchar);
         connection.rewriteBatchedInserts(rewrite);
         connection.sendTimeAsDatetime(timeAsDatetime);
+        connection.outcome(outcome, settings, () -> open(url, properties, space.seclume.internal.jdbc.OutcomeMode.OFF));
         return connection;
     }
 

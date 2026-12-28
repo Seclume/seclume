@@ -247,6 +247,27 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **Oracle: a transaction only the server knows of is ended by `commit()` and `rollback()`.** Whether a query had
+  opened one was read from its text. A query over a synonym for another database's table does not show it, nor a
+  `for /* a comment */ update`: nothing was sent, and the transaction or the lock stayed for as long as the
+  connection was in the pool. The driver now takes the server's word, which comes with every answer.
+- **MariaDB: `explain`, `analyze table` and `check table` work with a fetch size.** The server opens no cursor for
+  them and sends the rows at once; the statement ran and was then reported as failed (error 1421).
+- **MySQL: the source of a `LOAD DATA` can no longer write into the load through a pipeline** on the same
+  connection. It is refused with `55000`, as other statements there were already.
+- **PostgreSQL: a prepared statement whose connection broke says so** (`08006`). It said "this connection is
+  closed" (`08003`), without the cause.
+- **A commit the server answers by ending the session is no longer reported as refused.** Killed or shut down
+  during a `COMMIT`, SQL Server, Oracle and MariaDB send an error of their own, and it says nothing about whether
+  the transaction was applied. It is now a `TransactionResolutionUnknownException` (`08007`), as a lost connection
+  is; with Transaction Guard, Oracle is asked. The same holds for a write in auto-commit, and for a
+  distributed transaction Oracle reports as in doubt (`ORA-02050`, `ORA-02054`). On PostgreSQL only a `PANIC`
+  leaves it open; every other end of a session there comes before the commit or after its answer.
+- **`Retry` no longer repeats a commit whose outcome the server does not know.** `40003`, statement completion
+  unknown, is in the class of rollbacks and was repeated with them. CockroachDB answers a commit with it whose
+  result is ambiguous: if it had been applied, the work was done twice. It is now a
+  `TransactionResolutionUnknownException` (`08007`), as a connection lost during a commit is.
+
 - **PostgreSQL: `setTimestamp` with a calendar stores the calendar's clock again.** Since parameters are sent with their types,
   a value for a `timestamp` column was moved into the session's zone: 10:00 with a calendar in UTC was stored as 12:00 by
   a JVM in Berlin, and looked for as 12:00. That is how Hibernate writes with `hibernate.jdbc.time_zone`. Not in a release.
@@ -794,6 +815,15 @@ Everything merged since the last release, in full - each pull request adds its e
   Closing a provider asks the secret manager as well: the token of a login and a leased database user were not
   revoked with such a Vault, and lived on until their time was up.
 
+## Pool
+
+- **A pool no longer logs in with all of its connections at once.** A cold start, or a database that has just
+  come back, was met by a login for every waiting thread of every instance. The pool now begins with four at a
+  time, doubles that per round while the database answers as fast as usual, and halves it when the database
+  refuses or slows down; after a refusal everybody waits for a moment that grows and is drawn at random.
+  Connections that broke while they were borrowed take their turn as well. `maximumConcurrentLogins`
+  (`seclume.datasources.<name>.pool.maximum-concurrent-logins`) sets a limit below the pool's size.
+
 ## Compatibility
 
 - **Oracle 19c: tested.** The Oracle module's suite ran against Enterprise Edition 19.3 (Oracle's container
@@ -884,6 +914,20 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Transactions
 
+- **PostgreSQL: a COMMIT whose answer was lost is asked about.** The transaction's number comes along with its
+  first write, without a round trip of its own; after a lost answer a second session asks the server. `commit()`
+  returns, or throws `SQLTransactionRollbackException` (`40000`), which is safe to run again. `08007` is left
+  for what nobody can say, for instance after a failover to a replica. On by default; `commitOutcome=off` only
+  reports.
+- **All four databases: `commitOutcome=table` finds out with a table the driver keeps itself.** The only way on
+  MySQL, MariaDB and SQL Server, and one that holds across a failover. Off by default; the driver creates the
+  table `seclume_commit_outcome`.
+- **`Retry` takes a data source**, and then runs a transaction again on another connection when the first was
+  lost before the COMMIT was sent. Never when the outcome is unknown.
+- **Spring Boot: `seclume.transaction-retry.enabled=true` runs a `@Transactional` method again** when its
+  transaction is known not to have been committed. Off by default.
+- **Oracle: the question about a lost COMMIT is asked again** while no second session is to be had, for up to
+  15 seconds or the request's deadline. It was given up after the first try, in the middle of a failover.
 - **Oracle: a COMMIT whose answer was lost is asked about, with Transaction Guard.** On a service with
   `COMMIT_OUTCOME = TRUE` the driver keeps each transaction's logical id, which the server hands out before the
   transaction starts: at the login and with every commit. When the connection breaks during `commit()`, a second
@@ -1014,3 +1058,6 @@ Everything merged since the last release, in full - each pull request adds its e
   fetched the `.tar.gz`, whose checksum is not the `.zip`'s it names. The trusted-checksums check in it and in
   `reproducible.yml` no longer sets `failIfMissing`, which refused the build's own modules (`seclume-core` for the
   TCK); every artifact with an entry in `.mvn/checksums` is still checked against it.
+
+- **The Quarkus extension is tested in CI.** Its tests ran in no job. A job of its own now starts all four
+  databases for them and fails if one of the tests is skipped.

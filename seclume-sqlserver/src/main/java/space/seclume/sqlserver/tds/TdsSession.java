@@ -2464,6 +2464,17 @@ public final class TdsSession implements AutoCloseable {
         transactionLost = null;
     }
 
+    /** The error with which the server ended this session, or null. */
+    private SQLException endedBy;
+
+    /**
+     * Whether the server ended the session with this error: an answer to a commit, and still no
+     * word on whether it was applied.
+     */
+    public boolean wasEndedBy(SQLException failure) {
+        return failure != null && failure == endedBy;
+    }
+
     /** What the end of an answer settles: counts, database, transaction, errors. */
     private TokenStream complete(TokenStream tokens) throws IOException, SQLException {
         int type = channel.messageType();
@@ -2511,6 +2522,7 @@ public final class TdsSession implements AutoCloseable {
         // held one row too many was also the one that began the transaction, and the requests
         // after it quoted none.
         tokens.finish();
+        endedBy = tokens.endsTheSession() ? tokens.failure() : null;
         if (tokens.failure() != null) {
             // The stream was read to the end first - only then is the error
             // raised, so the connection stays usable.

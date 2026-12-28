@@ -114,6 +114,36 @@ public final class BreakableRelay implements AutoCloseable {
         this.requestsLostUpTo = connections;
     }
 
+    /**
+     * As {@link #dropRequestsOfOpenConnections()}, but the server is not told: its session
+     * stays open and idle until this relay is closed, as behind a cable that was pulled.
+     */
+    public void strandOpenConnections() {
+        this.strandedUpTo = connections;
+    }
+
+    private volatile int strandedUpTo;
+
+    /**
+     * Lets so many blocks through before what was asked for happens - each way for itself. For
+     * a commit in two messages, or an answer in two parts, that is to be hit at the second.
+     */
+    public void after(int blocks) {
+        requestsFirst.set(blocks);
+        answersFirst.set(blocks);
+    }
+
+    private final java.util.concurrent.atomic.AtomicInteger requestsFirst =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger answersFirst =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Whether this block is one of those let through; counted only where something is to happen. */
+    private boolean spared(boolean towardsTheClient, boolean struck) {
+        return struck && (towardsTheClient ? answersFirst : requestsFirst)
+                .getAndUpdate(left -> Math.max(0, left - 1)) > 0;
+    }
+
     /** Connections up to these numbers lose their answers, their requests. */
     private volatile int answersLostUpTo;
     private volatile int requestsLostUpTo;
@@ -159,8 +189,22 @@ public final class BreakableRelay implements AutoCloseable {
                     OutputStream out = to.getOutputStream()) {
                 int read;
                 while ((read = in.read(buffer)) > 0) {
-                    if (towardsTheClient ? swallowing || number <= answersLostUpTo
-                            : number <= requestsLostUpTo) {
+                    boolean struck = towardsTheClient
+                            ? swallowing || number <= answersLostUpTo
+                            : number <= strandedUpTo || number <= requestsLostUpTo;
+                    if (spared(towardsTheClient, struck)) {
+                        out.write(buffer, 0, read);
+                        out.flush();
+                        continue;
+                    }
+                    if (!towardsTheClient && number <= strandedUpTo) {
+                        close(from);
+                        while (!stopped) {
+                            Thread.sleep(20);
+                        }
+                        return;
+                    }
+                    if (struck) {
                         // The answer is thrown away and the client hung up on.
                         // The server has done the work and will never be able
                         // to say so.

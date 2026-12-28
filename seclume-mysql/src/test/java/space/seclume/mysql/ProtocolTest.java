@@ -301,8 +301,13 @@ class ProtocolTest {
                         "a session whose reset failed stays usable - its next command "
                                 + "would read the SET ROLE's answer as its own");
             }
-            server.awaitDone();              // the SET ROLE arrived behind the refusal
-            assertEquals(List.of("<reset>", "SET ROLE NONE", USE), server.received());
+            server.awaitDone();
+            // What went out behind the reset is lost with the connection, all of it or a part:
+            // the client closes on the refusal, whether or not the server has read on by then.
+            List<String> received = server.received();
+            assertEquals("<reset>", received.getFirst());
+            assertEquals(List.of("<reset>", "SET ROLE NONE", USE).subList(0, received.size()),
+                    received);
         }
     }
 

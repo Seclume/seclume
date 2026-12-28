@@ -1336,6 +1336,7 @@ public final class PgSession implements AutoCloseable {
             WireBuffer out = command(PgProtocol.QUERY);
             out.putCString(sql);
             channel.end();
+            boolean asked = application && askWithIt();
             channel.flush();
             saved = false;
             if (save) {
@@ -1436,6 +1437,9 @@ public final class PgSession implements AutoCloseable {
                         ready();
                         channel.endMessage();
                         settleParses();
+                        if (asked) {
+                            failure = hearBehind(failure);
+                        }
                         if (failure != null) {
                             throw failure;
                         }
@@ -1965,6 +1969,7 @@ public final class PgSession implements AutoCloseable {
 
             command(PgProtocol.SYNC);
             channel.end();
+            boolean askedAlong = maxRows == 0 && askWithIt();
             channel.flush();
 
             if (known != null) {
@@ -1981,7 +1986,20 @@ public final class PgSession implements AutoCloseable {
                 // what this cost before it was written down.
                 fields = asked;
             }
-            runUntilReady(handler);
+            if (!askedAlong) {
+                runUntilReady(handler);
+                return;
+            }
+            SQLException failure = null;
+            try {
+                runUntilReady(handler);
+            } catch (SQLException e) {
+                failure = e;
+            }
+            failure = hearBehind(failure);
+            if (failure != null) {
+                throw failure;
+            }
         } catch (IOException | WireBuffer.Truncated e) {
             throw brokenConnection("the connection broke while running a prepared statement", e);
         }
@@ -2172,6 +2190,174 @@ public final class PgSession implements AutoCloseable {
         }
         if (over) {
             contextWithin.clear();
+        }
+        if (over || "COMMIT".equals(lastCommandTag) || "ROLLBACK".equals(lastCommandTag)) {
+            transactionId = null;                // another begins, or a savepoint: asked again
+            wrote &= !over;
+        } else if (transactionId == null && !wrote && lastCommandTag != null) {
+            wrote = lastCommandTag.startsWith("INSERT") || lastCommandTag.startsWith("UPDATE")
+                    || lastCommandTag.startsWith("DELETE") || lastCommandTag.startsWith("MERGE")
+                    || lastCommandTag.startsWith("COPY");
+        }
+    }
+
+    // ---- which transaction this is ---------------------------------------
+
+    /** The timeline the server writes on; an SQL expression, eight hex digits. */
+    public static final String TIMELINE = "pg_catalog.substr(pg_catalog.pg_walfile_name("
+            + "pg_catalog.pg_current_wal_lsn()), 1, 8)";
+
+    private static final String WHICH = "select pg_catalog.txid_current_if_assigned(), "
+            + "pg_catalog.pg_backend_pid(), " + TIMELINE;
+
+    /**
+     * A transaction by what the server can be asked about it later.
+     *
+     * @param number its number, with the epoch
+     * @param process the server process it runs in
+     * @param timeline the server's timeline, eight hex digits
+     * @param cluster the system identifier of the server's cluster
+     */
+    public record TransactionId(long number, int process, String timeline, long cluster) {
+    }
+
+    /** The open transaction's, once the server has told it. */
+    private TransactionId transactionId;
+    /** Whether something was written in it that brought no number along. */
+    private boolean wrote;
+    /** Whether the next statement is to bring the transaction's number along. */
+    private boolean ask;
+    /** The cluster's system identifier; 0 as long as this session does not ask for numbers. */
+    private long cluster;
+
+    /**
+     * From here on the number of a transaction that writes is asked for with its first write,
+     * in the same round trip - see {@link #aboutToWrite}.
+     */
+    public void askForTransactionIds(long clusterIdentifier) {
+        cluster = clusterIdentifier;
+    }
+
+    /** Whether the numbers of transactions are asked for. */
+    public boolean asksForTransactionIds() {
+        return cluster != 0;
+    }
+
+    /** Said ahead of a statement in a transaction that may write. */
+    public void aboutToWrite() {
+        ask = cluster != 0 && transactionId == null;
+    }
+
+    /**
+     * The open transaction's number for a COMMIT about to go out. Known already where a single
+     * statement wrote first; behind a COPY it costs a round trip of its own.
+     *
+     * @return {@code null} when nothing was seen to write, or numbers are not asked for
+     */
+    public TransactionId transactionId() throws SQLException {
+        ask = false;
+        if (transactionId == null && wrote && cluster != 0 && transactionStatus == 'T') {
+            try {
+                writeQuestion();
+                channel.flush();
+                SQLException failure = hearTransactionId(null);
+                if (failure != null) {
+                    throw failure;
+                }
+            } catch (IOException | WireBuffer.Truncated e) {
+                throw brokenConnection("the connection broke ahead of a commit", e);
+            }
+        }
+        return transactionId;
+    }
+
+    private boolean askWithIt() throws SQLException {
+        boolean now = ask;
+        ask = false;
+        if (now) {
+            writeQuestion();
+        }
+        return now;
+    }
+
+    private void writeQuestion() throws SQLException {
+        command(PgProtocol.QUERY).putCString(WHICH);
+        channel.end();
+    }
+
+    /**
+     * Reads the answer to the question that went out behind a statement. The statement's own
+     * columns, tag and failure stay as they are.
+     *
+     * @param failure the statement's own, or null
+     * @return it, or the question's: that one ended the transaction, a cancellation that came
+     *         late for instance
+     */
+    private SQLException hearTransactionId(SQLException failure) throws IOException, SQLException {
+        while (true) {
+            byte tag = channel.nextMessage();
+            switch (tag) {
+                case PgProtocol.ROW_DESCRIPTION, PgProtocol.COMMAND_COMPLETE -> channel.endMessage();
+                case PgProtocol.DATA_ROW -> {
+                    readTransactionId(channel.message());
+                    channel.endMessage();
+                }
+                case PgProtocol.ERROR_RESPONSE -> {
+                    SQLException error = readError();
+                    if (failure == null) {
+                        failure = error;
+                    }
+                }
+                case PgProtocol.READY_FOR_QUERY -> {
+                    transactionStatus = (char) channel.message().getByte();
+                    channel.endMessage();
+                    return failure;
+                }
+                default -> handleAsynchronous(tag);
+            }
+        }
+    }
+
+    /**
+     * The same behind a statement that may have ended the connection: then it is the
+     * statement's own failure that says why, not the question nobody answered.
+     */
+    private SQLException hearBehind(SQLException failure) throws IOException, SQLException {
+        try {
+            return hearTransactionId(failure);
+        } catch (IOException | WireBuffer.Truncated broken) {
+            if (failure == null) {
+                throw broken;
+            }
+            SQLException also = brokenConnection("the connection broke behind a statement", broken);
+            if (also != failure) {
+                failure.addSuppressed(also);
+            }
+            return failure;
+        }
+    }
+
+    private void readTransactionId(WireBuffer in) {
+        if (in.getShort() != 3) {
+            return;
+        }
+        String[] said = new String[3];
+        for (int i = 0; i < said.length; i++) {
+            int length = in.getInt();
+            if (length < 0) {
+                return;                          // nothing written yet, so no number
+            }
+            said[i] = in.readString(length);
+        }
+        if (!said[2].matches("[0-9A-F]{8}")) {
+            return;
+        }
+        try {
+            transactionId = new TransactionId(Long.parseLong(said[0]), Integer.parseInt(said[1]),
+                    said[2], cluster);
+            wrote = false;
+        } catch (NumberFormatException notOne) {
+            transactionId = null;
         }
     }
 
@@ -2583,8 +2769,20 @@ public final class PgSession implements AutoCloseable {
         try {
             command(PgProtocol.SYNC);
             channel.end();
+            boolean asked = askWithIt();
             channel.flush();
-            readPipelineAnswers(group, pipelineCount, rows);
+            SQLException failure = null;
+            try {
+                readPipelineAnswers(group, pipelineCount, rows);
+            } catch (SQLException e) {
+                failure = e;
+            }
+            if (asked) {
+                failure = hearBehind(failure);
+            }
+            if (failure != null) {
+                throw failure;
+            }
         } catch (IOException | WireBuffer.Truncated e) {
             SQLException broken = brokenConnection("the connection broke while sending the "
                     + "pipeline", e);
@@ -2857,10 +3055,18 @@ public final class PgSession implements AutoCloseable {
                 }
                 command(PgProtocol.SYNC);
                 channel.end();
+                boolean asked = askWithIt();
                 channel.flush();
+                SQLException failed = null;
                 try {
                     readBatchAnswers(counts, start, sent, rows);
-                } catch (SQLException failed) {
+                } catch (SQLException e) {
+                    failed = e;
+                }
+                if (asked) {
+                    failed = hearBehind(failed);
+                }
+                if (failed != null) {
                     // The server rolled the whole group back - its implicit
                     // transaction ends at the Sync - and ran nothing after the
                     // failing row. The groups before it stand. Say exactly
@@ -2933,10 +3139,18 @@ public final class PgSession implements AutoCloseable {
                 }
                 command(PgProtocol.SYNC);
                 channel.end();
+                boolean asked = askWithIt();
                 channel.flush();
+                SQLException failed = null;
                 try {
                     readBatchAnswers(counts, start, sent, null);
-                } catch (SQLException failed) {
+                } catch (SQLException e) {
+                    failed = e;
+                }
+                if (asked) {
+                    failed = hearBehind(failed);
+                }
+                if (failed != null) {
                     long[] sentCounts = java.util.Arrays.copyOf(counts, start + sent);
                     java.util.Arrays.fill(sentCounts, start, start + sent,
                             java.sql.Statement.EXECUTE_FAILED);
@@ -4049,6 +4263,7 @@ public final class PgSession implements AutoCloseable {
     public void takenOverIn(char status, boolean nothingRun) {
         transactionStatus = status;
         untouched = nothingRun && status == 'T';
+        wrote = status == 'T' && !nothingRun;     // or it may have: asked for ahead of the COMMIT
     }
 
     public int backendProcessId() {

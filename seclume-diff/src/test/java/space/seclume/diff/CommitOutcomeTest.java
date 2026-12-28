@@ -66,7 +66,9 @@ class CommitOutcomeTest {
     static List<Database> databases() {
         return List.of(
                 new Database("PostgreSQL", "postgresql", 5432, "seclume_test", "seclume_test",
-                        ".local-pg-password", "&tls=off", "create table " + TABLE + " (n int)"),
+                        // commitOutcome=off: what is reported when nobody asks - see LostCommitTest.
+                        ".local-pg-password", "&tls=off&commitOutcome=off",
+                        "create table " + TABLE + " (n int)"),
                 // tls=off: the fault proxy reads the answers to cut the right
                 // one. caching_sha2_password's full login then needs the
                 // server's key - asked for here, on a test's own loopback.
@@ -308,6 +310,65 @@ class CommitOutcomeTest {
             try (Statement statement = connection.createStatement()) {
                 statement.execute("drop table zl_commit_deferred");
             }
+        }
+    }
+
+    /**
+     * The server answers, and the answer is the end of the session: no word on what became of
+     * the write. Raised by hand here - severity 20 closes the connection, as a KILL does.
+     */
+    @Test
+    void aWriteTheServerEndsTheSessionOverIsUnknownOnSqlServer() throws Exception {
+        Database mssql = databases().get(2);
+        String host = hostOf(mssql);
+        int port = portOf(mssql);
+        reachable(host, port);
+        String url = mssql.url(host, port, passwordOf(mssql));
+        try (Connection connection = DriverManager.getConnection(url);
+                Statement statement = connection.createStatement()) {
+            SQLException ended = assertThrows(SQLException.class, () -> statement.execute(
+                    "raiserror('the end', 20, 1) with log"));
+            assertInstanceOf(TransactionResolutionUnknownException.class, ended, ended.toString());
+        }
+        // The control: an error of the statement alone is what it always was.
+        try (Connection connection = DriverManager.getConnection(url);
+                Statement statement = connection.createStatement()) {
+            SQLException refused = assertThrows(SQLException.class, () -> statement.execute(
+                    "raiserror('no', 16, 1)"));
+            assertEquals("S0001", refused.getSQLState());
+        }
+    }
+
+    /** Oracle tells a killed session so on its next call, the COMMIT here. */
+    @Test
+    void aCommitOnAKilledOracleSessionIsUnknown() throws Exception {
+        Database oracle = databases().get(3);
+        String host = hostOf(oracle);
+        int port = portOf(oracle);
+        reachable(host, port);
+        String url = oracle.url(host, port, passwordOf(oracle));
+        try (Connection killer = DriverManager.getConnection(url);
+                Connection connection = DriverManager.getConnection(url)) {
+            recreate(killer, oracle);
+            connection.setAutoCommit(false);
+            insert(connection, 1);
+            String session;
+            try (Statement statement = connection.createStatement();
+                    ResultSet rows = statement.executeQuery("select sid || ',' || serial# "
+                            + "from v$session where sid = sys_context('userenv', 'sid')")) {
+                rows.next();
+                session = rows.getString(1);
+            } catch (SQLException mayNot) {
+                Assumptions.abort("this user may not read v$session: " + mayNot.getMessage());
+                return;
+            }
+            try (Statement statement = killer.createStatement()) {
+                statement.execute("alter system kill session '" + session + "' immediate");
+            } catch (SQLException mayNot) {
+                Assumptions.abort("this user may not kill a session: " + mayNot.getMessage());
+            }
+            SQLException unknown = assertThrows(SQLException.class, connection::commit);
+            assertInstanceOf(TransactionResolutionUnknownException.class, unknown, unknown.toString());
         }
     }
 

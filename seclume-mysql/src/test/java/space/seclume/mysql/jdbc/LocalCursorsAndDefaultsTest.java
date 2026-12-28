@@ -118,6 +118,28 @@ class LocalCursorsAndDefaultsTest {
         }
     }
 
+    /**
+     * MariaDB opens no cursor for some statements with columns and sends their rows at once.
+     * With a fetch size, as frameworks set it on everything, they ran and then failed.
+     */
+    @Test
+    void aStatementTheServerOpensNoCursorForHasItsRowsAllTheSame() throws Exception {
+        try (Connection connection = connect("")) {
+            for (String sql : new String[] {"explain select * from zl_orders",
+                "analyze table zl_orders", "check table zl_orders", "show tables",
+                "select id from zl_orders where id = 1"}) {
+                for (int again = 0; again < 2; again++) {
+                    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                        statement.setFetchSize(1);
+                        try (ResultSet rows = statement.executeQuery()) {
+                            assertTrue(rows.next(), sql);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Test
     void twoCursorsAreReadInTurns() throws Exception {
         for (String second : new String[] {"select name, id from zl_items order by id",

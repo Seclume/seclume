@@ -121,8 +121,10 @@ public final class DriverOptions {
                 "off", "accepted", "requested", "required");
         add(ORA, "legacyVerifier", "11g for Oracle 11g's password verifier");
         add(ORA, "sessionUser", "the user each session runs as, opened through the login");
-        add(ORA, "commitOutcome", "ask a Transaction Guard service about a lost COMMIT",
-                "ask", "off");
+        add(Set.of(Db.POSTGRESQL, Db.MYSQL, Db.SQLSERVER, Db.ORACLE), "commitOutcome",
+                "find out what became of a COMMIT whose answer was lost: ask the server "
+                + "(PostgreSQL, Oracle), or keep a table of its own",
+                "ask", "table", "off");
     }
 
     private static final Map<String, String> BY_NORMALIZED = new java.util.HashMap<>();

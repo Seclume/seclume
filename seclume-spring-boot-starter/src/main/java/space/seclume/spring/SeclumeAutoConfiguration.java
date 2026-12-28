@@ -479,6 +479,9 @@ public class SeclumeAutoConfiguration {
             if (pool.getWarmup() != null) {
                 settings.setWarmup(pool.getWarmup());
             }
+            if (pool.getMaximumConcurrentLogins() != null) {
+                settings.setMaximumConcurrentLogins(pool.getMaximumConcurrentLogins());
+            }
             if (pool.getStatementCacheSize() != null) {
                 settings.setStatementCacheSize(pool.getStatementCacheSize());
             }

@@ -251,6 +251,18 @@ final class SeclumeUrl {
         };
     }
 
+    /** {@code commitOutcome}: ask (the default), table or off - see OutcomeMode. */
+    static space.seclume.internal.jdbc.OutcomeMode commitOutcome(String url, java.util.Properties properties)
+            throws SQLException {
+        String value;
+        try {
+            value = JdbcUrl.parse(url, properties, PREFIX, DEFAULT_PORT).option("commitOutcome", null);
+        } catch (RuntimeException e) {
+            value = null;                     // reported by settings() already
+        }
+        return space.seclume.internal.jdbc.OutcomeMode.of(value, true);
+    }
+
     /** Enough for the statements one request touches, small enough to forget. */
     static final int DEFAULT_STATEMENT_CACHE = 32;
 

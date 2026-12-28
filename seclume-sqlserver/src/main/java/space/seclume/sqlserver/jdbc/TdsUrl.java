@@ -52,6 +52,19 @@ final class TdsUrl {
         }
     }
 
+    /** {@code commitOutcome}: table or off, the default - see OutcomeMode. */
+    static space.seclume.internal.jdbc.OutcomeMode commitOutcome(String url, java.util.Properties properties)
+            throws SQLException {
+        String value;
+        try {
+            value = JdbcUrl.parse(url, properties, url != null && url.startsWith(MSSQL_PREFIX)
+                    ? MSSQL_PREFIX : PREFIX, DEFAULT_PORT).option("commitOutcome", null);
+        } catch (RuntimeException e) {
+            value = null;                     // reported by settings() already
+        }
+        return space.seclume.internal.jdbc.OutcomeMode.of(value, false);
+    }
+
     /**
      * {@code rewriteBatchedInserts=true}: a batch of {@code INSERT ... VALUES (?, ...)}
      * goes as multi-row inserts - see TdsPreparedStatement#executeLargeBatch.

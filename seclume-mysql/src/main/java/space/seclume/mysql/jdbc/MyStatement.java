@@ -129,6 +129,7 @@ class MyStatement implements Statement, MySession.RowHandler {
                              // a byte now and then: closed after the grace.
                              () -> connection.session().transport().close())) {
             try {
+                connection.ran(sql);
                 body.run();
             } catch (SQLException failed) {
                 throw inDoubt(deadline.explain(failed), sql);
@@ -157,7 +158,8 @@ class MyStatement implements Statement, MySession.RowHandler {
      */
     final SQLException inDoubt(SQLException failure, String sql) {
         return connection.autoCommitNow()
-                ? space.seclume.TransactionResolutionUnknownException.duringAutoCommit(failure, sql)
+                ? space.seclume.TransactionResolutionUnknownException.duringAutoCommit(failure, sql,
+                        space.seclume.mysql.MyException.endsTheSession(failure))
                 : failure;
     }
 
@@ -373,14 +375,21 @@ class MyStatement implements Statement, MySession.RowHandler {
         // it, did that to every write.
         if (blockSize() > 0 && !statement.fields().isEmpty()) {
             closeResult();
-            MySession.Cursor opened = session.openCursor(statement, parameters);
+            MySession.Cursor[] opened = new MySession.Cursor[1];
             try {
-                collect(session, handler -> opened.fetch(blockSize(), handler), true);
+                collect(session, handler -> {
+                    opened[0] = session.openCursor(statement, parameters, handler);
+                    if (opened[0].hasMore()) {
+                        opened[0].fetch(blockSize(), handler);
+                    }
+                }, true);
             } catch (SQLException | RuntimeException failed) {
-                opened.close();
+                if (opened[0] != null) {
+                    opened[0].close();
+                }
                 throw failed;
             }
-            cursor = opened.hasMore() ? opened : null;
+            cursor = opened[0].hasMore() ? opened[0] : null;
             return;
         }
         collect(session, handler -> session.executePrepared(statement, parameters, handler), true);

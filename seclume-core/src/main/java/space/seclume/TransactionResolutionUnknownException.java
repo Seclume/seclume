@@ -47,6 +47,12 @@ public final class TransactionResolutionUnknownException extends SQLNonTransient
     /** The standard state: connection exception, transaction resolution unknown. */
     public static final String SQL_STATE = "08007";
 
+    /**
+     * Statement completion unknown: the server says itself that it could not find out - as
+     * CockroachDB does for a commit whose result is ambiguous. The connection is there yet.
+     */
+    static final String UNKNOWN_TO_THE_SERVER = "40003";
+
     public TransactionResolutionUnknownException(String message, Throwable cause) {
         super(message, SQL_STATE, cause);
     }
@@ -71,19 +77,34 @@ public final class TransactionResolutionUnknownException extends SQLNonTransient
      *            defines as updates, so a batch is always a write
      */
     public static SQLException duringAutoCommit(SQLException failure, String sql) {
+        return duringAutoCommit(failure, sql, false);
+    }
+
+    /**
+     * The same for a driver that knows more than the state says.
+     *
+     * @param serverGaveUp whether the server ended the session with this answer, or said that it
+     *            does not know the outcome itself: an answer, and still no word on the commit
+     */
+    public static SQLException duringAutoCommit(SQLException failure, String sql,
+                                                boolean serverGaveUp) {
         if (failure instanceof TransactionResolutionUnknownException) {
             return failure;
         }
         String state = failure.getSQLState();
-        if (state == null || !state.startsWith("08")) {
+        boolean unknownThere = serverGaveUp || UNKNOWN_TO_THE_SERVER.equals(state);
+        if (!unknownThere && (state == null || !state.startsWith("08"))) {
             return failure;
         }
-        if (state.equals("08001")) {
+        if ("08001".equals(state)) {
             // No connection could be made: the statement never left.
             return failure;
         }
         if (sql != null && onlyReads(sql)) {
             return failure;
+        }
+        if (unknownThere) {
+            return unknownToTheServer(failure);
         }
         return new TransactionResolutionUnknownException(
                 "the connection was lost while a statement in auto-commit mode was in flight. "
@@ -272,17 +293,31 @@ public final class TransactionResolutionUnknownException extends SQLNonTransient
      * What a failure during a commit means.
      *
      * <p>A failure of the connection becomes this exception, with the original
-     * as its cause. Anything else - the server refused the commit, a deferred
+     * as its cause; so does a server that says it does not know the outcome.
+     * Anything else - the server refused the commit, a deferred
      * constraint was violated - is returned unchanged: the server answered,
      * so the outcome is known, and it is "not committed".
      *
      * <p>For the drivers; public because they live in other modules.
      */
     public static SQLException duringCommit(SQLException failure) {
+        return duringCommit(failure, false);
+    }
+
+    /**
+     * The same for a driver that knows more than the state says.
+     *
+     * @param serverGaveUp whether the server ended the session with this answer, or said that it
+     *            does not know the outcome itself: an answer, and still no word on the commit
+     */
+    public static SQLException duringCommit(SQLException failure, boolean serverGaveUp) {
         if (failure instanceof TransactionResolutionUnknownException) {
             return failure;
         }
         String state = failure.getSQLState();
+        if (serverGaveUp || UNKNOWN_TO_THE_SERVER.equals(state)) {
+            return unknownToTheServer(failure);
+        }
         if (state == null || !state.startsWith("08")) {
             return failure;
         }
@@ -295,6 +330,14 @@ public final class TransactionResolutionUnknownException extends SQLNonTransient
                         + "transaction was committed is not known. The server may have applied "
                         + "it. Check for what it wrote before running it again - repeating it "
                         + "blindly is how the same work gets done twice",
+                failure);
+    }
+
+    private static SQLException unknownToTheServer(SQLException failure) {
+        return new TransactionResolutionUnknownException(
+                "the server answered without saying whether the transaction was committed: "
+                        + failure.getMessage() + ". It may have been. Check for what it wrote before running it again - "
+                        + "repeating it blindly is how the same work gets done twice",
                 failure);
     }
 }

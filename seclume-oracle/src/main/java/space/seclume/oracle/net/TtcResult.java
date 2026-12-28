@@ -435,8 +435,18 @@ public final class TtcResult {
         }
     }
 
+    /** In the call status: a transaction is open on the session. */
+    private static final long TRANSACTION_OPEN = 0x2;
+    private boolean transactionOpen;
+
+    /** Whether the server says that a transaction is open behind this call. */
+    public boolean transactionOpen() {
+        return transactionOpen;
+    }
+
     private void walkError(WireBuffer in, int at) {
         int p = at;
+        transactionOpen = (number(in, p) & TRANSACTION_OPEN) != 0;
         p = skipNumber(in, p);                         // call status
         p = skipNumber(in, p);                         // end-to-end sequence
         long currentRow = number(in, p);

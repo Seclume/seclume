@@ -51,6 +51,8 @@ public final class MySession implements AutoCloseable {
     private static final int SERVER_STATUS_AUTOCOMMIT = 0x0002;
     /** The EOF flag that says this block was the last one. */
     private static final int SERVER_STATUS_LAST_ROW_SENT = 0x0080;
+    /** The answer to an execute: a cursor is open, and the rows are fetched from it. */
+    private static final int SERVER_STATUS_CURSOR_EXISTS = 0x0040;
     /** What the statement changed of the session stands at the end of the packet. */
     private static final int SERVER_SESSION_STATE_CHANGED = 0x4000;
     /** Among those changes: the database. */
@@ -2680,8 +2682,13 @@ public final class MySession implements AutoCloseable {
      *
      * <p>Only for prepared statements, because only they have a statement id for the server
      * to hang the cursor on.
+     *
+     * @param handler gets the rows where the server opened no cursor and sent them at once, as
+     *                MariaDB does for {@code explain}, {@code analyze table} and {@code check
+     *                table}; the cursor returned then has no more
      */
-    public Cursor openCursor(Prepared statement, MyParameters parameters) throws SQLException {
+    public Cursor openCursor(Prepared statement, MyParameters parameters, RowHandler handler)
+            throws SQLException {
         flushPipeline();
         java.util.List<space.seclume.internal.jdbc.NativeValue> values = parameters.sensitive();
         Cursor cursor = new Cursor(statement);
@@ -2696,11 +2703,14 @@ public final class MySession implements AutoCloseable {
             writeValues(parameters, out, statement);
             endCommand();
             channel.flush();
-            readResult(null, true);
+            readResult(handler, true);
         } catch (IOException | space.seclume.internal.WireBuffer.Truncated e) {
             throw brokenConnection(e);
         }
         cursor.fields = fields;
+        if ((statusFlags & SERVER_STATUS_CURSOR_EXISTS) == 0) {
+            return cursor;
+        }
         cursor.more = true;
         for (var plan : plans.entrySet()) {
             if (plan.getValue() == statement) {
@@ -3048,6 +3058,9 @@ public final class MySession implements AutoCloseable {
      * what the block is made of.
      */
     private WireBuffer pipelinedCommand(byte command) throws SQLException {
+        if (loading) {
+            throw loadUnderWay();
+        }
         if (answerOwed) {
             throw stillOwed();
         }

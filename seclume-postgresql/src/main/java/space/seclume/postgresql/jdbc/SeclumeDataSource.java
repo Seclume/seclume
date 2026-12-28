@@ -282,6 +282,7 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
      */
     public void setUrl(String url, java.util.Properties properties) throws SQLException {
         PgSession.Settings settings = SeclumeUrl.settings(url, properties);
+        this.commitOutcome = SeclumeUrl.commitOutcome(url, properties).toString();
         this.transactionPooler = SeclumeUrl.transactionPooler(url, properties);
         this.transport = space.seclume.internal.Transports.option(url, properties);
         this.trust = space.seclume.internal.TrustChoice.of(url, properties);
@@ -355,6 +356,8 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
             throw new SQLException("no user configured - seclume does not guess it");
         }
         // Refused before a connection is opened for it.
+        space.seclume.internal.jdbc.OutcomeMode outcome =
+                space.seclume.internal.jdbc.OutcomeMode.of(commitOutcome, true);
         PgSession.Autosave autosaveMode = SeclumeUrl.autosaveMode(autosave);
         boolean typed = SeclumeUrl.typedParameters(parameterTypes);
         SecretProvider provider = resolvedSecret();
@@ -364,9 +367,12 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
                 ResultLimit.of(maxResultBytes, maxResultRows), tls, tlsStack,
                 resolvedIdentity(), directTls, requireAuth, allowLegacyHashOverUnverifiedTls,
                 currentSchema, options, replication);
-        PgSession session = space.seclume.internal.TrustChoice.using(trust,
-                () -> space.seclume.internal.Transports.using(transport,
+        space.seclume.internal.TrustChoice.Choice chosen = trust;
+        String through = transport;
+        PgCommitOutcome.SessionOpener opener = () -> space.seclume.internal.TrustChoice.using(chosen,
+                () -> space.seclume.internal.Transports.using(through,
                         () -> PgSession.open(settings)));
+        PgSession session = opener.open();
         // Off only for whoever asks: it decides whether a syntax error shows
         // up at prepareStatement or at the first execution. See
         // PgSession#setDeferSessionState.
@@ -378,7 +384,19 @@ public final class SeclumeDataSource implements DataSource, ExpiringCredentials 
         connection.rewriteBatchedInserts(rewriteBatchedInserts);
         connection.typedParameters(typed);
         session.autosave(autosaveMode);
+        connection.outcome(outcome, opener, settings);
         return connection;
+    }
+
+    private String commitOutcome;
+
+    /** What is done about a lost COMMIT: ask (the default), table or off - see {@code commitOutcome} in the URL. */
+    public void setCommitOutcome(String commitOutcome) {
+        this.commitOutcome = commitOutcome;
+    }
+
+    public String getCommitOutcome() {
+        return commitOutcome;
     }
 
     /** pgjdbc's {@code autosave}: never (null), always or conservative. */

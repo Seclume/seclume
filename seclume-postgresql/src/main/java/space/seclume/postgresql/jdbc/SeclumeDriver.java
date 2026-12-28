@@ -56,16 +56,20 @@ public final class SeclumeDriver implements Driver {
         boolean pooler = SeclumeUrl.transactionPooler(url, properties);
         PgSession.Autosave autosave = SeclumeUrl.autosaveMode(SeclumeUrl.autosave(url, properties));
         boolean typed = SeclumeUrl.typedParameters(SeclumeUrl.parameterTypes(url, properties));
-        PgConnection connection = new PgConnection(space.seclume.internal.TrustChoice.using(
-                space.seclume.internal.TrustChoice.of(url, properties),
-                () -> space.seclume.internal.Transports.using(
-                        space.seclume.internal.Transports.option(url, properties),
-                        () -> PgSession.open(settings))), url,
+        space.seclume.internal.jdbc.OutcomeMode outcome = SeclumeUrl.commitOutcome(url, properties);
+        space.seclume.internal.TrustChoice.Choice trust =
+                space.seclume.internal.TrustChoice.of(url, properties);
+        String through = space.seclume.internal.Transports.option(url, properties);
+        PgCommitOutcome.SessionOpener opener = () -> space.seclume.internal.TrustChoice.using(trust,
+                () -> space.seclume.internal.Transports.using(through,
+                        () -> PgSession.open(settings)));
+        PgConnection connection = new PgConnection(opener.open(), url,
                 SeclumeUrl.statementCacheSize(url, properties));
         connection.transactionPooler(pooler);
         connection.rewriteBatchedInserts(SeclumeUrl.rewriteBatchedInserts(url, properties));
         connection.typedParameters(typed);
         connection.session().autosave(autosave);
+        connection.outcome(outcome, opener, settings);
         return connection;
     }
 

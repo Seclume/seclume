@@ -56,6 +56,15 @@ public class PgException extends SQLException {
         return made.toString();
     }
 
+    /**
+     * Whether the server crashed over this. It ends a session with FATAL only where a commit has
+     * not begun or has been answered, so there the outcome is known; a PANIC can come from the
+     * write of the commit record itself.
+     */
+    public static boolean isPanic(SQLException failure) {
+        return failure instanceof PgException said && "PANIC".equals(said.severity);
+    }
+
     public String severity() {
         return severity;
     }

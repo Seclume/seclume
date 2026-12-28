@@ -126,6 +126,7 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
                              // a byte now and then: closed after the grace.
                              () -> connection.session().transport().close())) {
             try {
+                connection.ran(sql);
                 body.run();
             } catch (SQLException failed) {
                 throw inDoubt(deadline.explain(failed), sql);
@@ -155,7 +156,8 @@ class TdsStatement implements Statement, TokenStream.RowHandler {
      */
     final SQLException inDoubt(SQLException failure, String sql) {
         return connection.autoCommitNow()
-                ? space.seclume.TransactionResolutionUnknownException.duringAutoCommit(failure, sql)
+                ? space.seclume.TransactionResolutionUnknownException.duringAutoCommit(failure, sql,
+                        connection.wasEndedBy(failure))
                 : failure;
     }
 

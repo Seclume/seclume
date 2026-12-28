@@ -382,9 +382,46 @@ providers each have a page of their own: [TLS.md](TLS.md),
     find out. On by default; `commitOutcome=off` only reports.
   - The relay tests above, against 23ai Free: the session's first transaction, a later one, one after
     the pool's log-in-again, a COMMIT that never arrived, without the grant. `LocalCommitOutcomeTest`.
-  - PostgreSQL has no equivalent that costs nothing. The transaction id would have to be fetched in a
-    round trip of its own before every COMMIT, because when it comes back with the COMMIT's answer it is
-    lost along with it. PostgreSQL and the others keep `08007`.
+- **PostgreSQL: a lost commit is asked about, too.** The number of the transaction comes along with its
+  first write, in the same round trip. When the answer to `commit()` is lost, a second session asks
+  `txid_status`. A session the server still holds open, waiting for a COMMIT that never comes, is ended
+  first. Asked only of the same cluster on the same timeline: a promoted replica may lack the last
+  transactions, so there it stays `08007`.
+- **All four: `commitOutcome=table`** The only way on MySQL, MariaDB and SQL Server, which keep no record
+  of outcomes, and the way across a failover on the other two. The driver keeps a table of its own,
+  `seclume_commit_outcome`, with a row per connection, and raises the number in it inside each
+  transaction that wrote. After a lost answer a second session looks: raised means committed; not raised
+  means it was not, and the row is closed in the same step, so a COMMIT still on its way cannot succeed.
+  - The raise travels with the COMMIT; on MySQL it is a round trip of its own.
+  - No script to run. The driver creates the table, and clears out rows after two days.
+  - It works on CockroachDB and YugabyteDB, too. Those do not keep the state of a transaction the way
+    PostgreSQL does, so without the table a lost commit stays `08007` there.
+  - Off by default. A write hidden in a function that a `select` calls is not noticed and stays `08007`.
+  - `LostCommitTest`: committed and the answer lost, a COMMIT that never arrived, a session left waiting,
+    nobody to ask - each compared with what is in the table afterwards.
+- **`Retry` with a data source** takes another connection for each attempt. It then also runs a transaction
+  again whose connection was lost before the COMMIT was sent, and one that is known not to have been
+  applied (`40000`). Never one whose outcome is unknown.
+
+  ```java
+  Retry.inTransaction(dataSource, connection -> { ... });
+  ```
+- **Spring Boot: the same for `@Transactional`, without touching the code.** Off by default, because the
+  method runs again as a whole, with whatever else it does. Only the method that began the transaction is
+  repeated.
+
+  ```properties
+  seclume.transaction-retry.enabled=true
+  seclume.transaction-retry.attempts=3
+  ```
+  ```yaml
+  seclume:
+    transaction-retry:
+      enabled: true
+      attempts: 3
+      first-wait: 20ms
+      longest-wait: 1s
+  ```
 
 ## Time limits
 
@@ -614,6 +651,21 @@ message names the oldest holders. Beyond that, what matters is what a connection
   connections go at once. Borrowed ones get up to `shutdown-timeout` (10 s) to come back, so
   a running transaction is finished rather than cut. Only stragglers after that are cut, and
   they are named in the log.
+- **A login storm does not happen.** After a cold start, or when a database comes back, the pool logs in with
+  four connections at a time, doubles that per round while the database answers as fast as usual, and halves
+  it when it refuses or slows down. Nothing to configure; where many instances share a small database a limit
+  can be set:
+
+  ```properties
+  seclume.datasources.main.pool.maximum-concurrent-logins=2
+  ```
+  ```yaml
+  seclume:
+    datasources:
+      main:
+        pool:
+          maximum-concurrent-logins: 2
+  ```
 - **Rotating credentials without an empty pool.** The pool retires a connection before its
   credential expires and opens the replacement first. See [PROVIDERS.md](PROVIDERS.md).
 - **A password rotated at its source, taken up on its own.** `pool.watchSecret(provider,
