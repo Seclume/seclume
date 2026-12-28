@@ -1681,6 +1681,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 14 | MONGODB-AWS | The host a server names was signed with whatever was in it, line breaks included. | low |
 | 15 | Starter | No pool for a container without a password (PostgreSQL with `trust`), and none for a URL with a `#`: the limit on results was put in front of it. | low |
 | 16 | Starter | `allowPublicKeyRetrieval=true`, documented as weakened, was not named at the start, nor was `seclume.ssh.allow-unknown-hosts=true`. | low |
+| 17 | LDAP | A second Kerberos bind could wait indefinitely while JNDI read its answer. Refused before starting GSSAPI (#454). | low |
 
 Each has a test that fails without the fix. Those of the starter, R2DBC and Kubernetes ran here against small stand-ins for
 Spring, `r2dbc-spi` and the Kubernetes client, which this machine did not have; CI is the first to run them as they are.
@@ -1692,8 +1693,6 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
 
 ### Open
 
-- **LDAP with Kerberos:** a second bind on a connection. JNDI's reader can take the server's answer; the login then ends
-  with its time limit only, and with `timeout=0` never.
 - **R2DBC:** a subscriber that cancels while a new connection is given its `lockWaitTimeout` or `statementTimeout` leaves that
   connection open. A `Blob` or `Clob` bound to a parameter that stands in the statement twice is read twice. Both by reading:
   Reactor was not here.

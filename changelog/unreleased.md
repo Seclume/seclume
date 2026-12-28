@@ -4,6 +4,9 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Upgrading
 
+- **LDAP with Kerberos requires a new connection for another bind.** Rebinding on the same socket
+  now fails immediately. JNDI could otherwise consume the answer while the caller waited indefinitely.
+
 - **SQL Server: `getBoolean` of a text is true for `1`, and for what begins with `t` or `y`**, as in the other three
   drivers. Everything but `0` and `false` was true, the `N` of a flag in a `char(1)` and `FALSE` among it. A decimal or a
   float is true when it is not 0; 0.5 was refused as a decimal and false as a float.
