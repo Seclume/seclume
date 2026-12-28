@@ -1752,6 +1752,9 @@ and Quarkus. The JPA converters, migration and framework reporting tests ran loc
 
 - Kafka record binding still depends on the consumer's key deserializer configuration.
   Verify the keyless case with a real consumer before changing compatibility behaviour.
+- JDBC URL diagnostics still show option names. A fragment that looks like a complete
+  `name=value` option remains ambiguous. MongoDB extensions outside TLS and SSL still
+  pass through to the underlying driver.
 - Check the lifetime of a pooled logical session released while a MongoDB topology closes.
   The hand-off tests do not establish the outcome of this interleaving.
 - Verify certificate gauge updates across a live renewal and the full checkpoint and restore
