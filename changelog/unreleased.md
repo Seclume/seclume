@@ -262,6 +262,8 @@ Everything merged since the last release, in full - each pull request adds its e
   only for the lifetime of the result and its borrow. `ResultSetsNameTheViewTest`.
 
 - **Security: heap dumps.**
+  - Search and redaction also cover Gson's HTML escapes for `=`, `&`, `<`, `>` and the single quote.
+    The native search builds the extra form off heap.
   - After an `OutOfMemoryError` the starter's redaction thread could die of the next one, and the dump stayed as it
     was. It tries again, up to ten times.
   - Base64, percent, JSON and `.properties` forms of a secret are looked for with two bytes to a character as well. In

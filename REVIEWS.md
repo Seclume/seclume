@@ -1677,6 +1677,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 10 | Starter | A password in Spring Boot's own address beside seclume's URL was passed over without a scheme, as RabbitMQ writes it, or as a list in YAML; `spring.ldap.password` always. | low |
 | 11 | `seclume-verify`, all drivers | A password not escaped in a vendor's URL was printed from its own `@` (Oracle), `&` or `?` on. | low |
 | 12 | Log masking | An `OutOfMemoryError` at one reading ended the schedule: no rotated secret was looked for after it. | low |
+| 12a | Heap dump | Gson HTML escaping of an equals sign hid a sample from the search. Include all five HTML escapes in the native patterns and both reference encoders (#461). | medium |
 | 13 | Mail, LDAP, MongoDB | A line break in what a server says began a line of its own in the log. | low |
 | 14 | MONGODB-AWS | The host a server names was signed with whatever was in it, line breaks included. | low |
 | 15 | Starter | No pool for a container without a password (PostgreSQL with `trust`), and none for a URL with a `#`: the limit on results was put in front of it. | low |
