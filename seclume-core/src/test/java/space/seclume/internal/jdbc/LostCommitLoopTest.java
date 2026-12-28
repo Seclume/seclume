@@ -68,6 +68,48 @@ class LostCommitLoopTest {
     }
 
     @Test
+    void withNoTimeLeftNobodyIsAsked() {
+        AtomicInteger asked = new AtomicInteger();
+        SQLException said = assertThrows(TransactionResolutionUnknownException.class,
+                () -> LostCommit.settle(unknown, failure, deadline -> {
+                    asked.incrementAndGet();
+                    return LostCommit.COMMITTED;
+                }, System.nanoTime() - 1_000_000));
+        assertEquals(0, asked.get());
+        assertTrue(said.getMessage().contains("no time left"), said.getMessage());
+    }
+
+    /** 20 ms, 40, 80, 160: a server that recovers is not asked without a pause. */
+    @Test
+    void thePausesBetweenTheQuestionsGrow() {
+        AtomicInteger asked = new AtomicInteger();
+        assertThrows(TransactionResolutionUnknownException.class,
+                () -> LostCommit.settle(unknown, failure, deadline -> {
+                    asked.incrementAndGet();
+                    return LostCommit.later("still under way");
+                }, System.nanoTime() + Duration.ofMillis(300).toNanos()));
+        assertTrue(asked.get() >= 2 && asked.get() <= 6, "asked " + asked.get() + " times");
+    }
+
+    /** The pause has grown to half a second; the last one ends with the deadline all the same. */
+    @Test
+    void theLastPauseEndsWithTheDeadline() {
+        AtomicInteger asked = new AtomicInteger();
+        long end = System.nanoTime() + Duration.ofMillis(900).toNanos();
+        assertThrows(TransactionResolutionUnknownException.class,
+                () -> LostCommit.settle(unknown, failure, deadline -> {
+                    if (asked.incrementAndGet() == 6) {
+                        // This one takes until shortly before the deadline.
+                        java.util.concurrent.locks.LockSupport.parkNanos(
+                                deadline - System.nanoTime() - 10_000_000);
+                    }
+                    return LostCommit.later("still under way");
+                }, end));
+        long late = (System.nanoTime() - end) / 1_000_000;
+        assertTrue(late < 350, late + " ms late");
+    }
+
+    @Test
     void aheadOfTheCommitALostConnectionIsARollback() {
         assertInstanceOf(SQLTransactionRollbackException.class, LostCommit.aheadOfCommit(failure));
         SQLException refused = new SQLException("no such table", "42P01");
@@ -81,10 +123,10 @@ class LostCommitLoopTest {
                 "begin insert into t values (1); end;", "begin book_order(1); end;",
                 "declare n number; begin raise_salary(1); end;", "set nocount on; insert t values (1)",
                 "set nocount on\nexec book_order", "explain analyze insert into t values (1)",
-                "set_status", "selection", "{call p()}"}) {
+                "set_status", "selection", "{call p()}", "", "  "}) {
             assertTrue(CommitMarker.mayWrite(sql), sql);
         }
-        for (String sql : new String[] {"select 1", "(select 1) union (select 2)", "SELECT\n1",
+        for (String sql : new String[] {"select 1", " select 1", "(select 1) union (select 2)", "SELECT\n1",
                 "set lock_timeout 1000", "begin", "begin tran", "begin transaction",
                 "begin isolation level serializable", "explain select 1", "show tables", "commit"}) {
             assertFalse(CommitMarker.mayWrite(sql), sql);
@@ -97,6 +139,9 @@ class LostCommitLoopTest {
         assertSame(OutcomeMode.OFF, OutcomeMode.of(" ", false));
         assertSame(OutcomeMode.TABLE, OutcomeMode.of("Table", false));
         assertThrows(SQLException.class, () -> OutcomeMode.of("ask", false));
-        assertThrows(SQLException.class, () -> OutcomeMode.of("yes", true));
+        assertTrue(assertThrows(SQLException.class, () -> OutcomeMode.of("yes", true))
+                .getMessage().endsWith("it is ask, table or off"));
+        assertTrue(assertThrows(SQLException.class, () -> OutcomeMode.of("yes", false))
+                .getMessage().endsWith("it is table or off"));
     }
 }

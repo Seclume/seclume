@@ -745,7 +745,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     /** A login has ended: whoever waited for its place, and for the one it may have added. */
     private void wakeForLogins() {
         for (int free = Math.min(2, Math.min(logins.free(System.nanoTime()),
-                permits.availablePermits())); free > 0; free--) {
+                permits.availablePermits())); free > 0; free--) { // mutation-equivalent: (>= for >) one more waiter looks and parks again
             signal();
         }
     }

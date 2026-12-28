@@ -1,6 +1,7 @@
 package space.seclume.oracle.net;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -143,6 +144,23 @@ class TtcResultTest {
             assertEquals(0, result.errorNumber());
             assertEquals(0, result.rowCount());
         }
+    }
+
+    /** The second bit of the call status, which the closing message begins with. */
+    @Test
+    void saysWhetherATransactionIsOpenBehindTheCall() throws Exception {
+        String status = "0403010005021F1F";
+        assertEquals(IMPLICIT.indexOf(status), IMPLICIT.lastIndexOf(status));
+        for (boolean open : new boolean[] {false, true}) {
+            String answer = open ? IMPLICIT.replace(status, "0403010007021F1F") : IMPLICIT;
+            try (WireBuffer in = bufferOf(answer)) {
+                TtcResult result = new TtcResult();
+                result.read(in, 0, in.limit(), null);
+                assertTrue(result.ended());
+                assertEquals(open, result.transactionOpen());
+            }
+        }
+        assertFalse(new TtcResult().transactionOpen());
     }
 
     /** A count off the wire larger than the answer could hold is refused before anything is built. */

@@ -96,7 +96,7 @@ public final class LostCommit {
                        long deadline) throws SQLException {
         long pause = FIRST_PAUSE_MILLIS;
         String why = "there was no time left to ask";
-        while (deadline - System.nanoTime() > 0) {
+        while (deadline - System.nanoTime() > 0) { // mutation-equivalent: (>= for >) one nanosecond of the clock
             Answer answer;
             try {
                 answer = question.ask(deadline);
@@ -115,7 +115,7 @@ public final class LostCommit {
                 case Later(String reason) -> why = reason;
             }
             long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
-            if (left <= 0) {
+            if (left <= 0) { // mutation-equivalent: (< for <=) the last part of a millisecond, asked in or not
                 break;
             }
             try {

@@ -271,6 +271,20 @@ class TokenStreamTest {
         assertEquals(3621, stream.failure().getNextException().getErrorCode());
     }
 
+    /** Severity 20 and more, and a shutdown: behind these the server hangs up. */
+    @Test
+    void knowsTheErrorsTheServerHangsUpBehind() throws Exception {
+        int[][] errors = {{596, 21, 1}, {4014, 20, 1}, {6005, 10, 1}, {6006, 10, 1},
+            {2627, 14, 0}, {823, 19, 0}, {6004, 10, 0}, {6007, 10, 0}};
+        for (int[] error : errors) {
+            TokenStream stream = new TokenStream();
+            readAll(new Tokens().message(true, error[0], error[1], "said")
+                    .message(true, 3621, 0, "The statement has been terminated.")
+                    .done(TokenStream.DONE_ERROR, 0), stream);
+            assertEquals(error[2] == 1, stream.endsTheSession(), "error " + error[0]);
+        }
+    }
+
     /** An INFO is no error - {@code PRINT} and row counts arrive as one. */
     @Test
     void anInfoIsNotAnError() throws Exception {

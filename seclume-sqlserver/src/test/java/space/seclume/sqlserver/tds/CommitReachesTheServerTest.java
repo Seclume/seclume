@@ -1,6 +1,8 @@
 package space.seclume.sqlserver.tds;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
@@ -53,6 +55,20 @@ class CommitReachesTheServerTest {
             setting.on(connection);
             connection.commit();
             assertTrue(committed(server), "commit() sent nothing");
+        }
+    }
+
+    /** A commit answered by a shutdown is not a refused one: whether it was applied is open. */
+    @Test
+    void knowsTheErrorThatEndedTheSession() {
+        for (int number : new int[] {6005, 2627}) {
+            TdsSession session = new ScriptedSqlServer(request -> new ScriptedSqlServer.Answer()
+                    .error(number, "said").done(2, 0, 0).bytes()).session();
+            SQLException failure = assertThrows(SQLException.class,
+                    () -> session.execute("commit tran"));
+            assertEquals(number == 6005, session.wasEndedBy(failure), "error " + number);
+            assertFalse(session.wasEndedBy(new SQLException("another one")));
+            assertFalse(session.wasEndedBy(null));
         }
     }
 
