@@ -589,6 +589,9 @@ Everything merged since the last release, in full - each pull request adds its e
   every batch and never down - so after the first `executeBatch` on a connection a dropped connection was an
   error for the rest of its life, closed statements or not. Giving a statement back now counts it down.
   `LocalSessionRecoveryTest`.
+- **Reactive MongoDB publishers stop a blocked cursor read on invalid demand.** Calling `request(0)` or
+  requesting a negative count closes the cursor and signals `IllegalArgumentException`. Subscriber callbacks
+  can finish without interruption.
 - **MongoDB: a closed session could act on the next caller's transaction.** The session pool handed the same
   internal object to the next borrower, and a `ClientSession` kept it after `close()` or a hand-off. Such a
   leftover session - and an iterable or publisher made with it - could start, commit or abort a transaction, or

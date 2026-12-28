@@ -142,6 +142,7 @@ final class Publishers {
             if (n <= 0) {
                 badRequest = new IllegalArgumentException("request(" + n + "): demand has to "
                         + "be positive (Reactive Streams 3.9)");
+                interruptCursor();
             } else {
                 demand.getAndUpdate(d -> d + n < 0 ? Long.MAX_VALUE : d + n);
             }
@@ -158,16 +159,21 @@ final class Publishers {
         public void cancel() {
             cancelled = true;
             wake();
-            synchronized (this) {
-                if (inCursor != null && inCursor != Thread.currentThread()) {
-                    inCursor.interrupt();
-                }
+            interruptCursor();
+        }
+
+        private synchronized void interruptCursor() {
+            if (inCursor != null && inCursor != Thread.currentThread()) {
+                inCursor.interrupt();
             }
         }
 
-        /** Cancellation may interrupt blocking cursor I/O, never callbacks or close. */
+        /** Cancellation and invalid demand may interrupt cursor I/O, never callbacks or close. */
         <V> V cursorCall(Supplier<V> call) {
             synchronized (this) {
+                if (badRequest != null) {
+                    throw badRequest;
+                }
                 if (cancelled) {
                     throw new java.util.concurrent.CancellationException("the cursor subscription was cancelled");
                 }
@@ -178,7 +184,7 @@ final class Publishers {
             } finally {
                 synchronized (this) {
                     inCursor = null;
-                    if (cancelled) {
+                    if (cancelled || badRequest != null) {
                         Thread.interrupted();
                     }
                 }

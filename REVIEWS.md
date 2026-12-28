@@ -1675,6 +1675,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 8 | R2DBC | The `options` string could set `endpoint=` and the like, which say where a secret is asked for. | low |
 | 9 | MongoDB | A password was taken where its option was spelt `Password=`, `pwd=` or `token=`, and went into the driver's connection string. | low |
 | 10 | Starter | A password in Spring Boot's own address beside seclume's URL was passed over without a scheme, as RabbitMQ writes it, or as a list in YAML; `spring.ldap.password` always. | low |
+| 10a | Reactive MongoDB | Invalid demand left a blocked cursor waiting for data before it could close and signal the error. Tests cover opening, reading and subscriber callbacks (#470). | low |
 | 11 | `seclume-verify`, all drivers | A password not escaped in a vendor's URL was printed from its own `@` (Oracle), `&` or `?` on. | low |
 | 12 | Log masking | An `OutOfMemoryError` at one reading ended the schedule: no rotated secret was looked for after it. | low |
 | 13 | Mail, LDAP, MongoDB | A line break in what a server says began a line of its own in the log. | low |
