@@ -69,7 +69,7 @@ public final class CommitMarker {
             }
         },
         SQLSERVER("select quotename(db_name()) + '.' + quotename(schema_name())",
-                "if object_id('%1$s') is null create table %1$s (session varchar(32) not null "
+                "if object_id('%2$s') is null create table %1$s (session varchar(32) not null "
                         + "primary key, number bigint not null, used datetime2 not null)",
                 "sysutcdatetime()", "dateadd(day, -" + DAYS_KEPT + ", sysutcdatetime())",
                 "select number from %s with (updlock, holdlock) where session = '%s'",
@@ -198,7 +198,9 @@ public final class CommitMarker {
             }
             String name = schema + "." + dialect.column(TABLE);
             try {
-                statement.execute(String.format(java.util.Locale.ROOT, dialect.create, name));
+                // The name is quoted by the server; within a text it is quoted once more.
+                statement.execute(String.format(java.util.Locale.ROOT, dialect.create, name,
+                        name.replace("'", "''")));
             } catch (SQLException refused) {
                 if (!there(statement, name)) {
                     throw new SQLException("commitOutcome=table: the table " + name
@@ -212,6 +214,7 @@ public final class CommitMarker {
     }
 
     private boolean there(Statement statement, String name) {
+        // nosemgrep - the name is quoted by the server: make()
         try (ResultSet rows = statement.executeQuery("select count(*) from " + name
                 + " where 1 = 0")) {
             return rows.next();
@@ -225,6 +228,7 @@ public final class CommitMarker {
         try {
             List<String> gone = new ArrayList<>();
             statement.setMaxRows(1000);
+            // nosemgrep - the name is quoted by the server: make()
             try (ResultSet rows = statement.executeQuery("select " + dialect.column("session")
                     + " from " + name + dialect.unlocked + " where used < " + dialect.longAgo)) {
                 while (rows.next()) {
@@ -234,6 +238,7 @@ public final class CommitMarker {
             statement.setMaxRows(0);
             for (String one : gone) {
                 if (one.matches("[0-9a-f]{32}")) {
+                    // nosemgrep - the name is quoted by the server, "one" is checked above
                     statement.executeUpdate("delete from " + name + " where "
                             + dialect.column("session") + " = '" + one + "' and used < "
                             + dialect.longAgo);

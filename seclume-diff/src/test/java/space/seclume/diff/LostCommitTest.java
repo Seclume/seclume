@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -308,6 +309,51 @@ class LostCommitTest {
                     return DriverManager.getConnection(database.url("127.0.0.1", relay.port(),
                             passwordOf(database)));
                 });
+    }
+
+    /** The driver's own table is made in a database whose name has quotes in it, too. */
+    @Test
+    void aDatabaseNamedWithQuotesHasItsTable() throws Exception {
+        Database database = databases().get(3);
+        String host = System.getProperty("seclume.mssql.host", TestHosts.database());
+        int port = Integer.getInteger("seclume.mssql.port", database.port());
+        Assumptions.assumeTrue(host != null, "no host configured for " + database.name());
+        Path password = passwordOf(database);
+        try (Socket probe = new Socket()) {
+            probe.connect(new InetSocketAddress(host, port), 2000);
+        } catch (IOException unreachable) {
+            Assumptions.abort("nothing on " + host + ":" + port);
+        }
+        String odd = "seclume it's]odd";
+        String quoted = "[" + odd.replace("]", "]]") + "]";
+        space.seclume.sqlserver.jdbc.TdsDataSource there =
+                new space.seclume.sqlserver.jdbc.TdsDataSource();
+        there.setUrl(database.url(host, port, password));
+        there.setDatabase(odd);
+        try (Connection direct = DriverManager.getConnection(database.url(host, port, password));
+             Statement statement = direct.createStatement()) {
+            statement.execute("drop database if exists " + quoted);
+            statement.execute("create database " + quoted);
+            try {
+                for (int i = 0; i < 2; i++) {        // made, and then found
+                    try (Connection connection = there.getConnection();
+                         Statement work = connection.createStatement()) {
+                        connection.setAutoCommit(false);
+                        work.execute("create table t" + i + " (n int)");
+                        connection.commit();
+                    }
+                }
+                try (java.sql.ResultSet rows = statement.executeQuery("select count(*) from "
+                        + quoted + ".dbo.seclume_commit_outcome where number = 1")) {
+                    rows.next();
+                    assertEquals(2, rows.getInt(1));
+                }
+            } finally {
+                statement.execute("alter database " + quoted
+                        + " set single_user with rollback immediate");
+                statement.execute("drop database " + quoted);
+            }
+        }
     }
 
     private static void rolledBack(Connection connection) {
