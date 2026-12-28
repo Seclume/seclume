@@ -753,8 +753,9 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         // LEVEL held for one transaction only, and Spring sets the level
         // while auto-commit is still on - so it was committed away with
         // itself and never governed anything. ALTER SESSION stays.
-        session.query("alter session set isolation_level = "
-                + name.replace(' ', '_'), null);
+        // Two words for READ COMMITTED, as the manual has it: with an underscore the server
+        // refuses it (ORA-02183), and the session stays serializable.
+        command("alter session set isolation_level = " + name);
         isolation = level;
         session.setSerializable(level == TRANSACTION_SERIALIZABLE);
     }
@@ -789,15 +790,28 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         checkOpen();
         requireManualCommit("set a savepoint");
         String safe = requirePlainName(name);
-        session.query("savepoint " + safe, null);
+        command("savepoint " + safe);
         return new NamedSavepoint(safe);
     }
 
     @Override
     public void rollback(Savepoint savepoint) throws SQLException {
         checkOpen();
-        session.query("rollback to savepoint "
-                + requirePlainName(savepoint.getSavepointName()), null);
+        command("rollback to savepoint " + requirePlainName(savepoint.getSavepointName()));
+    }
+
+    /**
+     * A statement of the driver's own. {@code session.query} hands a refusal back as a result
+     * and leaves the cursor open: unread, a refused setting looked made, and a few hundred
+     * savepoints ended in ORA-01000. The cursor goes back at once, so that a savepoint per
+     * row does not push the application's statements out of the cache.
+     */
+    private void command(String sql) throws SQLException {
+        space.seclume.oracle.net.TtcResult result = session.query(sql, null);
+        session.releaseCursor(result.cursorId());
+        if (result.isFailure()) {
+            throw OraStatement.failure(result);
+        }
     }
 
     /** Oracle cannot release a savepoint; it lives until the transaction ends. */
@@ -863,7 +877,7 @@ public final class OraConnection implements Connection, space.seclume.internal.j
     @Override
     public void setSchema(String schema) throws SQLException {
         checkOpen();
-        session.query("alter session set current_schema = " + requirePlainName(schema), null);
+        command("alter session set current_schema = " + requirePlainName(schema));
     }
 
     @Override
@@ -904,7 +918,9 @@ public final class OraConnection implements Connection, space.seclume.internal.j
                     if (loginOwed) {
                         settleReset();
                     }
-                    session.query("select 1 from dual", null);
+                    // Not through a statement: between two borrows the connection refuses those,
+                    // and a pool that asks took every idle connection for dead.
+                    command("select 1 from dual");
                 });
     }
 
@@ -1089,7 +1105,7 @@ public final class OraConnection implements Connection, space.seclume.internal.j
      */
     public void reset() throws SQLException {
         checkOpen();
-        session.query("rollback", null);
+        command("rollback");
         autoCommit = true;
         session.setAutoCommit(true);
         readOnly = false;
