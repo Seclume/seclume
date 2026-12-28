@@ -1747,6 +1747,8 @@ session lifecycle and message handling. The generated reactive forwarding method
 compared with their synchronous targets. The starter checks covered data sources, pool
 metrics, CBOM and CRaC registration. The PostgreSQL checks included Helidon SE, Helidon MP
 and Quarkus. The JPA converters, migration and framework reporting tests ran locally.
+All 24 selected heap-check cases passed in a Linux container, including seven skipped
+by the Windows run.
 
 ### Open
 
@@ -1759,8 +1761,8 @@ and Quarkus. The JPA converters, migration and framework reporting tests ran loc
   The hand-off tests do not establish the outcome of this interleaving.
 - Verify certificate gauge updates across a live renewal and the full checkpoint and restore
   lifecycle. Registration alone does not establish either.
-- Repeat the skipped heap-check tests on their supported platform. Exercise the remaining
-  Quarkus database combinations with their fixtures. AWS endpoint tests used no live service.
+- Exercise the remaining Quarkus database combinations with their fixtures. AWS endpoint
+  tests used no live service.
 
 ### Earlier backlog
 
