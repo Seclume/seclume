@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import space.seclume.internal.ClientUrl;
 import space.seclume.internal.KnownHosts;
 import space.seclume.internal.TrustChoice;
 import space.seclume.internal.UrlOptions;
@@ -141,8 +142,8 @@ record RedisUrl(List<Node> nodes, String user, String sentinelMasterId, String s
                 "allowPlainDiscovery");
         if (plainDiscovery != null && !plainDiscovery.equals("true")
                 && !plainDiscovery.equals("false")) {
-            throw new IllegalArgumentException("allow-plain-discovery is true or false, not '"
-                    + plainDiscovery + "'");
+            throw new IllegalArgumentException("allow-plain-discovery is true or false, not "
+                    + ClientUrl.shown(plainDiscovery));
         }
         boolean allowPlainDiscovery = "true".equals(plainDiscovery);
         if (sentinelMasterId == null && (sentinelUser != null || sentinelAuth != null)) {
@@ -202,7 +203,7 @@ record RedisUrl(List<Node> nodes, String user, String sentinelMasterId, String s
                 throw new IllegalArgumentException(
                         "a Redis URL names a host: redis://host:port?...");
             }
-            URI single = URI.create("redis://" + trimmed);
+            URI single = ClientUrl.of("redis://" + trimmed, "Redis");
             String host = single.getHost();
             if (host == null || (single.getPath() != null && !single.getPath().isEmpty())) {
                 throw new IllegalArgumentException(

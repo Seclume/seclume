@@ -796,7 +796,8 @@ the rest on it - templates, repositories, listener containers, caches:
 | `seclume.redis.url` | Spring Data Redis's `LettuceConnectionFactory` (standalone, Sentinel) | `RedisTemplate`, repositories, the cache |
 
 A password in Spring Boot's own settings for the same service - `spring.mongodb.password`,
-`spring.elasticsearch.password`, `spring.rabbitmq.password`, `spring.data.redis.password`, or a
+`spring.elasticsearch.password`, `spring.rabbitmq.password`, `spring.data.redis.password`,
+`spring.ldap.password` beside `seclume.ldap.url`, or a
 URI with a password in it - stops the application at start: it would be a `String` in the
 `Environment` for as long as the application runs, and it would not be used. Jedis is not offered
 for Spring Data Redis, which gives Jedis no socket factory; use Lettuce, or `SeclumeRedisSocketFactory`
@@ -1712,7 +1713,8 @@ seclume.ssl.bundles.mesh.spiffe=socket=unix:///run/spire/agent.sock&peer-ids=spi
 - **Settings:** `socket` (else `SPIFFE_ENDPOINT_SOCKET`; `unix://` only - a TCP Workload API
   is refused), `timeout-millis` (10 s), `peer-ids` - the SPIFFE IDs a peer may have, comma
   separated; without it any workload of the workload's own trust domain, and a federated
-  domain's only where `peer-ids` names it (a warning at start says so) - `name`, what it
+  domain's only where `peer-ids` names it (a warning at start says so); one that is there and
+  empty is refused - `name`, what it
   is listed as (else its SPIFFE ID; a Spring bundle's name), and `stream` (`true`).
 - **Served by Tomcat** as well: `seclume.server.ssl.bundle=mesh` with
   `seclume.server.ssl.client-auth=need` is mutual TLS between workloads on the embedded
@@ -1814,7 +1816,7 @@ SshClient client = SeclumeSsh.withIdentity(SshClient.setUpDefaultClient(),
   it reaches a socket.
 - **Spring Boot:** `seclume.ssh.key` makes a started `SshClient` bean.
   - Host keys are checked against `seclume.ssh.known-hosts`. An unknown server is refused
-    unless `seclume.ssh.allow-unknown-hosts=true`.
+    unless `seclume.ssh.allow-unknown-hosts=true`, which is named among the weakened settings.
   - With `seclume.sftp.host`, `.port` and `.user` there is also Spring Integration's
     `DefaultSftpSessionFactory` on that client.
 - **Tests:** they use SSHD's own SFTP server. Keys come from `ssh-keygen`, and each public key

@@ -2,6 +2,8 @@ package space.seclume.http;
 
 import java.util.Map;
 
+import space.seclume.internal.ClientUrl;
+
 /**
  * {@code auth=jwt}: {@code jwt-iss} (required - the app id, the service
  * account), {@code jwt-sub}, {@code jwt-aud}, {@code jwt-ttl} in seconds (300
@@ -43,8 +45,8 @@ final class JwtSettings {
         try {
             ttlSeconds = ttl == null ? 300 : Long.parseLong(ttl);
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("jwt-ttl is a number of seconds, not '" + ttl
-                    + "'", e);
+            throw new IllegalArgumentException("jwt-ttl is a number of seconds, not "
+                    + ClientUrl.shown(ttl));
         }
         if (ttlSeconds < 30 || ttlSeconds > 86_400) {
             throw new IllegalArgumentException("jwt-ttl is between 30 seconds and a day, not "

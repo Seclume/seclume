@@ -280,14 +280,21 @@ public final class SeclumeKeys {
         SeclumeKeyProvider.install();
         java.util.Set<String> peers = new java.util.LinkedHashSet<>();
         String named = options.get("peer-ids");
-        SpiffeKeyManager keys = spiffeKeyManager(options);
         if (named != null) {
             for (String id : named.split(",")) {
                 if (!id.isBlank()) {
                     peers.add(id.trim());
                 }
             }
+            if (peers.isEmpty()) {
+                // What a placeholder that resolved to nothing leaves. Taken for not given, it
+                // let the whole trust domain in where a few workloads were meant.
+                throw new IllegalArgumentException("peer-ids= names nobody - name the SPIFFE IDs "
+                        + "that may be a peer, or leave the option out for every workload of this "
+                        + "one's trust domain");
+            }
         }
+        SpiffeKeyManager keys = spiffeKeyManager(options);
         if (peers.isEmpty()) {
             // Not refused: a whole trust domain is how SPIFFE authorizes by
             // default. But it is a wide door, and it is said once, at start.

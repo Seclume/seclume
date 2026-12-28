@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
 
+import space.seclume.internal.ClientUrl;
 import space.seclume.internal.TrustChoice;
 import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
@@ -91,7 +92,7 @@ final class HttpSettings {
     }
 
     static HttpSettings of(String url) {
-        URI uri = URI.create(url);
+        URI uri = ClientUrl.of(url, "API");
         String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.ROOT);
         if (!scheme.equals("https")) {
             throw new IllegalArgumentException("an API URL begins with https://, not "
@@ -110,10 +111,11 @@ final class HttpSettings {
         String user = options.remove("user");
         String headerName = options.remove("header");
         String prefix = remove(options, "prefix", "");
-        int connectTimeout = number(remove(options, "connectTimeout", "10000"), "connectTimeout");
-        int timeout = number(remove(options, "timeout", "60000"), "timeout");
-        int maxIdle = number(remove(options, "maxIdle", "8"), "maxIdle");
-        int idleTimeout = number(remove(options, "idleTimeout", "30000"), "idleTimeout");
+        int connectTimeout = ClientUrl.number(options.remove("connectTimeout"), 10_000,
+                "connectTimeout");
+        int timeout = ClientUrl.number(options.remove("timeout"), 60_000, "timeout");
+        int maxIdle = ClientUrl.number(options.remove("maxIdle"), 8, "maxIdle");
+        int idleTimeout = ClientUrl.number(options.remove("idleTimeout"), 30_000, "idleTimeout");
 
         Auth auth = switch (authName.toLowerCase(Locale.ROOT)) {
             case "bearer" -> Auth.BEARER;
@@ -122,7 +124,8 @@ final class HttpSettings {
             case "oauth2" -> Auth.OAUTH2;
             case "jwt" -> Auth.JWT;
             default -> throw new IllegalArgumentException(
-                    "auth is bearer, basic, header, oauth2 or jwt, not '" + authName + "'");
+                    "auth is bearer, basic, header, oauth2 or jwt, not "
+                            + ClientUrl.shown(authName));
         };
         switch (auth) {
             case BASIC -> {
@@ -218,21 +221,6 @@ final class HttpSettings {
             }
         }
         return true;
-    }
-
-    private static int number(String text, String name) {
-        int value;
-        try {
-            value = Integer.parseInt(text);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(name + " is a number of 0 or more, not '"
-                    + text + "'", e);
-        }
-        if (value < 0) {
-            throw new IllegalArgumentException(name + " is a number of 0 or more, not '"
-                    + text + "'");
-        }
-        return value;
     }
 
     private static String remove(Map<String, String> options, String key, String otherwise) {

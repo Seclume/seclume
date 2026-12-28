@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 
+import space.seclume.internal.ClientUrl;
 import space.seclume.internal.Gssapi;
 import space.seclume.internal.TrustChoice;
 import space.seclume.internal.UrlOptions;
@@ -70,7 +71,7 @@ final class LdapSettings {
     }
 
     static LdapSettings of(String url) {
-        URI uri = URI.create(url);
+        URI uri = ClientUrl.of(url, "LDAP");
         String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.ROOT);
         if (!scheme.equals("ldaps") && !scheme.equals("ldap")) {
             throw new IllegalArgumentException("an LDAP URL begins with ldaps:// or ldap:// "
@@ -99,7 +100,7 @@ final class LdapSettings {
                 kerberos = true;
             } else if (!mode.equals("simple")) {
                 throw new IllegalArgumentException("authentication= is 'simple' or 'kerberos' "
-                        + "(GSSAPI), not '" + auth + "'");
+                        + "(GSSAPI), not " + ClientUrl.shown(auth));
             }
         }
         String user = options.remove("user");
@@ -128,8 +129,8 @@ final class LdapSettings {
             throw new IllegalArgumentException("serverSpn= cannot be blank: use e.g. "
                     + "serverSpn=ldap/ad.example.com");
         }
-        int connectTimeout = number(options.remove("connectTimeout"), 10_000, "connectTimeout");
-        int timeout = number(options.remove("timeout"), 60_000, "timeout");
+        int connectTimeout = ClientUrl.number(options.remove("connectTimeout"), 10_000, "connectTimeout");
+        int timeout = ClientUrl.number(options.remove("timeout"), 60_000, "timeout");
         TrustChoice.Choice trust = TrustChoice.take(options, "");
         String host = uri.getHost();
         int defaultPort = startTls ? 389 : 636;
@@ -170,22 +171,6 @@ final class LdapSettings {
     /** Percent-decoding that leaves a {@code +} alone - DNs have them. */
     private static String decode(String text) {
         return URLDecoder.decode(text.replace("+", "%2B"), StandardCharsets.UTF_8);
-    }
-
-    private static int number(String text, int otherwise, String name) {
-        if (text == null) {
-            return otherwise;
-        }
-        try {
-            int value = Integer.parseInt(text);
-            if (value >= 0) {
-                return value;
-            }
-        } catch (NumberFormatException e) {
-            // said below
-        }
-        throw new IllegalArgumentException(name + " is a number of 0 or more, not '" + text
-                + "'");
     }
 
     String authority() {

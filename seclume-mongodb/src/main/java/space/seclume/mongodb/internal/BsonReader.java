@@ -270,8 +270,9 @@ public final class BsonReader {
         return getDouble("ok", 0.0) == 1.0;
     }
 
+    /** The server's reason, fit for a message: a line break in it began a line of its own in the log. */
     public String errmsg() {
-        return getString("errmsg");
+        return space.seclume.internal.ServerText.printable(getString("errmsg"));
     }
 
     public int code() {

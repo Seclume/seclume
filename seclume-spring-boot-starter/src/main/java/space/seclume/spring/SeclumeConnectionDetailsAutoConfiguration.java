@@ -16,6 +16,7 @@ import org.springframework.context.annotation.Bean;
 
 import space.seclume.pool.PoolSettings;
 import space.seclume.pool.SeclumePool;
+import space.seclume.secret.NoSecretProvider;
 import space.seclume.secret.SecretProvider;
 
 /**
@@ -98,7 +99,7 @@ public class SeclumeConnectionDetailsAutoConfiguration {
                         + "names a secret provider in seclume.datasources"));
         DataSource source = SeclumeDataSources.forUrl("main",
                 SeclumeDataSources.withResultLimit("main", url, Runtime.getRuntime().maxMemory()),
-                details.getUsername(), new Given(details.getPassword()));
+                details.getUsername(), given(details.getPassword()));
         PoolSettings settings = new PoolSettings();
         settings.setName("seclume-main");
         return new SeclumePool(source, settings);
@@ -341,8 +342,22 @@ public class SeclumeConnectionDetailsAutoConfiguration {
         return question < 0 ? address : address.substring(0, question);
     }
 
+    /**
+     * The password of the details as a provider. They have none where the server asks for none -
+     * a PostgreSQL container with {@code trust} - and then each driver says so if it does ask.
+     */
+    static SecretProvider given(String password) {
+        return password == null ? NoSecretProvider.INSTANCE : new Given(password);
+    }
+
     /** The container's password, written into native memory for each login. */
     private record Given(String password) implements SecretProvider {
+
+        /** Not a record's own, which has every component in it. */
+        @Override
+        public String toString() {
+            return "the connection details' password";
+        }
 
         @Override
         public int maxSecretLength() {

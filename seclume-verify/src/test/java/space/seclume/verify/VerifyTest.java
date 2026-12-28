@@ -188,4 +188,25 @@ class VerifyTest {
             assertTrue(shown.contains("db"), shown);
         }
     }
+
+    /** Written as it is and not %-encoded: what is behind a & or a ? is the password still. */
+    @Test
+    void aPasswordWithASignOfTheUrlInItIsNotShownInPart() {
+        for (String url : new String[] {
+            "jdbc:postgresql://db/app?user=app&password=7&hunter2",
+            "jdbc:postgresql://db/app?password=7&hunter2&ssl=true",
+            "jdbc:mysql://(host=db,password=7?hunter2)/app",
+            "jdbc:sqlserver://db:1433;password=7?hunter2;encrypt=true",
+            "jdbc:oracle:thin:app/7?hunter2@//db:1521/app",
+            "jdbc:oracle:thin:app/hunter2?7@db:1521:app",
+            "jdbc:oracle:thin:app/7?hunter2?7@db:1521:app?user=app",
+            "jdbc:oracle:oci:app/7?hunter2@db"}) {
+            String shown = Verify.withoutSecrets(url);
+            assertFalse(shown.contains("hunter2"), shown);
+            assertTrue(shown.contains("db"), shown);
+        }
+        // What has a name is still there to be read, and so is an option without a value.
+        assertEquals("jdbc:seclume:postgresql://db/app?user=a@b&tls&provider=file",
+                Verify.withoutSecrets("jdbc:seclume:postgresql://db/app?user=a@b&tls&provider=file"));
+    }
 }

@@ -79,6 +79,17 @@ class TrustChoicePinTest {
         assertNull(of(URL + "#tlsPin=" + SOME), "a fragment is the pool's");
     }
 
+    /** The drivers take a # for a part of its value, and so what is behind it counts. */
+    @Test
+    void aPinBehindAHashIsNotDropped() throws Exception {
+        for (String url : new String[] {URL + "&user=app#1", URL + "&provider=file&path=/run/a#b"}) {
+            assertEquals(SOME, JdbcUrl.parse(url + "&tlsPin=" + SOME, null,
+                    "jdbc:seclume:postgresql:", 5432).options().get("tlsPin"), url);
+            assertNotNull(of(url + "&tlsPin=" + SOME).pin(), url);
+            assertEquals("/etc/ca.pem", of(url + "&tlsRootCert=/etc/ca.pem").rootCert(), url);
+        }
+    }
+
     /** There and empty is not the same as not there: a placeholder came to nothing. */
     @Test
     void anEmptyOneIsRefusedAndNotTakenForNone() {

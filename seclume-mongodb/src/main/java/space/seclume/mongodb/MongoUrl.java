@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
+import space.seclume.internal.ClientUrl;
 import space.seclume.internal.TrustChoice;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretProviders;
@@ -49,6 +50,10 @@ public record MongoUrl(String host, int port, String user, String authSource,
             "access-key-id", "db-user",
             "connecttimeout", "timeout", "sockettimeout", "transport"
     );
+
+    /** Options that would be the secret itself, in lower case. */
+    private static final Set<String> INLINE_SECRETS = Set.of("password", "passwd", "pwd", "pass",
+            "secret", "value", "token");
 
     /** {@code secret-tlsRootCert} and {@code secret-tlsPin}, in lower case. */
     private static final String SECRET_TRUST = "secret-tls";
@@ -109,7 +114,7 @@ public record MongoUrl(String host, int port, String user, String authSource,
                 firstHost = firstHostEntry.substring(1, closeBracket);
                 int colon = firstHostEntry.indexOf(':', closeBracket);
                 if (colon > 0) {
-                    firstPort = Integer.parseInt(firstHostEntry.substring(colon + 1));
+                    firstPort = port(firstHostEntry.substring(colon + 1));
                 }
             } else {
                 firstHost = firstHostEntry;
@@ -118,7 +123,7 @@ public record MongoUrl(String host, int port, String user, String authSource,
             int colon = firstHostEntry.lastIndexOf(':');
             if (colon > 0) {
                 firstHost = firstHostEntry.substring(0, colon);
-                firstPort = Integer.parseInt(firstHostEntry.substring(colon + 1));
+                firstPort = port(firstHostEntry.substring(colon + 1));
             } else {
                 firstHost = firstHostEntry;
             }
@@ -140,10 +145,12 @@ public record MongoUrl(String host, int port, String user, String authSource,
             }
         }
 
-        if (allOptions.containsKey("password") || allOptions.containsKey("secret")
-                || allOptions.containsKey("value")) {
-            throw new IllegalArgumentException(
-                    "a password in the URL is refused; use provider= and path= to keep the secret off the heap");
+        for (String key : allOptions.keySet()) {
+            // However it is spelt: any other went on into the driver's connection string.
+            if (INLINE_SECRETS.contains(key.toLowerCase(java.util.Locale.ROOT))) {
+                throw new IllegalArgumentException(
+                        "a password in the URL is refused; use provider= and path= to keep the secret off the heap");
+            }
         }
 
         String tlsVal = allOptions.get("tls");
@@ -174,18 +181,18 @@ public record MongoUrl(String host, int port, String user, String authSource,
 
         int connectTimeout = DEFAULT_CONNECT_TIMEOUT;
         if (allOptions.containsKey("connectTimeout")) {
-            connectTimeout = Integer.parseInt(allOptions.get("connectTimeout"));
+            connectTimeout = ClientUrl.number(allOptions.get("connectTimeout"), 0, "connectTimeout");
         } else if (allOptions.containsKey("connectTimeoutMS")) {
-            connectTimeout = Integer.parseInt(allOptions.get("connectTimeoutMS"));
+            connectTimeout = ClientUrl.number(allOptions.get("connectTimeoutMS"), 0, "connectTimeoutMS");
         }
 
         int timeout = 0;
         if (allOptions.containsKey("timeout")) {
-            timeout = Integer.parseInt(allOptions.get("timeout"));
+            timeout = ClientUrl.number(allOptions.get("timeout"), 0, "timeout");
         } else if (allOptions.containsKey("socketTimeout")) {
-            timeout = Integer.parseInt(allOptions.get("socketTimeout"));
+            timeout = ClientUrl.number(allOptions.get("socketTimeout"), 0, "socketTimeout");
         } else if (allOptions.containsKey("socketTimeoutMS")) {
-            timeout = Integer.parseInt(allOptions.get("socketTimeoutMS"));
+            timeout = ClientUrl.number(allOptions.get("socketTimeoutMS"), 0, "socketTimeoutMS");
         }
 
         TrustChoice.Choice trust = TrustChoice.of(allOptions);
@@ -405,6 +412,17 @@ public record MongoUrl(String host, int port, String user, String authSource,
     private static boolean isTrust(String key) {
         String name = space.seclume.internal.JdbcUrl.normalize(key);
         return name.equals("tlsrootcert") || name.equals("tlspin");
+    }
+
+    /** A port in the host list - not quoted: a password in front of a host can stand there. */
+    private static int port(String text) {
+        try {
+            return Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("the first host of the MongoDB URL has a port that "
+                    + "is no number - an option belongs behind the ?, and a / or ? in front of "
+                    + "the host is written as %2F or %3F");
+        }
     }
 
     private static String decode(String text) {

@@ -71,10 +71,16 @@ class ResultLimitDefaultTest {
                 "a key spelled as the drivers accept it is the limit");
     }
 
+    /**
+     * To the drivers a {@code #} is a character of a value: {@code maxResultBytes=268435456#x} is
+     * no number to them, and an option behind the sign is one.
+     */
     @Test
-    void aFragmentStaysAtTheEnd() {
-        assertEquals("jdbc:seclume:postgresql://db/app?user=u&maxResultBytes=268435456#x",
+    void aHashIsPartOfAValue() {
+        assertEquals("jdbc:seclume:postgresql://db/app?user=u#x&maxResultBytes=268435456",
                 SeclumeDataSources.withResultLimit("main",
                         "jdbc:seclume:postgresql://db/app?user=u#x", 4 * GB));
+        String own = "jdbc:seclume:postgresql://db/app?applicationName=a#b&maxResultBytes=0";
+        assertEquals(own, SeclumeDataSources.withResultLimit("main", own, 4 * GB));
     }
 }

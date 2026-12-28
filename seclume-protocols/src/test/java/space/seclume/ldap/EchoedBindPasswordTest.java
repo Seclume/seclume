@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 
 import javax.naming.NamingException;
 import javax.naming.directory.InitialDirContext;
+import javax.naming.ldap.InitialLdapContext;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
@@ -62,9 +63,37 @@ class EchoedBindPasswordTest {
         return value;
     }
 
-    @Test
-    void aBindPasswordTheServerRepeatsNeverReachesTheException(@TempDir Path directory)
+    /** Reads one request and answers it as a bind; whether the password was in it. */
+    private static boolean answerBind(InputStream in, OutputStream out, boolean refuse)
             throws Exception {
+        if (in.read() != 0x30) {
+            return false;
+        }
+        byte[] request = in.readNBytes(length(in));
+        int messageId = request[2] & 0xff;            // 02 01 <id>
+        byte[] text = (refuse ? "invalid credentials for '" + DECOY + "'" : "")
+                .getBytes(StandardCharsets.US_ASCII);
+        ByteArrayOutputStream op = new ByteArrayOutputStream();
+        op.writeBytes(new byte[] {0x0a, 0x01, (byte) (refuse ? 49 : 0), 0x04, 0x00, 0x04,
+            (byte) text.length});
+        op.writeBytes(text);
+        ByteArrayOutputStream message = new ByteArrayOutputStream();
+        message.writeBytes(new byte[] {0x02, 0x01, (byte) messageId, 0x61, (byte) op.size()});
+        message.writeBytes(op.toByteArray());
+        ByteArrayOutputStream whole = new ByteArrayOutputStream();
+        whole.write(0x30);
+        whole.write(message.size());
+        whole.writeBytes(message.toByteArray());
+        out.write(whole.toByteArray());                // in one record, as servers do
+        out.flush();
+        return new String(request, StandardCharsets.ISO_8859_1).contains(DECOY);
+    }
+
+    /** What a server and a client on one connection need: its certificate, and the password's file. */
+    private record Prepared(SSLContext context, Path certificate, Path password) {
+    }
+
+    private static Prepared prepare(Path directory) throws Exception {
         Path store = directory.resolve("server.p12");
         run(keytool().toString(), "-genkeypair", "-alias", "ldap", "-keyalg", "EC",
                 "-groupname", "secp256r1", "-dname", "CN=localhost", "-ext", "san=dns:localhost",
@@ -84,48 +113,85 @@ class EchoedBindPasswordTest {
         context.init(factory.getKeyManagers(), null, null);
         Path passwordFile = directory.resolve("password");
         Files.writeString(passwordFile, DECOY);
+        return new Prepared(context, certificate, passwordFile);
+    }
 
-        try (SSLServerSocket listener = (SSLServerSocket) context.getServerSocketFactory()
+    private static SeclumeLdap client(Prepared files, int port) {
+        return SeclumeLdap.of("ldaps://localhost:" + port
+                + "/dc=example,dc=org?user=cn=service,dc=example,dc=org"
+                + "&tlsRootCert=" + files.certificate().toString().replace('\\', '/')
+                + "&provider=file&path=" + files.password().toString().replace('\\', '/'));
+    }
+
+    @Test
+    void aBindPasswordTheServerRepeatsNeverReachesTheException(@TempDir Path directory)
+            throws Exception {
+        Prepared files = prepare(directory);
+        try (SSLServerSocket listener = (SSLServerSocket) files.context().getServerSocketFactory()
                 .createServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             listener.setSoTimeout(30_000);
             CompletableFuture<Boolean> passwordArrived = CompletableFuture.supplyAsync(() -> {
                 try (SSLSocket client = (SSLSocket) listener.accept()) {
                     InputStream in = client.getInputStream();
-                    OutputStream out = client.getOutputStream();
-                    if (in.read() != 0x30) {
-                        return false;
-                    }
-                    byte[] request = in.readNBytes(length(in));
-                    String seen = new String(request, StandardCharsets.ISO_8859_1);
-                    int messageId = request[2] & 0xff;            // 02 01 <id>
-                    byte[] text = ("invalid credentials for '" + DECOY + "'")
-                            .getBytes(StandardCharsets.US_ASCII);
-                    ByteArrayOutputStream op = new ByteArrayOutputStream();
-                    op.writeBytes(new byte[] {0x0a, 0x01, 49, 0x04, 0x00, 0x04, (byte) text.length});
-                    op.writeBytes(text);
-                    ByteArrayOutputStream message = new ByteArrayOutputStream();
-                    message.writeBytes(new byte[] {0x02, 0x01, (byte) messageId, 0x61,
-                        (byte) op.size()});
-                    message.writeBytes(op.toByteArray());
-                    out.write(0x30);
-                    out.write(message.size());
-                    out.write(message.toByteArray());
-                    out.flush();
+                    boolean arrived = answerBind(in, client.getOutputStream(), true);
                     in.read();                                     // until the client goes
-                    return seen.contains(DECOY);
+                    return arrived;
                 } catch (Exception e) {
                     throw new IllegalStateException(e);
                 }
             });
-            SeclumeLdap ldap = SeclumeLdap.of("ldaps://localhost:" + listener.getLocalPort()
-                    + "/dc=example,dc=org?user=cn=service,dc=example,dc=org"
-                    + "&tlsRootCert=" + certificate.toString().replace('\\', '/')
-                    + "&provider=file&path=" + passwordFile.toString().replace('\\', '/'));
+            SeclumeLdap ldap = client(files, listener.getLocalPort());
             NamingException refused = assertThrows(NamingException.class,
                     () -> SeclumeLdap.asService(() -> new InitialDirContext(ldap.environment()))
                             .close());
             assertTrue(passwordArrived.get(30, TimeUnit.SECONDS),
                     "the stand-in never got the password - the test would prove nothing");
+            java.io.StringWriter all = new java.io.StringWriter();
+            refused.printStackTrace(new java.io.PrintWriter(all));
+            assertFalse(all.toString().contains(DECOY),
+                    "the echoed bind password is in the exception: " + refused);
+            assertTrue(all.toString().contains("49"), "the result code went too: " + refused);
+        }
+    }
+
+    /**
+     * A context that binds once more on the connection it has. JNDI's reader waits for the next
+     * answer from the moment it took the last one: it was in its read before the second bind
+     * went out, and what it came back with was not looked at.
+     */
+    @Test
+    void norDoesOneRepeatedAfterALaterBindOnTheSameConnection(@TempDir Path directory)
+            throws Exception {
+        Prepared files = prepare(directory);
+        try (SSLServerSocket listener = (SSLServerSocket) files.context().getServerSocketFactory()
+                .createServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            listener.setSoTimeout(30_000);
+            CompletableFuture<Boolean> twice = CompletableFuture.supplyAsync(() -> {
+                try (SSLSocket client = (SSLSocket) listener.accept()) {
+                    InputStream in = client.getInputStream();
+                    boolean first = answerBind(in, client.getOutputStream(), false);
+                    boolean second = answerBind(in, client.getOutputStream(), true);
+                    in.read();                                     // until the client goes
+                    return first && second;
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            SeclumeLdap ldap = client(files, listener.getLocalPort());
+            InitialLdapContext context = SeclumeLdap.asService(
+                    () -> new InitialLdapContext(ldap.environment(), null));
+            NamingException refused;
+            try {
+                Thread.sleep(200);                                 // the reader is in its read again
+                refused = assertThrows(NamingException.class, () -> SeclumeLdap.asService(() -> {
+                    context.reconnect(null);
+                    return null;
+                }));
+            } finally {
+                context.close();
+            }
+            assertTrue(twice.get(30, TimeUnit.SECONDS),
+                    "the second bind was not on the same connection, or had no password");
             java.io.StringWriter all = new java.io.StringWriter();
             refused.printStackTrace(new java.io.PrintWriter(all));
             assertFalse(all.toString().contains(DECOY),

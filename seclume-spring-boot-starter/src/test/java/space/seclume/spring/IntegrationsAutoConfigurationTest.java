@@ -120,6 +120,16 @@ class IntegrationsAutoConfigurationTest {
             assertEquals("svc@example.com", source.getUserDn());
             assertTrue(source.getPassword().startsWith("seclume-ldap-binds-in-native-memory:"));
         }
+        // Spring Boot's own would be a String in the Environment, and is not used.
+        org.springframework.beans.factory.BeanCreationException refused = org.junit.jupiter.api
+                .Assertions.assertThrows(org.springframework.beans.factory.BeanCreationException.class,
+                        () -> context(SeclumeLdapAutoConfiguration.class,
+                                "seclume.ldap.url=ldaps://ad.example.com/dc=example,dc=com?user=svc"
+                                        + "&provider=file&path=" + password.toString()
+                                                .replace('\\', '/'),
+                                "spring.ldap.password=hunter2").close());
+        assertTrue(refused.getMostSpecificCause().getMessage()
+                .contains("spring.ldap.password is set"), refused.toString());
     }
 
     @Test

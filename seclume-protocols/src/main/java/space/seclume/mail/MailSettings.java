@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
 
+import space.seclume.internal.ClientUrl;
 import space.seclume.internal.TrustChoice;
 import space.seclume.internal.UrlOptions;
 import space.seclume.secret.SecretProvider;
@@ -99,7 +100,7 @@ final class MailSettings {
     }
 
     static MailSettings of(String url) {
-        URI uri = URI.create(url);
+        URI uri = ClientUrl.of(url, "mail");
         String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.ROOT);
         boolean implicitTls = scheme.endsWith("s");
         Protocol protocol = switch (implicitTls ? scheme.substring(0, scheme.length() - 1)
@@ -129,8 +130,9 @@ final class MailSettings {
         }
         String authName = options.remove("auth");
         String tlsMode = options.remove("tls");
-        int connectTimeout = Integer.parseInt(remove(options, "connectTimeout", "10000"));
-        int timeout = Integer.parseInt(remove(options, "timeout", "60000"));
+        int connectTimeout = ClientUrl.number(options.remove("connectTimeout"), 10_000,
+                "connectTimeout");
+        int timeout = ClientUrl.number(options.remove("timeout"), 60_000, "timeout");
         String ehlo = options.remove("ehlo");
         if (ehlo != null && (ehlo.isEmpty() || !ehlo.chars().allMatch(c -> c > 0x20 && c < 0x7f))) {
             // It is the whole argument of EHLO: one word of printable ASCII.
@@ -155,7 +157,7 @@ final class MailSettings {
                     startTls = false;
                 }
                 default -> throw new IllegalArgumentException(
-                        "tls is starttls or none, not '" + tlsMode + "'");
+                        "tls is starttls or none, not " + ClientUrl.shown(tlsMode));
             }
         }
         boolean encrypted = implicitTls || startTls;
@@ -170,7 +172,7 @@ final class MailSettings {
                 case "login" -> Auth.LOGIN;
                 case "xoauth2" -> Auth.XOAUTH2;
                 default -> throw new IllegalArgumentException(
-                        "auth is plain, login, xoauth2 or none, not '" + authName + "'");
+                        "auth is plain, login, xoauth2 or none, not " + ClientUrl.shown(authName));
             };
         }
         if (auth != Auth.NONE && user == null) {
@@ -253,11 +255,6 @@ final class MailSettings {
     /** {@code imaps} and so on - the scheme this was read from. */
     String scheme() {
         return protocol.scheme(implicitTls);
-    }
-
-    private static String remove(Map<String, String> options, String key, String otherwise) {
-        String value = options.remove(key);
-        return value == null ? otherwise : value;
     }
 
     private static String decode(String text) {

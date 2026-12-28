@@ -187,9 +187,9 @@ public class SeclumeLogRedactionAutoConfiguration {
         private void refreshAndPlan() {
             try {
                 masker.refresh();
-            } catch (RuntimeException e) {
-                // A reading that fails must not end the schedule: a fixed-delay
-                // task that throws is never run again.
+            } catch (RuntimeException | Error e) {
+                // A reading that fails must not end the schedule, and nor must one the JVM had
+                // no memory for: from then on no rotated secret was looked for.
                 System.getLogger(LogRedaction.class.getName()).log(System.Logger.Level.WARNING,
                         "seclume: reading the secrets to mask failed: " + e.getMessage());
             }

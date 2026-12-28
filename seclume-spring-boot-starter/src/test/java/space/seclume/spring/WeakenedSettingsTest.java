@@ -89,6 +89,26 @@ class WeakenedSettingsTest {
                                 "c", "jdbc:seclume:mysql://db/c?Allow-Cleartext-Over-Unverified-Tls=true"))));
     }
 
+    /** Each of these is said to be weakened where it is documented, and was not among them. */
+    @Test
+    void whatIsDocumentedAsWeakenedIsNamed() {
+        assertEquals(List.of("datasource a: allowPublicKeyRetrieval=true",
+                "seclume.ssh.allow-unknown-hosts=true"),
+                SeclumeWeakenedSettingsAutoConfiguration.weakened(
+                        Map.of("seclume.ssh.allow-unknown-hosts", "true")::get, name -> null,
+                        Map.of("a", "jdbc:seclume:mysql://db/a?allowPublicKeyRetrieval=true%20")));
+    }
+
+    /** For the drivers a # is a part of the value it stands in, and what is behind it counts. */
+    @Test
+    void whatStandsBehindAHashIsNamed() {
+        assertEquals(List.of("datasource a: tls not verify-full (off)"),
+                SeclumeWeakenedSettingsAutoConfiguration.weakened(name -> null, name -> null,
+                        new java.util.TreeMap<>(Map.of(
+                                "a", "jdbc:seclume:postgresql://db/a?user=app#1&tls=off&provider=file",
+                                "b", "jdbc:seclume:postgresql://db/b?tls=verify-full#usertcp"))));
+    }
+
     /** The opt-outs of the login checks, per data source and for the process. */
     @Test
     void theLoginOptOutsAreNamed() {

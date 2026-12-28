@@ -143,4 +143,24 @@ class MigrateNeverPrintsAPasswordTest {
         assertTrue(text.contains("jdbc:h2:"), text);
         assertFalse(text.contains("H2-Secret") || text.contains("H2-Se"), text);
     }
+
+    @Test
+    void anOraclePasswordWithAnAtSignAndNoQuotesIsNotTakenForTheServer() {
+        for (String url : List.of("jdbc:oracle:thin:app/7@Kv-Secret-1@//db:1521/shop",
+                "jdbc:oracle:thin:app/7@Kv-Secret-1@db:1521:shop",
+                "jdbc:oracle:thin:app/7@Kv-Secret-1?x@db:1521:shop",
+                "jdbc:oracle:thin:app/7@Kv-Secret-1?x@db:1521:shop?a=b",
+                "jdbc:oracle:thin:app/Kv-Secret-1@@db")) {
+            Result result = Migrate.translateUrl(url);
+            assertTrue(has(result, Level.NOT_TRANSLATED, "more than one @"), url);
+            assertEquals(List.of(), result.properties(), url);
+            assertNotPrinted(result, "Kv-Secret-1");
+        }
+        // In quotes it is the password's, and in an option it is the option's.
+        for (String url : List.of("jdbc:oracle:thin:app/\"7@x\"@//db:1521/shop",
+                "jdbc:oracle:thin:app/7@//db:1521/shop?a=x@y", "jdbc:oracle:thin:app/7@?a=x@y")) {
+            Result result = Migrate.translateUrl(url);
+            assertFalse(has(result, Level.NOT_TRANSLATED, "more than one @"), url);
+        }
+    }
 }

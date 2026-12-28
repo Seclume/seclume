@@ -18,4 +18,16 @@ class PrintPinTest {
         assertEquals("jdbc:seclume:oracle://h/x?user=u&tls=require#usertcp",
                 Verify.uncheckedTls("jdbc:seclume:oracle://h/x?user=u#usertcp"));
     }
+
+    /** A # in a value is the value's: what stood behind it was put behind tls=require as one word. */
+    @Test
+    void aHashInAValueEndsNoUrl() {
+        assertEquals("jdbc:seclume:postgresql://h/db?user=app#1&provider=file&path=/p&tls=require",
+                Verify.uncheckedTls("jdbc:seclume:postgresql://h/db?user=app#1&tlsPin=sha256/AAAA"
+                        + "&provider=file&path=/p"));
+        assertEquals("jdbc:seclume:postgresql://h/db#1?user=u&tls=require",
+                Verify.uncheckedTls("jdbc:seclume:postgresql://h/db#1?user=u"));
+        assertEquals("jdbc:seclume:postgresql://h/db?tls=require#1",
+                Verify.uncheckedTls("jdbc:seclume:postgresql://h/db#1"));
+    }
 }

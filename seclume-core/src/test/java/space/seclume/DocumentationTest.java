@@ -73,7 +73,7 @@ class DocumentationTest {
     private static Set<String> providerKinds(Path root) throws IOException {
         String factory = read(root.resolve(
                 "seclume-core/src/main/java/space/seclume/secret/SecretProviders.java"));
-        int from = factory.indexOf("\"unknown secret provider '\"");
+        int from = factory.indexOf("\"unknown secret provider - known are ");
         assertTrue(from > 0, "SecretProviders no longer lists its providers in its refusal");
         String list = factory.substring(factory.indexOf("known are", from),
                 factory.indexOf(");", from)).replaceAll("\"\\s*\\+\\s*\"", "")

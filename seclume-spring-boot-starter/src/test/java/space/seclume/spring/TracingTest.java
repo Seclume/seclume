@@ -175,6 +175,18 @@ class TracingTest {
         assertEquals("SELECT", SeclumeTracing.summaryOf("select ?"));
         assertEquals("SELECT", SeclumeTracing.summaryOf("select * from (select ?) x"));
         assertEquals("WITH", SeclumeTracing.summaryOf("with r as (select ?) select * from r"));
+        assertEquals("SELECT Orders_1", SeclumeTracing.summaryOf("SELECT *  FROM  Orders_1"));
+        assertEquals("SELECT", SeclumeTracing.summaryOf("select * from "));
+        assertEquals("UPDATE", SeclumeTracing.summaryOf("update"));
+        assertEquals("STATEMENT", SeclumeTracing.summaryOf(null));
+    }
+
+    /** A Turkish column name: lower-cased it is longer, and the statement ended in an exception. */
+    @Test
+    void aNameThatGrowsWhenLowerCasedIsNoFailure() {
+        assertEquals("SELECT t", SeclumeTracing.summaryOf("select ad as \"\u0130sim\" from t"));
+        assertEquals("SELECT \u0130ller", SeclumeTracing.summaryOf(
+                "select \"\u0130\", \"\u0130\" from \"\u0130ller\" where x = ?"));
     }
 
     /** The operation, whatever the statement was. */

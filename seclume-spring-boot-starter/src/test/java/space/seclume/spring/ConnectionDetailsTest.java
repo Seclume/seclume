@@ -307,4 +307,17 @@ class ConnectionDetailsTest {
             assertEquals(vendor[1], lost.toString(), vendor[0]);
         }
     }
+
+    /** A PostgreSQL container with trust has no password: the start failed at its null. */
+    @Test
+    void detailsWithoutAPasswordAreALoginWithoutOne() {
+        assertTrue(space.seclume.secret.NoSecretProvider.isNone(
+                SeclumeConnectionDetailsAutoConfiguration.given(null)));
+        try (space.seclume.secret.SecretScope secret = space.seclume.secret.SecretScope.fromProvider(
+                SeclumeConnectionDetailsAutoConfiguration.given("zl\u00e4Qx"))) {
+            assertEquals(6, secret.length());
+        }
+        assertFalse(SeclumeConnectionDetailsAutoConfiguration.given("zl\u00e4Qx").toString()
+                .contains("Qx"), "a record shows what it holds");
+    }
 }

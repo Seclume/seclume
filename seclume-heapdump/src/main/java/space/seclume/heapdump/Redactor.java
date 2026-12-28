@@ -1055,19 +1055,75 @@ public final class Redactor {
      * {@code xoxb-}. All of it is ASCII: discovery matches nothing else.
      *
      * <p>Searched for in one pass however many there are: a two-byte prefix
-     * filter, then the four-byte prefix, then the whole pattern.
+     * filter, then the four-byte prefix, then those that begin with it ({@link Alike}).
      */
     static final class Echoes {
 
         private final long[] firstTwo = new long[65536 / 64];
-        private final Map<Integer, List<Needle.Pattern>> byPrefix = new HashMap<>();
+        private final Map<Integer, Alike> byPrefix = new HashMap<>();
         private final int longest;
 
+        /**
+         * The patterns that begin with the same four bytes, in the order of their bytes. The tokens
+         * of one issuer are all of them alike for forty characters and more, and each place was
+         * compared with every one: 32 000 took 38 seconds, twice as many four times that.
+         *
+         * <p>Whatever of them stands at a place begins the bytes there, and so it also begins the
+         * last pattern that is not behind those bytes: it is that one, or one of those that one
+         * begins with.
+         */
+        private static final class Alike {
+
+            private final Needle.Pattern[] sorted;
+            /** The longest other pattern each one begins with, or -1. */
+            private final int[] within;
+
+            Alike(List<Needle.Pattern> patterns) {
+                sorted = patterns.toArray(Needle.Pattern[]::new);
+                Arrays.sort(sorted, (a, b) -> Arrays.compareUnsigned(a.bytes(), b.bytes()));
+                within = new int[sorted.length];
+                for (int i = 0; i < sorted.length; i++) {
+                    byte[] one = sorted[i].bytes();
+                    int before = i - 1;
+                    while (before >= 0 && !begins(before, one, 0, one.length)) {
+                        before = within[before];
+                    }
+                    within[i] = before;
+                }
+            }
+
+            private boolean begins(int pattern, byte[] data, int at, int end) {
+                byte[] p = sorted[pattern].bytes();
+                return at + p.length <= end && Arrays.equals(data, at, at + p.length, p, 0, p.length);
+            }
+
+            /** The longest pattern that stands at {@code at} of {@code data}, or -1. */
+            int longestAt(byte[] data, int at, int end) {
+                int low = 0;
+                int high = sorted.length;
+                while (low < high) {
+                    int middle = (low + high) >>> 1;
+                    byte[] p = sorted[middle].bytes();
+                    if (Arrays.compareUnsigned(p, 0, p.length, data, at, end) <= 0) {
+                        low = middle + 1;
+                    } else {
+                        high = middle;
+                    }
+                }
+                int found = low - 1;
+                while (found >= 0 && !begins(found, data, at, end)) {
+                    found = within[found];
+                }
+                return found;
+            }
+        }
+
         private Echoes(Set<ByteBuffer> wholes, Set<ByteBuffer> pieces) {
+            Map<Integer, List<Needle.Pattern>> all = new HashMap<>();
             int most = 0;
             for (ByteBuffer value : wholes) {
                 byte[] ascii = bytes(value);
-                most = Math.max(most, addText(ascii));
+                most = Math.max(most, addText(ascii, all));
                 // Every encoding a named secret is looked for in: an URL's
                 // password lies in Basic base64("app:" + password) too, at
                 // whatever offset "app:" leaves it, and a token as URL-safe
@@ -1082,15 +1138,16 @@ public final class Redactor {
                         continue;                          // the plain forms: addText's
                     }
                     most = Math.max(most, register(new Needle.Pattern(label, pattern,
-                            Fill.of(label))));
+                            Fill.of(label)), all));
                 }
             }
             for (ByteBuffer piece : pieces) {
                 if (!wholes.contains(piece)) {
-                    most = Math.max(most, addText(bytes(piece)));
+                    most = Math.max(most, addText(bytes(piece), all));
                 }
             }
             longest = most;
+            all.forEach((prefix, patterns) -> byPrefix.put(prefix, new Alike(patterns)));
         }
 
         /** The echoes of {@code found} in {@code dump}, or {@code null} if there are none to look for. */
@@ -1194,23 +1251,23 @@ public final class Redactor {
             return out;
         }
 
-        private int addText(byte[] ascii) {
+        private int addText(byte[] ascii, Map<Integer, List<Needle.Pattern>> all) {
             byte[] be = new byte[2 * ascii.length];
             byte[] le = new byte[2 * ascii.length];
             for (int i = 0; i < ascii.length; i++) {
                 be[2 * i + 1] = ascii[i];
                 le[2 * i] = ascii[i];
             }
-            register(new Needle.Pattern("ASCII", ascii, Fill.ASCII));
-            register(new Needle.Pattern("UTF-16BE", be, Fill.UTF16_BE));
-            return register(new Needle.Pattern("UTF-16LE", le, Fill.UTF16_LE));
+            register(new Needle.Pattern("ASCII", ascii, Fill.ASCII), all);
+            register(new Needle.Pattern("UTF-16BE", be, Fill.UTF16_BE), all);
+            return register(new Needle.Pattern("UTF-16LE", le, Fill.UTF16_LE), all);
         }
 
-        private int register(Needle.Pattern pattern) {
+        private int register(Needle.Pattern pattern, Map<Integer, List<Needle.Pattern>> all) {
             byte[] p = pattern.bytes();
             int two = ((p[0] & 0xff) << 8) | (p[1] & 0xff);
             firstTwo[two >>> 6] |= 1L << (two & 63);
-            byPrefix.computeIfAbsent(prefix4(p, 0), k -> new ArrayList<>()).add(pattern);
+            all.computeIfAbsent(prefix4(p, 0), k -> new ArrayList<>()).add(pattern);
             return p.length;
         }
 
@@ -1228,17 +1285,15 @@ public final class Redactor {
                     if ((firstTwo[two >>> 6] & (1L << (two & 63))) == 0) {
                         continue;
                     }
-                    List<Needle.Pattern> candidates = byPrefix.get(prefix4(window, i));
-                    if (candidates == null) {
+                    Alike alike = byPrefix.get(prefix4(window, i));
+                    if (alike == null) {
                         continue;
                     }
-                    for (Needle.Pattern pattern : candidates) {
-                        byte[] p = pattern.bytes();
-                        if (i + p.length <= length
-                                && Arrays.equals(window, i, i + p.length, p, 0, p.length)) {
-                            add(regions, new Region(start + i, p.length, pattern.fill()));
-                            count[0]++;
-                        }
+                    for (int at = alike.longestAt(window, i, length); at >= 0;
+                            at = alike.within[at]) {
+                        Needle.Pattern pattern = alike.sorted[at];
+                        add(regions, new Region(start + i, pattern.bytes().length, pattern.fill()));
+                        count[0]++;
                     }
                 }
             });

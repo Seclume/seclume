@@ -58,6 +58,24 @@ class ProviderTest {
                 SeclumeConnectionFactoryProvider.checkedOptions("fetchSize=500&maxResultRows=10"));
     }
 
+    /** Nor what a provider asks where: a signed request went to the endpoint a string named. */
+    @Test
+    void optionsCannotSetWhatASecretProviderReads() {
+        for (String smuggled : new String[] {"endpoint=evil.example", "address=https://evil.example",
+            "Auth-Method=aws", "secretId=other", "max-length=9", "tokenProvider=process",
+            "token-path=/x", "awsCredentials=instance", "clientKeyPath=/x", "columnMasterKey-path=/x",
+            "fetchSize=500&socket=/x"}) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> SeclumeConnectionFactoryProvider.checkedOptions(smuggled), smuggled);
+            assertTrue(refused.getMessage().startsWith("options may not set "), refused.getMessage());
+        }
+        for (String tuning : new String[] {"statementCacheSize=9", "targetServerType=primary",
+            "maxResultBytes=1000", "keepAlive=true"}) {
+            org.junit.jupiter.api.Assertions.assertEquals(tuning,
+                    SeclumeConnectionFactoryProvider.checkedOptions(tuning));
+        }
+    }
+
     private static ConnectionFactoryOptions with(String more) {
         return ConnectionFactoryOptions.parse("r2dbc:seclume:postgresql://svc@db.example/app?"
                 + "provider=file&path=/run/s" + more);

@@ -64,10 +64,12 @@ record SearchUrl(List<Host> hosts, String pathPrefix, String authorization, Stri
             try {
                 port = colon < 0 ? 9200 : Integer.parseInt(one.substring(colon + 1));
             } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("not a port in '" + one + "'", e);
+                throw new IllegalArgumentException("one of the hosts in the URL has a port that is no "
+                        + "number - an option belongs behind the ?");
             }
             if (name.isEmpty() || port <= 0 || port > 65_535) {
-                throw new IllegalArgumentException("not a host and port: '" + one + "'");
+                throw new IllegalArgumentException("one of the hosts in the URL is none, or its port "
+                        + "is not between 1 and 65535");
             }
             hosts.add(new Host(name, port));
         }
