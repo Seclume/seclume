@@ -10,6 +10,10 @@ Everything merged since the last release, in full - each pull request adds its e
 - **A value that does not fit is refused** (`22003`): `getLong` of a binary float past the longs on MySQL and Oracle. It was
   `Long.MAX_VALUE`, and 0 for Oracle's NaN.
 - **An output parameter read with a calendar is in the calendar's zone**, as a column is. The calendar was left aside.
+- **SQL Server and Oracle bind `setTimestamp` with a calendar as a local timestamp.** Comparing
+  with a column without a zone now uses the same fields as storing the value. For a column with a
+  zone use `setObject` with an `OffsetDateTime` to preserve the instant. Otherwise the server applies
+  its conversion from a local timestamp.
 - **A `java.sql.Date` before Christ is what it says.** PostgreSQL and Oracle were sent one of the year 44 for one of 44 BC and
   stored it. SQL Server and MySQL have no such days, and were sent the wrong one as well. The one's driver refuses it now,
   the other's server does, in its strict mode.

@@ -1606,6 +1606,7 @@ St. John's and in Turkish: nothing.
 | # | Component | Finding | Severity |
 |---|---|---|---|
 | 1 | PostgreSQL | `setTimestamp(i, value, calendar)` stored another time in a `timestamp` column, and looked for another, whenever the session's zone was not the calendar's. The type said with a parameter since round 24 made the server convert what it had taken as it stood. Not in a release. | high |
+| 1a | SQL Server and Oracle | A timestamp with a calendar did not match the same local fields in a column without a zone. Both real servers returned zero matches before #458 and one afterwards. | medium |
 | 2 | PostgreSQL | A `Timestamp` before October 1582, `0001-01-01` for one, ended the connection and its transaction as it was sent. | medium |
 | 3 | All four drivers | A `java.sql.Date` before Christ was sent as one after: the JDK's `toLocalDate` leaves out the era. PostgreSQL and Oracle stored it. | medium |
 | 4 | SQL Server | `getBoolean` was true for `N`, `no` and `FALSE`, and not for 0.5. | medium |
@@ -1639,9 +1640,6 @@ writing dates and decimals as text. pgjdbc asks for them in binary.
 
 ### Open
 
-- SQL Server and Oracle are sent `setTimestamp` with a calendar as a type with an offset. A column without one takes the
-  calendar's clock, which is right; a comparison with such a column is made with the offset, on Oracle in the session's
-  zone. By the documentation of both, not run here.
 - `setTime` without a calendar goes to a `timetz` without an offset and gets the session's of today: an hour beside what
   `getTime` reads in summer.
 

@@ -23,7 +23,7 @@ import space.seclume.oracle.net.TtcBinds;
  * <p>JDBC's question mark becomes {@code :1}, {@code :2} and so on; see
  * {@link OraSqlRewriter} for why that is a read and not a replace.
  */
-final class OraPreparedStatement extends OraStatement implements ParameterSetters,
+final class OraPreparedStatement extends OraStatement implements ParameterSetters.LocalTimestamps,
         space.seclume.SensitiveParameters {
 
     private final String originalSql;
