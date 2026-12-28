@@ -214,8 +214,8 @@ final class SeclumeSigV4Signer implements HttpSigner<AwsCredentialsIdentity> {
         if (presign) {
             java.time.Duration expires = request.requireProperty(
                     AwsV4FamilyHttpSigner.EXPIRATION_DURATION, java.time.Duration.ofMinutes(15));
-            payloadHash = signsPayload(request) && payload != null ? sha256Hex(payload)
-                    : UNSIGNED_PAYLOAD;
+            payloadHash = !signsPayload(request) ? UNSIGNED_PAYLOAD
+                    : payload == null ? AwsSigV4.EMPTY_PAYLOAD : sha256Hex(payload);
             TreeMap<String, String> signedNames = canonicalHeaders(builder.build().headers());
             if (asymmetric) {
                 builder.putRawQueryParameter("X-Amz-Region-Set", region);

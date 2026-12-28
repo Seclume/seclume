@@ -250,6 +250,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **`getAsciiStream` has a `?` for a character outside of Latin-1.** It had the low byte of its number: a line feed for one, a
   quote for another.
 
+- AWS presigning now uses the SDK's empty payload hash for a request without
+  a body when payload signing is enabled.
 - A failed AWS role refresh can reuse cached credentials only until they expire, even
   during the retry delay. Empty or expired answers cannot replace a valid key, and a
   delayed refresh cannot overwrite newer credentials. `AwsInstanceRoleRefreshTest`.

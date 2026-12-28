@@ -1679,6 +1679,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 12 | Log masking | An `OutOfMemoryError` at one reading ended the schedule: no rotated secret was looked for after it. | low |
 | 13 | Mail, LDAP, MongoDB | A line break in what a server says began a line of its own in the log. | low |
 | 14 | MONGODB-AWS | The host a server names was signed with whatever was in it, line breaks included. | low |
+| 14b | AWS | With payload signing enabled a presigned GET without a body disagreed with the SDK (#463). | low |
 | 15 | Starter | No pool for a container without a password (PostgreSQL with `trust`), and none for a URL with a `#`: the limit on results was put in front of it. | low |
 | 16 | Starter | `allowPublicKeyRetrieval=true`, documented as weakened, was not named at the start, nor was `seclume.ssh.allow-unknown-hosts=true`. | low |
 
@@ -1699,8 +1700,7 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
   Reactor was not here.
 - **AWS:** S3 and STS may answer a wrong signature with the request they had, the session token in it.
   `SessionTokenSocket` does not search answers.
-- **AWS:** endpoints outside of `amazonaws.com` (China, the European Sovereign Cloud) have to be named. A presigned request
-  that signs its payload and has none is signed as `UNSIGNED-PAYLOAD`.
+- **AWS:** endpoints outside of `amazonaws.com` (China, the European Sovereign Cloud) have to be named.
 - **Jedis:** `SeclumeRedisSocketFactory` has the password's length on the heap, and quotes Redis' answer as it comes.
 - **Refused URLs:** what stands behind a `&`, `;`, `,` or `)` of a password that is not escaped is still shown by the drivers. An
   option without a value looks the same, and those are shown on purpose.
