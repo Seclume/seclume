@@ -738,6 +738,9 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Starter: `allowPublicKeyRetrieval=true` and `seclume.ssh.allow-unknown-hosts=true` are named among the weakened
   settings.** The first was documented so.
 
+- JDBC hides a bare option and everything after it when it could continue
+  an unescaped password in a refused URL.
+
 ## Secret manager
 
 - **Its own CA, or its key: `secret-tlsRootCert` and `secret-tlsPin`.** The database's `tlsRootCert` holds for the

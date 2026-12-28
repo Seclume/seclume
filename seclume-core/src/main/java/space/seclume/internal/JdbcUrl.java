@@ -364,6 +364,7 @@ public final class JdbcUrl {
         boolean[] hidden = new boolean[url.length()];
         hideLoginPassword(url, hidden);
         hideValues(url, hidden);
+        hideAmbiguousPasswordTail(url, hidden);
         StringBuilder out = new StringBuilder(url.length());
         for (int i = 0; i < url.length(); i++) {
             if (!hidden[i]) {
@@ -562,6 +563,50 @@ public final class JdbcUrl {
                 hideQueryValues(url, q + 1, hidden);
                 return;
             }
+        }
+    }
+
+    /**
+     * A bare flag following a password looks exactly like its unescaped tail.
+     * Keep a following name=value option or the end of a host descriptor.
+     * Where that structure is missing, stop showing the URL at the password.
+     */
+    private static void hideAmbiguousPasswordTail(String url, boolean[] hidden) {
+        int n = url.length();
+        for (int i = 0; i < n; i++) {
+            if (url.charAt(i) != '=' || hidden[i]) {
+                continue;
+            }
+            if (!url.regionMatches(true, i - 8, "password", 0, 8)
+                    && !url.regionMatches(true, i - 6, "passwd", 0, 6)
+                    && !url.regionMatches(true, i - 4, "pass", 0, 4)
+                    && !url.regionMatches(true, i - 3, "pwd", 0, 3)) {
+                continue;
+            }
+            int end = i + 1;
+            while (end < n && hidden[end]) {
+                end++;
+            }
+            if (end == n) {
+                return;
+            }
+            if (url.charAt(end) == ')') {
+                if (end + 1 == n || "()/,?".indexOf(url.charAt(end + 1)) >= 0) {
+                    continue;
+                }
+            } else if ("&;,".indexOf(url.charAt(end)) >= 0) {
+                int next = end + 1;
+                while (next < n && "&;,()=".indexOf(url.charAt(next)) < 0) {
+                    next++;
+                }
+                if (next > end + 1 && next < n && url.charAt(next) == '=') {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+            java.util.Arrays.fill(hidden, end, n, true);
+            return;
         }
     }
 

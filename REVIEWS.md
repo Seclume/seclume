@@ -1678,6 +1678,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 11 | `seclume-verify`, all drivers | A password not escaped in a vendor's URL was printed from its own `@` (Oracle), `&` or `?` on. | low |
 | 12 | Log masking | An `OutOfMemoryError` at one reading ended the schedule: no rotated secret was looked for after it. | low |
 | 13 | Mail, LDAP, MongoDB | A line break in what a server says began a line of its own in the log. | low |
+| 13a | JDBC | On a refused URL, an ambiguous flag after a password could be part of the password. The diagnostic now stops there (#466). | low |
 | 14 | MONGODB-AWS | The host a server names was signed with whatever was in it, line breaks included. | low |
 | 15 | Starter | No pool for a container without a password (PostgreSQL with `trust`), and none for a URL with a `#`: the limit on results was put in front of it. | low |
 | 16 | Starter | `allowPublicKeyRetrieval=true`, documented as weakened, was not named at the start, nor was `seclume.ssh.allow-unknown-hosts=true`. | low |
@@ -1702,8 +1703,7 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
 - **AWS:** endpoints outside of `amazonaws.com` (China, the European Sovereign Cloud) have to be named. A presigned request
   that signs its payload and has none is signed as `UNSIGNED-PAYLOAD`.
 - **Jedis:** `SeclumeRedisSocketFactory` has the password's length on the heap, and quotes Redis' answer as it comes.
-- **Refused URLs:** what stands behind a `&`, `;`, `,` or `)` of a password that is not escaped is still shown by the drivers. An
-  option without a value looks the same, and those are shown on purpose.
+- **Refused URLs:** a fragment that itself looks like a complete name=value option is ambiguous. JDBC still shows option names.
 - **MongoDB:** a misspelt option (`tlsPinn=`) goes to the driver, which only warns.
 - **Kafka:** a consumer whose key deserializer is not wrapped reads the values of records without a key under any key.
 
