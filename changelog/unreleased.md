@@ -946,6 +946,9 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Build
 
+- The framework table shows a class with zero tests as unverified. When several test reports
+  describe the same cell, their counts are combined so that every failure remains visible.
+
 - The CI tools' axios is pinned to 1.22.0 (GHSA-26pv-57r2-4g6r, a request sent past a slash-only base URL). It comes
   with Azure's storage emulator, which only seclume's own tests start; nothing of it ships.
 - **Mutation testing takes over fewer earlier results.** Where the tests can load classes by a name made at run

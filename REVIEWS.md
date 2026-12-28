@@ -1723,6 +1723,12 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
 - No broker, mail server, directory, cloud or cluster was run. The clients spoke to scripts.
 - Micronaut, Quarkus, Helidon, JPA and `seclume-heapcheck` were not read in this round.
 
+### Follow-up on 28 December 2026
+
+- **Framework matrix, medium (#471).** A class with zero tests appeared as verified. When
+  multiple reports mapped to one cell, a passing report could hide another report's failure.
+  The tests cover an empty class and two reports in different packages for the same cell.
+
 ## The next review
 
 ### Earlier backlog
