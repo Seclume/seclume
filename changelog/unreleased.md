@@ -292,6 +292,8 @@ Everything merged since the last release, in full - each pull request adds its e
   a moment failed every request. Past its end it is not sent any more, however recently the endpoint was asked.
 - **`--discover` is much faster on text with addresses in it**: 0.3 instead of 28 seconds for 4 MB of JSON, and no text can hold it up
   for minutes. Long tokens are found whole in two-byte strings too.
+- Cancelling an R2DBC connection request while its timeout settings are being applied now returns
+  the connection to the pool. The subscriber never received it and could not close it.
 - **R2DBC: the result of a statement whose caller has given up is closed**, writes that return rows have a count, and
   comments within comments, `]]` and `$` or `#` in names are read as the servers read them.
 - **Mail: a message the server refuses at `DATA` no longer spoils the ones after it** on that connection, and an IMAP `IDLE`
