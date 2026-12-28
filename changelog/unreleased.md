@@ -869,6 +869,9 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Performance
 
+- R2DBC determines whether a script contains multiple statements without copying the rest
+  of the script after each semicolon. Allocation now grows linearly for this check.
+
 - **Connections that were opened together are not all replaced together.** With one lifetime for all, a pool of twenty logged
   in twenty times within the same second, every half an hour, each with its call to the secret source. Each lives up to a
   fortieth less than `maxLifetime` now, a share of its own.

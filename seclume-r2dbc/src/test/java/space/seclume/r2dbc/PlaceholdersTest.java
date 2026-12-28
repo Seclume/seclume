@@ -14,6 +14,23 @@ import space.seclume.r2dbc.Placeholders.Dialect;
 class PlaceholdersTest {
 
     @Test
+    void aLongScriptDoesNotCopyTheRestOfTheTextAtEverySemicolon() {
+        String script = "select 1;".repeat(12_000) + "select $1;   ";
+        var bean = java.lang.management.ManagementFactory.getThreadMXBean();
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                bean instanceof com.sun.management.ThreadMXBean memory
+                        && memory.isThreadAllocatedMemoryEnabled());
+        var memory = (com.sun.management.ThreadMXBean) bean;
+        Placeholders.parse("select 0; select $1", Dialect.POSTGRESQL);
+        long start = memory.getCurrentThreadAllocatedBytes();
+        var parsed = Placeholders.parse(script, Dialect.POSTGRESQL);
+        long bytes = memory.getCurrentThreadAllocatedBytes() - start;
+        org.junit.jupiter.api.Assertions.assertTrue(parsed.compound());
+        assertEquals(1, parsed.count());
+        org.junit.jupiter.api.Assertions.assertTrue(bytes < 64L * script.length(), "allocated " + bytes);
+    }
+
+    @Test
     void postgresNumbersAreBoundByNumberNotByOrder() {
         Placeholders.Parsed parsed = Placeholders.parse(
                 "select * from t where b = $2 and a = $1 or a2 = $1", Dialect.POSTGRESQL);
