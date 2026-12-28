@@ -1637,7 +1637,9 @@ As fast or faster: one row by its key, a batch of 1000 inserts, MySQL's rows. Sl
 large results, 1.2 to 1.4 times, and `timestamptz` as an `OffsetDateTime`, 2.0 times: nearly all of it is the server
 writing dates and decimals as text. pgjdbc asks for them in binary.
 
-### Open
+### Open at the end of round 25
+
+The follow-up below tracks the real-server checks in #457 and #458.
 
 - SQL Server and Oracle are sent `setTimestamp` with a calendar as a type with an offset. A column without one takes the
   calendar's clock, which is right; a comparison with such a column is made with the offset, on Oracle in the session's
@@ -1690,7 +1692,9 @@ Spring, `r2dbc-spi` and the Kubernetes client, which this machine did not have; 
 Redacting a heap dump looks for further places of every token found. Tokens of one issuer begin alike, and each was compared
 with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1.2 s.
 
-### Open
+### Open at the end of round 26
+
+See the follow-up below for the status of the separate pull requests.
 
 - **LDAP with Kerberos:** a second bind on a connection. JNDI's reader can take the server's answer; the login then ends
   with its time limit only, and with `timeout=0` never.
@@ -1724,6 +1728,36 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
 - Micronaut, Quarkus, Helidon, JPA and `seclume-heapcheck` were not read in this round.
 
 ## The next review
+
+### Follow-up to rounds 25 and 26, 28 December 2026
+
+These are pull requests with local regression tests. Their links track the status of CI and merge.
+
+| Area | Work |
+|---|---|
+| JDBC | PostgreSQL time offset (#457), calendar comparisons on Oracle and SQL Server (#458), JDBC URL diagnostics (#466) and a three-zone PostgreSQL CI check (#467) |
+| LDAP and R2DBC | Repeated bind (#454), cancellation while applying timeouts (#455), repeated LOB bindings (#456) and placeholder parsing (#459) |
+| Cloud and clients | AWS response handling (#462), presigning (#463), regional endpoints (#472), Jedis diagnostics (#464) and MongoDB URL options (#465) |
+| MongoDB driver | Bulk results (#468), change stream checkpoints (#469) and reactive cursor demand (#470) |
+| Diagnostics and testing | Listener failures (#460), Gson escapes (#461), framework counts (#471), Windows fixture paths (#473) and JFR event order (#474) |
+
+The MongoDB tests ran against a local three-member replica set, including session hand-off,
+change streams and the reactive API. The code review sampled server selection, pooling,
+session lifecycle and message handling. The generated reactive forwarding methods were
+compared with their synchronous targets. The starter checks covered data sources, pool
+metrics, CBOM and CRaC registration. The PostgreSQL checks included Helidon SE, Helidon MP
+and Quarkus. The JPA converters, migration and framework reporting tests ran locally.
+
+### Open
+
+- Kafka record binding still depends on the consumer's key deserializer configuration.
+  Verify the keyless case with a real consumer before changing compatibility behaviour.
+- Check the lifetime of a pooled logical session released while a MongoDB topology closes.
+  The hand-off tests do not establish the outcome of this interleaving.
+- Verify certificate gauge updates across a live renewal and the full checkpoint and restore
+  lifecycle. Registration alone does not establish either.
+- Repeat the skipped heap-check tests on their supported platform. Exercise the remaining
+  Quarkus database combinations with their fixtures. AWS endpoint tests used no live service.
 
 ### Earlier backlog
 
