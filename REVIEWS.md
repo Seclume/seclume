@@ -1618,6 +1618,7 @@ St. John's and in Turkish: nothing.
 | 11 | Pool | Connections opened in one burst ran out in one: a login and a call to the secret source for each, in the same second. | low |
 | 12 | HTTP/2 | A first frame with priority fields and a full piece of headers was five bytes past what a server must take. | low |
 | 13 | JDBC | `getAsciiStream` made another character of one outside of Latin-1, a line feed or a quote among them. | low |
+| 14 | PostgreSQL | `setTime` without a calendar let the session choose the offset of a `timetz`. Use the JVM offset at the given instant (#457). | medium |
 
 Each has a test that fails without the fix. `LocalCalendarTest` sets a zone of its own for the JVM and the
 session, so that it says the same in CI.
@@ -1642,8 +1643,6 @@ writing dates and decimals as text. pgjdbc asks for them in binary.
 - SQL Server and Oracle are sent `setTimestamp` with a calendar as a type with an offset. A column without one takes the
   calendar's clock, which is right; a comparison with such a column is made with the offset, on Oracle in the session's
   zone. By the documentation of both, not run here.
-- `setTime` without a calendar goes to a `timetz` without an offset and gets the session's of today: an hour beside what
-  `getTime` reads in summer.
 
 ### Reviewed, nothing found
 

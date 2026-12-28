@@ -102,6 +102,15 @@ class LocalCalendarTest {
         assertEquals("22:30:00", stored("t", s -> s.setTime(1, Time.valueOf("23:30:00"), utc)));
     }
 
+    @Test
+    void aTimeWithoutACalendarCarriesTheJvmOffsetEvenInAnotherSessionZone() throws Exception {
+        Time value = Time.valueOf("13:45:00");
+        assertEquals("13:45:00+01", stored("tz", s -> s.setTime(1, value)));
+        assertEquals("13:45:00", stored("t", s -> s.setTime(1, value)));
+        Time summer = new Time(Instant.parse("2024-07-01T11:45:00Z").toEpochMilli());
+        assertEquals("13:45:00+02", stored("tz", s -> s.setTime(1, summer)));
+    }
+
     /** And found again: a comparison took the session's clock as well. */
     @Test
     void whatWasStoredIsFoundAndReadBack() throws Exception {

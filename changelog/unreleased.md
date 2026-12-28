@@ -235,6 +235,8 @@ Everything merged since the last release, in full - each pull request adds its e
   a value for a `timestamp` column was moved into the session's zone: 10:00 with a calendar in UTC was stored as 12:00 by
   a JVM in Berlin, and looked for as 12:00. That is how Hibernate writes with `hibernate.jdbc.time_zone`. Not in a release.
   - `setTime` with a calendar says its offset too, so that a `timetz` is the moment meant.
+  - Without a calendar, `setTime` now sends the JVM offset at the given instant. The session used
+    its own offset on the day of the query, which could be in another season.
 - **PostgreSQL: a `Timestamp` before October 1582 can be bound.** `0001-01-01`, a usual "no date", threw a
   `DateTimeException` as the message was written, and the connection ended with its transaction. A day that no calendar
   of today has, the 29th of February 1500, is refused as it is bound (`22008`).
