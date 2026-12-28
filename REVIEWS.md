@@ -1674,6 +1674,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 7 | Tracing | A statement with a capital dotted I in a quoted name ended in an exception after it had run: a place found in the lower-cased text, which is longer, was used in the other. | medium |
 | 8 | R2DBC | The `options` string could set `endpoint=` and the like, which say where a secret is asked for. | low |
 | 9 | MongoDB | A password was taken where its option was spelt `Password=`, `pwd=` or `token=`, and went into the driver's connection string. | low |
+| 9a | MongoDB | The driver received a misspelt TLS option and could ignore it. Unknown TLS and SSL options now fail during URL parsing (#465). | low |
 | 10 | Starter | A password in Spring Boot's own address beside seclume's URL was passed over without a scheme, as RabbitMQ writes it, or as a list in YAML; `spring.ldap.password` always. | low |
 | 11 | `seclume-verify`, all drivers | A password not escaped in a vendor's URL was printed from its own `@` (Oracle), `&` or `?` on. | low |
 | 12 | Log masking | An `OutOfMemoryError` at one reading ended the schedule: no rotated secret was looked for after it. | low |
@@ -1681,7 +1682,6 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 14 | MONGODB-AWS | The host a server names was signed with whatever was in it, line breaks included. | low |
 | 15 | Starter | No pool for a container without a password (PostgreSQL with `trust`), and none for a URL with a `#`: the limit on results was put in front of it. | low |
 | 16 | Starter | `allowPublicKeyRetrieval=true`, documented as weakened, was not named at the start, nor was `seclume.ssh.allow-unknown-hosts=true`. | low |
-| 16a | MongoDB | The driver received a misspelt TLS option and could ignore it. Unknown TLS and SSL options now fail during URL parsing (#465). | low |
 
 Each has a test that fails without the fix. Those of the starter, R2DBC and Kubernetes ran here against small stand-ins for
 Spring, `r2dbc-spi` and the Kubernetes client, which this machine did not have; CI is the first to run them as they are.
