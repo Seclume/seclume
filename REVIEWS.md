@@ -1671,6 +1671,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 4 | LDAP | The answer to a second bind on a connection was not searched for the password: JNDI's reader waits in its read before that bind goes out. | medium |
 | 5 | SPIFFE | `peer-ids=` with nothing behind it, as a placeholder leaves it, let in every workload of the trust domain. | medium |
 | 6 | Admission webhook | No bound on containers and names: one request of 270 KB, without a login, took the 192 MB heap the chart gives, one of 370 KB 35.6 s. | medium |
+| 6a | Tracing | A listener throwing from the end of a span could turn a successful statement into a failure or replace its exception (#460). | medium |
 | 7 | Tracing | A statement with a capital dotted I in a quoted name ended in an exception after it had run: a place found in the lower-cased text, which is longer, was used in the other. | medium |
 | 8 | R2DBC | The `options` string could set `endpoint=` and the like, which say where a secret is asked for. | low |
 | 9 | MongoDB | A password was taken where its option was spelt `Password=`, `pwd=` or `token=`, and went into the driver's connection string. | low |

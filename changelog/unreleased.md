@@ -935,6 +935,9 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Observability
 
+- A runtime exception from a statement listener at the end of a query no longer changes
+  the result or hides a database failure. Listener messages stay out of the log.
+
 - **The N+1 in Spring Boot with one property.** `seclume.query-storms=true` installs `QueryStorms` -
   beside the tracing listener when there is one, so spans still reach it - with
   `seclume.query-storms.threshold` (20) and `seclume.query-storms.window` (1s). A storm is logged as a warning,
