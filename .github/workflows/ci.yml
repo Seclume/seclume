@@ -1857,6 +1857,12 @@ jobs:
           for i in $(seq 1 60); do docker exec "$PG_SERVICE" pg_isready -q -h 127.0.0.1 && break; sleep 1; done
           docker exec "$PG_SERVICE" psql -U seclume_test -d seclume_test -tAc "show wal_level" | grep -qx logical
       - run: .github/scripts/mvnw-own-tests.sh -B ${{ matrix.version == '18' && matrix.arch == 'x64' && '-Pcoverage' || '' }} -pl seclume-postgresql,seclume-pool,seclume-r2dbc,seclume-spring-boot-starter,seclume-jasperreports-proof -am test
+      - name: Require the Berlin, New York and Kathmandu timestamp test
+        if: (success() || failure()) && matrix.version == '18' && matrix.arch == 'x64'
+        run: |
+          python3 .github/scripts/require_testcase.py \
+            'seclume-postgresql/target/surefire-reports/TEST-*LocalCalendarTest.xml' \
+            threeDifferentNonUtcZonesKeepClockAndInstantSeparate
       # Skipped is not passed: a server without logical replication must not
       # look like a proof of it.
       - name: Logical replication ran
