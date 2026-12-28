@@ -1694,7 +1694,9 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
 
 - **LDAP with Kerberos:** a second bind on a connection. JNDI's reader can take the server's answer; the login then ends
   with its time limit only, and with `timeout=0` never.
-- **R2DBC:** a `Blob` or `Clob` bound to a repeated parameter is read twice.
+- **R2DBC:** a subscriber that cancels while a new connection is given its `lockWaitTimeout` or `statementTimeout` leaves that
+  connection open. A `Blob` or `Clob` bound to a parameter that stands in the statement twice is read twice. Both by reading:
+  Reactor was not here.
 - **AWS:** S3 and STS may answer a wrong signature with the request they had, the session token in it.
   `SessionTokenSocket` does not search answers.
 - **AWS:** endpoints outside of `amazonaws.com` (China, the European Sovereign Cloud) have to be named. A presigned request
@@ -1709,6 +1711,7 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
 
 - **R2DBC, low (#455).** Cancellation while applying a lock timeout left the connection borrowed.
   A test blocks the JDBC call, cancels and checks that the pool receives its connection.
+  The repeated parameter case has a separate regression in #456.
 
 ### Reviewed, nothing found
 
