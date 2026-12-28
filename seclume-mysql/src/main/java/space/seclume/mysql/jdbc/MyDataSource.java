@@ -236,6 +236,17 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
     /** Whether sessions offer LOCAL INFILE - see MySession#loadData; off by default. */
     private boolean loadDataLocal;
 
+    private String commitOutcome;
+
+    /** What is done about a lost COMMIT: table or off, the default - see {@code commitOutcome} in the URL. */
+    public void setCommitOutcome(String commitOutcome) {
+        this.commitOutcome = commitOutcome;
+    }
+
+    public String getCommitOutcome() {
+        return commitOutcome;
+    }
+
     /** Batches of plain inserts as multi-row inserts; off by default. */
     private boolean rewriteBatchedInserts;
 
@@ -313,6 +324,7 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
     public void setUrl(String url, java.util.Properties properties) throws SQLException {
         MySession.Settings settings = MyUrl.settings(url, properties);
         this.loadDataLocal = MyUrl.loadDataLocal(url, properties);
+        this.commitOutcome = MyUrl.commitOutcome(url, properties).toString();
         this.rewriteBatchedInserts = MyUrl.rewriteBatchedInserts(url, properties);
         this.sessionVariables = MyUrl.sessionVariables(url, properties);
         // serverTimezone folded in already: connectionTimeZone, or its older name.
@@ -378,6 +390,10 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
 
     @Override
     public Connection getConnection() throws SQLException {
+        return open(space.seclume.internal.jdbc.OutcomeMode.of(commitOutcome, false));
+    }
+
+    private MyConnection open(space.seclume.internal.jdbc.OutcomeMode outcome) throws SQLException {
         if (database == null || database.isBlank()) {
             throw new SQLException("no database configured");
         }
@@ -397,8 +413,11 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
                 resolvedIdentity(), true, disabledAuthenticationPlugins,
                 allowCleartextOverUnverifiedTls, allowLegacyHashOverUnverifiedTls,
                 useAffectedRows);
-        return new MyConnection(space.seclume.internal.TrustChoice.using(trust,
-                () -> space.seclume.internal.Transports.using(transport,
+        space.seclume.internal.TrustChoice.Choice chosen = trust;
+        String through = transport;
+        space.seclume.internal.jdbc.CommitMarker.Opener opener = () -> open(space.seclume.internal.jdbc.OutcomeMode.OFF);
+        return new MyConnection(space.seclume.internal.TrustChoice.using(chosen,
+                () -> space.seclume.internal.Transports.using(through,
                         () -> MySession.allowingLocalData(loadDataLocal,
                                 () -> MySession.open(settings)))),
                 MyUrl.PREFIX + "//" + host + ":" + port + "/" + database)
@@ -406,6 +425,7 @@ public final class MyDataSource implements DataSource, ExpiringCredentials {
                 .timeZone(zone)
                 .zeroDates(zeroDates)
                 .sessionVariables(variables)
+                .outcome(outcome, settings, opener)
                 .loggedIn();
     }
 

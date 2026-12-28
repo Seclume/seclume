@@ -306,6 +306,7 @@ class PgPreparedStatement extends PgStatement
         prepare();
         given.all(expectedParameters);
         connection.sessionState().note(originalSql);
+        aheadOf(sql);
         return session.pipelineBindAndExecute(name, parameters, sql);
     }
 
@@ -355,6 +356,9 @@ class PgPreparedStatement extends PgStatement
      * in the same transaction.
      */
     private boolean again(SQLException failure) throws SQLException {
+        if (!"42P18".equals(failure.getSQLState()) && !"0A000".equals(failure.getSQLState())) {
+            return false;       // ahead of session(): of a lost connection it says only "closed"
+        }
         PgSession session = connection.session();
         if ("42P18".equals(failure.getSQLState()) && connection.typedParameters()
                 && !connection.saysTexts(originalSql)) {
@@ -412,7 +416,10 @@ class PgPreparedStatement extends PgStatement
         // Under the statement's time limit and the request's deadline, like a
         // single execute: a request past its deadline sends no batch.
         long[][] counts = new long[1][];
-        underDeadline(null, () -> counts[0] = executeLargeBatchNow());
+        underDeadline(null, () -> {
+            aheadOf(sql);
+            counts[0] = executeLargeBatchNow();
+        });
         return counts[0];
     }
 

@@ -68,6 +68,10 @@
                manager before the first logger exists. -->
           <systemPropertyVariables>
             <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
+            <!-- DatasourceTest logs in to servers whose certificate nobody checked,
+                 which the drivers refuse by default: the opt-outs, for the tests. -->
+            <seclume.mysql.allowLegacyHashOverUnverifiedTls>true</seclume.mysql.allowLegacyHashOverUnverifiedTls>
+            <seclume.sqlserver.allowCleartextOverUnverifiedTls>true</seclume.sqlserver.allowCleartextOverUnverifiedTls>
           </systemPropertyVariables>
         </configuration>
       </plugin>

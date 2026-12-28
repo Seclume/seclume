@@ -232,6 +232,17 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
     /** The trust the URL chose - {@code tlsRootCert}, {@code tlsPin} - or null for the JVM's. */
     private space.seclume.internal.TrustChoice.Choice trust;
 
+    private String commitOutcome;
+
+    /** What is done about a lost COMMIT: table or off, the default - see {@code commitOutcome} in the URL. */
+    public void setCommitOutcome(String commitOutcome) {
+        this.commitOutcome = commitOutcome;
+    }
+
+    public String getCommitOutcome() {
+        return commitOutcome;
+    }
+
     /** Batches of plain inserts as multi-row inserts; off by default. */
     private boolean rewriteBatchedInserts;
 
@@ -318,6 +329,7 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
         this.columnEncryption = settings.columnEncryption();
         this.tdsVersion = settings.tdsVersion();
         this.varcharParameters = TdsUrl.varcharParameters(url, properties);
+        this.commitOutcome = TdsUrl.commitOutcome(url, properties).toString();
         this.rewriteBatchedInserts = TdsUrl.rewriteBatchedInserts(url, properties);
         this.sendTimeAsDatetime = TdsUrl.sendTimeAsDatetime(url, properties);
     }
@@ -345,6 +357,10 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
 
     @Override
     public Connection getConnection() throws SQLException {
+        return open(space.seclume.internal.jdbc.OutcomeMode.of(commitOutcome, false));
+    }
+
+    private Connection open(space.seclume.internal.jdbc.OutcomeMode outcome) throws SQLException {
         TdsSession.Settings settings = settings();
         TdsSession session = space.seclume.internal.TrustChoice.using(
                 trust, () -> space.seclume.internal.Transports.using(transport,
@@ -360,6 +376,7 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
         connection.varcharParameters(varcharParameters);
         connection.rewriteBatchedInserts(rewriteBatchedInserts);
         connection.sendTimeAsDatetime(sendTimeAsDatetime);
+        connection.outcome(outcome, settings, () -> open(space.seclume.internal.jdbc.OutcomeMode.OFF));
         return connection;
     }
 

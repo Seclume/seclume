@@ -864,6 +864,7 @@ public final class PgConnection
             return;
         }
         if (!value) {
+            prepareOutcome();
             // Announced, not sent: the BEGIN rides along with the next
             // statement instead of costing a round trip of its own.
             session.beginLater();
@@ -918,17 +919,120 @@ public final class PgConnection
         if (session.cancelPendingBegin()) {
             return;
         }
+        if (marker != null && marker.due()) {
+            marker.commit(this, session::execute, space.seclume.postgresql.PgException::isPanic);
+            return;
+        }
+        PgSession.TransactionId transaction = null;
+        if (outcomeAsker != null) {
+            try {
+                transaction = session.transactionId();
+            } catch (SQLException failure) {
+                throw space.seclume.internal.jdbc.LostCommit.aheadOfCommit(failure);
+            }
+        }
         try {
             // A failure from here on is after COMMIT began to go out, and a
             // lost connection then means nobody knows whether it applied -
-            // see TransactionResolutionUnknownException.
+            // see TransactionResolutionUnknownException - unless the server
+            // can be asked, which is what PgCommitOutcome does.
             session.execute("commit");
         } catch (SQLException failure) {
-            throw space.seclume.TransactionResolutionUnknownException.duringCommit(failure);
+            SQLException unknown = space.seclume.TransactionResolutionUnknownException
+                    .duringCommit(failure, space.seclume.postgresql.PgException.isPanic(failure));
+            if (transaction == null
+                    || !(unknown instanceof space.seclume.TransactionResolutionUnknownException)) {
+                throw unknown;
+            }
+            space.seclume.internal.jdbc.LostCommit.settle(unknown, failure,
+                    new PgCommitOutcome(transaction, outcomeAsker));
         }
     }
 
+    private PgCommitOutcome.SessionOpener outcomeAsker;
+
+    /** Which server and user {@link #CLUSTERS} knows the answer for. */
+    private String outcomeServer;
+
+    /** What is done about a lost COMMIT, over sessions from {@code opener}. */
+    void outcome(space.seclume.internal.jdbc.OutcomeMode mode, PgCommitOutcome.SessionOpener opener,
+                 PgSession.Settings to) {
+        this.outcomeServer = to.host() + ":" + to.port() + "/" + to.database() + "|" + to.user();
+        switch (mode) {
+            case ASK -> this.outcomeAsker = opener;
+            case TABLE -> this.marker = new space.seclume.internal.jdbc.CommitMarker(
+                    space.seclume.internal.jdbc.CommitMarker.Dialect.POSTGRESQL, outcomeServer
+                            + "|" + to.currentSchema(),
+                    () -> new PgConnection(opener.open(), "commit outcome", 0), null);
+            case OFF -> {
+            }
+        }
+    }
+
+    /** Leaves a trace of every transaction, or null. */
+    private space.seclume.internal.jdbc.CommitMarker marker;
+
+    /** Said by a statement about to run. */
+    void ran(String sql) {
+        if (marker != null && !autoCommit) {
+            marker.ran(sql);
+        }
+    }
+
+    /**
+     * What each server said to the question whether it can be asked for the numbers of
+     * transactions: its cluster's identifier, or 0 for no - a server that only speaks the
+     * protocol, or a user who may not. Asked once per server and user, outside any transaction:
+     * inside one a refusal would end it.
+     */
+    private static final java.util.Map<String, Long> CLUSTERS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private boolean clusterAsked;
+
+    /** The cluster's own number, 0 when the server says something else. */
+    private static long identifier(String said) {
+        try {
+            return Long.parseLong(said);
+        } catch (NumberFormatException no) {
+            return 0;
+        }
+    }
+
+    private void prepareOutcome() throws SQLException {
+        if (marker != null && session.transactionStatus() == 'I') {
+            marker.prepare(this);
+        }
+        if (outcomeAsker == null || clusterAsked || session.transactionStatus() != 'I') {
+            return;
+        }
+        clusterAsked = true;
+        Long cluster = CLUSTERS.get(outcomeServer);
+        if (cluster == null) {
+            long[] said = {0}; // seclume-allow: a public identifier
+            try {
+                session.statementQuery("select system_identifier, " + PgSession.TIMELINE
+                        + ", pg_catalog.txid_status(null) from pg_catalog.pg_control_system()",
+                        row -> said[0] = identifier(row.getString(0)));
+            } catch (java.sql.SQLNonTransientConnectionException broken) {
+                throw broken;
+            } catch (SQLException no) {
+                String state = String.valueOf(no.getSQLState());
+                if (!state.startsWith("42") && !state.startsWith("0A")) {
+                    return;                      // a standby, say: it may be the primary one day
+                }
+            }
+            cluster = said[0];
+            if (CLUSTERS.size() < 1000) {
+                CLUSTERS.put(outcomeServer, cluster);
+            }
+        }
+        session.askForTransactionIds(cluster);
+    }
+
     private void rollbackPending() throws SQLException {
+        if (marker != null) {
+            marker.rolledBack();
+        }
         if (session.cancelPendingBegin()) {
             return;
         }

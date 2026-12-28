@@ -182,20 +182,20 @@ public final class OraDataSource implements DataSource, ExpiringCredentials {
         this.legacyVerifier11g = settings.legacyVerifier11g();
         this.sessionUser = settings.sessionUser();
         this.j2ee13Compliant = OraUrl.j2ee13Compliant(url, properties);
-        this.commitOutcome = OraUrl.commitOutcome(url, properties);
+        this.commitOutcome = OraUrl.commitOutcome(url, properties).toString();
     }
 
     /** ojdbc's {@code oracle.jdbc.J2EE13Compliant}; the system property when null. */
     private String j2ee13Compliant;
 
-    /** Whether a lost COMMIT is asked about - see {@code commitOutcome} in the URL; on by default. */
-    private boolean commitOutcome = true;
+    private String commitOutcome;
 
-    public void setCommitOutcome(boolean commitOutcome) {
+    /** What is done about a lost COMMIT: ask (the default), table or off - see {@code commitOutcome} in the URL. */
+    public void setCommitOutcome(String commitOutcome) {
         this.commitOutcome = commitOutcome;
     }
 
-    public boolean isCommitOutcome() {
+    public String getCommitOutcome() {
         return commitOutcome;
     }
 
@@ -327,11 +327,8 @@ public final class OraDataSource implements DataSource, ExpiringCredentials {
         OraConnection connection = new OraConnection(opener.open(),
                 OraUrl.PREFIX + "//" + host + ":" + port + "/" + service);
         connection.j2ee13Compliant(j2ee13);
-        if (commitOutcome) {
-            // The question about a lost COMMIT goes over a session opened
-            // exactly like this one - see CommitOutcome.
-            connection.outcomeAsker(opener);
-        }
+        connection.outcome(space.seclume.internal.jdbc.OutcomeMode.of(commitOutcome, true), opener,
+                settings);
         return connection;
     }
 

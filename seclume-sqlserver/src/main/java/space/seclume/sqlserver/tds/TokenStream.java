@@ -155,6 +155,8 @@ public final class TokenStream {
     private boolean transactionChanged;
     private SQLException failure;
 
+    private boolean endsTheSession;
+
     /** The values the statement bound with setSensitive - see SensitiveEcho. */
     private java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive = java.util.List.of();
 
@@ -399,6 +401,9 @@ public final class TokenStream {
             SQLException next = new SQLException(
                     message + " (error " + number + ", severity " + severity + ")",
                     sqlState(number, state), number);
+            // From severity 20 on the server closes the connection behind the message. A KILL
+            // (596) is one of those; a SHUTDOWN is announced with less.
+            endsTheSession |= severity >= 20 || number == 6005 || number == 6006;
             if (failure == null) {
                 failure = next;
             } else {
@@ -690,6 +695,11 @@ public final class TokenStream {
     /** The descriptor the following requests have to quote; 0 outside one. */
     public long transactionDescriptor() {
         return transactionDescriptor;
+    }
+
+    /** Whether an error in this answer is one the server closes the connection behind. */
+    boolean endsTheSession() {
+        return endsTheSession;
     }
 
     /** The first error, with the rest chained behind it; {@code null} if none. */

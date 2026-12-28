@@ -6,6 +6,8 @@ import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientException;
 import java.time.Duration;
 
+import javax.sql.DataSource;
+
 /**
  * Running a transaction again when the database says it has to be run again.
  *
@@ -47,8 +49,7 @@ import java.time.Duration;
  * <ul>
  *   <li><b>class 40</b> - transaction rollback. {@code 40001} serialization
  *       failure or deadlock on PostgreSQL and MySQL, {@code 40P01}
- *       PostgreSQL's deadlock,
- *       {@code 40003} statement completion unknown. SQL Server's deadlock
+ *       PostgreSQL's deadlock. SQL Server's deadlock
  *       victim (error 1205) arrives here because the driver maps it to
  *       40001 - the server sends no SQLState of its own.</li>
  *   <li>{@link SQLTransientException}, which is the JDBC type for exactly
@@ -63,13 +64,18 @@ import java.time.Duration;
  * <ul>
  *   <li><b>class 08</b>, a connection failure. The connection is gone, so
  *       running the block on it again cannot work - it will fail identically,
- *       three times, and hide the real cause behind the last attempt. Getting
- *       a new connection is a decision for whoever owns the pool.</li>
+ *       three times, and hide the real cause behind the last attempt. Given
+ *       the data source instead, {@link #run(javax.sql.DataSource, Work)} takes
+ *       a new one: a transaction whose COMMIT was never sent went with its
+ *       connection.</li>
  *   <li><b>{@code 08007}</b>, above all - the connection was lost while a
  *       COMMIT was in flight; see {@link TransactionResolutionUnknownException}.
  *       It looks like the most retryable failure of all and is the least: if
  *       the first commit was applied, running the block again does the work
  *       twice. Only the application can find out which happened.</li>
+ *   <li><b>{@code 40003}</b>, statement completion unknown: in class 40, and the one state of
+ *       it that does not say the work was undone. CockroachDB answers a commit with it whose
+ *       result it could not find out.</li>
  *   <li><b>A timeout.</b> {@link SQLTimeoutException} means a deadline the
  *       caller set has already passed. Retrying spends the time again on
  *       somebody's behalf who said they did not have it.</li>
@@ -208,6 +214,98 @@ public final class Retry {
         }
     }
 
+    /** The same with a connection of its own per attempt - see {@link #run(DataSource, Work)}. */
+    public static <T> T transaction(DataSource source, Work<T> work) throws SQLException {
+        return standard().run(source, work);
+    }
+
+    /** The same for a block with nothing to return. */
+    public static void inTransaction(DataSource source, Block block) throws SQLException {
+        standard().run(source, transaction -> {
+            block.run(transaction);
+            return null;
+        });
+    }
+
+    /**
+     * Runs the block in a transaction on a connection from {@code source}, again on another one
+     * if that is safe: when the database rolled the transaction back, and also when the
+     * connection was lost before the COMMIT was sent - a restart, a failover, a cut line.
+     *
+     * <p>Never when nobody knows whether it was committed ({@code 08007}). How seldom that is, is
+     * the driver's affair: seclume's find out what became of a COMMIT whose answer was lost, see
+     * the option {@code commitOutcome}, and "it was not applied" arrives here as a rollback.
+     *
+     * <p>No connection to be had is not retried: the pool has waited for one already. And with
+     * a {@link RequestDeadline} no attempt begins after it.
+     *
+     * @throws SQLException the last failure, if every attempt failed
+     */
+    public <T> T run(DataSource source, Work<T> work) throws SQLException {
+        Duration wait = firstWait.compareTo(cap) > 0 ? cap : firstWait;
+        for (int attempt = 1;; attempt++) {
+            Connection connection = source.getConnection();
+            boolean committing = false;
+            SQLException failed;
+            try {
+                connection.setAutoCommit(false);
+                T answer = work.run(connection);
+                committing = true;
+                connection.commit();
+                end(connection, null);
+                return answer;
+            } catch (SQLException failure) {
+                failed = failure;
+            } catch (RuntimeException | Error failure) {
+                rollback(connection, failure);
+                end(connection, failure);
+                throw failure;
+            }
+            boolean undone = rollback(connection, failed);
+            end(connection, failed);
+            // A rollback that fails is no obstacle on a connection that is gone with everything
+            // in it. On one that lives it is: what it left open is not known.
+            boolean again = brokeOff(failed) ? !committing : undone && worthRetrying(failed)
+                    || failed instanceof java.sql.SQLTransactionRollbackException
+                            && "40000".equals(failed.getSQLState());
+            if (!again || attempt >= attempts || RequestDeadline.nanosLeft(System.nanoTime(),
+                    Long.MAX_VALUE) <= wait.toNanos()) {
+                throw failed;
+            }
+            sleep(wait);
+            wait = grow(wait);
+        }
+    }
+
+    /**
+     * Whether the connection was lost under a statement, and the open transaction with it: safe
+     * to run again on another one - <b>unless this is what a COMMIT failed with</b>. A server
+     * that says it is shutting down ({@code 57P01}, {@code 57P02}) has ended it as well.
+     *
+     * <p>Not among them: no connection to be had ({@code 08001}, {@code 08003}, {@code 08004}),
+     * and the unknown outcome, {@code 08007}.
+     */
+    public static boolean brokeOff(SQLException failure) {
+        String state = failure.getSQLState();
+        return state != null && switch (state) {
+            case "08006", "08S01", "08P01", "57P01", "57P02" -> true;
+            default -> false;
+        };
+    }
+
+    /** Back to its pool with auto-commit on, as it came; closed for good if that fails. */
+    private static void end(Connection connection, Throwable failure) {
+        try (connection) {
+            if (!connection.isClosed()) {
+                connection.setAutoCommit(true);
+            }
+        } catch (SQLException broken) {
+            if (failure != null) {
+                failure.addSuppressed(broken);
+            }
+        }
+    }
+
     /** What the loop knows about the transaction it leaves behind. */
     private static final class Attempts {
         /** Whether the last transaction was committed or rolled back. */
@@ -318,6 +416,10 @@ public final class Retry {
         // a SQLTransientException, and "transient" there means a new
         // connection might work - not this one.
         if (state.startsWith("08")) {
+            return false;
+        }
+        // In class 40, and not a rollback: the server does not know whether it was applied.
+        if (TransactionResolutionUnknownException.UNKNOWN_TO_THE_SERVER.equals(state)) {
             return false;
         }
         // Class 40 is "transaction rollback" and it is the whole of the list.

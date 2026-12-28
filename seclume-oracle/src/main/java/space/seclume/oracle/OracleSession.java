@@ -1715,7 +1715,7 @@ public final class OracleSession implements AutoCloseable {
             WireBuffer in = channel.packet();
             readInto(result, in, in.position(), in.limit(), handler);
             keep(result);
-            noteLtxid(result);
+            noteState(result);
         } else {
             final int expected = returning;
             try (WireBuffer whole = collectAnswer(() -> new TtcResult(columns, null)
@@ -1724,7 +1724,7 @@ public final class OracleSession implements AutoCloseable {
                     .expectingReturned(expected, returningFromCall, returningCursors))) {
                 readInto(result, whole, 0, whole.position(), handler);
                 keep(result);
-                noteLtxid(result);
+                noteState(result);
             }
         }
         channel.answerRead();
@@ -1952,9 +1952,14 @@ public final class OracleSession implements AutoCloseable {
         return ltxid;
     }
 
-    private void noteLtxid(TtcResult result) {
+    private void noteState(TtcResult result) {
         if (result.ltxid() != null) {
             ltxid = result.ltxid();
+        }
+        if (!autoCommit && result.transactionOpen()) {
+            // The server knows what the text of a query does not show: one over a synonym for
+            // another database's table opens a transaction there, and commit() sent nothing.
+            inTransaction = true;
         }
     }
 

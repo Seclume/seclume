@@ -37,6 +37,7 @@ class PoolConfigurationTest {
         pool.put("leak-detection-threshold", "2h");
         pool.put("shutdown-timeout", "1d");
         pool.put("statement-cache-size", "0");
+        pool.put("maximum-concurrent-logins", "3");
         pool.put("WARMUP", "true");
         assertEquals(9, PoolConfiguration.settings("c", Map.of("maximumPoolSize", "9")).getMaximumPoolSize());
         assertEquals(8, PoolConfiguration.settings("s", Map.of("maximum_pool_size", "8")).getMaximumPoolSize());
@@ -52,6 +53,7 @@ class PoolConfigurationTest {
         assertEquals(Duration.ofHours(2), settings.getLeakDetectionThreshold());
         assertEquals(Duration.ofDays(1), settings.getShutdownTimeout());
         assertEquals(0, settings.getStatementCacheSize());
+        assertEquals(3, settings.getMaximumConcurrentLogins());
         assertTrue(settings.isWarmup());
         assertEquals(PoolConfiguration.KEYS.size(), pool.size(), "every key is in the test");
     }

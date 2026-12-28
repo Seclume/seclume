@@ -64,6 +64,18 @@ final class MyUrl {
         }
     }
 
+    /** {@code commitOutcome}: table or off, the default - see OutcomeMode. */
+    static space.seclume.internal.jdbc.OutcomeMode commitOutcome(String url, java.util.Properties properties)
+            throws SQLException {
+        String value;
+        try {
+            value = parsed(url, properties).option("commitOutcome", null);
+        } catch (RuntimeException e) {
+            value = null;                     // reported by settings() already
+        }
+        return space.seclume.internal.jdbc.OutcomeMode.of(value, false);
+    }
+
     /**
      * {@code rewriteBatchedInserts=true}: a batch of {@code INSERT ... VALUES (?, ...)}
      * goes as multi-row inserts - see MyPreparedStatement#executeLargeBatch.

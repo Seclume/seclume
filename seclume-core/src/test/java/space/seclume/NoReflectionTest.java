@@ -77,12 +77,18 @@ class NoReflectionTest {
      * would be a cycle. It runs only in the JVM {@code NoSecretInHeap} forks
      * to search a dump during a test: never in an application, never in an
      * image.
+     *
+     * <p>{@code SeclumeTransactionRetryAutoConfiguration} is handed a {@code Method} by Spring's
+     * pointcut and asks Spring for its annotations. It looks none up and opens none; what Spring
+     * needs to know of a transactional class, its own hints say.
      */
     private static final Set<String> HARMLESS = Set.of(
             "seclume-postgresql/src/main/java/space/seclume/postgresql/jdbc/PgArray.java",
             "seclume-tck/src/main/java/space/seclume/tck/ScanDump.java",
             "seclume-spring-boot-starter/src/main/java/space/seclume/spring/"
-                    + "SeclumeDataSources.java");
+                    + "SeclumeDataSources.java",
+            "seclume-spring-boot-starter/src/main/java/space/seclume/spring/"
+                    + "SeclumeTransactionRetryAutoConfiguration.java");
 
     /** What a native image cannot see without being told, by name. */
     private record Refused(Pattern pattern, String why) {

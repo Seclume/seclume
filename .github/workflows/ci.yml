@@ -1469,6 +1469,92 @@ jobs:
             | head -30 | sed 's/%/%25/g' | tr '\n' ' ' | cut -c1-3500)
           echo "::error title=${{ matrix.name }}::$text"
 
+  # The Quarkus extension with all four databases in one application. No other job builds its
+  # tests: until this one ran, nothing noticed a break there. It asks for every server at once, so
+  # it starts them itself, on the ports the tests look at.
+  quarkus:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    timeout-minutes: 25
+    runs-on: ubuntu-26.04
+    services:
+      postgres:
+        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        env:
+          POSTGRES_USER: seclume_test
+          POSTGRES_PASSWORD: ${{ secrets.PG_TEST_PASSWORD || 'seclume-ci-password' }}
+          POSTGRES_DB: seclume_test
+          POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+      mysql:
+        image: mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
+        env:
+          MYSQL_ROOT_PASSWORD: ${{ secrets.MY_TEST_PASSWORD || 'seclume-ci-password' }}
+          MYSQL_DATABASE: seclume_test
+          MYSQL_USER: seclume_test
+          MYSQL_PASSWORD: ${{ secrets.MY_TEST_PASSWORD || 'seclume-ci-password' }}
+        ports: ['3307:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_SA_PASSWORD: ${{ secrets.MSSQL_TEST_PASSWORD || 'seclume-CI-password-1' }}
+          # For the health check, which so has no password in its command line.
+          SQLCMDPASSWORD: ${{ secrets.MSSQL_TEST_PASSWORD || 'seclume-CI-password-1' }}
+        ports: ['1433:1433']
+        # A login, not an open port: the listener is up long before the engine.
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q 'select 1'"
+          --health-interval 5s --health-timeout 5s --health-retries 40
+      oracle:
+        image: gvenzl/oracle-free:23-slim@sha256:48a3d9db7fa7c2a2fdbdf5fff7502c93e807349a2d625718fe61668cc3daa844
+        env:
+          ORACLE_PASSWORD: ${{ secrets.ORA_TEST_PASSWORD || 'seclume-ci-password' }}
+          APP_USER: seclume_test
+          APP_USER_PASSWORD: ${{ secrets.ORA_TEST_PASSWORD || 'seclume-ci-password' }}
+        ports: ['1521:1521']
+        options: >-
+          --health-cmd healthcheck.sh --health-interval 10s
+          --health-timeout 10s --health-retries 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - uses: ./.github/actions/maven-repository
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      - name: The passwords, as the files the tests read
+        env:
+          PG: ${{ secrets.PG_TEST_PASSWORD || 'seclume-ci-password' }}
+          MY: ${{ secrets.MY_TEST_PASSWORD || 'seclume-ci-password' }}
+          MS: ${{ secrets.MSSQL_TEST_PASSWORD || 'seclume-CI-password-1' }}
+          ORA: ${{ secrets.ORA_TEST_PASSWORD || 'seclume-ci-password' }}
+        run: |
+          printf '%s' "$PG" > .local-pg-password
+          printf '%s' "$MY" > .local-mysql-password
+          printf '%s' "$MS" > .local-mssql-password
+          printf '%s' "$ORA" > .local-oracle-password
+      - run: .github/scripts/mvnw-own-tests.sh -B -pl seclume-quarkus/deployment -am test
+      # Skipped is not passed: without its server each of these skips itself.
+      - name: Every test ran, none skipped for want of its server
+        if: success() || failure()
+        run: python3 .github/scripts/require_mongo_tests.py seclume-quarkus/deployment Quarkus
+      - if: failure()
+        run: python3 .github/scripts/surefire_errors.py
+
   # The post-quantum key exchange, end to end. The own TLS stack offers
   # X25519MLKEM768 wherever OpenSSL 3.5 is there - and ubuntu-26.04 has 3.0,
   # so every other job runs with the hybrid off and would not notice it
@@ -2547,6 +2633,24 @@ jobs:
             s=$(docker inspect -f '{{.State.Health.Status}}' oracle)
             [ "$s" = healthy ] && exit 0
             sleep 10
+          done
+          docker logs oracle | tail -50
+          exit 1
+      # The listener counts the logins it hands on and hears of the logoffs only when the instance
+      # reports in, up to a minute later. The image allows 200 processes and Oracle itself takes
+      # some 90: about 110 logins within that minute, one after the other and each closed again,
+      # and the next is refused with ORA-12516. The tests log in more often than that on a fast
+      # runner. The limit is read at the start only, hence the restart, a few seconds.
+      - name: More logins than the image allows for
+        run: |
+          printf '%s\n' 'whenever sqlerror exit failure' \
+            'alter system set processes=1000 scope=spfile;' 'shutdown immediate' 'startup' \
+            "select 'processes=' || value from v\$parameter where name = 'processes';" \
+            'exit' | docker exec -i oracle sqlplus -s / as sysdba | tee "$RUNNER_TEMP/restart.txt"
+          grep -qx 'processes=1000' "$RUNNER_TEMP/restart.txt"
+          for i in $(seq 1 60); do
+            docker exec oracle lsnrctl services | grep -qi 'service "freepdb1"' && exit 0
+            sleep 2
           done
           docker logs oracle | tail -50
           exit 1

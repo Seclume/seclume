@@ -31,6 +31,7 @@ import javax.sql.DataSource;
  *   pool.leak-detection-threshold 0
  *   pool.shutdown-timeout   10s
  *   pool.statement-cache-size 64
+ *   pool.maximum-concurrent-logins 0
  *   pool.warmup             false
  * </pre>
  *
@@ -45,7 +46,7 @@ public final class PoolConfiguration {
     static final List<String> KEYS = List.of("maximum-pool-size", "minimum-idle",
             "connection-timeout", "idle-timeout", "max-lifetime", "keepalive-time",
             "validation-timeout", "leak-detection-threshold", "shutdown-timeout",
-            "statement-cache-size", "warmup");
+            "statement-cache-size", "maximum-concurrent-logins", "warmup");
 
     private PoolConfiguration() {
     }
@@ -73,6 +74,8 @@ public final class PoolConfiguration {
                 case "leak-detection-threshold" -> settings.setLeakDetectionThreshold(duration(key, value));
                 case "shutdown-timeout" -> settings.setShutdownTimeout(duration(key, value));
                 case "statement-cache-size" -> settings.setStatementCacheSize(number(key, value));
+                case "maximum-concurrent-logins" ->
+                        settings.setMaximumConcurrentLogins(number(key, value));
                 case "warmup" -> settings.setWarmup(bool(key, value));
                 default -> throw new IllegalArgumentException("no pool setting '" + entry.getKey()
                         + "' - the settings are " + new TreeSet<>(KEYS));

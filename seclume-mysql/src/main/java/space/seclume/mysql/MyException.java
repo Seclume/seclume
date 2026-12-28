@@ -20,6 +20,15 @@ public final class MyException extends SQLException {
         this.errorCode = errorCode;
     }
 
+    /**
+     * Whether the server ended the session with this answer without the state saying so: killed
+     * on MariaDB (1927) or MySQL (3169). To a commit it is no word on what became of it.
+     * MySQL's 1053 needs no mention, its state is 08S01.
+     */
+    public static boolean endsTheSession(SQLException failure) {
+        return failure.getErrorCode() == 1927 || failure.getErrorCode() == 3169;
+    }
+
     /** The MySQL error number, 1045 for "Access denied" say. */
     public int errorNumber() {
         return errorCode;

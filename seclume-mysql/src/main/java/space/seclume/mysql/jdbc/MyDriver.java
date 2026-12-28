@@ -49,7 +49,12 @@ public final class MyDriver implements Driver {
         return space.seclume.internal.jdbc.ConnectFailures.translated(() -> open(url, properties));
     }
 
-    private Connection open(String url, Properties properties) throws SQLException {
+    private static Connection open(String url, Properties properties) throws SQLException {
+        return open(url, properties, MyUrl.commitOutcome(url, properties));
+    }
+
+    private static MyConnection open(String url, Properties properties, space.seclume.internal.jdbc.OutcomeMode outcome)
+            throws SQLException {
         MySession.Settings settings = MyUrl.settings(url, properties);
         boolean loadDataLocal = MyUrl.loadDataLocal(url, properties);
         java.time.ZoneId zone = MyUrl.zone(MyUrl.connectionTimeZone(url, properties));
@@ -67,6 +72,7 @@ public final class MyDriver implements Driver {
                 .timeZone(zone)
                 .zeroDates(zeroDates)
                 .sessionVariables(variables)
+                .outcome(outcome, settings, () -> open(url, properties, space.seclume.internal.jdbc.OutcomeMode.OFF))
                 .loggedIn();
     }
 

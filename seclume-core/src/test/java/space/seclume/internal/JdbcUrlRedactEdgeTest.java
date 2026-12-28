@@ -143,6 +143,18 @@ class JdbcUrlRedactEdgeTest {
         redacts("jdbc:x://db?a=\"q?w\"&b=c", "jdbc:x://db?a=?&b=?");
     }
 
+    /** A password with an unescaped separator in it: what stands behind may be its rest. */
+    @Test
+    void whatMayBeTheRestOfAPasswordIsNotShown() {
+        for (String name : new String[] {"password", "passwd", "pass", "pwd"}) {
+            redacts("jdbc:x://h/d;" + name + "=zlQ;tail", "jdbc:x://h/d;" + name + "=?");
+        }
+        redacts("jdbc:x://h/d;password=zlQ;=tail", "jdbc:x://h/d;password=?");
+        redacts("jdbc:x:(password=zlQ)tail", "jdbc:x:(password=?");
+        redacts("jdbc:x:(password=zlQ)", "jdbc:x:(password=?)");
+        redacts("jdbc:x://(password=zlQ)(host=h1)", "jdbc:x://(password=?)(host=?)");
+    }
+
     /** A ? inside quotes does not start the query; the one after them does. */
     @Test
     void aQuotedDescriptorIsNotTheQuery() {

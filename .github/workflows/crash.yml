@@ -118,7 +118,9 @@ jobs:
         run: |
           set -euo pipefail
           P="$RUNNER_TEMP/pw"; rc=0
-          V=$(./mvnw -q -B help:evaluate -Dexpression=project.version -DforceStdout)
+          # From the pom: help:evaluate fetches a plugin, and a failed download ended this
+          # step without a word.
+          V=$(python3 -I .github/scripts/central_bundle.py --version .)
           CP=""
           for m in core postgresql mysql sqlserver oracle; do CP="$CP${CP:+:}$PWD/seclume-$m/target/seclume-$m-$V.jar"; done
           echo "CP=$CP" >> "$GITHUB_ENV"

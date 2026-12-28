@@ -1,6 +1,7 @@
 package space.seclume.mysql.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -77,10 +78,9 @@ class LocalLoadDataTest {
 
     @AfterEach
     void drop() throws SQLException {
+        connection.close();                      // first: its transaction would hold the table
         try (Connection c = DriverManager.getConnection(url)) {
             execute(c, "drop table " + table);
-        } finally {
-            connection.close();
         }
     }
 
@@ -167,6 +167,39 @@ class LocalLoadDataTest {
             }
             assertEquals("0", one(other, "select count(*) from " + table));
         }
+    }
+
+    /** Nor may the stream write over the same connection in a pipeline: that went into the load. */
+    @Test
+    void theStreamCannotPipelineIntoItsOwnLoad() throws Exception {
+        MyConnection my = connection.unwrap(MyConnection.class);
+        SQLException[] refused = new SQLException[1];
+        connection.setAutoCommit(false);
+        try (java.sql.PreparedStatement insert = connection.prepareStatement(
+                "insert into " + table + " values (?, 'pipelined')");
+             space.seclume.Pipeline unit = space.seclume.Pipeline.open(connection)) {
+            assertNotNull(unit);
+            insert.setInt(1, 5000);
+            insert.executeUpdate();
+            InputStream rows = new java.io.FilterInputStream(csv(3)) {
+                @Override
+                public int read(byte[] into, int offset, int length) throws IOException {
+                    try {
+                        insert.setInt(1, 5001);
+                        insert.executeUpdate();
+                    } catch (SQLException e) {
+                        refused[0] = e;
+                    }
+                    return super.read(into, offset, length);
+                }
+            };
+            assertEquals(3, my.loadData("load data local infile 'x' into table " + table
+                    + " character set utf8mb4 fields terminated by ',' optionally enclosed by "
+                    + "'\"'", rows));
+        }
+        connection.commit();
+        assertEquals("55000", refused[0].getSQLState());
+        assertEquals("4", one(connection, "select count(*) from " + table));
     }
 
     private static InputStream csv(int rows) {

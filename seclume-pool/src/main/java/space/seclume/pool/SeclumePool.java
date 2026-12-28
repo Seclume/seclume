@@ -81,9 +81,6 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     /** The longest safety-net park. Both package-private for the test that lengthens them. */
     static volatile long PARK_MAX_NANOS = 64_000_000L;
 
-    /** The first and the longest pause before opening again after a transient refusal. */
-    private static final long REFUSED_PAUSE_MIN_NANOS = 1_000_000L;
-    private static final long REFUSED_PAUSE_MAX_NANOS = 100_000_000L;
 
     /** How much room the free slots get per connection, to spread the hashes. */
     private static final int SLOTS_PER_CONNECTION = 4;
@@ -160,6 +157,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     private final CopyOnWriteArrayList<PoolEntry> entries = new CopyOnWriteArrayList<>();
     /** This many connections may exist; every <b>connection</b> holds one. */
     private final Semaphore permits;
+    /** So many logins at once - see {@link LoginGate}. */
+    private final LoginGate logins;
     /** The lanes - see {@link PoolLane}; null without any, and then they cost nothing. */
     private final PoolLanes lanes;
     private final int capacity;
@@ -232,6 +231,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         this.keepaliveNanos = settings.getKeepaliveTime().toNanos();
         this.capacity = settings.getMaximumPoolSize();
         this.permits = new Semaphore(capacity);
+        this.logins = new LoginGate(settings.getMaximumConcurrentLogins() > 0
+                ? Math.min(capacity, settings.getMaximumConcurrentLogins()) : capacity);
         this.lanes = PoolLanes.of(settings);
         // More slots than connections, on purpose: threads pick their slot by
         // a hash, and eight threads in sixteen slots collide far more often
@@ -649,13 +650,10 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         // A server that refuses for now - Oracle's listener with no free
         // server process (ORA-12516), a "too many connections" - is waited
         // out until the deadline: a returned connection is taken, or another
-        // is opened after a pause that doubles. Throwing at once turned a
+        // is opened after a pause that doubles - see LoginGate. Throwing at once turned a
         // moment of load into a failed request (8 threads on Oracle Free, where
         // every return retires its session). A refusal that is not transient
         // - a wrong password, an unknown database - still ends the borrow.
-        SQLException refused = null;
-        long retryAt = 0;
-        long pause = REFUSED_PAUSE_MIN_NANOS;
         try {
             while (true) {
                 if (closed) {
@@ -664,29 +662,19 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 // Taken before looking: a signal that arrives while this
                 // thread looks is kept, and the park after it returns at once.
                 self.signaled = false;
-                if ((refused == null || System.nanoTime() - retryAt >= 0) && permits.tryAcquire()) {
-                    try {
-                        return space.seclume.internal.Transports.within(deadline, this::newEntry);
-                    } catch (java.sql.SQLTransientException e) {
-                        permits.release();
-                        refused = e;
-                        retryAt = System.nanoTime() + pause;
-                        pause = Math.min(pause * 2, REFUSED_PAUSE_MAX_NANOS);
-                    } catch (SQLException | RuntimeException | Error e) {
-                        // Error too: a StackOverflowError out of a hostile answer
-                        // kept the permit, and after maximumPoolSize of them the
-                        // pool could never open a connection again.
-                        permits.release();
-                        throw e;
-                    }
+                PoolEntry opened = openIfAllowed(deadline);
+                if (opened != null) {
+                    return opened;
                 }
                 PoolEntry entry = takeUsable(System.nanoTime(), deadline);
                 if (entry != null) {
                     return entry;
                 }
-                long left = deadline - System.nanoTime();
+                long at = System.nanoTime();
+                long left = deadline - at;
                 if (left <= 0) {
                     timeouts.increment();
+                    SQLException refused = logins.refusal();
                     if (refused != null) {
                         throw new SQLTransientConnectionException(timedOut()
                                 + " - the server refused a new one: " + refused.getMessage(),
@@ -703,7 +691,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                     throw new SQLTransientConnectionException(
                             "interrupted while waiting for a connection", "08006");
                 }
-                LockSupport.parkNanos(this, Math.min(left, net));
+                long pausing = logins.pauseLeft(at);
+                LockSupport.parkNanos(this, Math.min(left, pausing > 0 ? Math.min(pausing, net) : net));
                 if (!self.signaled) {
                     net = Math.min(net * 2, PARK_MAX_NANOS);
                 }
@@ -717,6 +706,81 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             if (self.signaled) {
                 signal();
             }
+        }
+    }
+
+    /**
+     * Opens one, if the pool may still grow and a login may begin now; otherwise {@code null}, as
+     * when the server refused it for now.
+     */
+    private PoolEntry openIfAllowed(long deadline) throws SQLException {
+        if (!permits.tryAcquire()) {
+            return null;
+        }
+        long began = System.nanoTime();
+        if (!logins.tryEnter(began)) {
+            permits.release();
+            return null;
+        }
+        try {
+            PoolEntry entry = space.seclume.internal.Transports.within(deadline, this::newEntry);
+            logins.succeeded(began, System.nanoTime());
+            return entry;
+        } catch (java.sql.SQLTransientException e) {
+            permits.release();
+            logins.refused(began, System.nanoTime(), e);
+            return null;
+        } catch (SQLException | RuntimeException | Error e) {
+            // Error too: a StackOverflowError out of a hostile answer
+            // kept the permit, and after maximumPoolSize of them the
+            // pool could never open a connection again.
+            permits.release();
+            logins.failed(System.nanoTime());
+            throw e;
+        } finally {
+            wakeForLogins();
+        }
+    }
+
+    /** A login has ended: whoever waited for its place, and for the one it may have added. */
+    private void wakeForLogins() {
+        for (int free = Math.min(2, Math.min(logins.free(System.nanoTime()),
+                permits.availablePermits())); free > 0; free--) { // mutation-equivalent: (>= for >) one more waiter looks and parks again
+            signal();
+        }
+    }
+
+    /**
+     * A permit and a turn for a login for stock: not while the server refuses logins, or others
+     * that are waited for take every place.
+     *
+     * @return {@code false} when not now, with neither kept
+     */
+    private boolean reserveLoginForStock(long began) {
+        if (!reserveIdleLogin()) {
+            return false;
+        }
+        if (logins.tryEnter(began)) {
+            return true;
+        }
+        permits.release();
+        return false;
+    }
+
+    /** Opens one for stock, in the turn of {@link #reserveLoginForStock}; the caller has the permit. */
+    private PoolEntry openForStock(long began) throws SQLException {
+        try {
+            PoolEntry entry = newEntry();
+            logins.succeeded(began, System.nanoTime());
+            return entry;
+        } catch (java.sql.SQLTransientException e) {
+            logins.refused(began, System.nanoTime(), e);
+            throw e;
+        } catch (SQLException | RuntimeException | Error e) {
+            logins.failed(System.nanoTime());
+            throw e;
+        } finally {
+            wakeForLogins();
         }
     }
 
@@ -1390,8 +1454,44 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
     }
 
+    /**
+     * The login of a renewal takes its turn as well: a database that restarts breaks every
+     * borrowed connection in one moment, and all of them come back here.
+     */
+    private Connection loginAgain() throws SQLException {
+        long now = System.nanoTime();
+        long left = space.seclume.RequestDeadline.nanosLeft(now,
+                settings.getConnectionTimeout().toNanos());
+        try {
+            if (!logins.enter(now + left)) {
+                timeouts.increment();
+                throw new SQLTransientConnectionException(settings.getName()
+                        + " - the connection broke, and no login could begin in time to replace it",
+                        "08003", logins.refusal());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SQLTransientConnectionException(
+                    "interrupted while waiting to replace a broken connection", "08006", e);
+        }
+        long began = System.nanoTime();
+        try {
+            Connection fresh = source.getConnection();
+            logins.succeeded(began, System.nanoTime());
+            return fresh;
+        } catch (java.sql.SQLTransientException e) {
+            logins.refused(began, System.nanoTime(), e);
+            throw e;
+        } catch (SQLException | RuntimeException | Error e) {
+            logins.failed(System.nanoTime());
+            throw e;
+        } finally {
+            wakeForLogins();
+        }
+    }
+
     private void replace(PoolEntry entry) throws SQLException {
-        Connection fresh = source.getConnection();
+        Connection fresh = loginAgain();
         CredentialTimes times;
         try {
             times = credentialTimes();
@@ -1951,11 +2051,12 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             }
         }
         for (int i = 0; i < lapsing && !closed; i++) {
-            if (!reserveIdleLogin()) {
-                return;        // at the maximum: the sweep does it the old way
+            long began = System.nanoTime();
+            if (!reserveLoginForStock(began)) {
+                return;        // at the maximum, or not its turn: the sweep does it the old way
             }
             try {
-                park(newEntry());
+                park(openForStock(began));
                 prewarmed.increment();
             } catch (SQLException | RuntimeException | Error cannot) {
                 // Stock keeping, not an order. Whoever actually needs a
@@ -2060,11 +2161,12 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
         int missing = settings.getMinimumIdle() - idleCount();
         for (int i = 0; i < missing && !closed; i++) {
-            if (!reserveIdleLogin()) {
-                return;        // every connection is out
+            long began = System.nanoTime();
+            if (!reserveLoginForStock(began)) {
+                return;        // every connection is out, or not its turn: the next round
             }
             try {
-                PoolEntry entry = newEntry();
+                PoolEntry entry = openForStock(began);
                 park(entry);
                 // The permit stays with the connection - it counts what is
                 // alive, not what is borrowed. Giving it back here would let

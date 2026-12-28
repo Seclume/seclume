@@ -37,7 +37,25 @@ class RetryClassificationTest {
         // no SQLState.
         assertTrue(Retry.worthRetrying(with("40001")), "a serialization failure");
         assertTrue(Retry.worthRetrying(with("40P01")), "PostgreSQL's deadlock");
-        assertTrue(Retry.worthRetrying(with("40003")), "completion unknown");
+    }
+
+    /** In class 40, and not a rollback: CockroachDB answers a commit it lost track of with it. */
+    @Test
+    void anOutcomeTheServerDoesNotKnowIsNotRetried() {
+        SQLException ambiguous = with("40003");
+        assertFalse(Retry.worthRetrying(ambiguous), "it may have been committed");
+
+        SQLException commit = TransactionResolutionUnknownException.duringCommit(ambiguous);
+        org.junit.jupiter.api.Assertions.assertInstanceOf(
+                TransactionResolutionUnknownException.class, commit);
+        org.junit.jupiter.api.Assertions.assertSame(ambiguous, commit.getCause());
+        assertFalse(Retry.worthRetrying(commit));
+
+        org.junit.jupiter.api.Assertions.assertInstanceOf(
+                TransactionResolutionUnknownException.class, TransactionResolutionUnknownException
+                        .duringAutoCommit(ambiguous, "insert into orders values (1)"));
+        org.junit.jupiter.api.Assertions.assertSame(ambiguous, TransactionResolutionUnknownException
+                .duringAutoCommit(ambiguous, "select 1"), "a read changed nothing");
     }
 
     @Test

@@ -621,11 +621,10 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
             // when the connection went away: the work reported as committed
             // was lost, with no exception anywhere. Measured, not supposed -
             // see CommitOutcomeTest. The other three drivers already sent it.
-            try {
-                session.execute("commit");
-            } catch (SQLException failure) {
-                throw space.seclume.TransactionResolutionUnknownException.duringCommit(failure);
-            }
+            commitNow();
+        }
+        if (!value && marker != null) {
+            marker.prepare(this);
         }
         // With no transaction left to commit, this can share one SET with
         // changes to read-only and isolation before the next statement.
@@ -655,13 +654,22 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
             // would be a round trip for nothing.
             return;
         }
+        commitNow();
+    }
+
+    private void commitNow() throws SQLException {
+        if (marker != null && marker.due()) {
+            marker.commit(this, session::execute, space.seclume.mysql.MyException::endsTheSession);
+            return;
+        }
         try {
             // A failure from here on is after COMMIT began to go out, and a
             // lost connection then means nobody knows whether it applied -
             // see TransactionResolutionUnknownException.
             session.execute("commit");
         } catch (SQLException failure) {
-            throw space.seclume.TransactionResolutionUnknownException.duringCommit(failure);
+            throw space.seclume.TransactionResolutionUnknownException
+                    .duringCommit(failure, space.seclume.mysql.MyException.endsTheSession(failure));
         }
     }
 
@@ -672,10 +680,52 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
         requireManualCommit("rollback");
         // Sent, so that a failure in the block is seen before it is discarded.
         session.flushPipeline();
+        if (marker != null) {
+            marker.rolledBack();
+        }
         if (session.hasPending() && !session.inTransaction()) {
             return;
         }
         session.execute("rollback");
+    }
+
+    private space.seclume.internal.jdbc.CommitMarker marker;
+
+    /**
+     * What is done about a lost COMMIT - see CommitMarker. A session that got the mark and not
+     * the COMMIT sits idle with the row locked: a user may end its own sessions, and that rolls
+     * the transaction back.
+     */
+    MyConnection outcome(space.seclume.internal.jdbc.OutcomeMode mode, MySession.Settings to,
+                         space.seclume.internal.jdbc.CommitMarker.Opener opener) {
+        if (mode == space.seclume.internal.jdbc.OutcomeMode.TABLE) {
+            long lost = session.connectionId();
+            marker = new space.seclume.internal.jdbc.CommitMarker(
+                    space.seclume.internal.jdbc.CommitMarker.Dialect.MYSQL,
+                    to.host() + ":" + to.port() + "/" + to.database() + "|" + to.user(), opener,
+                    asking -> {
+                        try (Statement statement = asking.createStatement()) {
+                            boolean sits;
+                            try (ResultSet idle = statement.executeQuery("select 1 from "
+                                    + "information_schema.processlist where id = " + lost
+                                    + " and command = 'Sleep' and user = "
+                                    + "substring_index(current_user(), '@', 1)")) {
+                                sits = idle.next();
+                            }
+                            if (sits) {
+                                statement.execute("kill " + lost);
+                            }
+                        }
+                    });
+        }
+        return this;
+    }
+
+    /** Said by a statement about to run. */
+    void ran(String sql) {
+        if (marker != null && !autoCommit) {
+            marker.ran(sql);
+        }
     }
 
     private void requireManualCommit(String what) throws SQLException {

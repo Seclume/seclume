@@ -246,6 +246,72 @@ class LocalPostgresFamilyTest {
             }
         }
 
+        /**
+         * A COMMIT whose answer is lost. What the driver says about it has to be true: a
+         * server that knows PostgreSQL's functions by name may still not mean them.
+         */
+        @Test
+        void whatIsSaidAboutALostCommitIsTrue() throws Exception {
+            lostCommit("", 20, false);
+        }
+
+        /** The same with a trace left in a table, which needs nothing but SQL. */
+        @Test
+        void aTraceTellsWhatBecameOfALostCommit() throws Exception {
+            lostCommit("&commitOutcome=table", 5, true);
+        }
+
+        private void lostCommit(String option, int times, boolean certain) throws Exception {
+            String direct = url();
+            try (Connection reader = connect(); Statement ddl = reader.createStatement()) {
+                ddl.execute("drop table if exists " + table + "_lost");
+                ddl.execute("create table " + table + "_lost (id int primary key)");
+                try {
+                    for (int id = 0; id < times; id++) {
+                        boolean arrives = id % 2 == 0;
+                        String said;
+                        try (space.seclume.tck.BreakableRelay relay = space.seclume.tck
+                                .BreakableRelay.to(server.host(), server.port())) {
+                            Connection writer = DriverManager.getConnection(direct.replace(
+                                    server.host() + ":" + server.port(),
+                                    "127.0.0.1:" + relay.port()) + option);
+                            writer.setAutoCommit(false);
+                            try (Statement statement = writer.createStatement()) {
+                                statement.executeUpdate("insert into " + table
+                                        + "_lost values (" + id + ")");
+                            }
+                            if (arrives) {
+                                relay.swallowAnswersOfOpenConnections();
+                            } else {
+                                relay.dropRequestsOfOpenConnections();
+                            }
+                            try {
+                                writer.commit();
+                                said = "committed";
+                            } catch (java.sql.SQLTransactionRollbackException no) {
+                                said = "not committed";
+                            } catch (space.seclume.TransactionResolutionUnknownException open) {
+                                said = "unknown";
+                            }
+                        }
+                        boolean there;
+                        try (ResultSet row = ddl.executeQuery("select 1 from " + table
+                                + "_lost where id = " + id)) {
+                            there = row.next();
+                        }
+                        System.out.println(server.key() + option + " " + id + ": " + said
+                                + ", there: " + there);
+                        if (certain || !"unknown".equals(said)) {
+                            assertEquals(there ? "committed" : "not committed", said,
+                                    "of row " + id);
+                        }
+                    }
+                } finally {
+                    ddl.execute("drop table if exists " + table + "_lost");
+                }
+            }
+        }
+
         /** Batches, because that is where a compatible server most often is not. */
         @Test
         void sendsABatchAndGetsTheCountsBack() throws Exception {

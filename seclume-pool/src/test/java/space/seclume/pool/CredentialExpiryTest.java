@@ -248,6 +248,28 @@ class CredentialExpiryTest {
         }
     }
 
+    /** Opened ahead and not put into the pool, it would be a login for nobody. */
+    @Test
+    void theReplacementOpenedAheadIsTheOneTheNextBorrowGets() throws Exception {
+        StubDataSource source = new StubDataSource();
+        PoolSettings settings = settings();
+        AtomicReference<Instant> expiry = new AtomicReference<>(Instant.now().plusSeconds(30));
+        settings.setCredentialExpiry(expiry::get);
+        settings.setCredentialMargin(Duration.ofMinutes(1));
+        settings.setCredentialSpread(Duration.ZERO);
+
+        try (SeclumePool pool = new SeclumePool(source, settings);
+             Connection lapsing = pool.getConnection()) {
+            expiry.set(Instant.now().plusSeconds(3600));
+            waitUntil(() -> pool.statistics().prewarmed() > 0, "no replacement was opened");
+            assertEquals(1, pool.idleCount(), "the replacement is not in the pool");
+            try (Connection next = pool.getConnection()) {
+                assertFalse(next.isClosed() || lapsing.isClosed());
+                assertEquals(2, source.openedCount(), "it logged in again");
+            }
+        }
+    }
+
     @Test
     void neitherPrewarmNorRefillCanOpenWhileTheLastPermitIsBorrowed() throws Exception {
         StubDataSource source = new StubDataSource();

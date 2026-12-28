@@ -1027,6 +1027,49 @@ class LocalOracleJdbcTest {
     }
 
     /**
+     * What a query opened ends with the commit, also where its text does not show that it
+     * opened anything: the server says so with its answer. The lock below stayed for as long
+     * as the connection was in the pool; a query over a synonym for another database's table
+     * left a transaction open there.
+     */
+    @Test
+    void aTransactionThatOnlyTheServerKnowsOfIsEnded() throws Exception {
+        try (Connection connection = connect(); Statement statement = connection.createStatement();
+             Connection other = connect(); Statement second = other.createStatement()) {
+            statement.execute("begin execute immediate 'drop table zl_held'; "
+                    + "exception when others then null; end;");
+            statement.execute("create table zl_held (id number primary key)");
+            statement.executeUpdate("insert into zl_held (id) values (7)");
+            connection.setAutoCommit(false);
+            other.setAutoCommit(false);
+            try {
+                for (boolean commit : new boolean[] {true, false}) {
+                    try (ResultSet rows = statement.executeQuery(
+                            "select id from zl_held for /* a report */ update")) {
+                        assertTrue(rows.next());
+                    }
+                    assertThrows(SQLException.class, () -> second.executeQuery(
+                            "select id from zl_held for update nowait"), "not locked at all");
+                    if (commit) {
+                        connection.commit();
+                    } else {
+                        connection.rollback();
+                    }
+                    try (ResultSet rows = second.executeQuery(
+                            "select id from zl_held for update nowait")) {
+                        assertTrue(rows.next());
+                    }
+                    other.rollback();
+                }
+            } finally {
+                connection.setAutoCommit(true);
+                other.setAutoCommit(true);
+                statement.execute("drop table zl_held");
+            }
+        }
+    }
+
+    /**
      * A DATE and a TIMESTAMP read from their fields by getTimestamp, getDate
      * and getTime are the values their text is - through a Statement and a
      * PreparedStatement, with and without a fraction, at the ends of the

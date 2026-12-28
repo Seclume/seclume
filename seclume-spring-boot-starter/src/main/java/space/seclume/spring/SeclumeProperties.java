@@ -280,6 +280,9 @@ public class SeclumeProperties {
         private Integer otherLaneLimit;
         private Boolean warmup;
         private Integer statementCacheSize;
+
+        /** The most logins under way at once; 0 lets the pool find the number itself. */
+        private Integer maximumConcurrentLogins;
         /**
          * How often to look whether the password changed at its source, and
          * rotate the pool if it did; unset or zero does not look.
@@ -299,6 +302,14 @@ public class SeclumeProperties {
         }
 
         /** How many prepared statements a connection keeps between borrows. */
+        public Integer getMaximumConcurrentLogins() {
+            return maximumConcurrentLogins;
+        }
+
+        public void setMaximumConcurrentLogins(Integer maximumConcurrentLogins) {
+            this.maximumConcurrentLogins = maximumConcurrentLogins;
+        }
+
         public Integer getStatementCacheSize() {
             return statementCacheSize;
         }

@@ -643,6 +643,9 @@ public final class OraConnection implements Connection, space.seclume.internal.j
             // Commits only if something actually ran - see OracleSession.
             commitAndSettle();
         }
+        if (!value && marker != null) {
+            marker.prepare(this);
+        }
         autoCommit = value;
         session.setAutoCommit(value);
     }
@@ -672,6 +675,15 @@ public final class OraConnection implements Connection, space.seclume.internal.j
      * asked, which is what CommitOutcome does.
      */
     private void commitAndSettle() throws SQLException {
+        if (marker != null && marker.due() && session.inTransaction()) {
+            marker.commit(this, text -> {
+                try (Statement statement = createStatement()) {
+                    statement.execute(text);
+                }
+                session.nothingOpen();
+            }, CommitOutcome::leavesOpen);
+            return;
+        }
         // The id of the transaction being committed: the one handed out
         // before it, so it is here even when the answer never arrives.
         String ltxid = outcomeAsker != null && session.inTransaction()
@@ -680,7 +692,7 @@ public final class OraConnection implements Connection, space.seclume.internal.j
             session.commit();
         } catch (SQLException failure) {
             SQLException unknown = space.seclume.TransactionResolutionUnknownException
-                    .duringCommit(failure);
+                    .duringCommit(failure, CommitOutcome.leavesOpen(failure));
             if (ltxid != null
                     && unknown instanceof space.seclume.TransactionResolutionUnknownException) {
                 CommitOutcome.settle(unknown, failure, ltxid, outcomeAsker);
@@ -698,10 +710,32 @@ public final class OraConnection implements Connection, space.seclume.internal.j
 
     private SessionOpener outcomeAsker;
 
-    /** Asks a Transaction Guard service about a lost COMMIT over sessions from here. */
-    OraConnection outcomeAsker(SessionOpener opener) {
-        this.outcomeAsker = opener;
-        return this;
+    /**
+     * What is done about a lost COMMIT, over sessions opened exactly like this one: a
+     * Transaction Guard service is asked, or a trace is left - see CommitOutcome, CommitMarker.
+     */
+    void outcome(space.seclume.internal.jdbc.OutcomeMode mode, SessionOpener opener,
+                 OracleSession.Settings to) {
+        switch (mode) {
+            case ASK -> this.outcomeAsker = opener;
+            case TABLE -> this.marker = new space.seclume.internal.jdbc.CommitMarker(
+                    space.seclume.internal.jdbc.CommitMarker.Dialect.ORACLE, to.host() + ":"
+                            + to.port() + "/" + to.service() + "|" + to.user() + "|"
+                            + to.sessionUser(),
+                    () -> new OraConnection(opener.open(), "commit outcome"), null);
+            case OFF -> {
+            }
+        }
+    }
+
+    /** Leaves a trace of every transaction, or null. */
+    private space.seclume.internal.jdbc.CommitMarker marker;
+
+    /** Said by a statement about to run. */
+    void ran(String sql) {
+        if (marker != null && !autoCommit) {
+            marker.ran(sql);
+        }
     }
 
     @Override
@@ -709,6 +743,9 @@ public final class OraConnection implements Connection, space.seclume.internal.j
         space.seclume.internal.jdbc.BranchGuarded.refuse(inBranch, "rollback()");
         checkOpen();
         requireManualCommit("roll back");
+        if (marker != null) {
+            marker.rolledBack();
+        }
         session.rollback();
     }
 
