@@ -63,10 +63,22 @@ class FailoverEventTest {
             recording.dump(file);
         }
 
-        List<RecordedEvent> events = RecordingFile.readAllEvents(file).stream()
-                .filter(event -> event.getEventType().getName().equals("space.seclume.Failover"))
-                .toList();
+        List<RecordedEvent> recorded = RecordingFile.readAllEvents(file);
+        assertTwoFailures(attempts(recorded));
+        assertTwoFailures(attempts(recorded.reversed()));
+    }
 
+    private static List<RecordedEvent> attempts(List<RecordedEvent> events) {
+        // JFR file order can differ from the order in which the connections were tried.
+        // Use the time of each attempt so the assertions still check the recorded numbers.
+        return events.stream()
+                .filter(event -> event.getEventType().getName().equals("space.seclume.Failover"))
+                .sorted(java.util.Comparator.comparing(RecordedEvent::getStartTime)
+                        .thenComparingInt(event -> event.getInt("attempt")))
+                .toList();
+    }
+
+    private static void assertTwoFailures(List<RecordedEvent> events) {
         assertEquals(2, events.size(),
                 "two servers were passed over and the third worked, so there are two "
                         + "events - the one that worked is not a failover: " + events);
@@ -118,9 +130,7 @@ class FailoverEventTest {
             recording.dump(file);
         }
 
-        List<RecordedEvent> events = RecordingFile.readAllEvents(file).stream()
-                .filter(event -> event.getEventType().getName().equals("space.seclume.Failover"))
-                .toList();
+        List<RecordedEvent> events = attempts(RecordingFile.readAllEvents(file));
         assertEquals(3, events.size(), "three servers, three of them dead: " + events);
         assertEquals(List.of(1, 2, 3), events.stream().map(e -> e.getInt("attempt")).toList());
         // The last one points back at the first: the list is a ring, and a
