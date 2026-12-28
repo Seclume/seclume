@@ -1668,6 +1668,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 1 | All four drivers | `tlsPin` and `tlsRootCert` behind a `#` were dropped, while the drivers take a `#` for a part of its value. With `user=app#1&tls=require&tlsPin=...` the connection was one to anybody. `--print-pin` and the list of weakened settings read the URL the same way. | medium |
 | 2 | Clients: NATS, RabbitMQ, LDAP, mail, HTTP, search, Kubernetes | The same with everything behind a `#`, a pin among it. | medium |
 | 3 | The same, Redis, MongoDB, secret URIs | The JDK's message for a URL it cannot read is the URL: a `%` or `^` in a password left in it put it into the log. Ports, times and providers that are none were quoted too, in the JDBC drivers `provider=file;password=...`. | medium |
+| 3a | MongoDB bulk writes | A successful operation that matched no documents disappeared from the partial result after a write error. Tested with ordered, unordered and split batches (#468). | low |
 | 4 | LDAP | The answer to a second bind on a connection was not searched for the password: JNDI's reader waits in its read before that bind goes out. | medium |
 | 5 | SPIFFE | `peer-ids=` with nothing behind it, as a placeholder leaves it, let in every workload of the trust domain. | medium |
 | 6 | Admission webhook | No bound on containers and names: one request of 270 KB, without a login, took the 192 MB heap the chart gives, one of 370 KB 35.6 s. | medium |

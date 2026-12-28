@@ -618,6 +618,8 @@ Everything merged since the last release, in full - each pull request adds its e
   - `bulkWrite` no longer reads an inserted document's own `multi` or `limit` fields as write options.
   - A client `bulkWrite` whose result `getMore` fails after the first batch throws `ClientBulkWriteException`
     with the partial result of the batches already applied.
+  - A client bulk write that completes a delete or update without matching a document now returns a partial
+    result on a later write error, even when every count is zero.
 - **Heap-dump redaction.**
   - A secret with characters beyond ASCII is also found and masked in Flight Recorder files, in the form events
     written from Java store it - character by character, keeping the string's length. Such a secret was left in
