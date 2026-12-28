@@ -47,10 +47,9 @@ class LoginGateTest {
     @Test
     void aHealthyDatabaseIsLoggedInToWithMoreAndMoreAtOnce() {
         LoginGate gate = new LoginGate(20);
-        long now = 0;
         List<Integer> rounds = new ArrayList<>();
-        for (int i = 0; i < 6; i++) {
-            rounds.add(round(gate, now += 100 * MILLI, 10 * MILLI));
+        for (int i = 1; i <= 6; i++) {
+            rounds.add(round(gate, i * 100 * MILLI, 10 * MILLI));
         }
         assertEquals(4, rounds.get(0));
         assertTrue(rounds.get(1) > 4 && rounds.get(2) > rounds.get(1), rounds.toString());
@@ -105,17 +104,16 @@ class LoginGateTest {
     @Test
     void loginsFarSlowerThanUsualHalveItAndAreGotUsedTo() {
         LoginGate gate = new LoginGate(20);
-        long now = 0;
-        for (int i = 0; i < 4; i++) {
-            round(gate, now += 1000 * MILLI, 10 * MILLI);
+        for (int i = 1; i <= 4; i++) {
+            round(gate, i * 1000 * MILLI, 10 * MILLI);
         }
         int before = gate.allowed();
-        round(gate, now += 1000 * MILLI, 400 * MILLI);
+        round(gate, 5 * 1000 * MILLI, 400 * MILLI);
         assertTrue(gate.allowed() < before, before + " -> " + gate.allowed());
 
         // Further away from now on: that is not a slow database for good.
-        for (int i = 0; i < 60; i++) {
-            round(gate, now += 1000 * MILLI, 400 * MILLI);
+        for (int i = 6; i <= 65; i++) {
+            round(gate, i * 1000 * MILLI, 400 * MILLI);
         }
         assertEquals(20, gate.allowed());
     }

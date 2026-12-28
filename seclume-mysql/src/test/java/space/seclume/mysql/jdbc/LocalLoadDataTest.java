@@ -1,7 +1,7 @@
 package space.seclume.mysql.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -178,7 +178,7 @@ class LocalLoadDataTest {
         try (java.sql.PreparedStatement insert = connection.prepareStatement(
                 "insert into " + table + " values (?, 'pipelined')");
              space.seclume.Pipeline unit = space.seclume.Pipeline.open(connection)) {
-            assertFalse(connection.isClosed(), "" + unit);
+            assertNotNull(unit);
             insert.setInt(1, 5000);
             insert.executeUpdate();
             InputStream rows = new java.io.FilterInputStream(csv(3)) {

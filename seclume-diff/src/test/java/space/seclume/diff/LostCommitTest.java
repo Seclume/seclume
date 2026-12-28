@@ -311,6 +311,57 @@ class LostCommitTest {
                 });
     }
 
+    /** The rows of connections that are long gone go, the others stay. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("databases")
+    void theTableIsClearedOut(Database database) throws Exception {
+        String host = System.getProperty("seclume." + key(database) + ".host", TestHosts.database());
+        int port = Integer.getInteger("seclume." + key(database) + ".port", database.port());
+        Assumptions.assumeTrue(host != null, "no host configured for " + database.name());
+        Path password = passwordOf(database);
+        try (Socket probe = new Socket()) {
+            probe.connect(new InetSocketAddress(host, port), 2000);
+        } catch (IOException unreachable) {
+            Assumptions.abort("nothing on " + host + ":" + port);
+        }
+        space.seclume.internal.jdbc.CommitMarker.Dialect dialect = database.name().startsWith("Post")
+                ? space.seclume.internal.jdbc.CommitMarker.Dialect.POSTGRESQL
+                : database.name().startsWith("My")
+                ? space.seclume.internal.jdbc.CommitMarker.Dialect.MYSQL
+                : database.name().startsWith("SQL")
+                ? space.seclume.internal.jdbc.CommitMarker.Dialect.SQLSERVER
+                : space.seclume.internal.jdbc.CommitMarker.Dialect.ORACLE;
+        boolean oracle = dialect == space.seclume.internal.jdbc.CommitMarker.Dialect.ORACLE;
+        String session = oracle ? "\"SESSION\"" : "session";
+        String table = oracle ? "\"SECLUME_COMMIT_OUTCOME\"" : "seclume_commit_outcome";
+        String values = " (" + session + ", " + (oracle ? "\"NUMBER\"" : "number") + ", used) values ";
+        try (Connection connection = DriverManager.getConnection(database.url(host, port, password));
+             Statement statement = connection.createStatement()) {
+            // Another name for the server each time: the process sees to a table once.
+            new space.seclume.internal.jdbc.CommitMarker(dialect, "a" + System.nanoTime(), null, null)
+                    .prepare(connection);
+            statement.executeUpdate("delete from " + table + " where " + session
+                    + " in ('longgone', 'recent')");
+            String stamp = oracle || dialect
+                    == space.seclume.internal.jdbc.CommitMarker.Dialect.POSTGRESQL ? "timestamp " : "";
+            statement.executeUpdate("insert into " + table + values + "('longgone', 1, " + stamp
+                    + "'2001-01-01 00:00:00')");
+            statement.executeUpdate("insert into " + table + values + "('recent', 1, " + stamp
+                    + "'2101-01-01 00:00:00')");
+            new space.seclume.internal.jdbc.CommitMarker(dialect, "b" + System.nanoTime(), null, null)
+                    .prepare(connection);
+            List<String> left = new java.util.ArrayList<>();
+            try (java.sql.ResultSet rows = statement.executeQuery("select " + session + " from "
+                    + table + " where " + session + " in ('longgone', 'recent')")) {
+                while (rows.next()) {
+                    left.add(rows.getString(1));
+                }
+            }
+            statement.executeUpdate("delete from " + table + " where " + session + " = 'recent'");
+            assertEquals(List.of("recent"), left);
+        }
+    }
+
     /** The driver's own table is made in a database whose name has quotes in it, too. */
     @Test
     void aDatabaseNamedWithQuotesHasItsTable() throws Exception {

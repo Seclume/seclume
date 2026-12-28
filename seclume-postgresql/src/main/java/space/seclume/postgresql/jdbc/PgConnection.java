@@ -989,6 +989,15 @@ public final class PgConnection
             new java.util.concurrent.ConcurrentHashMap<>();
     private boolean clusterAsked;
 
+    /** The cluster's own number, 0 when the server says something else. */
+    private static long identifier(String said) {
+        try {
+            return Long.parseLong(said);
+        } catch (NumberFormatException no) {
+            return 0;
+        }
+    }
+
     private void prepareOutcome() throws SQLException {
         if (marker != null && session.transactionStatus() == 'I') {
             marker.prepare(this);
@@ -1003,7 +1012,7 @@ public final class PgConnection
             try {
                 session.statementQuery("select system_identifier, " + PgSession.TIMELINE
                         + ", pg_catalog.txid_status(null) from pg_catalog.pg_control_system()",
-                        row -> said[0] = Long.parseLong(row.getString(0)));
+                        row -> said[0] = identifier(row.getString(0)));
             } catch (java.sql.SQLNonTransientConnectionException broken) {
                 throw broken;
             } catch (SQLException no) {
@@ -1011,8 +1020,6 @@ public final class PgConnection
                 if (!state.startsWith("42") && !state.startsWith("0A")) {
                     return;                      // a standby, say: it may be the primary one day
                 }
-            } catch (NumberFormatException no) {
-                said[0] = 0;
             }
             cluster = said[0];
             if (CLUSTERS.size() < 1000) {

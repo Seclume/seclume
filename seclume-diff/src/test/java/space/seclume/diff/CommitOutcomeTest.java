@@ -352,18 +352,21 @@ class CommitOutcomeTest {
             recreate(killer, oracle);
             connection.setAutoCommit(false);
             insert(connection, 1);
-            String session;
+            int session;
+            int serial;
             try (Statement statement = connection.createStatement();
-                    ResultSet rows = statement.executeQuery("select sid || ',' || serial# "
+                    ResultSet rows = statement.executeQuery("select sid, serial# "
                             + "from v$session where sid = sys_context('userenv', 'sid')")) {
                 rows.next();
-                session = rows.getString(1);
+                session = rows.getInt(1);
+                serial = rows.getInt(2);
             } catch (SQLException mayNot) {
                 Assumptions.abort("this user may not read v$session: " + mayNot.getMessage());
                 return;
             }
             try (Statement statement = killer.createStatement()) {
-                statement.execute("alter system kill session '" + session + "' immediate");
+                statement.execute("alter system kill session '" + session + "," + serial
+                        + "' immediate");
             } catch (SQLException mayNot) {
                 Assumptions.abort("this user may not kill a session: " + mayNot.getMessage());
             }

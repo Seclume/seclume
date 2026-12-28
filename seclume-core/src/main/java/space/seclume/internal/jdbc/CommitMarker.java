@@ -1,6 +1,7 @@
 package space.seclume.internal.jdbc;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -208,7 +209,7 @@ public final class CommitMarker {
                             refused.getSQLState(), refused.getErrorCode(), refused);
                 }
             }
-            clearOut(statement, name);
+            clearOut(connection, statement, name);
             return name;
         }
     }
@@ -224,7 +225,7 @@ public final class CommitMarker {
     }
 
     /** By key, a few at a time: a delete that scans would wait for every commit under way. */
-    private void clearOut(Statement statement, String name) {
+    private void clearOut(Connection connection, Statement statement, String name) {
         try {
             List<String> gone = new ArrayList<>();
             statement.setMaxRows(1000);
@@ -236,12 +237,16 @@ public final class CommitMarker {
                 }
             }
             statement.setMaxRows(0);
-            for (String one : gone) {
-                if (one.matches("[0-9a-f]{32}")) {
-                    // nosemgrep - the name is quoted by the server, "one" is checked above
-                    statement.executeUpdate("delete from " + name + " where "
-                            + dialect.column("session") + " = '" + one + "' and used < "
-                            + dialect.longAgo);
+            if (gone.isEmpty()) {
+                return;
+            }
+            // nosemgrep - the name is quoted by the server: make()
+            try (PreparedStatement delete = connection.prepareStatement("delete from " + name
+                    + " where " + dialect.column("session") + " = ? and used < "
+                    + dialect.longAgo)) {
+                for (String one : gone) {
+                    delete.setString(1, one);
+                    delete.executeUpdate();
                 }
             }
         } catch (SQLException another) {
