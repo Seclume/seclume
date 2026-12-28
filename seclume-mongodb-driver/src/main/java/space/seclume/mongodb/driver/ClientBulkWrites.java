@@ -165,6 +165,10 @@ final class ClientBulkWrites {
                     try {
                         read(topology, session, reply, batch, at, summary, writeErrors,
                                 concernErrors);
+                        // A successful delete or update can leave every count at zero. Ordered
+                        // batches stop at the first error. Unordered ones try every operation.
+                        summary.anySucceeded |= options.isOrdered()
+                                ? !writeErrors.containsKey(at) : writeErrors.size() < at + count;
                     } catch (MongoException failed) {
                         // A getMore for this batch's results failed. What earlier batches
                         // did is known and committed: it is not lost with the error. In
@@ -366,6 +370,7 @@ final class ClientBulkWrites {
         private long matched;
         private long modified;
         private long deleted;
+        private boolean anySucceeded;
         private final Map<Integer, ClientInsertOneResult> inserts = new LinkedHashMap<>();
         private final Map<Integer, ClientUpdateResult> updates = new LinkedHashMap<>();
         private final Map<Integer, ClientDeleteResult> deletes = new LinkedHashMap<>();
@@ -409,7 +414,8 @@ final class ClientBulkWrites {
 
         /** What went through, or null when nothing did - then there is no partial result. */
         ClientBulkWriteResult partial() {
-            boolean any = inserted + upserted + matched + modified + deleted > 0
+            // A failed getMore can leave just the counts or verbose results for its batch.
+            boolean any = anySucceeded || inserted + upserted + matched + modified + deleted > 0
                     || !inserts.isEmpty() || !updates.isEmpty() || !deletes.isEmpty();
             return any ? result() : null;
         }

@@ -27,6 +27,18 @@ import space.seclume.jfr.StatementListener;
 @org.junit.jupiter.api.parallel.Isolated
 class QueryStormsTest {
 
+    @Test
+    void anObserversFailureCannotReplaceTheStatementOutcome() {
+        Observed.listen(kind -> (fingerprint, rows, failed) -> {
+            throw new IllegalStateException("listener failed");
+        });
+        for (boolean failed : new boolean[] {false, true}) {
+            var statement = Observed.beginQuery("postgresql");
+            Observed.endQuery(statement, "postgresql", "update t set x = 1",
+                    QueryFingerprint.Dialect.POSTGRESQL, 1, failed);
+        }
+    }
+
     @AfterEach
     void removeTheListener() {
         Observed.listen(null);

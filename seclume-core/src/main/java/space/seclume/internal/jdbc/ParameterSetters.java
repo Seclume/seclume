@@ -33,6 +33,19 @@ import java.util.Calendar;
 public interface ParameterSetters extends PreparedStatement {
 
     /**
+     * SQL Server and Oracle promote a column without a zone to an instant when
+     * compared to a zoned parameter. Keep JDBC Timestamp a local timestamp for
+     * both storage and comparison. An explicit OffsetDateTime keeps its offset.
+     */
+    interface LocalTimestamps extends ParameterSetters {
+        @Override
+        default void setTimestamp(int index, Timestamp value, Calendar calendar) throws SQLException {
+            setParameter(index, value == null || JdbcDates.isDefault(calendar)
+                    ? value : JdbcDates.fieldsIn(value, calendar));
+        }
+    }
+
+    /**
      * Remembers the value under the one-based index.
      *
      * <p>{@code null} stands for SQL NULL. The driver decides how it puts the

@@ -174,13 +174,22 @@ class SigV4EquivalenceTest {
 
     @Test
     void presignsAsTheSdkDoes() throws Exception {
+        comparePresignedGet(false);
+    }
+
+    @Test
+    void presignsAnEmptySignedPayloadAsTheSdkDoes() throws Exception {
+        comparePresignedGet(true);
+    }
+
+    private void comparePresignedGet(boolean signed) throws Exception {
         Path file = SecretKeyFile.make(directory);
         String secret = Files.readString(file);
         HttpSigner<AwsCredentialsIdentity> ours =
                 SeclumeAws.signer(SecretKeyFile.spec("AKIAEXAMPLE", file));
         Case get = new Case("presigned get", request(SdkHttpMethod.GET,
                 "https://bucket.s3.eu-central-1.amazonaws.com/report%202026.pdf?versionId=7")
-                .build(), null, s3(false).andThen(b -> b
+                .build(), null, s3(signed).andThen(b -> b
                 .putProperty(AwsV4FamilyHttpSigner.AUTH_LOCATION,
                         AwsV4FamilyHttpSigner.AuthLocation.QUERY_STRING)
                 .putProperty(AwsV4FamilyHttpSigner.EXPIRATION_DURATION,
@@ -189,7 +198,8 @@ class SigV4EquivalenceTest {
                 AwsCredentialsIdentity.create("AKIAEXAMPLE", secret), get).request();
         SdkHttpRequest actual = sign(ours, AwsCredentialsIdentity.create("AKIAEXAMPLE",
                 SeclumeAws.PLACEHOLDER), get).request();
-        assertEquals(expected.rawQueryParameters(), actual.rawQueryParameters());
+        assertTrue(expected.rawQueryParameters().equals(actual.rawQueryParameters()),
+                "presigned query differs from the SDK");
     }
 
     /**

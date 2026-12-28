@@ -102,6 +102,15 @@ class LocalCalendarTest {
         assertEquals("22:30:00", stored("t", s -> s.setTime(1, Time.valueOf("23:30:00"), utc)));
     }
 
+    @Test
+    void aTimeWithoutACalendarCarriesTheJvmOffsetEvenInAnotherSessionZone() throws Exception {
+        Time value = Time.valueOf("13:45:00");
+        assertEquals("13:45:00+01", stored("tz", s -> s.setTime(1, value)));
+        assertEquals("13:45:00", stored("t", s -> s.setTime(1, value)));
+        Time summer = new Time(Instant.parse("2024-07-01T11:45:00Z").toEpochMilli());
+        assertEquals("13:45:00+02", stored("tz", s -> s.setTime(1, summer)));
+    }
+
     /** And found again: a comparison took the session's clock as well. */
     @Test
     void whatWasStoredIsFoundAndReadBack() throws Exception {
@@ -117,6 +126,27 @@ class LocalCalendarTest {
                         row.getDate(2, utc).getTime());
             }
         }
+    }
+
+    @Test
+    void threeDifferentNonUtcZonesKeepClockAndInstantSeparate() throws Exception {
+        assertEquals("Europe/Berlin", TimeZone.getDefault().getID());
+        try (Statement query = connection.createStatement();
+             ResultSet zone = query.executeQuery("show time zone")) {
+            assertEquals(true, zone.next());
+            assertEquals("America/New_York", zone.getString(1));
+        }
+        Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kathmandu"));
+        Timestamp at = Timestamp.from(Instant.parse("2024-06-01T10:00:00Z"));
+        assertEquals("2024-06-01 15:45:00", stored("ts", s -> s.setTimestamp(1, at, calendar)));
+        try (PreparedStatement query = connection.prepareStatement("select ts from seclume_when where ts = ?")) {
+            query.setTimestamp(1, at, calendar);
+            try (ResultSet row = query.executeQuery()) {
+                assertEquals(true, row.next());
+                assertEquals(at, row.getTimestamp(1, calendar));
+            }
+        }
+        assertEquals("2024-06-01 06:00:00-04", stored("tsz", s -> s.setTimestamp(1, at, calendar)));
     }
 
     /** 0001-01-01, a usual "no date", ended the connection; 44 BC was stored as the year 44. */

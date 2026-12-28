@@ -16,6 +16,15 @@ import org.junit.jupiter.api.Test;
 class AwsRegionsTest {
 
     @Test
+    void regionalServicesUseThePartitionsDnsSuffix() {
+        assertEquals("kms.cn-north-1.amazonaws.com.cn", AwsRegions.host("kms", " cn-north-1 "));
+        assertEquals("sts.cn-northwest-1.amazonaws.com.cn", AwsRegions.host("sts", "cn-northwest-1"));
+        assertEquals("secretsmanager.eusc-de-east-1.amazonaws.eu",
+                AwsRegions.host("secretsmanager", "eusc-de-east-1"));
+        assertEquals("sts.us-gov-west-1.amazonaws.com", AwsRegions.host("sts", "us-gov-west-1"));
+    }
+
+    @Test
     void regionsOfEveryPartitionPass() {
         for (String region : new String[] {"us-east-1", "eu-central-1", "ap-southeast-3",
                 "us-gov-west-1", "cn-north-1", "il-central-1", "us-isob-east-1", "eusc-de-east-1",

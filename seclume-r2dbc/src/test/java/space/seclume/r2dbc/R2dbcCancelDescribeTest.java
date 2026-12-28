@@ -36,6 +36,8 @@ class R2dbcCancelDescribeTest {
     private static final class ReadySource implements DataSource, space.seclume.ImmediateBorrow {
         final AtomicInteger lent = new AtomicInteger();
         final AtomicInteger closed = new AtomicInteger();
+        final CountDownLatch setting = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
         final long describeMillis;
         /** Whether the connections are a seclume driver's, which answer on the spot. */
         final boolean answersLocally;
@@ -69,6 +71,15 @@ class R2dbcCancelDescribeTest {
                             }
                             yield null;
                         }
+                        case "createStatement" -> Proxy.newProxyInstance(getClass().getClassLoader(),
+                                new Class<?>[] {java.sql.Statement.class}, (p, m, a) -> {
+                                    if (m.getName().equals("execute")) {
+                                        setting.countDown();
+                                        assertTrue(resume.await(10, TimeUnit.SECONDS));
+                                        return false;
+                                    }
+                                    return null;
+                                });
                         case "isClosed" -> isClosed[0];
                         case "getAutoCommit" -> true;
                         case "getTransactionIsolation" -> Connection.TRANSACTION_READ_COMMITTED;
@@ -167,6 +178,22 @@ class R2dbcCancelDescribeTest {
                 s.cancel();
             }
         }
+    }
+
+    @Test
+    void cancellingWhileSettingTimeoutsClosesTheBorrowedConnection() throws Exception {
+        ReadySource source = new ReadySource(0);
+        var factory = SeclumeConnectionFactory.over(source, "sqlserver")
+                .withTimeouts(java.time.Duration.ofSeconds(2), java.time.Duration.ofSeconds(1));
+        Disposable pending = factory.create().subscribe();
+        try {
+            assertTrue(source.setting.await(10, TimeUnit.SECONDS));
+            pending.dispose();
+        } finally {
+            source.resume.countDown();
+        }
+        assertEquals(1, source.lent.get());
+        awaitAllClosed(source);
     }
 
     private static void awaitAllClosed(ReadySource source) throws InterruptedException {

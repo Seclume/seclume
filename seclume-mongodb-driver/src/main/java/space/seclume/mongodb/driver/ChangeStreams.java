@@ -348,6 +348,7 @@ final class ChangeStreams {
         private BsonTimestamp operationTime;
         private boolean anyEvent;
         private BsonDocument buffered;
+        private BsonDocument pendingToken;
 
         Cursor(Stream<?> stream, Decoder<R> decoder) {
             this.stream = stream;
@@ -415,9 +416,9 @@ final class ChangeStreams {
                                 + "(_id) - a pipeline that removes _id leaves nothing to resume "
                                 + "from");
                     }
-                    resumeToken = cursor.batchDone() && cursor.postBatchResumeToken() != null
+                    // hasNext may buffer this event. A checkpoint taken now must replay it.
+                    pendingToken = cursor.batchDone() && cursor.postBatchResumeToken() != null
                             ? cursor.postBatchResumeToken() : token;
-                    anyEvent = true;
                     return event;
                 } catch (MongoException e) {
                     if (!resumable(e) || attempt > 0) {
@@ -458,16 +459,24 @@ final class ChangeStreams {
             if (!hasNext()) {
                 throw new NoSuchElementException("next() on a change stream that has ended");
             }
-            BsonDocument event = buffered;
-            buffered = null;
-            return decoder.decode(new BsonDocumentReader(event), DECODING);
+            return deliver();
         }
 
         @Override
         public R tryNext() {
-            BsonDocument event = buffered != null ? buffered : tryNextRaw();
+            if (buffered == null) {
+                buffered = tryNextRaw();
+            }
+            return buffered == null ? null : deliver();
+        }
+
+        private R deliver() {
+            R decoded = decoder.decode(new BsonDocumentReader(buffered), DECODING);
+            resumeToken = pendingToken;
+            anyEvent = true;
+            pendingToken = null;
             buffered = null;
-            return event == null ? null : decoder.decode(new BsonDocumentReader(event), DECODING);
+            return decoded;
         }
 
         @Override

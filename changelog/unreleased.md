@@ -4,12 +4,19 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Upgrading
 
+- **LDAP with Kerberos requires a new connection for another bind.** Rebinding on the same socket
+  now fails immediately. JNDI could otherwise consume the answer while the caller waited indefinitely.
+
 - **SQL Server: `getBoolean` of a text is true for `1`, and for what begins with `t` or `y`**, as in the other three
   drivers. Everything but `0` and `false` was true, the `N` of a flag in a `char(1)` and `FALSE` among it. A decimal or a
   float is true when it is not 0; 0.5 was refused as a decimal and false as a float.
 - **A value that does not fit is refused** (`22003`): `getLong` of a binary float past the longs on MySQL and Oracle. It was
   `Long.MAX_VALUE`, and 0 for Oracle's NaN.
 - **An output parameter read with a calendar is in the calendar's zone**, as a column is. The calendar was left aside.
+- **SQL Server and Oracle bind `setTimestamp` with a calendar as a local timestamp.** Comparing
+  with a column without a zone now uses the same fields as storing the value. For a column with a
+  zone use `setObject` with an `OffsetDateTime` to preserve the instant. Otherwise the server applies
+  its conversion from a local timestamp.
 - **A `java.sql.Date` before Christ is what it says.** PostgreSQL and Oracle were sent one of the year 44 for one of 44 BC and
   stored it. SQL Server and MySQL have no such days, and were sent the wrong one as well. The one's driver refuses it now,
   the other's server does, in its strict mode.
@@ -54,6 +61,9 @@ Everything merged since the last release, in full - each pull request adds its e
 - **A connection that is loading rows takes no other statement** (`55000`). One whose rows are read from the
   connection itself waited for good.
 - **MySQL: `getGeneratedKeys` after an insert of several rows returns a key for each.**
+- **MongoDB rejects new sessions as soon as the client starts closing.** Calling
+  `startSession()` on a closed client now throws `IllegalStateException` immediately.
+  Sessions returned during shutdown stay out of the pool.
 - **A URL whose options stand behind `;` is refused.** seclume's stand behind `?`, with `&` between them.
 - **`seclume-verify`:** `--audit-verify` with a key ends with 3 for an empty log, `--policy` and `--quantum` with 2 for
   an inventory without a cryptographic asset. **heapcheck** ends with 2 for a dump or a recording that is packed, cut
@@ -139,6 +149,9 @@ Everything merged since the last release, in full - each pull request adds its e
   close the process and only warned, and `jmx-config-file` (INFO) where the management agent takes its settings from
   a file. A JDWP agent that dials out to another machine is HIGH now. With `-XX:+DisableAttachMechanism`,
   `dynamic-agents` is no longer reported.
+- **AWS session tokens.** On an HTTP 4xx or 5xx response to a request with a token, the SDK sees
+  the status code and an empty body. The connection closes. Server details, including service
+  error codes, request IDs and retry hints, can contain request data and are discarded.
 - **On Windows a redacted heap dump is its owner's only**, as it already was elsewhere (mode 0600). Copy it to share it.
 - **heapcheck refuses a process whose mount namespace it cannot read** unless `--in-target`, `--dump-dir` or
   `--keep-dump` says where the dump goes, as for a process in another container. A process that closed itself
@@ -229,12 +242,17 @@ Everything merged since the last release, in full - each pull request adds its e
   `amqp://` or as a list in YAML.
 - **`seclume-verify --migrate` does not translate an Oracle URL with an `@` in a password that is not in quotes.**
 
+- MongoDB refuses unknown `tls` and `ssl` options during URL parsing. Check the
+  spelling of server trust settings before upgrading.
+
 ## Fixes
 
 - **PostgreSQL: `setTimestamp` with a calendar stores the calendar's clock again.** Since parameters are sent with their types,
   a value for a `timestamp` column was moved into the session's zone: 10:00 with a calendar in UTC was stored as 12:00 by
   a JVM in Berlin, and looked for as 12:00. That is how Hibernate writes with `hibernate.jdbc.time_zone`. Not in a release.
   - `setTime` with a calendar says its offset too, so that a `timetz` is the moment meant.
+  - Without a calendar, `setTime` now sends the JVM offset at the given instant. The session used
+    its own offset on the day of the query, which could be in another season.
 - **PostgreSQL: a `Timestamp` before October 1582 can be bound.** `0001-01-01`, a usual "no date", threw a
   `DateTimeException` as the message was written, and the connection ended with its transaction. A day that no calendar
   of today has, the 29th of February 1500, is refused as it is bound (`22008`).
@@ -250,6 +268,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **`getAsciiStream` has a `?` for a character outside of Latin-1.** It had the low byte of its number: a line feed for one, a
   quote for another.
 
+- AWS presigning now uses the SDK's empty payload hash for a request without
+  a body when payload signing is enabled.
 - A failed AWS role refresh can reuse cached credentials only until they expire, even
   during the retry delay. Empty or expired answers cannot replace a valid key, and a
   delayed refresh cannot overwrite newer credentials. `AwsInstanceRoleRefreshTest`.
@@ -262,6 +282,8 @@ Everything merged since the last release, in full - each pull request adds its e
   only for the lifetime of the result and its borrow. `ResultSetsNameTheViewTest`.
 
 - **Security: heap dumps.**
+  - Search and redaction also cover Gson's HTML escapes for `=`, `&`, `<`, `>` and the single quote.
+    The native search builds the extra form off heap.
   - After an `OutOfMemoryError` the starter's redaction thread could die of the next one, and the dump stayed as it
     was. It tries again, up to ten times.
   - Base64, percent, JSON and `.properties` forms of a secret are looked for with two bytes to a character as well. In
@@ -292,6 +314,8 @@ Everything merged since the last release, in full - each pull request adds its e
   a moment failed every request. Past its end it is not sent any more, however recently the endpoint was asked.
 - **`--discover` is much faster on text with addresses in it**: 0.3 instead of 28 seconds for 4 MB of JSON, and no text can hold it up
   for minutes. Long tokens are found whole in two-byte strings too.
+- Cancelling an R2DBC connection request while its timeout settings are being applied now returns
+  the connection to the pool. The subscriber never received it and could not close it.
 - **R2DBC: the result of a statement whose caller has given up is closed**, writes that return rows have a count, and
   comments within comments, `]]` and `$` or `#` in names are read as the servers read them.
 - **Mail: a message the server refuses at `DATA` no longer spoils the ones after it** on that connection, and an IMAP `IDLE`
@@ -328,6 +352,8 @@ Everything merged since the last release, in full - each pull request adds its e
   commit after a hand-over sent nothing. The pool puts back a network timeout that came along.
 - **All drivers: `isValid` keeps to its time, and the query timeout holds for batches and calls.** An interrupt flag from
   before no longer costs the connection.
+- **MongoDB change streams keep unread events on resume.** Calling `hasNext()` can buffer an event. Its resume
+  token becomes visible only when `next()` or `tryNext()` delivers the event.
 - **MongoDB: a transaction whose first statement lost its answer is known to the server**, and its commit asks it. A commit
   sent again goes to another router. A server that is not there is waited for once, a command to a secondary needs no
   primary, `withTransaction` aborts after an `Error`, and connections to servers that left the set are closed.
@@ -392,6 +418,8 @@ Everything merged since the last release, in full - each pull request adds its e
   no longer damages the next request. Decimals keep all their places. `setBytes(null)` works.
 - **Oracle: outputs over 252 bytes, `DATE` and `TIMESTAMP` outputs, `IN OUT` text registered as a number, CLOBs of
   single-byte databases, `RETURNING` over several rows**, and escaped patterns in `getTables` and `getColumns`.
+- **R2DBC reads a Blob or Clob once per binding.** Each occurrence of the parameter receives
+  the same bytes or text, including when a SQL type was specified.
 - **R2DBC: `Result.flatMap` hands each mapping its own row**, also when it answers later.
 - **The echo masks for LDAP and Kafka cover the answer to the login alone** and leave data that follows as it is.
 - **Access log: checkpoints signed by a key service verify**, and signing no longer blocks threads that read secrets.
@@ -589,6 +617,9 @@ Everything merged since the last release, in full - each pull request adds its e
   every batch and never down - so after the first `executeBatch` on a connection a dropped connection was an
   error for the rest of its life, closed statements or not. Giving a statement back now counts it down.
   `LocalSessionRecoveryTest`.
+- **Reactive MongoDB publishers stop a blocked cursor read on invalid demand.** Calling `request(0)` or
+  requesting a negative count closes the cursor and signals `IllegalArgumentException`. Subscriber callbacks
+  can finish without interruption.
 - **MongoDB: a closed session could act on the next caller's transaction.** The session pool handed the same
   internal object to the next borrower, and a `ClientSession` kept it after `close()` or a hand-off. Such a
   leftover session - and an iterable or publisher made with it - could start, commit or abort a transaction, or
@@ -618,6 +649,8 @@ Everything merged since the last release, in full - each pull request adds its e
   - `bulkWrite` no longer reads an inserted document's own `multi` or `limit` fields as write options.
   - A client `bulkWrite` whose result `getMore` fails after the first batch throws `ClientBulkWriteException`
     with the partial result of the batches already applied.
+  - A client bulk write that completes a delete or update without matching a document now returns a partial
+    result on a later write error, even when every count is zero.
 - **Heap-dump redaction.**
   - A secret with characters beyond ASCII is also found and masked in Flight Recorder files, in the form events
     written from Java store it - character by character, keeping the string's length. Such a secret was left in
@@ -728,6 +761,8 @@ Everything merged since the last release, in full - each pull request adds its e
   the answer was not searched. `EchoedBindPasswordTest`.
 - **Mail, LDAP, MongoDB: what a server says stays on one line of the log**, with its control characters escaped.
   `ServerWordsTest`, `LdapWordsTest`.
+- Jedis login errors use fixed reasons such as `WRONGPASS`. The RESP password
+  length is written directly in native memory.
 - **MONGODB-AWS signs for a host name only.** A server could name one with a line break in it.
 - **Admission webhook: a review with tens of thousands of containers no longer takes all memory** (270 KB were enough) or
   half a minute (370 KB). `InjectionTest`.
@@ -738,7 +773,13 @@ Everything merged since the last release, in full - each pull request adds its e
 - **Starter: `allowPublicKeyRetrieval=true` and `seclume.ssh.allow-unknown-hosts=true` are named among the weakened
   settings.** The first was documented so.
 
+- JDBC hides a bare option and everything after it when it could continue
+  an unescaped password in a refused URL.
+
 ## Secret manager
+
+- China and European Sovereign Cloud regions now select the regional DNS suffix for KMS,
+  Secrets Manager, regional STS and presigned S3 URLs. Explicit endpoints keep their original host.
 
 - **Its own CA, or its key: `secret-tlsRootCert` and `secret-tlsPin`.** The database's `tlsRootCert` holds for the
   secret manager too, and still does by default: one CA for both is named once. Where the two are not one,
@@ -869,6 +910,9 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Performance
 
+- R2DBC determines whether a script contains multiple statements without copying the rest
+  of the script after each semicolon. Allocation now grows linearly for this check.
+
 - **Connections that were opened together are not all replaced together.** With one lifetime for all, a pool of twenty logged
   in twenty times within the same second, every half an hour, each with its call to the secret source. Each lives up to a
   fortieth less than `maxLifetime` now, a share of its own.
@@ -935,6 +979,9 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Observability
 
+- A runtime exception from a statement listener at the end of a query no longer changes
+  the result or hides a database failure. Listener messages stay out of the log.
+
 - **The N+1 in Spring Boot with one property.** `seclume.query-storms=true` installs `QueryStorms` -
   beside the tracing listener when there is one, so spans still reach it - with
   `seclume.query-storms.threshold` (20) and `seclume.query-storms.window` (1s). A storm is logged as a warning,
@@ -945,6 +992,9 @@ Everything merged since the last release, in full - each pull request adds its e
   `QueryMetricsTest`.
 
 ## Build
+
+- The framework table shows a class with zero tests as unverified. When several test reports
+  describe the same cell, their counts are combined so that every failure remains visible.
 
 - The CI tools' axios is pinned to 1.22.0 (GHSA-26pv-57r2-4g6r, a request sent past a slash-only base URL). It comes
   with Azure's storage emulator, which only seclume's own tests start; nothing of it ships.

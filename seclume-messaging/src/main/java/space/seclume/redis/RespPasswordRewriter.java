@@ -386,7 +386,7 @@ final class RespPasswordRewriter implements SeclumeSslEngine.Outgoing {
         return true;
     }
 
-    private static SecretScope bulk(SecretProvider secret) {
+    static SecretScope bulk(SecretProvider secret) {
         try (SecretScope password = SecretScope.fromProvider(secret)) {
             int length = password.length();
             int digits = 1;

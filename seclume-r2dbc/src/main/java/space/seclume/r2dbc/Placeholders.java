@@ -151,8 +151,12 @@ final class Placeholders {
                 i = end;
                 continue;
             }
-            if (c == ';' && !sql.substring(i + 1).isBlank()) {
-                compound = true;                     // a second statement follows
+            if (c == ';' && !compound) {
+                int following = i + 1;
+                while (following < n && Character.isWhitespace(sql.charAt(following))) {
+                    following++;
+                }
+                compound = following < n;
             }
             String name = null;
             int next = i + 1;

@@ -25,6 +25,19 @@ class JdbcUrlRedactSyntaxTest {
     }
 
     @Test
+    void aBareFragmentAfterAPasswordMayStillBePartOfIt() {
+        for (String url : new String[] {
+                "jdbc:postgresql://db/app?password=first&fragment&ssl=true",
+                "jdbc:sqlserver://db;PASSWORD=first;fragment;encrypt=true",
+                "jdbc:mysql://(host=db,password=first,fragment)/app",
+                "jdbc:mysql://(host=db,password=first)fragment)/app"}) {
+            assertFalse(JdbcUrl.redact(url).contains("fragment"), "ambiguous password tail was visible");
+        }
+        assertEquals("jdbc:postgresql://db/app?user=?&ssl",
+                JdbcUrl.redact("jdbc:postgresql://db/app?user=u&ssl"));
+    }
+
+    @Test
     void theShapesThatLeaked() {
         hidden("jdbc:sqlserver://db:1433;user=u;password=Qfirst(Qsecond;encrypt=true", "Qsecond");
         hidden("jdbc:sqlserver://db:1433;user=u;password=Qfirst,Qsecond;encrypt=true", "Qsecond");

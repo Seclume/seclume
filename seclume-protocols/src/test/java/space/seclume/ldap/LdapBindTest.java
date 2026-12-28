@@ -299,6 +299,28 @@ class LdapBindTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Timeout(30)
+    void aSecondKerberosBindIsRefusedBeforeStartingAnotherExchange() throws Exception {
+        var contexts = new java.util.concurrent.atomic.AtomicInteger();
+        try (var ds = startGssapiServer((byte) 0x07, true, new AtomicReference<>())) {
+            SeclumeLdap ldap = SeclumeLdap.of("ldaps://localhost:" + ds.getListenPort("LDAPS")
+                    + "/" + LdapServer.BASE + "?authentication=kerberos&timeout=2000&tlsRootCert="
+                    + server.certificate.toString().replace('\\', '/'), () -> {
+                        contexts.incrementAndGet();
+                        return new MockGssContext();
+                    });
+            var context = new javax.naming.ldap.InitialLdapContext(ldap.environment(), null);
+            try {
+                assertEquals("alice@example.com", mailOf(context, "alice"));
+                assertThrows(NamingException.class, () -> context.reconnect(null));
+                assertEquals(1, contexts.get(), "another exchange competed with the JNDI reader");
+            } finally {
+                context.close();
+            }
+        }
+    }
+
+    @Test
     void kerberosRefusesServerWithoutNoProtectionQop() throws Exception {
         // Server offers only 0x04 (CONFIDENTIALITY), not 0x01 (NO_PROTECTION)
         try (InMemoryDirectoryServer ds = startGssapiServer((byte) 0x04, true, new AtomicReference<>())) {

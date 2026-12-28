@@ -164,8 +164,12 @@ final class SeclumeSigV4Signer implements HttpSigner<AwsCredentialsIdentity> {
         return done;
     }
 
+    private static boolean payloadSigningEnabled(BaseSignRequest<?, ?> request) {
+        return request.requireProperty(AwsV4FamilyHttpSigner.PAYLOAD_SIGNING_ENABLED, true);
+    }
+
     private static boolean signsPayload(BaseSignRequest<?, ?> request) {
-        return request.requireProperty(AwsV4FamilyHttpSigner.PAYLOAD_SIGNING_ENABLED, true)
+        return payloadSigningEnabled(request)
                 || !"https".equalsIgnoreCase(request.request().protocol());
     }
 
@@ -214,8 +218,14 @@ final class SeclumeSigV4Signer implements HttpSigner<AwsCredentialsIdentity> {
         if (presign) {
             java.time.Duration expires = request.requireProperty(
                     AwsV4FamilyHttpSigner.EXPIRATION_DURATION, java.time.Duration.ofMinutes(15));
-            payloadHash = signsPayload(request) && payload != null ? sha256Hex(payload)
-                    : UNSIGNED_PAYLOAD;
+            // A presigned S3 upload can receive its body later. With no stream here,
+            // the SDK uses the caller's payload setting even for a local HTTP endpoint.
+            if (payload == null) {
+                payloadHash = payloadSigningEnabled(request)
+                        ? AwsSigV4.EMPTY_PAYLOAD : UNSIGNED_PAYLOAD;
+            } else {
+                payloadHash = signsPayload(request) ? sha256Hex(payload) : UNSIGNED_PAYLOAD;
+            }
             TreeMap<String, String> signedNames = canonicalHeaders(builder.build().headers());
             if (asymmetric) {
                 builder.putRawQueryParameter("X-Amz-Region-Set", region);

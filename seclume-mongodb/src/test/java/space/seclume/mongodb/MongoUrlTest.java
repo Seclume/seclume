@@ -17,6 +17,21 @@ class MongoUrlTest {
     Path tempDir;
 
     @Test
+    void misspeltTrustOptionsAreRefusedBeforeDriverHandoff() throws Exception {
+        Path file = Files.createFile(tempDir.resolve("empty"));
+        String base = "mongodb://orders@localhost/?provider=file&path="
+                + file.toString().replace('\\', '/');
+        Files.writeString(file, "example");
+        for (String typo : new String[] {"tlsPinn", "TLSRootCrt", "sslPin"}) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> MongoUrl.parse(base + "&" + typo + "=test-value"));
+            assertTrue(!refused.getMessage().contains("test-value"));
+        }
+        MongoUrl valid = MongoUrl.parse(base + "&tls=true&tlsAllowInvalidHostnames=false&appName=test");
+        assertTrue(valid.driverConnectionString().endsWith("?tls=true&tlsAllowInvalidHostnames=false&appName=test"));
+    }
+
+    @Test
     void validUrlWithUserInfo() throws Exception {
         Path pw = tempDir.resolve("pw.txt");
         Files.writeString(pw, "secret123");

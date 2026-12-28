@@ -31,8 +31,7 @@ import java.util.stream.Stream;
  *   <tr><th>verified</th><td>the tests ran and passed, with the count</td></tr>
  *   <tr><th>failed</th><td>they ran and did not pass. A generated table that
  *       hides this would be worse than no table</td></tr>
- *   <tr><th>not verified</th><td>the tests exist and were skipped, which in
- *       this project means the server was not running</td></tr>
+ *   <tr><th>not verified</th><td>the report was empty or all tests were skipped</td></tr>
  *   <tr><th><b>unsupported</b></th><td>no test exists. Not "probably works",
  *       not "should be fine" - nobody has tried it, and that is what the cell
  *       says</td></tr>
@@ -157,6 +156,11 @@ public final class FrameworkMatrix {
     /** What one test class reported. */
     record Outcome(int run, int bad, int skipped) {
 
+        Outcome plus(Outcome other) {
+            return new Outcome(Math.addExact(run, other.run), Math.addExact(bad, other.bad),
+                    Math.addExact(skipped, other.skipped));
+        }
+
         boolean everythingSkipped() {
             return run > 0 && skipped == run;
         }
@@ -207,11 +211,13 @@ public final class FrameworkMatrix {
                         Matcher counts = COUNTS.matcher(text);
                         if (set.find() && counts.find()) {
                             String name = set.group(1);
-                            found.put(name.substring(name.lastIndexOf('.') + 1), new Outcome(
+                            // Reports from different modules can describe the same cell.
+                            // No traversal order should let a passing report hide a failure.
+                            found.merge(name.substring(name.lastIndexOf('.') + 1), new Outcome(
                                     Integer.parseInt(counts.group(1)),
                                     Math.addExact(Integer.parseInt(counts.group(2)),
                                             Integer.parseInt(counts.group(3))),
-                                    Integer.parseInt(counts.group(4))));
+                                    Integer.parseInt(counts.group(4))), Outcome::plus);
                         }
                     } catch (NumberFormatException | ArithmeticException invalidCounts) {
                         throw new UncheckedIOException(new IOException(
@@ -280,6 +286,9 @@ public final class FrameworkMatrix {
         }
         if (outcome.bad() > 0) {
             return "**failed** (" + outcome.bad() + " of " + outcome.run() + ")";
+        }
+        if (outcome.run() == 0) {
+            return "not verified - no tests ran";
         }
         if (outcome.everythingSkipped()) {
             return "not verified - server absent";

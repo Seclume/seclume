@@ -927,6 +927,9 @@ public final class Topology implements AutoCloseable {
         long timeoutNanos = TimeUnit.MINUTES.toNanos(sessionTimeoutMinutes() - 1);
         lock.lock();
         try {
+            if (closed) {
+                throw new IllegalStateException("the client is closed");
+            }
             while (!sessionPool.isEmpty()) {
                 LogicalSession session = sessionPool.pollFirst();
                 if (System.nanoTime() - session.lastUsedNanos() < timeoutNanos) {
@@ -946,13 +949,15 @@ public final class Topology implements AutoCloseable {
      */
     public void release(LogicalSession session) {
         LogicalSession next = session.retire();
-        if (next.dirty() || closed) {
+        if (next.dirty()) {
             return;
         }
         next.used();
         lock.lock();
         try {
-            sessionPool.addFirst(next);
+            if (!closed) {
+                sessionPool.addFirst(next);
+            }
         } finally {
             lock.unlock();
         }
@@ -1631,14 +1636,19 @@ public final class Topology implements AutoCloseable {
     /** Ends the pooled sessions on the server, then closes every connection. */
     @Override
     public void close() {
-        if (closed) {
-            return;
-        }
         List<LogicalSession> ended;
         lock.lock();
         try {
+            if (closed) {
+                return;
+            }
+            // Stop borrowing and returning sessions at the same instant we drain the pool.
+            // The server connections stay open for endSessions below.
             ended = new ArrayList<>(sessionPool);
+            closed = true;
             sessionPool.clear();
+            checkNow.signalAll();
+            changed.signalAll();
         } finally {
             lock.unlock();
         }
@@ -1660,9 +1670,6 @@ public final class Topology implements AutoCloseable {
         }
         lock.lock();
         try {
-            closed = true;
-            checkNow.signalAll();
-            changed.signalAll();
             for (Server server : servers.values()) {
                 server.pool.close();
                 if (server.monitorConnection != null) {

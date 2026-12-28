@@ -1606,7 +1606,9 @@ St. John's and in Turkish: nothing.
 | # | Component | Finding | Severity |
 |---|---|---|---|
 | 1 | PostgreSQL | `setTimestamp(i, value, calendar)` stored another time in a `timestamp` column, and looked for another, whenever the session's zone was not the calendar's. The type said with a parameter since round 24 made the server convert what it had taken as it stood. Not in a release. | high |
+| 1a | SQL Server and Oracle | A timestamp with a calendar did not match the same local fields in a column without a zone. Both real servers returned zero matches before #458 and one afterwards. | medium |
 | 2 | PostgreSQL | A `Timestamp` before October 1582, `0001-01-01` for one, ended the connection and its transaction as it was sent. | medium |
+| 2a | JDBC failover test | Reading events in file order could reverse two failover attempts on the ARM64 runner. Check both file orders against the recorded start times and attempt numbers (#474). | low |
 | 3 | All four drivers | A `java.sql.Date` before Christ was sent as one after: the JDK's `toLocalDate` leaves out the era. PostgreSQL and Oracle stored it. | medium |
 | 4 | SQL Server | `getBoolean` was true for `N`, `no` and `FALSE`, and not for 0.5. | medium |
 | 5 | MySQL, Oracle | `getLong` of a binary float past the longs was `Long.MAX_VALUE`, of a NaN 0. SQL Server and PostgreSQL refuse it. | medium |
@@ -1618,6 +1620,7 @@ St. John's and in Turkish: nothing.
 | 11 | Pool | Connections opened in one burst ran out in one: a login and a call to the secret source for each, in the same second. | low |
 | 12 | HTTP/2 | A first frame with priority fields and a full piece of headers was five bytes past what a server must take. | low |
 | 13 | JDBC | `getAsciiStream` made another character of one outside of Latin-1, a line feed or a quote among them. | low |
+| 14 | PostgreSQL | `setTime` without a calendar let the session choose the offset of a `timetz`. Use the JVM offset at the given instant (#457). | medium |
 
 Each has a test that fails without the fix. `LocalCalendarTest` sets a zone of its own for the JVM and the
 session, so that it says the same in CI.
@@ -1637,13 +1640,13 @@ As fast or faster: one row by its key, a batch of 1000 inserts, MySQL's rows. Sl
 large results, 1.2 to 1.4 times, and `timestamptz` as an `OffsetDateTime`, 2.0 times: nearly all of it is the server
 writing dates and decimals as text. pgjdbc asks for them in binary.
 
-### Open
+### Open at the end of round 25
+
+The follow-up below tracks the real-server checks in #457 and #458.
 
 - SQL Server and Oracle are sent `setTimestamp` with a calendar as a type with an offset. A column without one takes the
   calendar's clock, which is right; a comparison with such a column is made with the offset, on Oracle in the session's
   zone. By the documentation of both, not run here.
-- `setTime` without a calendar goes to a `timetz` without an offset and gets the session's of today: an hour beside what
-  `getTime` reads in summer.
 
 ### Reviewed, nothing found
 
@@ -1667,20 +1670,35 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 |---|---|---|---|
 | 1 | All four drivers | `tlsPin` and `tlsRootCert` behind a `#` were dropped, while the drivers take a `#` for a part of its value. With `user=app#1&tls=require&tlsPin=...` the connection was one to anybody. `--print-pin` and the list of weakened settings read the URL the same way. | medium |
 | 2 | Clients: NATS, RabbitMQ, LDAP, mail, HTTP, search, Kubernetes | The same with everything behind a `#`, a pin among it. | medium |
+| 2a | AWS regional endpoints | China and European Sovereign Cloud used the commercial DNS suffix for regional service hosts and S3 presigned URLs. Explicit endpoints still take precedence (#472). | medium |
 | 3 | The same, Redis, MongoDB, secret URIs | The JDK's message for a URL it cannot read is the URL: a `%` or `^` in a password left in it put it into the log. Ports, times and providers that are none were quoted too, in the JDBC drivers `provider=file;password=...`. | medium |
+| 3a | MongoDB bulk writes | A successful operation that matched no documents disappeared from the partial result after a write error. Tested with ordered, unordered and split batches (#468). | low |
 | 4 | LDAP | The answer to a second bind on a connection was not searched for the password: JNDI's reader waits in its read before that bind goes out. | medium |
+| 4a | Quarkus tests | An absolute PostgreSQL fixture path on Windows stopped the test class during initialization. Resolving the path against each candidate directory preserves absolute paths (#473). | low |
 | 5 | SPIFFE | `peer-ids=` with nothing behind it, as a placeholder leaves it, let in every workload of the trust domain. | medium |
+| 5a | MongoDB change streams | Saving a resume token after `hasNext()` could skip an unread event. A replica set test checks the token before and after both ways of consuming the event (#469). | high |
 | 6 | Admission webhook | No bound on containers and names: one request of 270 KB, without a login, took the 192 MB heap the chart gives, one of 370 KB 35.6 s. | medium |
+| 6a | Tracing | A listener throwing from the end of a span could turn a successful statement into a failure or replace its exception (#460). | medium |
 | 7 | Tracing | A statement with a capital dotted I in a quoted name ended in an exception after it had run: a place found in the lower-cased text, which is longer, was used in the other. | medium |
+| 7a | R2DBC | Scanning 12,000 statements copied 649 MB of suffixes at semicolons. Scan the whitespace after the first separator in place (#459). | low |
 | 8 | R2DBC | The `options` string could set `endpoint=` and the like, which say where a secret is asked for. | low |
+| 8a | R2DBC | Repeated occurrences of a bound Blob or Clob subscribed to the same stream twice. Read once per binding (#456). | low |
 | 9 | MongoDB | A password was taken where its option was spelt `Password=`, `pwd=` or `token=`, and went into the driver's connection string. | low |
+| 9a | MongoDB | The driver received a misspelt TLS option and could ignore it. Unknown TLS and SSL options now fail during URL parsing (#465). | low |
 | 10 | Starter | A password in Spring Boot's own address beside seclume's URL was passed over without a scheme, as RabbitMQ writes it, or as a list in YAML; `spring.ldap.password` always. | low |
+| 10a | Reactive MongoDB | Invalid demand left a blocked cursor waiting for data before it could close and signal the error. Tests cover opening, reading and subscriber callbacks (#470). | low |
 | 11 | `seclume-verify`, all drivers | A password not escaped in a vendor's URL was printed from its own `@` (Oracle), `&` or `?` on. | low |
+| 11a | AWS | With payload signing enabled a presigned GET without a body disagreed with the SDK (#463). | low |
 | 12 | Log masking | An `OutOfMemoryError` at one reading ended the schedule: no rotated secret was looked for after it. | low |
+| 12a | Heap dump | Gson HTML escaping of an equals sign hid a sample from the search. Include all five HTML escapes in the native patterns and both reference encoders (#461). | medium |
 | 13 | Mail, LDAP, MongoDB | A line break in what a server says began a line of its own in the log. | low |
+| 13a | JDBC | On a refused URL, an ambiguous flag after a password could be part of the password. The diagnostic now stops there (#466). | low |
 | 14 | MONGODB-AWS | The host a server names was signed with whatever was in it, line breaks included. | low |
+| 14a | AWS | An error response could return request data to the SDK. With a session token the SDK now receives only the error status (#462). | medium |
 | 15 | Starter | No pool for a container without a password (PostgreSQL with `trust`), and none for a URL with a `#`: the limit on results was put in front of it. | low |
+| 15a | Jedis | The AUTH failure included arbitrary server text. The login now returns fixed reasons and shares the native RESP password framing (#464). | low |
 | 16 | Starter | `allowPublicKeyRetrieval=true`, documented as weakened, was not named at the start, nor was `seclume.ssh.allow-unknown-hosts=true`. | low |
+| 17 | LDAP | A second Kerberos bind could wait indefinitely while JNDI read its answer. Refused before starting GSSAPI (#454). | low |
 
 Each has a test that fails without the fix. Those of the starter, R2DBC and Kubernetes ran here against small stand-ins for
 Spring, `r2dbc-spi` and the Kubernetes client, which this machine did not have; CI is the first to run them as they are.
@@ -1690,22 +1708,25 @@ Spring, `r2dbc-spi` and the Kubernetes client, which this machine did not have; 
 Redacting a heap dump looks for further places of every token found. Tokens of one issuer begin alike, and each was compared
 with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1.2 s.
 
-### Open
+### Open at the end of round 26
 
-- **LDAP with Kerberos:** a second bind on a connection. JNDI's reader can take the server's answer; the login then ends
-  with its time limit only, and with `timeout=0` never.
+See the follow-up below for the status of the separate pull requests.
+
 - **R2DBC:** a subscriber that cancels while a new connection is given its `lockWaitTimeout` or `statementTimeout` leaves that
   connection open. A `Blob` or `Clob` bound to a parameter that stands in the statement twice is read twice. Both by reading:
   Reactor was not here.
-- **AWS:** S3 and STS may answer a wrong signature with the request they had, the session token in it.
-  `SessionTokenSocket` does not search answers.
 - **AWS:** endpoints outside of `amazonaws.com` (China, the European Sovereign Cloud) have to be named. A presigned request
   that signs its payload and has none is signed as `UNSIGNED-PAYLOAD`.
-- **Jedis:** `SeclumeRedisSocketFactory` has the password's length on the heap, and quotes Redis' answer as it comes.
 - **Refused URLs:** what stands behind a `&`, `;`, `,` or `)` of a password that is not escaped is still shown by the drivers. An
   option without a value looks the same, and those are shown on purpose.
-- **MongoDB:** a misspelt option (`tlsPinn=`) goes to the driver, which only warns.
+- **MongoDB:** outside the TLS and SSL namespaces, driver extensions still pass through. There is no general option check.
 - **Kafka:** a consumer whose key deserializer is not wrapped reads the values of records without a key under any key.
+
+### Follow-up
+
+- **R2DBC, low (#455).** Cancellation while applying a lock timeout left the connection borrowed.
+  A test blocks the JDBC call, cancels and checks that the pool receives its connection.
+  The repeated parameter case has a separate regression in #456.
 
 ### Reviewed, nothing found
 
@@ -1723,7 +1744,63 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
 - No broker, mail server, directory, cloud or cluster was run. The clients spoke to scripts.
 - Micronaut, Quarkus, Helidon, JPA and `seclume-heapcheck` were not read in this round.
 
+### Follow-up on 28 December 2026
+
+- **Framework matrix, medium (#471).** A class with zero tests appeared as verified. When
+  multiple reports mapped to one cell, a passing report could hide another report's failure.
+  The tests cover an empty class and two reports in different packages for the same cell.
+
 ## The next review
+
+### Follow-up to rounds 25 and 26, 28 December 2026
+
+These are pull requests with local regression tests. Their links track the status of CI and merge.
+
+| Area | Work |
+|---|---|
+| JDBC | PostgreSQL time offset (#457), calendar comparisons on Oracle and SQL Server (#458), JDBC URL diagnostics (#466) and a three-zone PostgreSQL CI check (#467) |
+| LDAP and R2DBC | Repeated bind (#454), cancellation while applying timeouts (#455), repeated LOB bindings (#456) and placeholder parsing (#459) |
+| Cloud and clients | AWS response handling (#462), presigning (#463), regional endpoints (#472), Jedis diagnostics (#464) and MongoDB URL options (#465) |
+| MongoDB driver | Bulk results (#468), change stream checkpoints (#469), reactive cursor demand (#470) and session pool shutdown (#476) |
+| Diagnostics and testing | Listener failures (#460), Gson escapes (#461), framework counts (#471), Windows fixture paths (#473) and JFR event order (#474) |
+
+**MongoDB session pool, low (#476).** A closed client could start another session.
+A return during `endSessions` could also refill the pool after shutdown had drained it.
+Two tests reproduced this on the base commit. One calls `startSession()` after close.
+The other holds the connection for `endSessions` open while a second session returns.
+
+The combined MongoDB run passed 98 cases, including session hand-off, change streams
+and the reactive API on a local three-member replica set. Seven optional reactive TCK
+cases were skipped. The code review sampled server selection, pooling,
+session lifecycle and message handling. The generated reactive forwarding methods were
+compared with their synchronous targets. The starter checks covered data sources, pool
+metrics, CBOM and CRaC registration. The PostgreSQL checks included Helidon SE and Helidon MP.
+All six Quarkus datasource tests passed on Windows with PostgreSQL, MySQL, SQL Server
+and Oracle in Docker, including the heap check after all four logins.
+The JPA converters, migration and framework reporting tests ran locally.
+All 24 selected heap-check cases passed in a Linux container, including seven skipped
+by the Windows run.
+
+The CRaC module passed its 23 tests and the four process tests it repeats with
+secret holding disabled and scope tracing enabled. The tests drive the resource
+callbacks in a running JVM.
+
+A local Spring test replaced a two-day certificate with a sixteen-day certificate,
+then replaced the key. During the mismatch, Micrometer and OpenTelemetry kept the
+old expiry and reported renewal failure. Both reported the new expiry and cleared
+the failure once the matching key arrived.
+
+### Open
+
+- Kafka record binding still depends on the consumer's key deserializer configuration.
+  Verify the keyless case with a real consumer before changing compatibility behaviour.
+- JDBC URL diagnostics still show option names. A fragment that looks like a complete
+  `name=value` option remains ambiguous. MongoDB extensions outside TLS and SSL still
+  pass through to the underlying driver.
+- Run a real JVM checkpoint and restore with a CRaC-enabled runtime.
+- The ordinary-buffer control in `WorkingValuesInSecretMemoryTest` failed on Linux
+  ARM64 in #456. It passed in the local Linux x64 container. The cause is still open.
+- AWS endpoint tests used no live service.
 
 ### Earlier backlog
 

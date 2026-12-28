@@ -137,8 +137,8 @@ class JdbcUrlRedactEdgeTest {
     }
 
     @Test
-    void everyQueryValueIsHiddenAndAnOptionWithoutOneIsKept() {
-        redacts("jdbc:postgresql://db/app?user=a&password=zlQ&ssl", "jdbc:postgresql://db/app?user=?&password=?&ssl");
+    void everyQueryValueIsHiddenAndABareFlagAfterAPasswordIsAmbiguous() {
+        redacts("jdbc:postgresql://db/app?user=a&password=zlQ&ssl", "jdbc:postgresql://db/app?user=?&password=?");
         redacts("jdbc:postgresql://db/app?user=a&&password=zl=Q&x=", "jdbc:postgresql://db/app?user=?&&password=?&x=");
         redacts("jdbc:x://db?a=\"q?w\"&b=c", "jdbc:x://db?a=?&b=?");
     }

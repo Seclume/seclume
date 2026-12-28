@@ -159,9 +159,9 @@ public final class SeclumeRedisSocketFactory implements JedisSocketFactory {
     }
 
     private void send(TransportSocket socket) throws IOException {
-        try (SecretScope password = SecretScope.fromProvider(secret)) {
+        try (SecretScope password = RespPasswordRewriter.bulk(secret)) {
             int length = password.length();
-            byte[] head = header(length);                         // no secret in it
+            byte[] head = header();
             try (SecretScope command = SecretScope.allocate(head.length + length + 2)) {
                 MemorySegment out = command.segment();
                 MemorySegment.copy(head, 0, out, ValueLayout.JAVA_BYTE, 0, head.length);
@@ -172,17 +172,15 @@ public final class SeclumeRedisSocketFactory implements JedisSocketFactory {
                 socket.send(out.asSlice(0, command.length()).asByteBuffer());
             }
         }
-        String answer = socket.readLine(secret);
+        String answer = socket.loginResult();
         if (!answer.equals("+OK")) {
-            // An error line names the reason (WRONGPASS, NOAUTH). A server that does
-            // not know AUTH may name its arguments; readLine has masked the password.
             throw new JedisConnectionException("Redis refused the login"
                     + (user == null ? "" : " of " + user) + ": " + answer);
         }
     }
 
     /** Everything of the AUTH command before the password - public by construction. */
-    private byte[] header(int passwordLength) {
+    private byte[] header() {
         StringBuilder text = new StringBuilder(); // seclume-allow: the command head, the password is not in it
         if (user == null) {
             text.append("*2\r\n$4\r\nAUTH\r\n");
@@ -191,7 +189,6 @@ public final class SeclumeRedisSocketFactory implements JedisSocketFactory {
             text.append("*3\r\n$4\r\nAUTH\r\n$").append(name.length).append("\r\n")
                     .append(user).append("\r\n");
         }
-        text.append('$').append(passwordLength).append("\r\n");
         return text.toString().getBytes(StandardCharsets.UTF_8); // seclume-allow: the command head, no secret in it
     }
 

@@ -312,20 +312,19 @@ final class SeclumeStatement implements Statement {
             }
             for (Map.Entry<String, int[]> parameter : parsed.positions().entrySet()) {
                 Object value = set.get(parameter.getKey());
+                // A Blob or Clob has one subscription. Read it on the lane once
+                // for this binding, even when the SQL uses it several times.
+                Object jdbc = SqlTypes.jdbcValue(value instanceof Typed typed ? typed.value() : value);
                 for (int position : parameter.getValue()) {
                     if (value instanceof Typed bound) {
                         if (bound.value() == null) {
                             statement.setNull(position, bound.sqlType());
                         } else {
-                            statement.setObject(position, SqlTypes.jdbcValue(bound.value()),
-                                    bound.sqlType());
+                            statement.setObject(position, jdbc, bound.sqlType());
                         }
                     } else {
-                        statement.setObject(position, SqlTypes.jdbcValue(value));
+                        statement.setObject(position, jdbc);
                     }
-                    // A Blob or Clob is a stream; read on this lane, which is
-                    // a virtual thread and may wait for it.
-
                 }
             }
             if (statement.execute()) {
