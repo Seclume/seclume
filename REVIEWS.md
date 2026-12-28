@@ -1669,6 +1669,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 | 2 | Clients: NATS, RabbitMQ, LDAP, mail, HTTP, search, Kubernetes | The same with everything behind a `#`, a pin among it. | medium |
 | 3 | The same, Redis, MongoDB, secret URIs | The JDK's message for a URL it cannot read is the URL: a `%` or `^` in a password left in it put it into the log. Ports, times and providers that are none were quoted too, in the JDBC drivers `provider=file;password=...`. | medium |
 | 4 | LDAP | The answer to a second bind on a connection was not searched for the password: JNDI's reader waits in its read before that bind goes out. | medium |
+| 4a | Quarkus tests | An absolute PostgreSQL fixture path on Windows stopped the test class during initialization. Resolving the path against each candidate directory preserves absolute paths (#473). | low |
 | 5 | SPIFFE | `peer-ids=` with nothing behind it, as a placeholder leaves it, let in every workload of the trust domain. | medium |
 | 6 | Admission webhook | No bound on containers and names: one request of 270 KB, without a login, took the 192 MB heap the chart gives, one of 370 KB 35.6 s. | medium |
 | 7 | Tracing | A statement with a capital dotted I in a quoted name ended in an exception after it had run: a place found in the lower-cased text, which is longer, was used in the other. | medium |
