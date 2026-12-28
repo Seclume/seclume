@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
  * {@code us-gov-west-1}, {@code eusc-de-east-1} - and nothing else.
  *
  * <p>The region comes from settings, which may come from a URL, and it is
- * spliced into {@code <service>.<region>.amazonaws.com}. Unchecked, a "region"
+ * spliced into a regional service host. Unchecked, a "region"
  * with a dot in it chose another host under amazonaws.com: {@code s3} made it
  * {@code secretsmanager.s3.amazonaws.com}, a bucket's virtual host that the
  * certificate {@code *.s3.amazonaws.com} matches, and the signed request with
@@ -32,8 +32,11 @@ public final class AwsRegions {
         return trimmed;
     }
 
-    /** {@code <service>.<region>.amazonaws.com}, the region checked. */
+    /** Regional service host, including the China and European Sovereign Cloud partitions. */
     public static String host(String service, String region) {
-        return service + "." + checked(region) + ".amazonaws.com";
+        String name = checked(region);
+        String suffix = name.startsWith("cn-") ? "amazonaws.com.cn"
+                : name.startsWith("eusc-") ? "amazonaws.eu" : "amazonaws.com";
+        return service + "." + name + "." + suffix;
     }
 }

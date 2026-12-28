@@ -1667,6 +1667,7 @@ sign a URL has a use for were put into the URLs these modules read, and looked f
 |---|---|---|---|
 | 1 | All four drivers | `tlsPin` and `tlsRootCert` behind a `#` were dropped, while the drivers take a `#` for a part of its value. With `user=app#1&tls=require&tlsPin=...` the connection was one to anybody. `--print-pin` and the list of weakened settings read the URL the same way. | medium |
 | 2 | Clients: NATS, RabbitMQ, LDAP, mail, HTTP, search, Kubernetes | The same with everything behind a `#`, a pin among it. | medium |
+| 2a | AWS regional endpoints | China and European Sovereign Cloud used the commercial DNS suffix for regional service hosts and S3 presigned URLs. Explicit endpoints still take precedence (#472). | medium |
 | 3 | The same, Redis, MongoDB, secret URIs | The JDK's message for a URL it cannot read is the URL: a `%` or `^` in a password left in it put it into the log. Ports, times and providers that are none were quoted too, in the JDBC drivers `provider=file;password=...`. | medium |
 | 4 | LDAP | The answer to a second bind on a connection was not searched for the password: JNDI's reader waits in its read before that bind goes out. | medium |
 | 5 | SPIFFE | `peer-ids=` with nothing behind it, as a placeholder leaves it, let in every workload of the trust domain. | medium |
@@ -1699,8 +1700,7 @@ with each: 32,000 of them took 38.3 s a pass, and there are two. Sorted, it is 1
   Reactor was not here.
 - **AWS:** S3 and STS may answer a wrong signature with the request they had, the session token in it.
   `SessionTokenSocket` does not search answers.
-- **AWS:** endpoints outside of `amazonaws.com` (China, the European Sovereign Cloud) have to be named. A presigned request
-  that signs its payload and has none is signed as `UNSIGNED-PAYLOAD`.
+- **AWS:** a presigned request that signs its payload and has none is signed as `UNSIGNED-PAYLOAD`.
 - **Jedis:** `SeclumeRedisSocketFactory` has the password's length on the heap, and quotes Redis' answer as it comes.
 - **Refused URLs:** what stands behind a `&`, `;`, `,` or `)` of a password that is not escaped is still shown by the drivers. An
   option without a value looks the same, and those are shown on purpose.

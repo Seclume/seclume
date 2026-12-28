@@ -740,6 +740,9 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Secret manager
 
+- China and European Sovereign Cloud regions now select the regional DNS suffix for KMS,
+  Secrets Manager, regional STS and presigned S3 URLs. Explicit endpoints keep their original host.
+
 - **Its own CA, or its key: `secret-tlsRootCert` and `secret-tlsPin`.** The database's `tlsRootCert` holds for the
   secret manager too, and still does by default: one CA for both is named once. Where the two are not one,
   `secret-tlsRootCert=/path/ca.pem` names the secret manager's, `secret-tlsRootCert=jvm` the JVM's trust store, and
