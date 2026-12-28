@@ -274,7 +274,10 @@ public final class PgParameters {
             case BigDecimal decimal -> decimal.toPlainString();
             case Timestamp timestamp -> PostgresTime.of(timestamp);
             case Date date -> PostgresTime.of(date);
-            case Time time -> time.toLocalTime().toString();
+            // timetz would fill in the session's current offset. Use the same
+            // instant and zone as setTime with the JVM's default calendar.
+            case Time time -> PostgresTime.of(java.time.Instant.ofEpochMilli(time.getTime())
+                    .atZone(java.time.ZoneId.systemDefault()).toOffsetDateTime().toOffsetTime());
             case LocalDateTime dateTime -> PostgresTime.of(dateTime);
             case OffsetDateTime dateTime -> PostgresTime.of(dateTime);
             case LocalDate date -> PostgresTime.of(date);

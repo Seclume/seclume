@@ -60,7 +60,7 @@ import space.seclume.oracle.net.TtcBinds;
  * thing Oracle makes easier than the other three.
  */
 final class OraCallableStatement extends OraStatement
-        implements ParameterSetters, OutParameters {
+        implements ParameterSetters.LocalTimestamps, OutParameters {
 
     private final CallSyntax call;
     private final Map<Integer, Object> inputs = new HashMap<>();

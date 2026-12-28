@@ -104,6 +104,51 @@ class ClientBulkWriteGetMoreTest {
     }
 
     @Test
+    void aDeleteThatMatchedNothingStillCountsAsASuccess(@TempDir Path dir) throws Exception {
+        try (Topology primary = OfflinePrimary.topology(dir, new BsonDocument())) {
+            assertEquals(0, failureAfterDelete(primary, true, 1)
+                    .getPartialResult().orElseThrow().getDeletedCount());
+            assertFalse(failureAfterDelete(primary, true, 0).getPartialResult().isPresent());
+            assertEquals(0, failureAfterDelete(primary, false, 0)
+                    .getPartialResult().orElseThrow().getDeletedCount());
+            assertFalse(failureAfterDelete(primary, false, 0, 1).getPartialResult().isPresent());
+        }
+        // With one operation per batch the first batch succeeded even with all counts zero.
+        assertEquals(0, failureAfterDelete(topology, true, 1)
+                .getPartialResult().orElseThrow().getDeletedCount());
+    }
+
+    private static ClientBulkWriteException failureAfterDelete(Topology primary, boolean ordered,
+            int... failures) {
+        List<ClientNamespacedWriteModel> models = List.of(
+                ClientNamespacedWriteModel.deleteOne(THINGS, Filters.eq("_id", 1)),
+                ClientNamespacedWriteModel.deleteOne(THINGS, Filters.eq("_id", 2)));
+        int[] offset = {0};
+        return assertThrows(ClientBulkWriteException.class, () -> ClientBulkWrites.run(primary,
+                null, MongoClientSettings.getDefaultCodecRegistry(), WriteConcern.ACKNOWLEDGED,
+                models, ClientBulkWriteOptions.clientBulkWriteOptions().ordered(ordered),
+                (session, command, statements, retryable) -> {
+                    BsonArray errors = new BsonArray();
+                    for (int failure : failures) {
+                        int index = failure - offset[0];
+                        if (index >= 0 && index < statements.size()) {
+                            errors.add(new BsonDocument("ok", new BsonInt32(0))
+                                    .append("idx", new BsonInt32(index))
+                                    .append("code", new BsonInt32(121)));
+                        }
+                    }
+                    offset[0] += statements.size();
+                    BsonDocument cursor = new BsonDocument("id", new BsonInt64(0))
+                            .append("ns", new BsonString("admin.$cmd.bulkWrite"))
+                            .append("firstBatch", errors);
+                    return new Topology.Reply(primary.poolOf(OfflinePrimary.ADDRESS),
+                            new BsonDocument("ok", new BsonInt32(1))
+                                    .append("nErrors", new BsonInt32(errors.size()))
+                                    .append("nDeleted", new BsonInt32(0)).append("cursor", cursor));
+                }));
+    }
+
+    @Test
     void withoutAGetMoreTheBulkWriteSucceeds() {
         List<ClientNamespacedWriteModel> models = List.of(
                 ClientNamespacedWriteModel.deleteOne(THINGS, Filters.eq("_id", 1)),

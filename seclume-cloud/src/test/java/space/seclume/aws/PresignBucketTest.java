@@ -18,6 +18,22 @@ import org.junit.jupiter.api.io.TempDir;
 class PresignBucketTest {
 
     @Test
+    void bothBucketStylesUseTheRegionalEndpoint(@TempDir Path directory) throws Exception {
+        String spec = SecretKeyFile.spec("AKIAEXAMPLE", SecretKeyFile.make(directory));
+        Duration valid = Duration.ofMinutes(5);
+        SeclumeS3Presigner china = SeclumeS3Presigner.of(
+                spec.replace("region=eu-central-1", "region=cn-north-1"));
+        assertEquals("reports.s3.cn-north-1.amazonaws.com.cn",
+                china.presignGet("reports", "a", valid).getHost());
+        String sovereign = spec.replace("region=eu-central-1", "region=eusc-de-east-1");
+        assertEquals("s3.eusc-de-east-1.amazonaws.eu", SeclumeS3Presigner.of(sovereign)
+                .presignPut("my.reports", "a", valid).getHost());
+        assertEquals("storage.example", SeclumeS3Presigner.of(sovereign,
+                java.net.URI.create("https://storage.example")).presignGet("reports", "a", valid)
+                .getHost());
+    }
+
+    @Test
     void bucketNamesAreWhatS3Takes() {
         for (String good : new String[] {"reports", "my-bucket.eu", "a1b", "x".repeat(63)}) {
             assertDoesNotThrow(() -> SeclumeS3Presigner.bucketAsHost(good), good);

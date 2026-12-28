@@ -32,6 +32,26 @@ import space.seclume.tck.NoSecretInHeap;
  */
 class OffHeapSecretsTest {
 
+    @Test
+    void gsonHtmlEscapesAreSearchedInBothWidths() {
+        String text = "sample=A+B&c<d>'";
+        String escaped = "sample\\u003dA+B\\u0026c\\u003cd\\u003e\\u0027";
+        try (Arena arena = Arena.ofConfined()) {
+            var needle = OffHeapSecrets.text("sample",
+                    nativeCopy(arena, text.getBytes(StandardCharsets.UTF_8)), arena);
+            for (var charset : List.of(StandardCharsets.UTF_8, StandardCharsets.UTF_16LE,
+                    StandardCharsets.UTF_16BE)) {
+                byte[] expected = escaped.getBytes(charset);
+                assertTrue(needle.patterns().stream().anyMatch(pattern ->
+                        java.util.Arrays.equals(expected, bytes(pattern.bytes()))), charset.name());
+                assertTrue(Encodings.ofText(text).values().stream().anyMatch(pattern ->
+                        java.util.Arrays.equals(expected, pattern)), charset.name());
+                assertTrue(space.seclume.tck.SecretEncodings.ofText(text).values().stream()
+                        .anyMatch(pattern -> java.util.Arrays.equals(expected, pattern)), charset.name());
+            }
+        }
+    }
+
     private static MemorySegment nativeCopy(Arena arena, byte[] bytes) {
         MemorySegment segment = arena.allocate(bytes.length);
         MemorySegment.copy(bytes, 0, segment, ValueLayout.JAVA_BYTE, 0, bytes.length);

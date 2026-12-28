@@ -56,6 +56,11 @@ public final class SecretEncodings {
         if (!json.equals(secret)) {
             patterns.put("JSON-escaped", json.getBytes(StandardCharsets.UTF_8)); // seclume-allow: the searcher needs the pattern it hunts for
         }
+        String html = json.replace("=", "\\u003d").replace("<", "\\u003c").replace(">", "\\u003e")
+                .replace("&", "\\u0026").replace("'", "\\u0027");
+        if (!html.equals(json)) {
+            put(patterns, "Gson HTML-safe", html);
+        }
         for (boolean ascii : new boolean[] {true, false}) {
             String properties = properties(secret, ascii);
             if (!properties.equals(secret)) {

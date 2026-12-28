@@ -89,7 +89,8 @@ public interface OffHeapSecrets {
                 add(patterns, "percent-encoded", Native.percent(utf8, form, lower, allocator));
             }
         }
-        add(patterns, "JSON-escaped", Native.json(utf8, allocator));
+        add(patterns, "JSON-escaped", Native.json(utf8, false, allocator));
+        add(patterns, "Gson HTML-safe", Native.json(utf8, true, allocator));
         add(patterns, "properties-escaped", Native.asciiProperties(be, units, allocator));
         add(patterns, "properties-escaped", Native.properties(utf8, allocator));
         otherWidths(patterns, allocator);
@@ -432,13 +433,23 @@ public interface OffHeapSecrets {
         }
 
         /** The text as a JSON string's content - " \ and line breaks escaped; null where it has none. */
-        static MemorySegment json(MemorySegment utf8, SegmentAllocator allocator) {
+        static MemorySegment json(MemorySegment utf8, boolean htmlSafe, SegmentAllocator allocator) {
             long n = utf8.byteSize();
-            MemorySegment out = allocator.allocate(n * 2);
+            MemorySegment out = allocator.allocate(n * (htmlSafe ? 6 : 2));
             long at = 0;
             boolean changed = false;
             for (long i = 0; i < n; i++) {
                 byte b = utf8.get(ValueLayout.JAVA_BYTE, i);
+                if (htmlSafe && (b == '=' || b == '<' || b == '>' || b == '&' || b == '\'')) {
+                    out.set(ValueLayout.JAVA_BYTE, at++, (byte) '\\');
+                    out.set(ValueLayout.JAVA_BYTE, at++, (byte) 'u');
+                    out.set(ValueLayout.JAVA_BYTE, at++, (byte) '0');
+                    out.set(ValueLayout.JAVA_BYTE, at++, (byte) '0');
+                    out.set(ValueLayout.JAVA_BYTE, at++, hex(b >>> 4, true));
+                    out.set(ValueLayout.JAVA_BYTE, at++, hex(b & 0xf, true));
+                    changed = true;
+                    continue;
+                }
                 byte escape = switch (b) {
                     case '"' -> (byte) '"';
                     case '\\' -> (byte) '\\';

@@ -18,6 +18,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
 
 import io.agroal.api.AgroalDataSource;
 import io.quarkus.test.QuarkusExtensionTest;
@@ -75,13 +76,20 @@ class DatasourceTest {
     AgroalDataSource oracle;
 
     private static Path file(String name) {
-        for (Path candidate : List.of(Path.of(name), Path.of("..", name),
-                Path.of("..", "..", name))) {
+        Path named = Path.of(name);
+        for (Path candidate : List.of(named, Path.of("..").resolve(named),
+                Path.of("..", "..").resolve(named))) {
             if (Files.isReadable(candidate)) {
                 return candidate.toAbsolutePath().normalize();
             }
         }
         return null;
+    }
+
+    @Test
+    void anAbsoluteFixturePathWorksOnWindows(@TempDir Path directory) throws IOException {
+        Path fixture = Files.createFile(directory.resolve("fixture")).toAbsolutePath().normalize();
+        assertEquals(fixture, file(fixture.toString()));
     }
 
     private static String secret(Path file) {

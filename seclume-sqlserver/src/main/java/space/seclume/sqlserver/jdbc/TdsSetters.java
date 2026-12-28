@@ -10,7 +10,7 @@ import space.seclume.sqlserver.tds.TdsParameters;
  * without goes as {@code nvarchar}, and SQL Server refuses to convert that into a
  * {@code varbinary} column, null or not.
  */
-interface TdsSetters extends ParameterSetters {
+interface TdsSetters extends ParameterSetters.LocalTimestamps {
 
     @Override
     default void setNull(int index, int sqlType) throws SQLException {

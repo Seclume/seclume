@@ -59,7 +59,9 @@ public final class SeclumeConnectionFactory implements ConnectionFactory {
         if (lockWait == null && statementTimeout == null) {
             return made;
         }
-        return made.flatMap(connection -> {
+        // Until setup succeeds the factory owns the connection, including when
+        // the subscriber cancels while a timeout is being applied on the lane.
+        return Mono.usingWhen(made, connection -> {
             Mono<Void> set = Mono.empty();
             if (statementTimeout != null) {
                 set = set.then(Mono.from(connection.setStatementTimeout(statementTimeout)));
@@ -67,9 +69,10 @@ public final class SeclumeConnectionFactory implements ConnectionFactory {
             if (lockWait != null) {
                 set = set.then(Mono.from(connection.setLockWaitTimeout(lockWait)));
             }
-            return set.thenReturn(connection).onErrorResume(failed ->
-                    Mono.from(connection.close()).onErrorComplete().then(Mono.error(failed)));
-        });
+            return set.thenReturn(connection);
+        }, connection -> Mono.empty(),
+                (connection, failed) -> Mono.from(connection.close()).onErrorComplete(),
+                connection -> Mono.from(connection.close()).onErrorComplete());
     }
 
     private SeclumeConnectionFactory(DataSource source, Placeholders.Dialect dialect) {

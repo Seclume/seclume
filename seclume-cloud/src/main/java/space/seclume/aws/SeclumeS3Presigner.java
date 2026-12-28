@@ -17,6 +17,7 @@ import software.amazon.awssdk.http.auth.spi.signer.SignRequest;
 import software.amazon.awssdk.identity.spi.AwsCredentialsIdentity;
 
 import space.seclume.internal.AwsSigV4;
+import space.seclume.secret.AwsRegions;
 
 /**
  * Presigned S3 URLs - for a browser to upload or download directly - signed
@@ -96,17 +97,18 @@ public final class SeclumeS3Presigner {
             segments.add(AwsSigV4.urlEncode(segment));
         }
         String path = String.join("/", segments);
+        URI uri;
         if (endpoint == null) {
             bucketAsHost(bucket);
+            String host = AwsRegions.host("s3", region);
+            // S3's wildcard covers one label. A dotted bucket belongs in the path.
+            uri = URI.create(bucket.indexOf('.') < 0
+                    ? "https://" + bucket + "." + host + "/" + path
+                    : "https://" + host + "/" + bucket + "/" + path);
+        } else {
+            uri = URI.create(endpoint.toString().replaceAll("/+$", "") + "/"
+                    + AwsSigV4.urlEncode(bucket) + "/" + path);
         }
-        // S3's certificate is for *.s3.<region>.amazonaws.com, one label: a bucket with a dot in
-        // its name goes into the path, or no client can check the host.
-        URI uri = endpoint == null
-                ? URI.create(bucket.indexOf('.') < 0
-                        ? "https://" + bucket + ".s3." + region + ".amazonaws.com/" + path
-                        : "https://s3." + region + ".amazonaws.com/" + bucket + "/" + path)
-                : URI.create(endpoint.toString().replaceAll("/+$", "") + "/"
-                        + AwsSigV4.urlEncode(bucket) + "/" + path);
         SdkHttpRequest signed = signer.sign(SignRequest.builder(identity)
                 .request(SdkHttpRequest.builder().method(method).uri(uri).build())
                 .putProperty(AwsV4HttpSigner.REGION_NAME, region)

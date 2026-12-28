@@ -137,7 +137,12 @@ public final class Observed {
             event.commit();
         }
         if (statement.span != null) {
-            statement.span.end(fingerprint, rows, failed);
+            try {
+                statement.span.end(fingerprint, rows, failed);
+            } catch (RuntimeException ignored) {
+                // The statement has already run. A tracer cannot change its
+                // outcome or replace the driver's exception.
+            }
         }
     }
 

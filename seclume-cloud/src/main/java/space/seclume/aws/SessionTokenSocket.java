@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.net.InetAddress;
@@ -55,6 +56,8 @@ final class SessionTokenSocket extends SSLSocket {
     private final TlsLayer tls;
     private final Object writing = new Object();
     private volatile boolean closed;
+    // The synchronous SDK sends one request at a time on this HTTP/1.1 socket.
+    private volatile boolean awaitingStatus;
 
     private State state = State.HEAD;
     private final ByteArrayOutputStream head = new ByteArrayOutputStream();
@@ -227,6 +230,7 @@ final class SessionTokenSocket extends SSLSocket {
                 tls.write(ByteBuffer.wrap(bytes));
                 return;
             }
+            awaitingStatus = true;
             space.seclume.jfr.Observed.secretUse("aws", host + ":" + port, "session-token");
             ByteBuffer buffer = rewritten.segment().asSlice(0, rewritten.length()).asByteBuffer();
             while (buffer.hasRemaining()) {
@@ -403,6 +407,8 @@ final class SessionTokenSocket extends SSLSocket {
 
     private final InputStream in = new InputStream() {
         private final byte[] one = new byte[1];
+        private ByteBuffer prefix;
+        private boolean ended;
 
         @Override
         public int read() throws IOException {
@@ -415,7 +421,89 @@ final class SessionTokenSocket extends SSLSocket {
             if (length == 0) {
                 return 0;
             }
-            return tls.read(ByteBuffer.wrap(target, offset, length));
+            java.util.Objects.checkFromIndexSize(offset, length, target.length);
+            if (prefix == null && !ended && awaitingStatus) {
+                try {
+                    status();
+                } catch (IOException failure) {
+                    ended = true;
+                    close();
+                    throw failure;
+                }
+            }
+            if (prefix != null) {
+                int n = Math.min(length, prefix.remaining());
+                prefix.get(target, offset, n);
+                if (!prefix.hasRemaining()) {
+                    prefix = null;
+                }
+                return n;
+            }
+            return ended ? -1 : tls.read(ByteBuffer.wrap(target, offset, length));
+        }
+
+        /**
+         * An AWS error can quote the signed request, including the token, in
+         * headers or in a body that may itself be chunked or compressed. Give
+         * the SDK the status and no server text. A success streams as before.
+         * An interim response leaves the final status still to be checked.
+         */
+        private void status() throws IOException {
+            try (Arena arena = Arena.ofConfined()) {
+                ByteBuffer start = arena.allocate(13).asByteBuffer();
+                while (start.hasRemaining()) {
+                    if (tls.read(start) < 0) {
+                        throw new IOException("incomplete HTTP status from AWS");
+                    }
+                }
+                start.flip();
+                if (start.getLong(0) != 0x485454502f312e31L // HTTP/1.1
+                        && start.getLong(0) != 0x485454502f312e30L // HTTP/1.0
+                        || start.get(8) != ' ' || start.get(12) != ' ') {
+                    throw new IOException("invalid HTTP status from AWS");
+                }
+                int code = 0;
+                for (int i = 9; i < 12; i++) {
+                    int digit = start.get(i) - '0';
+                    if (digit < 0 || digit > 9) {
+                        throw new IOException("invalid HTTP status from AWS");
+                    }
+                    code = code * 10 + digit;
+                }
+                if (code < 100 || code > 599 || code == 101) {
+                    throw new IOException("unexpected HTTP status from AWS");
+                }
+                if (code < 200) {
+                    skipInterim(start);
+                    String line = "HTTP/1.1 " + code + (code == 100 ? " Continue" : " Interim") + "\r\n\r\n";
+                    prefix = ByteBuffer.wrap(line.getBytes(StandardCharsets.US_ASCII)); // seclume-allow: a status line built here - no secret
+                    return;
+                }
+                awaitingStatus = false;
+                if (code >= 400) {
+                    ended = true;
+                    close();
+                    String line = "HTTP/1.1 " + code + " AWS error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    prefix = ByteBuffer.wrap(line.getBytes(StandardCharsets.US_ASCII)); // seclume-allow: a status line built here - no secret
+                } else {
+                    prefix = ByteBuffer.allocate(13).put(start).flip(); // seclume-allow: the checked status of a success - no secret
+                }
+            }
+        }
+
+        private void skipInterim(ByteBuffer scratch) throws IOException {
+            int tail = 0;
+            for (int i = 13; i < MAX_HEAD; i++) {
+                scratch.clear().limit(1);
+                if (tls.read(scratch) != 1) {
+                    throw new IOException("incomplete interim HTTP response from AWS");
+                }
+                tail = (tail << 8) | (scratch.get(0) & 0xff);
+                if (tail == BLANK_LINE) {
+                    return;
+                }
+            }
+            throw new IOException("oversized interim HTTP response from AWS");
         }
 
         @Override

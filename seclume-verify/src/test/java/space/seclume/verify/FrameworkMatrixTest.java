@@ -30,6 +30,26 @@ import org.junit.jupiter.api.io.TempDir;
 class FrameworkMatrixTest {
 
     @Test
+    void aClassWithNoExecutedTestsIsNotVerified() {
+        String page = FrameworkMatrix.renderFrom(Map.of("SpringDataOnPostgresTest",
+                FrameworkMatrix.outcome(0, 0, 0)));
+        assertTrue(page.contains("not verified - no tests ran"), page);
+    }
+
+    @Test
+    void reportsForTheSameCellKeepEveryFailure(@TempDir Path root) throws Exception {
+        Path reports = Files.createDirectories(root.resolve("surefire-reports"));
+        for (int i = 0; i < 2; i++) {
+            Files.writeString(reports.resolve(i + ".txt"),
+                    "Test set: module" + i + ".SpringDataOnPostgresTest\n"
+                    + "Tests run: 2, Failures: " + i + ", Errors: 0, Skipped: 0\n");
+        }
+        Path page = root.resolve("matrix.md");
+        FrameworkMatrix.main(new String[] {page.toString(), root.toString()});
+        assertTrue(Files.readString(page).contains("**failed** (1 of 4)"));
+    }
+
+    @Test
     void oversizedReportCountsCannotProduceAVerifiedPage(@TempDir Path root) throws Exception {
         Path reports = Files.createDirectories(root.resolve("surefire-reports"));
         Path report = reports.resolve("oversized.txt");

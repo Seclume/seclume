@@ -35,6 +35,7 @@ class SessionTokenFramingTest {
     private static final class Recorded implements TlsLayer {
         private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         private int writes;
+        private ByteBuffer reply = ByteBuffer.allocate(0);
 
         @Override
         public void write(ByteBuffer plain) {
@@ -46,7 +47,11 @@ class SessionTokenFramingTest {
 
         @Override
         public int read(ByteBuffer target) {
-            return -1;
+            if (!reply.hasRemaining()) {
+                return -1;
+            }
+            target.put(reply.get()); // every boundary cuts a TLS read
+            return 1;
         }
 
         @Override
@@ -140,6 +145,37 @@ class SessionTokenFramingTest {
 
     private void write(String text) throws IOException {
         socket.getOutputStream().write(text.getBytes(StandardCharsets.ISO_8859_1));
+    }
+
+    @Test
+    void aSignatureErrorCannotRepeatTheRequestTokenToTheSdk() throws IOException {
+        write(head("GET"));
+        String reply = "HTTP/1.1 403 Forbidden\r\nX-Diagnostic: " + TOKEN
+                + "\r\nContent-Length: " + TOKEN.length() + "\r\n\r\n" + TOKEN;
+        tls.reply = ByteBuffer.wrap(reply.getBytes(StandardCharsets.US_ASCII));
+        String seen = new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+        assertTrue(seen.startsWith("HTTP/1.1 403 "));
+        assertTrue(!seen.contains(TOKEN), "an error repeated the token");
+        assertTrue(seen.contains("Connection: close\r\n"));
+    }
+
+    @Test
+    void anInterimReplyDoesNotEndProtectionAndSuccessfulObjectsStayIntact() throws IOException {
+        write(head("GET"));
+        String ok = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndata";
+        tls.reply = ByteBuffer.wrap(ok.getBytes(StandardCharsets.US_ASCII));
+        assertEquals(ok, new String(socket.getInputStream().readNBytes(ok.length()), StandardCharsets.US_ASCII));
+        write(head("PUT", "Content-Length: 1", "Expect: 100-continue"));
+        String interim = "HTTP/1.1 100 Continue\r\n\r\n";
+        tls.reply = ByteBuffer.wrap(interim.getBytes(StandardCharsets.US_ASCII));
+        assertEquals(interim, new String(socket.getInputStream().readNBytes(interim.length()),
+                StandardCharsets.US_ASCII));
+        write("x");
+        tls.reply = ByteBuffer.wrap(("HTTP/1.1 400 Bad Request\r\n\r\n" + TOKEN)
+                .getBytes(StandardCharsets.US_ASCII));
+        String seen = new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+        assertTrue(seen.startsWith("HTTP/1.1 400 "));
+        assertTrue(!seen.contains(TOKEN), "an error repeated the token after a continue");
     }
 
     private String chunked() {

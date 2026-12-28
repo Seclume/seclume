@@ -93,6 +93,34 @@ class LocalChangeStreamTest {
     }
 
     @Test
+    void lookingAheadDoesNotAcknowledgeAnUnreadEvent() {
+        try (MongoClient client = SeclumeMongoClients.create(url)) {
+            MongoCollection<Document> things = fresh(client);
+            try (MongoChangeStreamCursor<ChangeStreamDocument<Document>> stream = things.watch()
+                    .batchSize(1).maxAwaitTime(200, TimeUnit.MILLISECONDS).cursor()) {
+                things.insertOne(new Document("_id", 1));
+                next(stream);
+                BsonDocument first = stream.getResumeToken();
+                assertNotNull(first);
+                things.insertOne(new Document("_id", 2));
+                assertTrue(stream.hasNext());
+                assertTrue(stream.hasNext());
+                assertEquals(first, stream.getResumeToken());
+                assertEquals(2, stream.next().getFullDocument().getInteger("_id"));
+                assertNotEquals(first, stream.getResumeToken());
+                BsonDocument second = stream.getResumeToken();
+                things.insertOne(new Document("_id", 3));
+                assertTrue(stream.hasNext());
+                assertEquals(second, stream.getResumeToken());
+                assertEquals(3, stream.tryNext().getFullDocument().getInteger("_id"));
+                assertNotEquals(second, stream.getResumeToken());
+            } finally {
+                things.drop();
+            }
+        }
+    }
+
+    @Test
     void insertsUpdatesAndDeletesAsTheyHappen() {
         try (MongoClient client = SeclumeMongoClients.create(url)) {
             MongoCollection<Document> things = fresh(client);

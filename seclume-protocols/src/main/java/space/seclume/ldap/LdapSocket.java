@@ -470,6 +470,13 @@ final class LdapSocket extends Socket {
                         if (registered != null && madeFor(registered, message,
                                 (int) (name + nameHeader[0]), (int) nameHeader[1])) {
                             if (registered.kerberos) {
+                                // Only the first exchange owns the input. Once released,
+                                // JNDI's reader may already be waiting for the next answer.
+                                synchronized (handshakeLock) {
+                                    if (!firstMessagePending) {
+                                        throw new IOException("a Kerberos bind needs a new LDAP connection");
+                                    }
+                                }
                                 bindKerberos(message, id, op, registered);
                             } else {
                                 rewriteBind(message, op, bind, auth, authHeader, registered);
