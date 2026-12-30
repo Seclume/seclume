@@ -46,14 +46,15 @@ class DocumentationTest {
 
     /** Every module somebody can depend on - the BOM, which BomTest holds to the build. */
     @Test
-    void theReadmeNamesEveryPublishedModule() throws IOException {
+    void theDocumentationNamesEveryPublishedModule() throws IOException {
         Path root = root();
         String bom = read(root.resolve("seclume-bom").resolve("pom.xml"));
         String managed = bom.substring(bom.indexOf("<dependencyManagement>"),
                 bom.indexOf("</dependencyManagement>"));
         // Infrastructure, not something a reader chooses: named in TESTING.md.
         Set<String> notForTheReadme = Set.of("seclume-tck");
-        String readme = read(root.resolve("README.md"));
+        // The README names what most readers need; its table of features is the rest.
+        String documented = read(root.resolve("README.md")) + read(root.resolve("FEATURES.md"));
         List<String> missing = new ArrayList<>();
         Matcher artifacts = ARTIFACT.matcher(managed);
         while (artifacts.find()) {
@@ -62,11 +63,11 @@ class DocumentationTest {
             boolean relocated = Files.isRegularFile(
                     root.resolve("seclume-relocations").resolve(module).resolve("pom.xml"));
             if (!notForTheReadme.contains(module) && !module.startsWith("seclume-quarkus-")
-                    && !relocated && !readme.contains(module)) {
+                    && !relocated && !documented.contains(module)) {
                 missing.add(module);
             }
         }
-        assertEquals(List.of(), missing, "published modules the README does not name");
+        assertEquals(List.of(), missing, "published modules neither the README nor FEATURES.md names");
     }
 
     /** The provider names the factory knows - from its own error message, which lists them. */
@@ -94,12 +95,26 @@ class DocumentationTest {
         assertTrue(kinds.contains("file") && kinds.contains("vault"), "parsed: " + kinds);
         kinds.remove("none");                        // the readme counts it apart
         Matcher count = Pattern.compile("\\| (\\d+) providers plus `none`")
-                .matcher(read(root.resolve("README.md")));
-        assertTrue(count.find(), "the README's feature table no longer says how many providers");
+                .matcher(read(root.resolve("FEATURES.md")));
+        assertTrue(count.find(), "the feature table no longer says how many providers");
         assertEquals(String.valueOf(kinds.size()), count.group(1),
-                "the README counts the providers wrong: " + kinds);
+                "the feature table counts the providers wrong: " + kinds);
+        Matcher inReadme = Pattern.compile("has all (\\d+)\\s+providers").matcher(read(root.resolve("README.md")));
+        assertTrue(inReadme.find(), "the README no longer says how many providers");
+        assertEquals(count.group(1), inReadme.group(1), "the README and FEATURES.md count differently");
 
         String providers = read(root.resolve("PROVIDERS.md"));
+        // Both ways: a provider in the table that the refusal does not list is
+        // one the count above would miss.
+        String table = providers.substring(providers.indexOf("## The providers"),
+                providers.indexOf("### What \"expires\" buys"));
+        Matcher rows = Pattern.compile("(?m)^\\| `([a-z-]+)`").matcher(table);
+        Set<String> listed = new LinkedHashSet<>();
+        while (rows.find()) {
+            listed.add(rows.group(1));
+        }
+        assertEquals(new java.util.TreeSet<>(kinds), new java.util.TreeSet<>(listed),
+                "PROVIDERS.md's table and the factory's refusal list different providers");
         List<String> undocumented = new ArrayList<>();
         for (String kind : kinds) {
             if (!providers.contains("`" + kind + "`")) {

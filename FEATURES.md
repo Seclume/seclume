@@ -6,6 +6,111 @@ servers, and the tools that prove a secret is not on the heap. TLS, observabilit
 providers each have a page of their own: [TLS.md](TLS.md),
 [OBSERVABILITY.md](OBSERVABILITY.md) and [PROVIDERS.md](PROVIDERS.md).
 
+## At a glance
+
+Everything below works on all four databases unless the row says otherwise.
+
+| Area | What | More |
+|---|---|---|
+| **Secrets** | 20 providers plus `none` and `callback`: files, Windows DPAPI/Credential Manager, the Linux and macOS keyrings, Vault, AWS/Azure/GCP vaults, RDS IAM, workload identity (VMs, App Service, Arc, Kubernetes, GCP, SPIFFE JWT-SVIDs) | [PROVIDERS.md](PROVIDERS.md) |
+| | Dynamic credentials: the driver logs in as the user Vault created, the lease is renewed and revoked at the end; the pool rotates connections before it runs out, without emptying | [PROVIDERS.md](PROVIDERS.md#what-expires-buys) |
+| | Secret columns read and bound off the heap (`Sensitive`, `SensitiveParameters`) | [FEATURES.md](#secrets-in-columns-not-only-in-the-login) |
+| | Field encryption: columns encrypted in the application with AES-256-GCM-SIV, randomized or searchable, keys off the heap and best opened by Vault transit or a cloud KMS; the same format on every JDBC driver; JPA converters and a `Sealed` type (`seclume-jpa`), the key ring from `application.properties` | [ENCRYPTION.md](ENCRYPTION.md) |
+| **TLS** | `verify-full`, a per-connection CA file (`tlsRootCert`) or a key pin (`tlsPin`) | [TLS.md](TLS.md) |
+| | Own TLS 1.3 stack: traffic secrets never become Java objects; post-quantum X25519MLKEM768 with OpenSSL 3.5 or Windows CNG | [TLS.md](TLS.md#which-tls-carries-it-a-separate-question) |
+| | Client certificates with the key off the heap, in the Windows store or in a TPM | [TLS.md](TLS.md#mutual-tls-with-the-client-key-off-the-heap-too) |
+| | SQL Server strict encryption (TDS 8.0), PostgreSQL 17 direct TLS | [TLS.md](TLS.md) |
+| **JDBC** | The full surface: callable statements, named parameters, generated keys, batches, LOBs, scrollable results, XA | [FEATURES.md](#the-jdbc-surface-on-all-four) |
+| | Cancellation and timeouts that stop the statement on the server | [FEATURES.md](#the-jdbc-surface-on-all-four) |
+| | `where id in (?)` with a whole list: one plan, no 1000/2100 limit | [FEATURES.md](#writing-retrying-and-not-guessing) |
+| | SQL Server: `varchar` parameters where the column is `varchar`, so the index is used; bulk load (`INSERT BULK`); table-valued parameters | [FEATURES.md](#sql-server-only) |
+| | `Pipeline`: a unit of work in one round trip | [FEATURES.md](#writing-retrying-and-not-guessing) |
+| | `Retry` for serialization failures and deadlocks; a lost commit reported as unknown, never retried | [FEATURES.md](#writing-retrying-and-not-guessing) |
+| | PostgreSQL: arrays, XML, large objects, LISTEN/NOTIFY, `COPY` bulk import/export, PgBouncer; CockroachDB, YugabyteDB | [FEATURES.md](#postgresql-only) |
+| **Pool** | No dependency, virtual threads, statement cache, leak detection | [FEATURES.md](#the-pool) |
+| | Session reset on return (the tenant leak), open statements closed | [FEATURES.md](#the-pool) |
+| | The tenant set on every borrow for row-level security (`SessionContext`) | [FEATURES.md](#the-pool) |
+| **Clusters** | Host lists, `targetServerType=primary`, `hostSelection=quality` | [FEATURES.md](#several-servers-and-which-one-to-take) |
+| | Read replicas with `ReadWriteSplit`, read-your-writes on PostgreSQL | [FEATURES.md](#several-servers-and-which-one-to-take) |
+| **Frameworks** | Spring Data JPA, Hibernate, Flyway, Liquibase, jOOQ, MyBatis, Spring Data JDBC, all tested on all four | [FRAMEWORKS.md](FRAMEWORKS.md) |
+| **MongoDB** | seclume's own driver behind the official `com.mongodb.client` API (sessions, transactions, change streams, replica sets, sharding and load balancers, `mongodb+srv`, compression, GridFS, Search indexes), a reactive API, and Spring Data MongoDB on both; SCRAM, X.509, AWS and OIDC logins off the heap: `seclume-mongodb-driver` | [FEATURES.md](#mongodb) |
+| | The official MongoDB driver on a pre-authenticated socket, for code that has to keep it: `seclume-mongodb` | [FEATURES.md](#mongodb) |
+| **Spring Boot** | MongoDB, Elasticsearch, OpenSearch, RabbitMQ, NATS and Redis from one property each; Spring Boot's own password settings refused at start: `seclume-spring-boot-starter` | [FEATURES.md](#spring-boot-data-services-from-applicationproperties) |
+| **R2DBC** | A reactive driver over the four, with each database's own placeholders; R2DBC's conformance suite passes; over the pool and its reset, Spring Boot's `ConnectionFactory` when it is on the class path: `seclume-r2dbc` | [FEATURES.md](#r2dbc) |
+| | Testcontainers `@ServiceConnection` and Docker Compose: the pool comes from the container | [FEATURES.md](#spring-data-and-jpa) |
+| **Observability** | JFR events, Micrometer meters, OpenTelemetry spans and metrics (`seclume-opentelemetry`, no Micrometer needed), all without values - for the databases and every module: logins, secrets written into requests, signatures, rotations | [OBSERVABILITY.md](OBSERVABILITY.md) |
+| | `/actuator/seclume`: login method, TLS, certificate expiry and server capacity per data source | [OBSERVABILITY.md](OBSERVABILITY.md#actuatorseclume-how-every-data-source-is-secured) |
+| | `/actuator/heapdump`: a redacted copy of the heap - the credentials it finds overwritten - never the heap itself | [OBSERVABILITY.md](OBSERVABILITY.md#actuatorheapdump-a-redacted-copy-never-the-heap-itself) |
+| | `/actuator/cbom` and `seclume-verify --cbom`: the cryptography the application uses - secrets, keys, TLS sessions, certificates, algorithms with their NIST quantum security level - as a CycloneDX 1.6 CBOM, never a value | [OBSERVABILITY.md](OBSERVABILITY.md#actuatorcbom-the-cryptography-the-application-uses) |
+| | An access log of every secret read, key ring built and private key opened - hash-chained, its head signed with a KMS key at intervals, exported through OpenTelemetry, checked with `seclume-verify --audit-verify` | [OBSERVABILITY.md](OBSERVABILITY.md#the-access-log-who-read-which-secret-and-proof-that-nobody-changed-it) |
+| | A crypto policy - key sizes, TLS version and forward secrecy, the post-quantum hybrid, certificate lifetimes, where secrets and data keys come from - checked at start-up, in the health check, and on a CBOM in the pipeline (`seclume-verify --policy`, `--cbom-diff`, a GitHub Action); `/actuator/quantum` and `--quantum`: what a quantum computer would break, most urgent first, and what to use instead | [OBSERVABILITY.md](OBSERVABILITY.md#a-crypto-policy-checked-at-start-up-in-the-health-check-and-in-the-pipeline) |
+| | N+1 detection (`QueryStorms`), the last messages before a break (`Flight`) | [OBSERVABILITY.md](OBSERVABILITY.md#diagnostics-for-specific-defects) |
+| **Tools** | `seclume-verify`: a one-shot connection report, for a ticket or a readiness probe | [OBSERVABILITY.md](OBSERVABILITY.md#seclume-verify) |
+| | `seclume-verify --migrate`: your Hikari/pgjdbc/mssql-jdbc configuration translated, unsafe settings named | [OBSERVABILITY.md](OBSERVABILITY.md#seclume-verify) |
+| | `NoSecretInHeap`: the heap-dump proof in your own tests; `seclume-heapcheck` for any process |
+| | `seclume-heapcheck --redact`: a copy of a heap dump with every credential it finds overwritten, to hand on; the library behind it is `seclume-heapdump` | [DIAGNOSTICS.md](DIAGNOSTICS.md#a-dump-to-hand-on---redact) |
+| | Log lines with the application's own secrets masked before they are written - Logback converters for message and stack trace and an encoder for a whole line, the masker holding keyed fingerprints, never a secret: `seclume-logging` | [DIAGNOSTICS.md](DIAGNOSTICS.md#log-lines-the-applications-secrets-masked-before-they-are-written) |
+| | `seclume-admission`: a Kubernetes webhook that gives annotated pods a dump folder with a redacting sidecar and the SPIFFE socket | [DIAGNOSTICS.md](DIAGNOSTICS.md#injected-by-annotation-the-admission-webhook) |
+| **Your own library** | `seclume-core`'s secret classes for any client that holds a secret: mail, API keys, signing keys | [SECRETS-API.md](SECRETS-API.md) | [FEATURES.md](#proving-there-is-no-secret-on-the-heap-for-any-application) |
+| **Kafka** | SASL/SCRAM, PLAIN and OAUTHBEARER with the password or token off the heap, PLAIN and OAUTHBEARER over seclume's own TLS 1.3: `seclume-messaging` | [FEATURES.md](#kafka) |
+| **Redis** | Jedis and Lettuce logged in from native memory, over TLS 1.3 with keys off the heap, Cluster and Sentinel included: `seclume-messaging` | [FEATURES.md](#redis) |
+| **NATS** | The official client with the NKey seed, `.creds` file, password or token off the heap, over TLS 1.3: `seclume-messaging` | [FEATURES.md](#nats) |
+| **Elasticsearch / OpenSearch** | The official clients (Elasticsearch 9/8, OpenSearch 3, Amazon OpenSearch with SigV4) with the API key, token or password written into each request from native memory: `seclume-http` | [FEATURES.md](#elasticsearch-and-opensearch) |
+| **Mail** | Sending (SMTP) and reading (IMAP, POP3), logged in with PLAIN, LOGIN or XOAUTH2 from native memory over STARTTLS or implicit TLS 1.3; a Jakarta Mail session for Spring's `JavaMailSender`, Spring Integration and Camel: `seclume-protocols` | [FEATURES.md](#mail) |
+| **HTTPS APIs** | API keys, bearer tokens and Basic passwords written from native memory, per request and only to their own origin; standalone or as the request factory for Spring's `RestClient` and `RestTemplate`: `seclume-http` | [FEATURES.md](#https-apis) |
+| **Signing keys** | JWTs signed and checked with HMAC keys, signed with RSA or EC keys held by OpenSSL (Linux, macOS) or CNG (Windows); GitHub and Stripe webhook signatures checked: `seclume-http` | [FEATURES.md](#signing-keys-jwt-and-webhooks) |
+| **RabbitMQ** | A `ConnectionFactory` for the official client and Spring AMQP; the PLAIN login written from native memory into the handshake over TLS 1.3, also on recovery: `seclume-messaging` | [FEATURES.md](#rabbitmq) |
+| **Private keys** | TLS server keys (Tomcat, Netty, any `SSLContext`), client certificates and Spring SSL bundles with the key held by OpenSSL (Linux, macOS) or CNG (Windows), client certificates from Vault's PKI for a key made in OpenSSL, SPIFFE X.509-SVIDs from the Workload API, keys that never leave Vault transit, AWS KMS, Cloud KMS or Key Vault (`kms=`): `seclume-keys` | [FEATURES.md](#private-keys-tls-servers-client-certificates-ssh) |
+| **SSH / SFTP** | Public-key logins for Apache MINA SSHD, Spring Integration SFTP and JSch with that key - Ed25519, ECDSA, RSA, also from OpenSSH key files: `seclume-protocols` | [FEATURES.md](#private-keys-tls-servers-client-certificates-ssh) |
+| **AWS** | A SigV4 signer for the AWS SDK (S3, SQS, DynamoDB, MinIO ...) with the secret access key in native memory; temporary credentials (EC2, ECS/EKS, IRSA) with the session token off the heap too; presigned S3 URLs; SigV4a for multi-region access points: `seclume-cloud` | [FEATURES.md](#aws) |
+| **Azure Storage** | Shared Key signing for Blob, Queue, File and Data Lake with the account key in native memory: `seclume-cloud` | [FEATURES.md](#azure-storage) |
+| **Google Cloud** | Service account credentials whose private key stays in OpenSSL, for every Google Cloud library: `seclume-cloud` | [FEATURES.md](#google-cloud) |
+| **Kubernetes** | The official Java client with the service account token off the heap, rotation included: `seclume-kubernetes` | [FEATURES.md](#kubernetes-git-and-grpc) |
+| **Git** | JGit over HTTPS with the password or token off the heap: `seclume-http` | [FEATURES.md](#kubernetes-git-and-grpc) |
+| **gRPC** | Bearer tokens and API keys written into HTTP/2 header blocks from native memory: `seclume-http` | [FEATURES.md](#kubernetes-git-and-grpc) |
+| | Any HTTP client that takes an `SSLSocketFactory` (OkHttp, `HttpsURLConnection`): `SeclumeSslSocketFactory` in `seclume-http` | [FEATURES.md](#kubernetes-git-and-grpc) |
+| **LDAP / Active Directory** | JNDI, Spring LDAP and Spring Security binds with the password written from native memory over TLS 1.3: `seclume-protocols` | [FEATURES.md](#ldap-and-active-directory) |
+| **Rotation** | Passwords, TLS server keys and certificates rotated at their source, taken up without a restart; a JFR event and a metric for each rotation | [FEATURES.md](#rotation-without-a-restart) |
+| **Runtime** | GraalVM native image, no flags needed | [FEATURES.md](#graalvm-native-image) |
+| | Quarkus, JVM and native: the four drivers as datasource kinds; a password in the configuration fails the build: `seclume-quarkus` | [FEATURES.md](#quarkus) |
+| | Micronaut: named pools and the field encryption key ring from `application.yml`, a password in the configuration refused at start-up: `seclume-micronaut` | [FEATURES.md](#micronaut) |
+| | Helidon SE (from `Config`) and MP (a CDI extension, from MicroProfile Config): the same pools and key ring, a password in the configuration refused: `seclume-helidon` | [FEATURES.md](#helidon) |
+| | CRaC / Lambda SnapStart with `seclume-crac`: the checkpoint image holds no password | [FEATURES.md](#the-pool) |
+
+## What you get without configuring anything
+
+The [quick start](README.md#install) already gives you:
+
+- **No password on the heap**, in a page that is locked against swapping, left out of crash
+  dumps, and wiped after use.
+- **Expiring credentials handled by the pool.** A Vault lease or an RDS token is replaced
+  before it runs out, so nothing fails an hour later.
+- **A clean connection for every borrower.** A `SET app.tenant_id`, a temporary table or a
+  `LISTEN` from one request does not reach the next one.
+- **Statements a borrower forgot are closed** on return, and logged with where they came
+  from.
+- **A shutdown that lets running transactions finish.** On SIGTERM, borrowed connections get
+  up to 10 s to come back before anything is cut.
+- **A result limit.** A runaway query fails on its own instead of taking the heap with it.
+- **Idle connections that stay alive**, below the server's own idle limit (`wait_timeout`,
+  `idle_session_timeout`) and through firewalls. If something cuts one anyway, the error
+  names the cause.
+- **A warning when the pool could exhaust the server's connection limit**, before the
+  scale-out that would find out.
+- **A startup report of plaintext passwords elsewhere** in the Spring configuration, naming
+  the properties and never the values.
+
+What is left to decide is `tls=`: whether to authenticate the server
+([TLS.md](TLS.md)).
+
+**In production, add `-Dseclume.strict=true`.** The defaults warn where the protection cannot be
+had. Strict refuses instead: the JDK's TLS (`tlsStack=jsse`), a secret page that cannot be locked
+and kept out of crash dumps, a process that cannot be closed to other processes of its user, and
+any setting that would weaken these. On macOS that refuses every secret, and on Windows a strict
+process cannot start processes ([CONFIGURATION.md](CONFIGURATION.md)). On a Linux host with
+`memfd_secret`, `-Dseclume.secretmem=required` adds protection against reads by root and the user.
+`seclume-verify --doctor` shows whether strict is on, and whether a connection's settings pass it.
+
 ## The JDBC surface, on all four
 
 - `Statement`, `PreparedStatement` and `CallableStatement`, with bind variables of every JDBC

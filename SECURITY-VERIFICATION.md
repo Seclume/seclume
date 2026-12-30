@@ -171,3 +171,21 @@ seclume does not protect against:
 
 Each of these is listed in [THREAT-MODEL.md](THREAT-MODEL.md#out-of-scope). None is a
 property this matrix claims.
+
+## What has been checked, and by whom
+
+**There has been no external security audit.** Nobody independent has reviewed the TLS client
+or the cryptography written here, and tests written by the same hands as the code can share its
+mistakes. So this separates what others' work checks from what is this project's own:
+
+| Checked against work by others | Checked by this project | Checked by nobody yet |
+|---|---|---|
+| [Project Wycheproof](https://github.com/C2SP/wycheproof)'s vectors, and the RFCs' own (RFC 8448, RFC 5903) - every build | Heap dumps and process memory searched for a random canary after real logins, each with a control that must be found | The TLS client and the primitives, by an independent reviewer |
+| [TLS-Anvil](https://github.com/tls-attacker/TLS-Anvil), a TLS conformance suite - weekly, against recorded results; a result that gets worse fails | Mutation testing, coverage-guided fuzzing, OpenSSL under sanitizers | Constant time, as a proof: it is measured, and a JIT promises nothing |
+| TLS servers by others: OpenSSL, GnuTLS, Go, rustls, the JDK - weekly | Internal reviews, done with an AI assistant; every finding with its test ([REVIEWS.md](REVIEWS.md)) | |
+| The vendor drivers' results, value by value, and R2DBC's conformance suite | The security gate: a security test that is skipped fails the build ([SECURITY-VERIFICATION.md](SECURITY-VERIFICATION.md)) | |
+| CodeQL, Semgrep, OpenSSF Scorecard | Figures linked to the CI run they came from ([SECURITY-QUALITY.md](SECURITY-QUALITY.md)) | |
+
+Running somebody else's suite is not the same as that somebody reviewing the code. For whoever
+does review it, [AUDIT.md](AUDIT.md) says where to start, and
+[THREAT-MODEL.md](THREAT-MODEL.md) what is promised.

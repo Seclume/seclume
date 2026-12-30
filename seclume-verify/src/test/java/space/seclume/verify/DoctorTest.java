@@ -62,6 +62,78 @@ class DoctorTest {
         assertFalse(inspect("TLSv1.3 (seclume)", "&tls=require&tlsPin=public-pin", null, 8).hasProblems());
     }
 
+    /** Every line a profile can ask for, with what the doctor writes when it holds. */
+    private static Report lines(String... failing) {
+        Report report = new Report();
+        report.title("doctor");
+        for (String line : new String[] {"memory lock", "crash dumps", "strict settings", "strict TLS", "process",
+                "secret pages", "secret pages required", "connection", "TLS stack", "certificate trust",
+                "certificate validity"}) {
+            report.line(line, java.util.List.of(failing).contains(line) ? "FAIL - test" : "PASS - test");
+        }
+        report.line("strict profile", java.util.List.of(failing).contains("strict profile")
+                ? "OFF - test" : "ON - test");
+        return report;
+    }
+
+    @Test
+    void aProfileIsMetOnlyWhenEachOfItsConditionsHolds() {
+        for (Profile profile : Profile.values()) {
+            Report clean = lines();
+            assertTrue(profile.judge(clean), clean.toString());
+            assertTrue(clean.toString().contains("MET - for this process"), clean.toString());
+        }
+        // The lowest profile each line belongs to: that one and all above it fail without it.
+        var first = new java.util.LinkedHashMap<String, Profile>();
+        first.put("TLS stack", Profile.DEVELOPMENT);
+        first.put("connection", Profile.DEVELOPMENT);
+        first.put("certificate trust", Profile.STANDARD);
+        first.put("certificate validity", Profile.STANDARD);
+        first.put("memory lock", Profile.STANDARD);
+        first.put("crash dumps", Profile.PRODUCTION);
+        first.put("process", Profile.PRODUCTION);
+        first.put("strict profile", Profile.PRODUCTION);
+        first.put("strict settings", Profile.PRODUCTION);
+        first.put("strict TLS", Profile.PRODUCTION);
+        first.put("secret pages", Profile.HIGH_ASSURANCE);
+        first.put("secret pages required", Profile.HIGH_ASSURANCE);
+        first.forEach((line, lowest) -> {
+            for (Profile profile : Profile.values()) {
+                Report report = lines(line);
+                assertEquals(profile.compareTo(lowest) < 0, profile.judge(report), line + " in " + profile);
+                assertEquals(profile.compareTo(lowest) >= 0, report.toString().contains("NOT MET"));
+            }
+        });
+    }
+
+    @Test
+    void whatWasNotLookedAtIsNotMet() {
+        Report nothing = new Report();
+        nothing.title("doctor");
+        assertFalse(Profile.DEVELOPMENT.judge(nothing));
+        assertTrue(nothing.toString().contains("NOT CHECKED"), nothing.toString());
+    }
+
+    @Test
+    void anUnknownProfileIsRefusedAndNotRepeated() {
+        var err = new ByteArrayOutputStream();
+        assertEquals(2, Doctor.mainRun(new String[] {"--doctor", "--profile", "do-not-print-this", URL},
+                new PrintStream(new ByteArrayOutputStream()), new PrintStream(err)));
+        assertFalse(err.toString().contains("do-not-print-this"), err.toString());
+        assertTrue(err.toString().contains("high-assurance"), err.toString());
+        assertEquals(Profile.HIGH_ASSURANCE, Profile.of("High_Assurance"));
+    }
+
+    @Test
+    void aFailedLoginIsNeverAMetProfile() {
+        var output = new ByteArrayOutputStream();
+        assertEquals(1, Doctor.mainRun(new String[] {"--doctor", "--json", "--profile", "development",
+                "jdbc:seclume:postgresql://127.0.0.1:1/app?user=test&provider=file&path=unused"},
+                new PrintStream(output), System.err));
+        assertTrue(output.toString().contains("\"overall_status\": \"NOT MET\""), output.toString());
+        assertTrue(output.toString().contains("\"ok\": false"), output.toString());
+    }
+
     @Test
     void unknownCapacityAndMissingCertificateAreNotReportedAsPassed() throws Exception {
         Report report = inspect("TLSv1.3 (seclume)", "&tls=verify-full", 4, -1);

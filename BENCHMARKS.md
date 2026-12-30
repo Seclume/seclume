@@ -41,7 +41,8 @@ averages, and of the single requests for `PacedPoolBenchmark`, which samples:
 
 One run per database, one after the other, on the same host as the run below: 4 cores, the
 benchmark pinned to two of them (`taskset -c 2,3`), the server in a container on the same
-machine, TLS on every connection. Built from the working tree after 0.11.0, so the records say
+machine. PostgreSQL, MySQL and SQL Server were measured with TLS, Oracle without it on both sides: the
+listener used here has none. Built from the working tree after 0.11.0, so the records say
 "not a git checkout". Each cell is **seclume / the other side**, and the bracket is seclume's
 time against it: **−12 %** means seclume needed 12 % less time. "even" means the two error
 bars overlap - the difference is not shown by this run.

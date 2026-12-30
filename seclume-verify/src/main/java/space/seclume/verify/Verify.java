@@ -108,7 +108,7 @@ public final class Verify {
                            java -jar seclume-verify.jar --print-pin "<jdbc url>"
                            java -jar seclume-verify.jar --cbom "<jdbc url>"
                            java -jar seclume-verify.jar --migrate <application.properties | jdbc url>
-                           java -jar seclume-verify.jar --doctor [--json] [--pool-size N] "<jdbc url>"
+                           java -jar seclume-verify.jar --doctor [--json] [--pool-size N] [--profile NAME] "<jdbc url>"
                            java -jar seclume-verify.jar --split "<secret uri>" <k> <n> <directory>
                            java -jar seclume-verify.jar --audit-verify <access-log.jsonl>... [public-key]
                            java -jar seclume-verify.jar --policy <policy.properties> <cbom.json | "<jdbc url>"> [--json]

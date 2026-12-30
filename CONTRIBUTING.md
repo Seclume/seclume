@@ -53,8 +53,8 @@ Use Java 25 and the checked-in Maven wrapper:
 
 On Windows, use `mvnw.cmd`. Tests needing a database or another service can be
 skipped locally when it is unavailable; that does not replace the corresponding
-CI integration tests. See [README.md](README.md#building-and-testing) for build
-profiles and local service settings.
+CI integration tests. `-Papicheck verify` compares
+the public API with the last release. [TESTING.md](TESTING.md) has the local service settings.
 
 Follow the surrounding Java style. The build enables compiler warnings and
 treats them as errors. Address warnings and confirmed findings from CodeQL,
@@ -70,6 +70,14 @@ only for a test is listed in `.gitleaksignore`, or marked on its line with a
 Keep credentials and traffic secrets out of Java heap objects. Use the existing
 secret-handling APIs, keep bounds checks and cleanup intact, and do not add a
 runtime dependency to a driver without discussing the effect on its design.
+
+## Rules of honesty
+
+- No placeholder that pretends to work. What is not implemented throws.
+- No provisional delegation to a vendor driver, not even commented out.
+- A protocol detail that cannot be established with certainty counts as unsupported rather
+  than being guessed.
+- Test results are reported with their output. "Should work" does not count.
 
 ## Build inputs and inventories
 

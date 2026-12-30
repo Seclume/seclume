@@ -614,7 +614,7 @@ always be read; a later format will have another version byte.
   night).
 - **Four real databases:** ciphertext only on the server, a unique index on a deterministic
   column, rotation in use, a value copied into another row or tampered with refused, the
-  heap dump - PostgreSQL 15, 18 and 19 RC, MySQL 8.4, 9.7 and 26.10, MariaDB 11.4, 12.3 and
+  heap dump - PostgreSQL 15, 18 and 19, MySQL 8.4, 9.7 and 26.10, MariaDB 11.4, 12.3 and
   13.0, SQL Server 2022 and 2025, Oracle Free 23 (`LocalEncryptedColumnTest`).
 - **Hibernate on the four databases:** generated schema, ciphertext only on the server, a
   JPQL query and a unique constraint on a deterministic attribute, `in`, NULLs, an update, a

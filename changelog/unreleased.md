@@ -826,7 +826,26 @@ Everything merged since the last release, in full - each pull request adds its e
   Connections that broke while they were borrowed take their turn as well. `maximumConcurrentLogins`
   (`seclume.datasources.<name>.pool.maximum-concurrent-logins`) sets a limit below the pool's size.
 
+## Diagnosis and documentation
+
+- **`seclume-verify --doctor --profile`** checks an application's settings against a named profile:
+  `development`, `standard`, `production` or `high-assurance`. The report ends with a summary per condition, and
+  the exit code says whether the profile is met. [DIAGNOSTICS.md](../DIAGNOSTICS.md) lists what each asks for
+  and which option makes the application refuse without it.
+- **Heapcheck writes an HTML report** (`--report heapcheck.html`): one page, no script, nothing loaded.
+  `ci/history.py` makes a page over many builds, where a secret or a detector that a build did not look for is
+  "not checked", never clean. There is a job for GitLab CI, a
+  Dockerfile, an installer that checks the signature, and recipes for Maven and Gradle builds.
+- **The README is shorter.** What it no longer holds is in FEATURES.md, SECURITY-VERIFICATION.md, THREAT-MODEL.md
+  and SUPPORT.md.
+- **[SECURITY.md](../SECURITY.md) lists fixed weaknesses in one form**: affected and fixed versions, modules, impact, remediation.
+- **The refusal of an unknown provider names `shamir` as well.** It was missing from the list.
+- **The Oracle benchmark ran without TLS, on both sides.** BENCHMARKS.md said every connection had it.
+
 ## Compatibility
+
+- **PostgreSQL 19 is supported.** The driver's suite passes against 19.0, over TLS too; CI runs it in place of the
+  release candidate.
 
 - **Oracle 19c: tested.** The Oracle module's suite ran against Enterprise Edition 19.3 (Oracle's container
   registry; not in CI, the image needs a login): everything passes or skips for a feature that came later

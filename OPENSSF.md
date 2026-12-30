@@ -142,7 +142,7 @@ Scorecard runs only the eleven checks that need nothing but the files, had 9.2.
 | CII-Best-Practices | 2 | "badge detected: InProgress": the Best Practices entry exists and is not yet passing | open - the answers above, entered on bestpractices.dev by a maintainer; passing is 5 |
 | Branch-Protection | not scored | "some github tokens can't read classic branch protection rules": the workflow's own token may not read them | open - Scorecard needs a fine-grained token that may read the repository's administration settings, given to the action as `repo_token` from a secret; a maintainer's decision |
 | Packaging | not scored | "packaging workflow not detected": no workflow in this repository publishes the releases. They are built from the release tag, and every file - jar, sources, javadoc, POM, SBOM - and the tag itself is signed with the project's OpenPGP key (ed25519, fingerprint in [SECURITY.md](SECURITY.md#verifying-a-release) and [`KEYS`](KEYS)) outside CI, so that the key is never a CI secret; Maven Central and GitHub Packages carry the same signed files | accepted |
-| Signed-Releases | not scored | "no releases found": Scorecard looks at GitHub releases, and there are none; the releases are on Maven Central, signed | accepted, for as long as releases are not also made on GitHub |
+| Signed-Releases | not scored | "no releases found" at the time of this run. Since then each release is on GitHub too, with signed files | changes with the next run |
 | Binary-Artifacts, CI-Tests, Dangerous-Workflow, Dependency-Update-Tool, License, Pinned-Dependencies, SAST, Security-Policy, Token-Permissions, Vulnerabilities | 10 | | |
 
 Checks that are not scored do not count; the four at 0 and the one at 2 are what separates

@@ -7,7 +7,7 @@ removed. Nothing in the tables is taken from a vendor's documentation.
 
 Run on 2026-10-07 with the code that becomes 0.11.1; Oracle 11g, 18c and 21c again on
 2026-10-09, after the fixes described below. The newest versions are tested on every push by
-CI and are not repeated here: PostgreSQL 15 and 18 and the release candidate of 19, SQL Server
+CI and are not repeated here: PostgreSQL 15, 18 and 19, SQL Server
 2022 and 2025, Oracle Free 23ai, MySQL 8.4, 9.7 LTS and 26.10, MariaDB 11.4, 12.3 LTS and 13.0 and the release candidate
 of 13.1,
 CockroachDB 26.2, YugabyteDB 2026.1, MongoDB 8.0 and 9.0, RabbitMQ 4.4, Kafka 4.4 and Vault 2.0
@@ -19,8 +19,7 @@ MariaDB 11.4 only). See
 
 | Database | Version | Status | Login | TLS on the own stack |
 |---|---|---|---|---|
-| PostgreSQL | 19 (release candidate) | **tested** (CI) | SCRAM-SHA-256-PLUS | TLS 1.3 |
-| PostgreSQL | 18, 17, 16, 15 | **supported** (CI) | SCRAM-SHA-256-PLUS | TLS 1.3 |
+| PostgreSQL | 19, 18, 17, 16, 15 | **supported** (CI) | SCRAM-SHA-256-PLUS | TLS 1.3 |
 | PostgreSQL | 14, 13, 12 | **supported** | SCRAM-SHA-256(-PLUS), md5 | TLS 1.3 |
 | PostgreSQL | 11, 10 | **supported** | SCRAM-SHA-256(-PLUS from 11), md5 | TLS 1.2 or 1.3, as the server's OpenSSL allows |
 | PostgreSQL | 9.6 | **supported** | md5 | TLS 1.2 or 1.3, as the server's OpenSSL allows |
@@ -31,7 +30,8 @@ MariaDB 11.4 only). See
 | SQL Server | 2008 R2 and older | **not supported** - TDS 7.3 | | |
 | Oracle | 23ai (Free) | **supported** (CI) | O5LOGON, 12c verifier | TCPS TLS 1.3 / 1.2, or Native Network Encryption |
 | Oracle | 21c, 18c (XE) | **supported** | O5LOGON, 12c verifier | TCPS TLS 1.2 |
-| Oracle | 19c, 12c | **not tested** - no public container image | | |
+| Oracle | 19c (19.3 Enterprise) | **tested by hand**, not in CI - the image needs a login | O5LOGON | not recorded |
+| Oracle | 12c | **not tested** - no public container image | | |
 | Oracle | 11g (XE 11.2) | **supported, opt-in** - `legacyVerifier=11g` | O5LOGON, 11g verifier | none - 11g XE's listener does not bring up TCPS |
 
 "Supported" means: the driver's suite passes against the version, apart from tests that use a
@@ -83,7 +83,8 @@ nothing is expected to differ, but until it has been run that is an expectation,
 ## Oracle
 
 `gvenzl/oracle-xe` images: 11g (11.2.0.2), 18c and 21c. Oracle 12c and 19c exist only in
-Oracle's own container registry, behind a sign-in and a licence acceptance, and were not run.
+Oracle's own container registry, behind a sign-in and a licence acceptance. 19c was run once by hand, against
+Enterprise Edition 19.3; 12c was not.
 
 What older servers needed, all of it found by running the suite against them:
 
@@ -127,8 +128,8 @@ configuration files with a heap dump searched for the password.
 |---|---|---|---|---|
 | Spring Boot | `seclume-spring-boot-starter` | 4.1 | the starter's tests; Spring Data, Hibernate, Flyway, Liquibase, jOOQ, MyBatis against the four databases ([FRAMEWORKS.md](FRAMEWORKS.md)) | [getting-started](examples/getting-started) |
 | Quarkus | `seclume-quarkus` | 3.40 | JVM and native | - |
-| Micronaut | `seclume-micronaut` | 4.10 | an application context with a stub driver; a pool against PostgreSQL 15, 18 and 19 RC with a heap dump | [micronaut](examples/micronaut) |
-| Helidon SE and MP | `seclume-helidon` | 4.5 | SE from `Config`; MP in a Helidon CDI container; a pool against PostgreSQL 15, 18 and 19 RC with a heap dump | [helidon](examples/helidon) (MP) |
+| Micronaut | `seclume-micronaut` | 4.10 | an application context with a stub driver; a pool against PostgreSQL 15, 18 and 19 with a heap dump | [micronaut](examples/micronaut) |
+| Helidon SE and MP | `seclume-helidon` | 4.5 | SE from `Config`; MP in a Helidon CDI container; a pool against PostgreSQL 15, 18 and 19 with a heap dump | [helidon](examples/helidon) (MP) |
 | Jakarta Data | `seclume-jpa` | Jakarta Data 1.0, Hibernate 7.4 | repositories from Hibernate's processor against the four databases, blind index searches included | - |
 | Jakarta Persistence | `seclume-jpa` | 3.2 (Hibernate 7.4) | the converters against the four databases | - |
 

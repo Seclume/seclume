@@ -310,7 +310,7 @@ on a laptop. With the actuator on the class path, the starter puts its own endpo
 place. It takes the dump the same way and serves a **redacted copy**:
 
 - every credential of a known shape is overwritten - private keys, JWTs, cloud and platform
-  tokens, passwords in URLs and URL parameters, `Authorization` values; the 17 detectors of
+  tokens, passwords in URLs and URL parameters, `Authorization` values; the 18 detectors of
   [`seclume-heapcheck --discover`](DIAGNOSTICS.md#credentials-nobody-named---discover) - and so
   are their copies and parts where they have no shape: a URL's password in a field of its
   own, a JWT's payload, a token's body without its prefix;

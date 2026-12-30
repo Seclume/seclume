@@ -203,3 +203,50 @@ here.
 - **The JDK and the platform libraries themselves:** PKIX validation, OpenSSL, CNG.
 - **What the application does with a secret** after it asks seclume for it on purpose (an
   `ExpiringCredentials` value it copies, a token it logs).
+
+## What it protects, and what it does not
+
+seclume makes one artefact safe: **the heap dump**. Heap dumps are taken routinely, by
+`-XX:+HeapDumpOnOutOfMemoryError`, by an Actuator endpoint left open, by a support engineer.
+They are copied to buckets, tickets and laptops. Today they carry the database password
+wherever they go. With seclume they do not carry the password, and they do not carry a
+token, a Vault token read by a seclume provider, or a client certificate's private key either.
+
+It does **not** make the process a vault:
+
+- **Your data is still on the heap.** Rows you read and parameters you bind are Java objects,
+  as with any driver. Columns that hold secrets can be read and bound off the heap
+  (`Sensitive`, `SensitiveParameters`), but that is opt-in, per column.
+- **Every server gets seclume's own TLS, never the JDK's by surprise.** TLS 1.3 where the
+  server has it, and a small TLS 1.2 profile (ECDHE, AES-GCM, the extended master secret where
+  the server offers it) where it
+  does not - SQL Server's TDS 7.4, PostgreSQL 9.6 to 11 on an older OpenSSL, any server held
+  to TLS 1.2. A server that speaks neither is
+  refused; `tlsStack=jsse` reaches it, and then the session keys are on the heap, and so,
+  briefly, is what JSSE decrypts: the JDK's AES-GCM passes direct buffers through short-lived
+  heap arrays, which matters for a login that goes in clear text inside TLS (PostgreSQL
+  `password`, MySQL's full `caching_sha2_password`, SQL Server's Login7). The own stack is
+  newer and has had less scrutiny than JSSE. See
+  [TLS.md](TLS.md#which-tls-carries-it-a-separate-question).
+- **Other secrets in your application are yours.** An API key in `application.yml` is on the
+  heap whatever driver you use. The starter warns about plaintext passwords it can see, and
+  `seclume-heapcheck` finds any secret you name in a running process.
+- **Someone who can read the process's memory, or the secret's source, has the secret.**
+  On Linux with `memfd_secret` (by default from 6.5), seclume keeps secrets in secret pages
+  that neither another process nor root reads through `ptrace` or `/proc/<pid>/mem`. And by
+  default, before its first secret, the process is closed to other processes of its user: on
+  Linux it is not dumpable, on Windows the DACL of the process and its threads refuses memory
+  reads and access to thread registers, on macOS debuggers are
+  denied (`-Dseclume.dumpable=true` opens it; on Windows a closed process cannot start processes,
+  `-Dseclume.startsProcesses=true` lets it and leaves the threads made later open). Root, and an administrator on Windows, still read
+  native memory, and the kernel always can. What seclume does narrow
+  is *when*: once a login is done, the password is nowhere in the process - not in the heap
+  and not in native memory, which `ProcessMemoryTest` checks by reading all of it. During a
+  login it is. Someone who can read
+  `/run/secrets/db` or the Vault token does not need a dump. seclume closes the leak through
+  the dump, not a compromised host.
+
+Where you can, log in **without a secret at all**: Kerberos (PostgreSQL, MariaDB, SQL Server, Oracle),
+Oracle's Windows-native login (NTS), short-lived
+IAM or Entra tokens, or PostgreSQL 18 OAuth. seclume supports those too. And lock down the
+heap-dump endpoints anyway.

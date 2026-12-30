@@ -1,0 +1,31 @@
+# Heapcheck for GitLab CI. Include this file, or copy it, and extend the job:
+#
+#   heap:
+#     extends: .seclume-heapcheck
+#     needs: [integration-test]          # a job that leaves the dump and the jar as artifacts
+#     variables:
+#       HEAPCHECK_DUMP: app.hprof
+#       HEAPCHECK_SECRETS: test-secrets  # optional: a directory with one file per secret
+#
+# Use test credentials: a dump holds everything the process had in memory, and
+# here it passes through GitLab's artifact storage. Give it a short expire_in.
+.seclume-heapcheck:
+  image: eclipse-temurin:25-jre
+  variables:
+    HEAPCHECK_JAR: seclume-heapcheck.jar
+    HEAPCHECK_DUMP: app.hprof
+    HEAPCHECK_SECRETS: ""
+  script:
+    - |
+      set -- --dump "$HEAPCHECK_DUMP" --discover
+      if [ -n "$HEAPCHECK_SECRETS" ]; then set -- "$@" --secret-dir "$HEAPCHECK_SECRETS"; fi
+      code=0
+      java --enable-native-access=ALL-UNNAMED -jar "$HEAPCHECK_JAR" "$@" \
+        --report heapcheck.json --report heapcheck.md --report heapcheck.html || code=$?
+      # Release 0.18.0 does not know HTML yet and writes Markdown under that name.
+      if ! head -n 1 heapcheck.html 2>/dev/null | grep -qi '^<!doctype html'; then rm -f heapcheck.html; fi
+      exit "$code"
+  artifacts:
+    when: always
+    paths: [heapcheck.json, heapcheck.md, heapcheck.html]
+    expire_in: 1 week

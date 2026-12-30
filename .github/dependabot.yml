@@ -68,6 +68,6 @@ updates:
         patterns: ["*"]
   # The webhook image's base, pinned by digest: moved to each new 25-jre build.
   - package-ecosystem: docker
-    directory: /seclume-admission
+    directories: [/seclume-admission, /seclume-heapcheck]
     schedule:
       interval: weekly
