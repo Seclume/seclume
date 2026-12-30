@@ -19,9 +19,13 @@
     - |
       set -- --dump "$HEAPCHECK_DUMP" --discover
       if [ -n "$HEAPCHECK_SECRETS" ]; then set -- "$@" --secret-dir "$HEAPCHECK_SECRETS"; fi
+      code=0
       java --enable-native-access=ALL-UNNAMED -jar "$HEAPCHECK_JAR" "$@" \
-        --report heapcheck.json --report heapcheck.html
+        --report heapcheck.json --report heapcheck.md --report heapcheck.html || code=$?
+      # Release 0.18.0 does not know HTML yet and writes Markdown under that name.
+      if ! head -n 1 heapcheck.html 2>/dev/null | grep -qi '^<!doctype html'; then rm -f heapcheck.html; fi
+      exit "$code"
   artifacts:
     when: always
-    paths: [heapcheck.json, heapcheck.html]
+    paths: [heapcheck.json, heapcheck.md, heapcheck.html]
     expire_in: 1 week

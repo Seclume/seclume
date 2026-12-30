@@ -4,54 +4,98 @@
   history.py <directory of reports> > history.html
   history.py build-101.json build-102.json ... > history.html
 
-Rows are the named secrets (by source file) and the detectors of --discover,
+Rows are the named secrets (by source file and kind) and the detectors of --discover,
 columns are the reports in the order they were made. "not checked" is shown as
 such: a secret that was not looked for is not a secret that is gone. The page
 loads nothing and runs no script, and like the reports it holds no secret.
 
 Exit 0: written; 2: no report, or one that cannot be read.
 """
+from collections import Counter
 import html
 from pathlib import Path
+import re
 import sys
 
 from compare import _discovery, _load, _scope
 
 
+# HTML's own limit on the columns one cell can cover.
+MOST_COLUMNS = 1000
+
+
+def moment(at):
+    """The time a report was made as something to sort by: "12:00:00.1Z" is after "12:00:00Z"."""
+    parts = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d)(?::(\d\d)(?:\.(\d{1,9}))?)?Z", at) if isinstance(at, str) else None
+    if not parts:
+        raise ValueError("no time in the report")
+    return parts[1], parts[2] or "00", (parts[3] or "").ljust(9, "0")
+
+
 def read(path):
     data = _load(path)
     discovery = _discovery(data)
-    if not isinstance(data.get("checkedAt"), str):
-        raise ValueError("no time in the report")
-    return {"name": Path(path).stem, "at": data["checkedAt"], "discovery": discovery,
+    return {"name": Path(path).stem, "at": moment(data.get("checkedAt")), "discovery": discovery,
             "secrets": _scope(data, allow_empty=discovery is not None)}
 
 
-def cells(reports):
-    """(row title, one of found/clean/unchecked with its words, per report)."""
-    sources = sorted({s for r in reports for s in r["secrets"]})
-    detectors = sorted({d for r in reports if r["discovery"] for d in r["discovery"]["values"]})
-    for source in sources:
-        yield source, [("unchecked", "not checked") if source not in r["secrets"]
-                       else ("found", "found") if r["secrets"][source][1] else ("clean", "clean")
-                       for r in reports]
-    for detector in detectors:
-        row = []
-        for r in reports:
-            if not r["discovery"] or detector not in r["discovery"]["detectors"]:
-                row.append(("unchecked", "not checked"))
-            else:
-                count = r["discovery"]["values"].get(detector, 0)
-                row.append(("found", f"found ({count})") if count else ("clean", "clean"))
-        yield f"discovered: {detector}", row
+def rows(reports):
+    """(title, {column: (found/clean, its words)}); a column that is not there was not checked.
+
+    A row is a source as one kind, or a detector that ran at least once: the same file
+    searched for as text and then as bytes is two searches, and one does not clean the other.
+    """
+    secrets, detectors = {}, {}
+    for column, report in enumerate(reports):
+        for source, (kind, found) in report["secrets"].items():
+            secrets.setdefault((source, kind), {})[column] = ("found", "found") if found else ("clean", "clean")
+        discovery = report["discovery"]
+        for detector in discovery["detectors"] if discovery else ():
+            count = discovery["values"].get(detector, 0)
+            detectors.setdefault(detector, {})[column] = ("found", f"found ({count})") if count else ("clean", "clean")
+    for source, kind in sorted(secrets):
+        yield f"{source} ({kind})", secrets[source, kind]
+    for detector in sorted(detectors):
+        yield f"discovered: {detector}", detectors[detector]
+
+
+def cells(row, columns):
+    """The row's cells as (kind, words, columns covered), its gaps in one piece.
+
+    With a cell for each, a source that has another path in every build makes the page
+    grow with the square of the builds.
+    """
+    at = 0
+    for column in sorted(row) + [columns]:
+        while at < column:
+            covered = min(column - at, MOST_COLUMNS)
+            yield "unchecked", "not checked", covered
+            at += covered
+        if column < columns:
+            yield *row[column], 1
+            at = column + 1
+
+
+def times(reports):
+    """Each report's time to the minute, and further where another has the same one."""
+    minutes = Counter(r["at"][0] for r in reports)
+    seconds = Counter(r["at"][:2] for r in reports)
+    for minute, second, fraction in (r["at"] for r in reports):
+        text = minute.replace("T", " ")
+        if minutes[minute] > 1:
+            text += ":" + second
+        if seconds[minute, second] > 1:
+            text += "." + (fraction.rstrip("0") or "0")
+        yield text
 
 
 def page(reports):
     e = html.escape
-    head = "".join(f"<th>{e(r['name'])}<br><small>{e(r['at'][:16].replace('T', ' '))}</small></th>" for r in reports)
+    head = "".join(f"<th>{e(r['name'])}<br><small>{e(at)}</small></th>" for r, at in zip(reports, times(reports)))
     body = "".join(f"<tr><th scope=row><code>{e(title)}</code></th>"
-                   + "".join(f'<td class="{kind}">{e(words)}</td>' for kind, words in row) + "</tr>\n"
-                   for title, row in cells(reports))
+                   + "".join(f'<td class="{kind}"' + (f" colspan={covered}" if covered > 1 else "")
+                             + f">{e(words)}</td>" for kind, words, covered in cells(row, len(reports))) + "</tr>\n"
+                   for title, row in rows(reports))
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">

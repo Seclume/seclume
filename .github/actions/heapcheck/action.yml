@@ -60,6 +60,10 @@ runs:
           --report "$report_dir/heapcheck.json" --report "$report_dir/heapcheck.sarif" \
           --report "$report_dir/heapcheck.md" --report "$report_dir/heapcheck.html"
         status=$?
+        # Release 0.18.0 does not know HTML yet and writes Markdown under that name.
+        if ! head -n 1 "$report_dir/heapcheck.html" 2>/dev/null | grep -qi '^<!doctype html'; then
+          rm -f "$report_dir/heapcheck.html"
+        fi
         if [ "$status" -le 1 ] && [ -n "$HEAPCHECK_BASELINE" ]; then
           python3 "$HEAPCHECK_ACTION/../../../seclume-heapcheck/ci/compare.py" \
             "$HEAPCHECK_BASELINE" "$report_dir/heapcheck.json" > "$report_dir/comparison.json"

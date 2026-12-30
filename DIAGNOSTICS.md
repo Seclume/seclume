@@ -30,6 +30,8 @@ key, not a substitute for checking who supplied it.
 
 ## Protection profiles: `--profile`
 
+In the releases after 0.18.0; 0.18.0 has `--doctor` without it.
+
 ```sh
 java --enable-native-access=ALL-UNNAMED -Dseclume.strict=true \
   -Dseclume.secret.providers=file -jar seclume-verify.jar \
@@ -84,12 +86,16 @@ python3 seclume-heapcheck/ci/compare.py previous.json heapcheck.json
 ```
 
 `--report heapcheck.html` writes one page to open in a browser: what was found, what holds it, and what the
-result does not say. It loads nothing and runs no script. For a history over many builds, keep their JSON
+result does not say. It loads nothing and runs no script. Release 0.18.0 does not have it yet and writes Markdown
+under that name; the releases after it do. For a history over many builds, keep their JSON
 reports in one directory:
 
 ```sh
 python3 seclume-heapcheck/ci/history.py reports/ > history.html
 ```
+
+A row is one source file, as text or as bytes. Give a secret the same path in every build: under another path it
+is another secret, and the page shows the old one as "not checked" from then on.
 
 ### In a Maven or Gradle build
 

@@ -43,6 +43,14 @@ static String sign(SecretProvider source, byte[] payload) {
 String signature = sign(SecretProviders.fromUri("file:/run/secrets/webhook-key"), body);
 ```
 
+`SecretProviders` takes its setting from a configuration, so a provider that reads this machine is refused
+until the JVM is started with `-Dseclume.secret.providers=file`. If the path is fixed in your code, no
+configuration decides it and nothing has to be allowed:
+
+```java
+String signature = sign(new FileSecretProvider(Path.of("/run/secrets/webhook-key"), 4096), body);
+```
+
 Three rules make the difference:
 - **Never let the secret become a `String` or a `char[]`.** Neither can be wiped, and a
   `String` may be interned or copied by the JVM.
@@ -59,6 +67,14 @@ of its own, for the secret in a file:
 ```java
 NoSecretInHeap.assertAbsent(Path.of("/run/secrets/webhook-key"));
 ```
+
+The process of its own needs a setting on Windows. There a process that has read a secret is closed, and
+cannot start another one: the check then fails with `CreatePipe error=5`, and nothing was searched. Give
+**the test JVM** `-Dseclume.startsProcesses=true`. Leave it out in production, where it weakens the
+protection ([CONFIGURATION.md](CONFIGURATION.md)).
+
+Let something else than the test write the secret's file. A test that makes the key itself has had it on
+its own heap, and passes or fails with the garbage collector.
 
 The example above is a test in this repository (`LibraryUseTest`), with the control that
 makes it mean something: the same key, held as a `String` on purpose, is found.

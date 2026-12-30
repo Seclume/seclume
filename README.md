@@ -129,7 +129,8 @@ it does not protect a compromised host.
 - **There has been no external security audit.** The TLS client and cryptography here are newer and have had less
   scrutiny than the JDK's.
 
-`java -jar seclume-verify.jar --doctor --profile production "<jdbc url>"` checks these on your machine.
+`java -jar seclume-verify.jar --doctor "<jdbc url>"` checks these on your machine. After release 0.18.0,
+`--profile production` also says whether they are enough for production.
 In detail: [THREAT-MODEL.md](THREAT-MODEL.md#what-it-protects-and-what-it-does-not).
 
 ## Evidence

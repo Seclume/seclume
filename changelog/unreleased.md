@@ -831,7 +831,8 @@ Everything merged since the last release, in full - each pull request adds its e
   the exit code says whether the profile is met. [DIAGNOSTICS.md](../DIAGNOSTICS.md) lists what each asks for
   and which option makes the application refuse without it.
 - **Heapcheck writes an HTML report** (`--report heapcheck.html`): one page, no script, nothing loaded.
-  `ci/history.py` makes a page over many builds. There is a job for GitLab CI, a
+  `ci/history.py` makes a page over many builds, where a secret or a detector that a build did not look for is
+  "not checked", never clean. There is a job for GitLab CI, a
   Dockerfile, an installer that checks the signature, and recipes for Maven and Gradle builds.
 - **The README is shorter.** What it no longer holds is in FEATURES.md, SECURITY-VERIFICATION.md, THREAT-MODEL.md
   and SUPPORT.md.
