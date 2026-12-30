@@ -343,10 +343,12 @@ public final class FakeWorkloadApi implements AutoCloseable {
         }
         byte[] data = grpc(answer.get());
         synchronized (client) {
+            // Counted before its first answer is sent, and a push waits for that answer: a
+            // client that has it is on a stream the next push goes down.
+            streams.add(client);
             write(client, frame(0x1, 0x4, 1, new byte[] {(byte) 0x88}));
             first(client, now, data);
         }
-        streams.add(client);
         // The stream stays open, as SPIRE leaves it: the client's frames - the
         // acknowledgements, the windows it opens again - are read until it goes.
         while (true) {
