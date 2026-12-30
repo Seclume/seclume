@@ -216,15 +216,28 @@ class StampsByArithmeticTest {
                             result.getDate(1);
                             result.getTime(2);
                             result.getTimestamp(3);
+                            // Each of the three finds the zone of now by itself, and not by
+                            // the one asked before it: the zone is changed ahead of each.
+                            Runnable change = () -> {
+                                TimeZone.setDefault(TimeZone.getTimeZone(before));
+                                try {
+                                    result.getDate(1, calendar);
+                                } catch (java.sql.SQLException e) {
+                                    throw new AssertionError(e);
+                                }
+                                TimeZone.setDefault(TimeZone.getTimeZone(after));
+                            };
                             TimeZone.setDefault(TimeZone.getTimeZone(after));
                             String what = day + " " + before + " > " + after + " for " + asked;
                             java.time.ZoneId zone = java.time.ZoneId.of(asked);
                             LocalDateTime at = LocalDateTime.parse(day + "T08:15:30");
                             assertEquals(at.toLocalDate().atStartOfDay(zone).toInstant()
                                     .toEpochMilli(), result.getDate(1, calendar).getTime(), what);
+                            change.run();
                             assertEquals(at.toLocalTime().atDate(java.time.LocalDate.EPOCH)
                                     .atZone(zone).toInstant().toEpochMilli(),
                                     result.getTime(2, calendar).getTime(), what);
+                            change.run();
                             assertEquals(at.atZone(zone).toInstant().toEpochMilli(),
                                     result.getTimestamp(3, calendar).getTime(), what);
                         }

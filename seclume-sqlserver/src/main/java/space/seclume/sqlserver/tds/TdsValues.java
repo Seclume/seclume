@@ -701,10 +701,10 @@ public final class TdsValues {
         // which the JDK takes as it is. Its UTF-16 decoder makes a decoder and
         // a char[] for every value - two thirds of what reading text allocated.
         int high = 1;
-        while (high < length && bytes[high] == 0) {
+        while (high < length && bytes[high] == 0) { // mutation-equivalent: (< to <=) high is odd and length even
             high += 2;
         }
-        if (high > length) {
+        if (high > length) { // mutation-equivalent: (> to >=) high is odd and length even
             for (int i = 1; i < chars; i++) {
                 bytes[i] = bytes[i * 2];
             }

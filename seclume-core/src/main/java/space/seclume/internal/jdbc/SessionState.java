@@ -75,14 +75,14 @@ public final class SessionState {
             return;
         }
         int hash = sql.hashCode();
-        int place = (hash ^ hash >>> 16) & (harmless.length() - 1);
+        int place = (hash ^ hash >>> 16) & (harmless.length() - 1); // mutation-equivalent: any place serves, the whole text is compared there
         WeakReference<String> last = harmless.get(place);
         if (last != null && sql.equals(last.get())) {
             return;                              // this text, judged before: nothing
         }
         int verdict = verdict(sql);
         if (verdict == 0) {
-            harmless.set(place, new WeakReference<>(sql));
+            harmless.set(place, new WeakReference<>(sql)); // mutation-equivalent: not remembered, the text is judged again to the same verdict
             return;
         }
         changed = true;

@@ -747,7 +747,7 @@ public final class TdsParameters {
      */
     private static void putDecimal(WireBuffer out, BigDecimal number) throws SQLException {
         int scale = scaleOf(number);
-        if (scale == number.scale() && number.precision() <= 18) {
+        if (scale == number.scale() && number.precision() <= 18) { // mutation-equivalent: (<= to <) eighteen digits sent the text way are the same bytes
             // The digits fit a long, and are the magnitude: no text to take them from.
             putDecimalHead(out, number, scale);
             out.putLongLe(Math.abs(number.unscaledValue().longValue()));

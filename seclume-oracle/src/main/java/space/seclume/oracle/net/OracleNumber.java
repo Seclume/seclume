@@ -85,7 +85,7 @@ public final class OracleNumber {
         int even = scale;
         if (even % 2 != 0) {
             // Long.MIN_VALUE has no absolute value, and times ten it is zero.
-            if (value == Long.MIN_VALUE || Math.abs(value) > Long.MAX_VALUE / 10) {
+            if (value == Long.MIN_VALUE || Math.abs(value) > Long.MAX_VALUE / 10) { // mutation-equivalent: (> to >=) the limit itself sent the text way is the same bytes
                 encodeText(out, java.math.BigDecimal.valueOf(unscaled, scale).toPlainString());
                 return;
             }
@@ -120,7 +120,7 @@ public final class OracleNumber {
             exponent++;
         }
         int length = 1;
-        while (length < HUNDREDS.length && rest >= HUNDREDS[length]) {
+        while (length < HUNDREDS.length && rest >= HUNDREDS[length]) { // mutation-equivalent: (>= to >) rest ends in no zero group, so it is none of these powers
             length++;
         }
         exponent += length - 1;
@@ -319,16 +319,19 @@ public final class OracleNumber {
      */
     public static java.math.BigDecimal toBigDecimal(MemorySegment in, long at, int length)
             throws NumberFormatException {
+        if (isZero(in, at, length)) {
+            return java.math.BigDecimal.ZERO;
+        }
         long value = mantissa(in, at, length);
         if (value != NOT_PLAIN) {
             int scale = scaleOf(in, at, length);
-            for (; scale < 0 && Math.abs(value) <= Long.MAX_VALUE / BASE; scale += 2) {
+            for (; scale < 0 && Math.abs(value) <= Long.MAX_VALUE / BASE; scale += 2) { // mutation-equivalent: at a scale of 0 the zeroes put on are taken off again below, and what is left at a scale below 0 goes the general way to the same number
                 value *= BASE;                         // 100 is sent as one digit
             }
-            for (; scale > 0 && value % 10 == 0; scale--) {
+            for (; scale > 0 && value % 10 == 0; scale--) { // mutation-equivalent: (> to >=) a scale below 0 goes the general way to the same number
                 value /= 10;                           // toText writes no zero at the end either
             }
-            if (scale >= 0) {
+            if (scale >= 0) { // mutation-equivalent: (>= to >) a whole number sent the general way is the same one
                 return java.math.BigDecimal.valueOf(value, scale);
             }
         }
@@ -339,22 +342,20 @@ public final class OracleNumber {
     private static final long NOT_PLAIN = Long.MIN_VALUE;
 
     /**
-     * The digits as one signed integer, or {@link #NOT_PLAIN}: for the zero,
-     * a number of more digits than a long holds, and a digit no server sends.
+     * The digits of a number that is not the zero as one signed integer, or
+     * {@link #NOT_PLAIN}: for more digits than a long holds, and for a digit no
+     * server sends.
      */
     private static long mantissa(MemorySegment in, long at, int length) {
-        if (isZero(in, at, length)) {
-            return NOT_PLAIN;
-        }
         boolean positive = (byteAt(in, at) & 0x80) != 0;
         long mantissa = 0;
         for (int i = 1; i < length; i++) {
             int b = byteAt(in, at + i);
-            if (!positive && b == NEGATIVE_TERMINATOR) {
+            if (!positive && b == NEGATIVE_TERMINATOR) { // mutation-equivalent: stopped at a digit instead, there is no mantissa and the number goes the general way to the same text
                 break;
             }
             int digit = digitOf(b, positive);
-            if (digit < 0 || digit >= BASE || (i == 1 && digit == 0)
+            if (digit < 0 || digit >= BASE || (i == 1 && digit == 0) // mutation-equivalent: a digit or a mantissa sent the general way comes to the same text, and a digit below 0 passes no limit: MAX_VALUE less it is below 0
                     || mantissa > (Long.MAX_VALUE - digit) / BASE) {
                 return NOT_PLAIN;
             }
@@ -391,16 +392,16 @@ public final class OracleNumber {
         long value = mantissa(in, at, length);
         if (value != NOT_PLAIN) {
             int scale = scaleOf(in, at, length);
-            for (; scale < 0 && Math.abs(value) <= Long.MAX_VALUE / BASE; scale += 2) {
+            for (; scale < 0 && Math.abs(value) <= Long.MAX_VALUE / BASE; scale += 2) { // mutation-equivalent: at a scale of 0 the zeroes put on are taken off again below, and what is left at a scale below 0 goes the general way to the same number
                 value *= BASE;
             }
-            for (; scale > 0 && value % 10 == 0; scale--) {
+            for (; scale > 0 && value % 10 == 0; scale--) { // mutation-equivalent: (> to >=) a scale below 0 goes the general way to the same number
                 value /= 10;
             }
             if (scale == 0) {
                 return Long.toString(value);
             }
-            if (scale > 0) {
+            if (scale > 0) { // mutation-equivalent: (> to >=) a scale of 0 has returned above
                 return fraction(value, scale);
             }
         }
@@ -503,7 +504,8 @@ public final class OracleNumber {
             whole++;
         }
         whole = Math.max(whole - scale, 1);            // 0.05 has the zero in front of the point
-        int at = (value < 0 ? 1 : 0) + whole + 1 + scale;
+        int at = (value < 0 ? 1 : 0) // mutation-equivalent: (< to <=) the value is not 0, which has no fraction
+                + whole + 1 + scale;
         byte[] text = new byte[at]; // seclume-allow: a numeric payload value, not a secret
         for (int i = 0; i < scale; i++, rest /= 10) {
             text[--at] = (byte) ('0' + rest % 10);
@@ -512,7 +514,7 @@ public final class OracleNumber {
         for (int i = 0; i < whole; i++, rest /= 10) {
             text[--at] = (byte) ('0' + rest % 10);
         }
-        if (value < 0) {
+        if (value < 0) { // mutation-equivalent: (< to <=) the value is not 0, which has no fraction
             text[0] = '-';
         }
         return new String(text, java.nio.charset.StandardCharsets.ISO_8859_1); // seclume-allow: a numeric payload value, not a secret

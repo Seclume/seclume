@@ -472,7 +472,7 @@ public final class TtcBinds {
                 // Eighteen digits fit a long in any case, nineteen often. An odd scale is
                 // written times ten, which would not fit.
                 int digits = number.precision();
-                if (digits <= 18 || digits == 19 && number.scale() >= 0 && number.scale() % 2 == 0
+                if (digits <= 18 || digits == 19 && number.scale() >= 0 && number.scale() % 2 == 0 // mutation-equivalent: what fits a long is the same bytes either way, and what does not is kept back below
                         && number.unscaledValue().bitLength() < Long.SIZE) {
                     OracleNumber.encodeScaled(out, number.unscaledValue().longValue(),
                             number.scale());
