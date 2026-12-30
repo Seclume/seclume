@@ -66,7 +66,7 @@ public class ValuesBenchmark {
         connection = "seclume".equals(driver) ? database.seclume().getConnection()
                 : DriverManager.getConnection(database.vendorUrl(), database.vendorProperties());
         value = new byte[large];
-        new java.util.Random(1).nextBytes(value);
+        new java.util.SplittableRandom(1).nextBytes(value);
         text = connection.createStatement();
         String blob = postgres ? "bytea" : "longblob";
         text.execute("create temporary table zl_bench_values (id int, big bigint, price "
