@@ -103,13 +103,17 @@ public final class MyParameters {
     /** The values bound natively - setSensitive's - for a server error that quotes one. */
     java.util.List<space.seclume.internal.jdbc.NativeValue> sensitive()
             throws java.sql.SQLException {
-        java.util.List<space.seclume.internal.jdbc.NativeValue> found = new java.util.ArrayList<>();
-        for (Object value : values) {
-            if (value instanceof space.seclume.internal.jdbc.NativeValue nativeValue) {
+        // Asked at every execute, and nearly always nothing: a list only for the first one.
+        java.util.List<space.seclume.internal.jdbc.NativeValue> found = null;
+        for (int i = 0; i < count; i++) {
+            if (values[i] instanceof space.seclume.internal.jdbc.NativeValue nativeValue) {
+                if (found == null) {
+                    found = new java.util.ArrayList<>();
+                }
                 found.add(nativeValue.readable());
             }
         }
-        return found;
+        return found == null ? java.util.List.of() : found;
     }
 
     /**

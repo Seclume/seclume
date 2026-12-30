@@ -62,25 +62,7 @@ public final class OracleNumber {
             encodeText(out, "-9223372036854775808");
             return;
         }
-        boolean positive = value > 0;
-        long rest = positive ? value : -value;
-        int[] groups = new int[MAX_DIGITS];
-        int count = 0;
-        while (rest > 0) {
-            groups[count++] = (int) (rest % BASE);
-            rest /= BASE;
-        }
-        // The groups came out least significant first; the wire wants them the
-        // other way round, and the trailing zero groups are not sent at all.
-        int[] mantissa = new int[count];
-        for (int i = 0; i < count; i++) {
-            mantissa[i] = groups[count - 1 - i];
-        }
-        int length = count;
-        while (length > 1 && mantissa[length - 1] == 0) {
-            length--;
-        }
-        write(out, positive, count - 1, mantissa, length);
+        encodeWhole(out, value, 0);
     }
 
     /**
@@ -102,7 +84,8 @@ public final class OracleNumber {
         long value = unscaled;
         int even = scale;
         if (even % 2 != 0) {
-            if (Math.abs(value) > Long.MAX_VALUE / 10) {
+            // Long.MIN_VALUE has no absolute value, and times ten it is zero.
+            if (value == Long.MIN_VALUE || Math.abs(value) > Long.MAX_VALUE / 10) {
                 encodeText(out, java.math.BigDecimal.valueOf(unscaled, scale).toPlainString());
                 return;
             }
@@ -113,23 +96,41 @@ public final class OracleNumber {
             encodeText(out, java.math.BigDecimal.valueOf(unscaled, scale).toPlainString());
             return;
         }
+        encodeWhole(out, value, even / 2);
+    }
+
+    /** The powers of a hundred a long holds: 100^0 to 100^9. */
+    private static final long[] HUNDREDS = {1L, 100L, 10_000L, 1_000_000L, 100_000_000L,
+        10_000_000_000L, 1_000_000_000_000L, 100_000_000_000_000L, 10_000_000_000_000_000L,
+        1_000_000_000_000_000_000L};
+
+    /**
+     * {@code value / 100^places}, digit by digit from the most significant
+     * one - no array to turn the digits round in, which cost two per number
+     * and were a third of what a batch of rows allocated.
+     *
+     * @param value neither zero nor {@code Long.MIN_VALUE}
+     */
+    private static void encodeWhole(WireBuffer out, long value, int places) {
         boolean positive = value > 0;
         long rest = positive ? value : -value;
-        int[] groups = new int[MAX_DIGITS]; // seclume-allow: digits of a bind value, never a secret
-        int count = 0;
-        while (rest > 0) {
-            groups[count++] = (int) (rest % BASE);
-            rest /= BASE;
+        int exponent = -places;
+        while (rest % BASE == 0) {
+            rest /= BASE;                              // a trailing zero group is not sent
+            exponent++;
         }
-        int[] mantissa = new int[count]; // seclume-allow: digits of a bind value, never a secret
-        for (int i = 0; i < count; i++) {
-            mantissa[i] = groups[count - 1 - i];
+        int length = 1;
+        while (length < HUNDREDS.length && rest >= HUNDREDS[length]) {
+            length++;
         }
-        int length = count;
-        while (length > 1 && mantissa[length - 1] == 0) {
-            length--;
+        exponent += length - 1;
+        begin(out, positive, exponent, length);
+        for (int i = length - 1; i >= 0; i--) {
+            int digit = (int) (rest / HUNDREDS[i]);
+            rest -= digit * HUNDREDS[i];
+            putDigit(out, positive, digit);
         }
-        write(out, positive, count - 1 - even / 2, mantissa, length);
+        end(out, positive, length);
     }
 
     /**
@@ -189,6 +190,15 @@ public final class OracleNumber {
      */
     private static void write(WireBuffer out, boolean positive, int exponent,
                               int[] mantissa, int length) {
+        begin(out, positive, exponent, length);
+        for (int i = 0; i < length; i++) {
+            putDigit(out, positive, mantissa[i]);
+        }
+        end(out, positive, length);
+    }
+
+    /** The length and the exponent byte, once the exponent is known to fit. */
+    private static void begin(WireBuffer out, boolean positive, int exponent, int length) {
         if (exponent > MAX_EXPONENT || exponent < MIN_EXPONENT) {
             // The exponent is seven bits: past them it ran over into the sign, and 1E126
             // was stored as -9.9E125 without a word.
@@ -196,15 +206,22 @@ public final class OracleNumber {
                     ? "a NUMBER holds values up to 9.99E125, and this one is larger"
                     : "a NUMBER holds values down to 1E-130, and this one is closer to zero");
         }
-        boolean terminated = !positive && length < MAX_DIGITS;
-        out.putByte((byte) (1 + length + (terminated ? 1 : 0)));
+        out.putByte((byte) (1 + length + (terminated(positive, length) ? 1 : 0)));
         out.putByte((byte) (positive ? POSITIVE_BIAS + exponent : NEGATIVE_BIAS - exponent));
-        for (int i = 0; i < length; i++) {
-            out.putByte((byte) (positive ? mantissa[i] + 1 : BASE + 1 - mantissa[i]));
-        }
-        if (terminated) {
+    }
+
+    private static void putDigit(WireBuffer out, boolean positive, int digit) {
+        out.putByte((byte) (positive ? digit + 1 : BASE + 1 - digit));
+    }
+
+    private static void end(WireBuffer out, boolean positive, int length) {
+        if (terminated(positive, length)) {
             out.putByte((byte) NEGATIVE_TERMINATOR);
         }
+    }
+
+    private static boolean terminated(boolean positive, int length) {
+        return !positive && length < MAX_DIGITS;
     }
 
     /** A floating-point value; Oracle's NUMBER has no NaN and no infinity. */
@@ -293,6 +310,74 @@ public final class OracleNumber {
     }
 
     /**
+     * The value as a BigDecimal, equal in value and scale to one read from
+     * {@link #toText} - without that text, which with its builders and
+     * Strings was two thirds of what reading a decimal column allocated.
+     *
+     * @throws NumberFormatException if the decoded text is not a number, as
+     *         {@code new BigDecimal(toText(...))} throws it
+     */
+    public static java.math.BigDecimal toBigDecimal(MemorySegment in, long at, int length)
+            throws NumberFormatException {
+        long value = mantissa(in, at, length);
+        if (value != NOT_PLAIN) {
+            int scale = scaleOf(in, at, length);
+            for (; scale < 0 && Math.abs(value) <= Long.MAX_VALUE / BASE; scale += 2) {
+                value *= BASE;                         // 100 is sent as one digit
+            }
+            for (; scale > 0 && value % 10 == 0; scale--) {
+                value /= 10;                           // toText writes no zero at the end either
+            }
+            if (scale >= 0) {
+                return java.math.BigDecimal.valueOf(value, scale);
+            }
+        }
+        return new java.math.BigDecimal(toText(in, at, length));
+    }
+
+    /** Said by {@link #mantissa} for what has to go the general way. */
+    private static final long NOT_PLAIN = Long.MIN_VALUE;
+
+    /**
+     * The digits as one signed integer, or {@link #NOT_PLAIN}: for the zero,
+     * a number of more digits than a long holds, and a digit no server sends.
+     */
+    private static long mantissa(MemorySegment in, long at, int length) {
+        if (isZero(in, at, length)) {
+            return NOT_PLAIN;
+        }
+        boolean positive = (byteAt(in, at) & 0x80) != 0;
+        long mantissa = 0;
+        for (int i = 1; i < length; i++) {
+            int b = byteAt(in, at + i);
+            if (!positive && b == NEGATIVE_TERMINATOR) {
+                break;
+            }
+            int digit = digitOf(b, positive);
+            if (digit < 0 || digit >= BASE || (i == 1 && digit == 0)
+                    || mantissa > (Long.MAX_VALUE - digit) / BASE) {
+                return NOT_PLAIN;
+            }
+            mantissa = mantissa * BASE + digit;
+        }
+        return mantissa == 0 ? NOT_PLAIN : positive ? mantissa : -mantissa;
+    }
+
+    /** How many decimal places {@link #mantissa} has; below zero, how many zeroes follow it. */
+    private static int scaleOf(MemorySegment in, long at, int length) {
+        int digits = length - 1;
+        if ((byteAt(in, at) & 0x80) == 0) {
+            for (int i = 1; i < length; i++) {
+                if (byteAt(in, at + i) == NEGATIVE_TERMINATOR) {
+                    digits = i - 1;
+                    break;
+                }
+            }
+        }
+        return 2 * (digits - 1 - exponentOf(in, at));
+    }
+
+    /**
      * The value as decimal text, without rounding.
      *
      * <p>Text and not {@code double}: a {@code NUMBER(38)} has more digits
@@ -302,6 +387,22 @@ public final class OracleNumber {
     public static String toText(MemorySegment in, long at, int length) {
         if (isZero(in, at, length)) {
             return "0";
+        }
+        long value = mantissa(in, at, length);
+        if (value != NOT_PLAIN) {
+            int scale = scaleOf(in, at, length);
+            for (; scale < 0 && Math.abs(value) <= Long.MAX_VALUE / BASE; scale += 2) {
+                value *= BASE;
+            }
+            for (; scale > 0 && value % 10 == 0; scale--) {
+                value /= 10;
+            }
+            if (scale == 0) {
+                return Long.toString(value);
+            }
+            if (scale > 0) {
+                return fraction(value, scale);
+            }
         }
         boolean positive = (byteAt(in, at) & 0x80) != 0;
         int exponent = exponentOf(in, at);
@@ -392,6 +493,29 @@ public final class OracleNumber {
     /** One base-100 digit; negative numbers store it complemented. */
     private static int digitOf(int b, boolean positive) {
         return positive ? b - 1 : BASE + 1 - b;
+    }
+
+    /** A value with {@code scale} decimal places, written once from its last digit on. */
+    private static String fraction(long value, int scale) {
+        long rest = Math.abs(value);
+        int whole = 1;
+        for (long left = rest; left >= 10; left /= 10) {
+            whole++;
+        }
+        whole = Math.max(whole - scale, 1);            // 0.05 has the zero in front of the point
+        int at = (value < 0 ? 1 : 0) + whole + 1 + scale;
+        byte[] text = new byte[at]; // seclume-allow: a numeric payload value, not a secret
+        for (int i = 0; i < scale; i++, rest /= 10) {
+            text[--at] = (byte) ('0' + rest % 10);
+        }
+        text[--at] = '.';
+        for (int i = 0; i < whole; i++, rest /= 10) {
+            text[--at] = (byte) ('0' + rest % 10);
+        }
+        if (value < 0) {
+            text[0] = '-';
+        }
+        return new String(text, java.nio.charset.StandardCharsets.ISO_8859_1); // seclume-allow: a numeric payload value, not a secret
     }
 
     /** Puts the decimal point in, padding with zeroes on either side. */

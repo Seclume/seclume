@@ -173,6 +173,9 @@ final class StatementCache {
 
     /** Everything the cache holds - when the connection itself goes. */
     void closeAll() {
+        if (free.isEmpty()) {
+            return;
+        }
         List<PreparedStatement> all = new ArrayList<>(free.values());
         free.clear();
         for (PreparedStatement statement : all) {

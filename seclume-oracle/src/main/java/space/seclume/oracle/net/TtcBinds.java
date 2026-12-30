@@ -469,7 +469,8 @@ public final class TtcBinds {
             case Float number -> OracleNumber.encodeDouble(out, number.doubleValue());
             case Double number -> OracleNumber.encodeDouble(out, number);
             case BigDecimal number -> {
-                if (number.unscaledValue().bitLength() < 63) {
+                // Eighteen digits fit a long in any case.
+                if (number.precision() <= 18) {
                     OracleNumber.encodeScaled(out, number.unscaledValue().longValue(),
                             number.scale());
                 } else {

@@ -43,6 +43,17 @@ public final class TdsRow {
     private final List<TdsColumn> columns;
     /** Two entries per cell: start within the buffer and length (-1 = NULL). */
     private final int[] cells;
+    /**
+     * How each column's values are framed: its fixed length, or one of the
+     * three below. Looked up once per result and not once per cell - asking
+     * the type four questions for every value was the largest part of reading
+     * a row.
+     */
+    private final int[] framing;
+    private static final int ONE_BYTE_LENGTH = -1;
+    private static final int TWO_BYTE_LENGTH = -2;
+    /** Chunks, a text pointer, a variant: {@link #readLarge} looks closer. */
+    private static final int LARGE = -3;
     /** Where the row ends - the caller carries on from here. */
     private int end;
 
@@ -50,6 +61,10 @@ public final class TdsRow {
         this.in = in;
         this.columns = columns;
         this.cells = new int[columns.size() * 2]; // seclume-allow: offsets into the buffer, not content
+        this.framing = new int[columns.size()]; // seclume-allow: how a column is framed, not content
+        for (int i = 0; i < framing.length; i++) {
+            framing[i] = framing(columns.get(i));
+        }
         this.hasPlp = columns.stream().anyMatch(TdsColumn::plp);
         this.measuredAt = new int[columns.size()]; // seclume-allow: offsets into the buffer, not content
         this.measuredSum = new long[columns.size()]; // seclume-allow: byte counts, not content
@@ -135,48 +150,16 @@ public final class TdsRow {
      * message buffer, and the bytes stay where the channel put them.
      */
     private int readCell(int index, int at) throws IOException {
-        TdsColumn column = columns.get(index);
-        int type = column.type();
         int p = at;
-
-        int fixed = TdsTypes.fixedLength(type);
-        if (fixed >= 0) {
-            set(index, p, fixed);
-            return p + fixed;
+        int shape = framing[index];
+        if (shape >= 0) {
+            set(index, p, shape);
+            return p + shape;
         }
-        if (column.plp()) {
-            return readPlp(index, p);
+        if (shape == LARGE) {
+            return readLarge(index, p);
         }
-        if (type == TdsTypes.SQLVARIANT) {
-            // Four bytes of length, and zero means NULL - there is no text
-            // pointer here, which is why this cannot share the branch below.
-            // The cell keeps its base type and property bytes; TdsValues
-            // unwraps them, because only the value knows what it is.
-            int length = in.getIntLe(p);
-            p += 4;
-            if (length == 0) {
-                set(index, p, -1);
-                return p;
-            }
-            checkLength(length, p);
-            set(index, p, length);
-            return p + length;
-        }
-        if (TdsTypes.hasFourByteLength(type)) {
-            int pointerLength = in.getByte(p) & 0xff;
-            p++;
-            if (pointerLength == 0) {
-                set(index, p, -1);
-                return p;
-            }
-            p += pointerLength + 8;                  // text pointer and timestamp
-            int length = in.getIntLe(p);
-            p += 4;
-            checkLength(length, p);
-            set(index, p, length);
-            return p + length;
-        }
-        if (TdsTypes.hasTwoByteLength(type)) {
+        if (shape == TWO_BYTE_LENGTH) {
             int length = (in.getByte(p) & 0xff) | ((in.getByte(p + 1) & 0xff) << 8);
             p += 2;
             if (length == NULL_TWO_BYTE) {
@@ -195,6 +178,55 @@ public final class TdsRow {
             set(index, p, -1);
             return p;
         }
+        set(index, p, length);
+        return p + length;
+    }
+
+    private static int framing(TdsColumn column) {
+        int fixed = TdsTypes.fixedLength(column.type());
+        if (fixed >= 0) {
+            return fixed;
+        }
+        if (column.plp() || column.type() == TdsTypes.SQLVARIANT
+                || TdsTypes.hasFourByteLength(column.type())) {
+            return LARGE;
+        }
+        return TdsTypes.hasTwoByteLength(column.type()) ? TWO_BYTE_LENGTH : ONE_BYTE_LENGTH;
+    }
+
+    /** The values that carry more than a length of one or two bytes in front of them. */
+    private int readLarge(int index, int at) throws IOException {
+        TdsColumn column = columns.get(index);
+        int type = column.type();
+        int p = at;
+        if (column.plp()) {
+            return readPlp(index, p);
+        }
+        if (type == TdsTypes.SQLVARIANT) {
+            // Four bytes of length, and zero means NULL - there is no text
+            // pointer here, which is why this cannot share the branch below.
+            // The cell keeps its base type and property bytes; TdsValues
+            // unwraps them, because only the value knows what it is.
+            int length = in.getIntLe(p);
+            p += 4;
+            if (length == 0) {
+                set(index, p, -1);
+                return p;
+            }
+            checkLength(length, p);
+            set(index, p, length);
+            return p + length;
+        }
+        int pointerLength = in.getByte(p) & 0xff;     // text, ntext, image
+        p++;
+        if (pointerLength == 0) {
+            set(index, p, -1);
+            return p;
+        }
+        p += pointerLength + 8;                       // text pointer and timestamp
+        int length = in.getIntLe(p);
+        p += 4;
+        checkLength(length, p);
         set(index, p, length);
         return p + length;
     }

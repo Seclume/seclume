@@ -954,6 +954,18 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Performance
 
+- **Opening and closing a TLS connection stops the JVM's threads less often.** Closing a shared arena makes every
+  thread of the process halt for a moment. What one method fills, reads and wipes is in memory of its own thread
+  now, and OpenSSL's length fields, which hold nothing secret, are left to the garbage collector. Secrets are
+  wiped as before.
+- **`getDate` and `getTime` take the zone's offset from a table**, as `getTimestamp` did: about an eighth faster,
+  with less than half the garbage for each row. A change of the JVM's default zone in the middle of a result no longer
+  shows in that result, which was so for `getTimestamp` already.
+- **A transaction of a few statements makes about a third less garbage.** Whether a text changes the session was
+  worked out anew for each as soon as there were two of them. 32 are remembered now, by the whole text.
+- **PostgreSQL sends the parts of a large batch while the next one is written.**
+- **Oracle reads LOB lengths only for results with a LOB column**, and closing a connection without open
+  statements builds no list of them.
 - R2DBC determines whether a script contains multiple statements without copying the rest
   of the script after each semicolon. Allocation now grows linearly for this check.
 

@@ -291,6 +291,14 @@ public final class PgResultSet extends ReadOnlyResultSet implements space.seclum
     private long integerAt(int column) throws SQLException {
         int offset = block.offset(row, column);
         int length = block.length(row, column);
+        // The two common widths in one or two checked accesses instead of one per byte.
+        if (length == 4) {
+            return block.data().getInt(offset);
+        }
+        if (length == 8) {
+            return (long) block.data().getInt(offset) << 32
+                    | block.data().getInt(offset + 4) & 0xffff_ffffL;
+        }
         long value = 0;
         for (int i = 0; i < length; i++) {
             value = (value << 8) | (block.byteAt(offset + i) & 0xffL);

@@ -412,10 +412,23 @@ public final class PgChannel implements AutoCloseable {
 
     /** Sends everything buffered and zeroes the send buffer. */
     public void flush() throws IOException {
+        roundTrips++;
+        send();
+    }
+
+    /**
+     * Sends the finished messages of a group that goes on, without waiting for an answer: the
+     * server begins with them while the rest is still being written. No round trip of its own,
+     * and what bounds a group - its bytes too - counts what went out this way.
+     */
+    public void sendAhead() throws IOException {
+        send();
+    }
+
+    private void send() throws IOException {
         outstandingReady += unsentReady;
         unsentReady = 0;
         awaitingAnswer = true;
-        roundTrips++;
         ByteBuffer view = out.view();
         view.clear().position(0).limit(out.position());
         if (tls != null) {

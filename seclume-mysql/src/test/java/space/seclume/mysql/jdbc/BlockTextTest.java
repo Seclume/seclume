@@ -1,5 +1,6 @@
 package space.seclume.mysql.jdbc;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -63,6 +64,74 @@ class BlockTextTest {
             assertEquals("", text(block, 3));
             assertEquals("again", text(block, 4), "nothing left over from the longer value");
         }
+    }
+
+    @Test
+    void bytesComeBackWholeAndAreTheCallersOwn() throws Exception {
+        String longer = "x".repeat(70_000) + "-end";
+        MyResultBlock block = block("short", "", longer.substring(0, 60_000), "Grüße, 東京 🙂");
+        assertArrayEquals("short".getBytes(StandardCharsets.UTF_8), bytes(block, 0));
+        assertArrayEquals(new byte[0], bytes(block, 1));
+        assertArrayEquals(longer.substring(0, 60_000).getBytes(StandardCharsets.UTF_8),
+                bytes(block, 2));
+        assertArrayEquals("Grüße, 東京 🙂".getBytes(StandardCharsets.UTF_8), bytes(block, 3));
+        byte[] first = bytes(block, 0);
+        java.util.Arrays.fill(first, (byte) 0);
+        assertArrayEquals("short".getBytes(StandardCharsets.UTF_8), bytes(block, 0),
+                "an array handed out is no window onto the rows");
+    }
+
+    /** What an earlier, longer result left in the memory behind the rows stays there. */
+    @Test
+    void noBytesPastTheRowsAreHandedOut() throws Exception {
+        MyResultBlock block = block("abc");
+        int at = block.offset(0);
+        assertThrows(WireBuffer.Truncated.class, () -> block.bytesAt(at, 4));
+        assertThrows(WireBuffer.Truncated.class, () -> block.bytesAt(at + 1, 3));
+        assertThrows(WireBuffer.Truncated.class, () -> block.bytesAt(-1, 2));
+        assertThrows(WireBuffer.Truncated.class, () -> block.bytesAt(at, -1));
+        assertThrows(WireBuffer.Truncated.class,
+                () -> block.bytesAt(Integer.MAX_VALUE, Integer.MAX_VALUE));
+    }
+
+    /** Four and eight bytes are read at once, the other widths byte by byte: one answer. */
+    @Test
+    void numbersOfEveryWidthAreReadLowestByteFirst() throws Exception {
+        String cell = "\u0001\u007fz\u0000Zq\u0002~\u0003";
+        MyResultBlock block = block("ab", cell, "\u00ff\u00ff\u00ff\u00ff");
+        byte[] raw = cell.getBytes(StandardCharsets.UTF_8);
+        for (int width = 0; width <= 8; width++) {
+            long expected = 0;
+            for (int i = 0; i < width; i++) {
+                expected |= (raw[i] & 0xffL) << (8 * i);
+            }
+            assertEquals(expected, block.unsignedAt(block.offset(1), width), width + " bytes");
+        }
+        // The sign bit of either half stays where it is.
+        int high = block.offset(2);
+        assertEquals(0xbfc3bfc3L, block.unsignedAt(high, 4));
+        assertEquals(0xbfc3bfc3_bfc3bfc3L, block.unsignedAt(high, 8));
+    }
+
+    @Test
+    void noNumberIsReadPastTheRows() throws Exception {
+        MyResultBlock block = block("12345678");
+        int at = block.offset(0);
+        for (int width : new int[] {2, 4, 8}) {
+            block.unsignedAt(at + 8 - width, width);
+            for (int past = 1; past <= width; past++) {
+                int from = at + 8 - width + past;
+                assertThrows(WireBuffer.Truncated.class, () -> block.unsignedAt(from, width),
+                        width + " bytes, " + past + " past the end");
+            }
+        }
+        assertThrows(WireBuffer.Truncated.class,
+                () -> block.unsignedAt(Integer.MAX_VALUE, 8));
+        assertThrows(WireBuffer.Truncated.class, () -> block.unsignedAt(-1, 4));
+    }
+
+    private static byte[] bytes(MyResultBlock block, int column) {
+        return block.bytesAt(block.offset(column), block.length(column));
     }
 
     @Test

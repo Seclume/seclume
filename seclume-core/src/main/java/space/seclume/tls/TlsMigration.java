@@ -188,7 +188,7 @@ final class TlsMigration {
         // The secrets are copied into memory that gets wiped, used to derive
         // key and IV, and wiped again - they exist in this method and nowhere
         // else on the way in.
-        try (SecretScope secrets = SecretScope.allocate(2 * digest)) {
+        try (SecretScope secrets = SecretScope.allocateConfined(2 * digest)) {
             MemorySegment.copy(in, offset + at, secrets.segment(), 0, 2L * digest);
             RecordProtection reading = RecordProtection.fromSecret(
                     hash, secrets.segment().asSlice(0, digest), keyLength);
@@ -211,7 +211,7 @@ final class TlsMigration {
     private static Thawed thawTls12(MemorySegment in, long at, HashAlgorithm hash, int keyLength,
             long readSequence, long writeSequence) {
         int each = keyLength + SALT;
-        try (SecretScope secrets = SecretScope.allocate(2 * each)) {
+        try (SecretScope secrets = SecretScope.allocateConfined(2 * each)) {
             MemorySegment bytes = secrets.segment();
             MemorySegment.copy(in, at, bytes, 0, 2L * each);
             RecordProtection reading = RecordProtection.forTls12(hash, bytes, 0, keyLength,

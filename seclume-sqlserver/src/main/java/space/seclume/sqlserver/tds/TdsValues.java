@@ -403,6 +403,18 @@ public final class TdsValues {
 
     /** An unsigned number of {@code count} bytes, least significant first. */
     private static long unsigned(WireBuffer in, int at, int count) {
+        // The widths nearly every value has are read at once: a checked access
+        // a byte was a fifth of the time a large result took on the client.
+        if (count == 4) {
+            return in.getIntLe(at) & 0xffffffffL;
+        }
+        if (count == 8) {
+            in.checkAt(at, 8);                         // getLongLe leaves this to its caller
+            return in.getLongLe(at);
+        }
+        if (count == 5) {
+            return in.getIntLe(at) & 0xffffffffL | (in.getByte(at + 4) & 0xffL) << 32;
+        }
         long value = 0;
         for (int i = count - 1; i >= 0; i--) {
             value = (value << 8) | (in.getByte(at + i) & 0xffL);
@@ -685,6 +697,19 @@ public final class TdsValues {
         in.checkAt(at, length);
         byte[] bytes = scratch != null ? scratch.take(length) : new byte[length]; // seclume-allow: payload the caller asked for, not a secret
         in.copyOut(at, bytes, length);
+        // Up to U+00FF the high bytes are zero and the low ones are Latin-1,
+        // which the JDK takes as it is. Its UTF-16 decoder makes a decoder and
+        // a char[] for every value - two thirds of what reading text allocated.
+        int high = 1;
+        while (high < length && bytes[high] == 0) {
+            high += 2;
+        }
+        if (high > length) {
+            for (int i = 1; i < chars; i++) {
+                bytes[i] = bytes[i * 2];
+            }
+            return new String(bytes, 0, chars, java.nio.charset.StandardCharsets.ISO_8859_1); // seclume-allow: payload the caller asked for, not a secret
+        }
         return new String(bytes, 0, length, java.nio.charset.StandardCharsets.UTF_16LE); // seclume-allow: payload the caller asked for, not a secret
     }
 

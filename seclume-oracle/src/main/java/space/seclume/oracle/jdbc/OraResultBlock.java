@@ -33,8 +33,9 @@ final class OraResultBlock implements AutoCloseable {
     private final WireBuffer data;
     /** Two entries per cell: start within the block and length (-1 = NULL). */
     private int[] cells;
-    /** One per cell: how long the LOB is, straight out of the row. */
+    /** One per cell: how long the LOB is, straight out of the row. Kept only when a column is one. */
     private long[] lobLengths;
+    private boolean anyLob;
     private int rowCount;
     private int current;
 
@@ -62,7 +63,12 @@ final class OraResultBlock implements AutoCloseable {
         if (cells.length < needed) {
             cells = new int[needed];
         }
-        if (lobLengths.length < needed / 2) {
+        anyLob = false;
+        for (int i = 0; i < columnCount && !anyLob; i++) {
+            int type = columns.get(i).type();
+            anyLob = OracleColumn.isLob(type) || type == OracleColumn.TYPE_BFILE;
+        }
+        if (anyLob && lobLengths.length < needed / 2) {
             lobLengths = new long[needed / 2];
         }
     }
@@ -73,7 +79,7 @@ final class OraResultBlock implements AutoCloseable {
         if (needed > cells.length) {
             cells = Arrays.copyOf(cells, Math.max(needed, cells.length * 2));
         }
-        if (needed / 2 > lobLengths.length) {
+        if (anyLob && needed / 2 > lobLengths.length) {
             lobLengths = Arrays.copyOf(lobLengths, Math.max(needed / 2, lobLengths.length * 2));
         }
         if (row.inOneBuffer()) {
@@ -94,7 +100,9 @@ final class OraResultBlock implements AutoCloseable {
             data.ensureCapacity(data.position() + length);
             cells[index] = data.position();
             cells[index + 1] = length;
-            lobLengths[index / 2] = row.lobLength(column);
+            if (anyLob) {
+                lobLengths[index / 2] = row.lobLength(column);
+            }
             row.copyTo(column, data);
         }
         rowCount++;
@@ -146,7 +154,9 @@ final class OraResultBlock implements AutoCloseable {
             }
             cells[index] = length == 0 ? base : base + (row.cellAt(column) - from);
             cells[index + 1] = length;
-            lobLengths[index / 2] = row.lobLength(column);
+            if (anyLob) {
+                lobLengths[index / 2] = row.lobLength(column);
+            }
         }
     }
 
@@ -198,7 +208,7 @@ final class OraResultBlock implements AutoCloseable {
      * <p>Free: the length came with the row, next to the locator.
      */
     long lobLength(int column) {
-        return lobLengths[(current * columnCount + column)];
+        return anyLob ? lobLengths[current * columnCount + column] : TtcRow.UNKNOWN_LENGTH;
     }
 
     boolean isNull(int column) {

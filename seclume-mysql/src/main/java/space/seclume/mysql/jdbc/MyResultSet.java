@@ -260,13 +260,7 @@ public final class MyResultSet extends ReadOnlyResultSet implements space.seclum
 
     @Override
     protected byte[] bytesAt(int column) {
-        int offset = block.offset(column);
-        int length = block.length(column);
-        byte[] out = new byte[length]; // seclume-allow: user payload requested as bytes, not a secret
-        for (int i = 0; i < length; i++) {
-            out[i] = block.byteAt(offset + i);
-        }
-        return out;
+        return block.bytesAt(block.offset(column), block.length(column));
     }
 
     /**

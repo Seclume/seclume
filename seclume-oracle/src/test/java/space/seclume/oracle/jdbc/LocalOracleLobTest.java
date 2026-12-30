@@ -519,4 +519,36 @@ class LocalOracleLobTest {
             }
         }
     }
+
+    /**
+     * One statement, so one result block: results without a LOB, then with one, then
+     * without again, each larger than the block starts with. The lengths of LOBs are
+     * kept only for a result that has any.
+     */
+    @Test
+    void oneBlockTakesResultsWithAndWithoutLobsInTurns() throws Exception {
+        String plain = "select level, rpad('x', 20, 'x') from dual connect by level <= 700 order by 1";
+        String lobs = "select level, case when mod(level, 3) = 0 then null when level = 1 then empty_clob() "
+                + "else to_clob('value ' || level) end from dual connect by level <= 200 order by 1";
+        try (Connection connection = DriverManager.getConnection(url);
+             Statement statement = connection.createStatement()) {
+            for (int round = 0; round < 2; round++) {
+                try (ResultSet rows = statement.executeQuery(plain)) {
+                    for (int i = 1; i <= 700; i++) {
+                        assertTrue(rows.next());
+                        assertEquals(i, rows.getInt(1));
+                        assertEquals("x".repeat(20), rows.getString(2));
+                    }
+                }
+                try (ResultSet rows = statement.executeQuery(lobs)) {
+                    for (int i = 1; i <= 200; i++) {
+                        assertTrue(rows.next());
+                        assertEquals(i, rows.getInt(1));
+                        String expected = i % 3 == 0 ? null : i == 1 ? "" : "value " + i;
+                        assertEquals(expected, rows.getString(2), "row " + i);
+                    }
+                }
+            }
+        }
+    }
 }

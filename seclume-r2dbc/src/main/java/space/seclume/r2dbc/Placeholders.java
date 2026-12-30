@@ -74,7 +74,13 @@ final class Placeholders {
      * {@code numbered}: PostgreSQL's, where bind index {@code i} is
      * {@code $(i+1)} whatever else the statement has.
      */
-    record Parsed(String sql, Map<String, int[]> positions, boolean compound, boolean numbered) {
+    record Parsed(String sql, Map<String, int[]> positions, List<String> names, boolean compound,
+                  boolean numbered) {
+
+        /** {@code names}: the keys of {@code positions}, by index - looked up at every bind. */
+        Parsed(String sql, Map<String, int[]> positions, boolean compound, boolean numbered) {
+            this(sql, positions, List.copyOf(positions.keySet()), compound, numbered);
+        }
 
         int count() {
             int count = 0;
@@ -101,7 +107,7 @@ final class Placeholders {
                 throw new IndexOutOfBoundsException("bind index " + index + " - the statement has "
                         + positions.size() + " parameter(s)");
             }
-            return new ArrayList<>(positions.keySet()).get(index);
+            return names.get(index);
         }
     }
 

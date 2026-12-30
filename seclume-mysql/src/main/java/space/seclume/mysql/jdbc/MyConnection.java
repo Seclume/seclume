@@ -78,6 +78,9 @@ public final class MyConnection implements Connection, space.seclume.internal.jd
 
     @Override
     public java.util.List<space.seclume.OpenStatements.Opened> openStatements() {
+        if (open.isEmpty()) {
+            return java.util.List.of();        // the usual return to a pool
+        }
         java.util.List<space.seclume.OpenStatements.Opened> opened = new java.util.ArrayList<>();
         for (MyStatement statement : new java.util.ArrayList<>(open)) {
             opened.add(new space.seclume.OpenStatements.Opened(statement,

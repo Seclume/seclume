@@ -413,8 +413,7 @@ public final class TdsParameters {
             case Long _ -> "bigint";
             case Float _ -> "real";
             case Double _ -> "float";
-            case BigDecimal number -> "decimal(" + MAX_PRECISION + ","
-                    + declaredScale(number) + ")";
+            case BigDecimal number -> DECIMALS[declaredScale(number)];
             // The full width, not the value's: a parameter is declared once
             // per compiled statement and the value's own length travels with
             // the value. Declaring the length made a batch of two hundred
@@ -459,6 +458,15 @@ public final class TdsParameters {
             case java.util.UUID _ -> "uniqueidentifier";
             default -> throw unsupported(value);
         };
+    }
+
+    /** The declaration of a decimal of each scale: asked for every value of a batch. */
+    private static final String[] DECIMALS = new String[MAX_PRECISION + 1]; // seclume-allow: type names, never a secret
+
+    static {
+        for (int scale = 0; scale < DECIMALS.length; scale++) {
+            DECIMALS[scale] = "decimal(" + MAX_PRECISION + "," + scale + ")";
+        }
     }
 
     /** Writes one parameter: name, flags, type description, value. */
@@ -739,6 +747,13 @@ public final class TdsParameters {
      */
     private static void putDecimal(WireBuffer out, BigDecimal number) throws SQLException {
         int scale = scaleOf(number);
+        if (scale == number.scale() && scale <= 18 && number.precision() <= 18) {
+            // The digits fit a long, and are the magnitude: no text to take them from.
+            putDecimalHead(out, number, scale);
+            out.putLongLe(Math.abs(number.unscaledValue().longValue()));
+            out.putLongLe(0);
+            return;
+        }
         BigDecimal scaled = number.setScale(scale, java.math.RoundingMode.UNNECESSARY);
         String digits = scaled.abs().toPlainString().replace(".", "");
         if (digits.length() > MAX_PRECISION) {
@@ -749,15 +764,20 @@ public final class TdsParameters {
         for (int i = 0; i < digits.length(); i++) {
             multiplyAdd(limbs, digits.charAt(i) - '0');
         }
+        putDecimalHead(out, number, scale);
+        for (int limb : limbs) {
+            out.putUnsignedLe(limb & 0xffffffffL, 4);
+        }
+    }
+
+    /** What stands in front of a decimal's magnitude: its type, its length and its sign. */
+    private static void putDecimalHead(WireBuffer out, BigDecimal number, int scale) {
         out.putByte((byte) TdsTypes.DECIMALN);
         out.putByte((byte) DECIMAL_SIZE);
         out.putByte((byte) MAX_PRECISION);
         out.putByte((byte) scale);
         out.putByte((byte) DECIMAL_SIZE);
         out.putByte((byte) (number.signum() < 0 ? 0 : 1));
-        for (int limb : limbs) {
-            out.putUnsignedLe(limb & 0xffffffffL, 4);
-        }
     }
 
     /** {@code limbs = limbs * 10 + digit}, little-endian, 128 bits wide. */

@@ -84,6 +84,9 @@ public final class PgConnection
 
     @Override
     public java.util.List<space.seclume.OpenStatements.Opened> openStatements() {
+        if (open.isEmpty()) {
+            return java.util.List.of();        // the usual return to a pool
+        }
         java.util.List<space.seclume.OpenStatements.Opened> opened = new java.util.ArrayList<>();
         for (PgStatement statement : new java.util.ArrayList<>(open)) {
             opened.add(new space.seclume.OpenStatements.Opened(statement,
@@ -529,11 +532,13 @@ public final class PgConnection
             // A DISCARD ALL or DEALLOCATE ALL since: the server holds none of
             // the plans parsed before it any more.
             plansCheckedIn = session.deallocations();
-            idlePlans.values().removeIf(plans -> {
-                plans.removeIf(idle -> idle.parsedIn() != plansCheckedIn);
-                return plans.isEmpty();
-            });
-            idleCount = idlePlans.values().stream().mapToInt(List::size).sum();
+            if (!idlePlans.isEmpty()) {
+                idlePlans.values().removeIf(plans -> {
+                    plans.removeIf(idle -> idle.parsedIn() != plansCheckedIn);
+                    return plans.isEmpty();
+                });
+                idleCount = idlePlans.values().stream().mapToInt(List::size).sum();
+            }
         }
         Idle plan = null;
         List<Idle> plans = idlePlans.get(sql);
