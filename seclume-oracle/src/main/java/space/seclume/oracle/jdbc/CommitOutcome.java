@@ -1,8 +1,8 @@
 package space.seclume.oracle.jdbc;
 
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 
 import space.seclume.TransactionResolutionUnknownException;
 import space.seclume.internal.jdbc.LostCommit;
@@ -39,6 +39,15 @@ final class CommitOutcome {
     /** The id is 56 bytes today; hex digits only, and not without bound. */
     private static final int MOST_HEX = 256;
 
+    /** Takes the database's id and the transaction's; answers in one row. */
+    private static final String QUESTION = "declare c boolean; u boolean; v varchar2(16); "
+            + "r sys_refcursor; begin "
+            + "if sys_context('USERENV', 'CON_DBID') = ? then "
+            + "sys.dbms_app_cont.get_ltxid_outcome(hextoraw(?), c, u); "
+            + "v := case when c then 'committed' else 'uncommitted' end; "
+            + "else v := 'elsewhere'; end if; "
+            + "open r for select v from dual; dbms_sql.return_result(r); end;";
+
     private CommitOutcome() {
     }
 
@@ -57,16 +66,10 @@ final class CommitOutcome {
         String said = "";
         try (OraConnection asking = space.seclume.internal.Transports.within(deadline,
                      () -> new OraConnection(asker.open(), "commit outcome"));
-             Statement statement = asking.createStatement()) {
-            // Both values are checked above: hex digits and a decimal number.
-            // nosemgrep: java.lang.security.audit.formatted-sql-string.formatted-sql-string
-            statement.execute("declare c boolean; u boolean; v varchar2(16); "
-                    + "r sys_refcursor; begin "
-                    + "if sys_context('USERENV', 'CON_DBID') = '" + database + "' then "
-                    + "sys.dbms_app_cont.get_ltxid_outcome(hextoraw('" + ltxid + "'), c, u); "
-                    + "v := case when c then 'committed' else 'uncommitted' end; "
-                    + "else v := 'elsewhere'; end if; "
-                    + "open r for select v from dual; dbms_sql.return_result(r); end;");
+             PreparedStatement statement = asking.prepareStatement(QUESTION)) {
+            statement.setString(1, database);
+            statement.setString(2, ltxid);
+            statement.execute();
             if (statement.getMoreResults()) {
                 try (ResultSet rows = statement.getResultSet()) {
                     if (rows.next()) {
