@@ -251,6 +251,8 @@ Everything merged since the last release, in full - each pull request adds its e
   was made in the zone before and taken apart in the one after, and was hours off.
 - **SQL Server takes a decimal with 38 places after the point.** `1E-38` and every other number of that scale was refused
   as too long: the zero ahead of the point counted as a digit.
+- **Oracle: the question for a lost commit's outcome uses bind variables.** The two ids in it were checked and then put
+  into the text of the block, so nothing could be injected; now that no longer has to be shown.
 - **Oracle: a transaction only the server knows of is ended by `commit()` and `rollback()`.** Whether a query had
   opened one was read from its text. A query over a synonym for another database's table does not show it, nor a
   `for /* a comment */ update`: nothing was sent, and the transaction or the lock stayed for as long as the
