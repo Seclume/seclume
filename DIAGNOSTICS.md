@@ -1,7 +1,7 @@
 # Diagnose an installation
 
 ```sh
-java --enable-native-access=ALL-UNNAMED -jar seclume-verify.jar \
+java --enable-native-access=ALL-UNNAMED -Dseclume.secret.providers=file -jar seclume-verify.jar \
   --doctor --pool-size 20 \
   'jdbc:seclume:postgresql://db:5432/app?user=app&provider=file&path=/run/secrets/db&tls=verify-full'
 ```
@@ -28,9 +28,49 @@ A JSSE connection is reported as lacking the native-memory TLS guarantee, even
 when it successfully negotiated TLS 1.3. A pin is a separately verified public
 key, not a substitute for checking who supplied it.
 
+## Protection profiles: `--profile`
+
+```sh
+java --enable-native-access=ALL-UNNAMED -Dseclume.strict=true \
+  -Dseclume.secret.providers=file -jar seclume-verify.jar \
+  --doctor --profile production '<jdbc url>'
+```
+
+A profile is a fixed list of conditions, and the report ends with a summary of them. Each profile
+asks for everything the one above it does. With `--profile` the exit code says only whether the
+profile is met: 0 if it is, 1 if not. A condition that could not be checked is not met.
+
+| Profile | Adds these conditions | What makes the application refuse without them |
+|---|---|---|
+| `development` | the login works through a secret provider; seclume's own TLS was negotiated, so no session key or password is on the heap | nothing: seclume warns |
+| `standard` | the server certificate is verified and valid; native memory is locked | `tls=verify-full` (the default) refuses an unverified server. A page that cannot be locked is a warning |
+| `production` | native memory is kept out of crash dumps; the process is closed to other processes of its user; strict mode is on and no setting contradicts it | `-Dseclume.strict=true`: the secret is refused, and with it the login |
+| `high-assurance` | secrets are in `memfd_secret` pages, and required to be | `-Dseclume.strict=true -Dseclume.secretmem=required` |
+
+`production` cannot be met on macOS, which cannot keep memory out of a core dump. `high-assurance`
+needs Linux 6.5 or later. The doctor checks its own process, so give it the JVM options and the
+machine the application has. It changes nothing: the application is only held to a profile by the
+options in the last column.
+
+```
+protection report
+  Profile                   Production
+  Heap protection           PASS
+  Secret provider           PASS
+  Certificate validation    PASS
+  Certificate validity      PASS
+  Native memory locking     PASS
+  Dump exclusion            PASS
+  Process protection        PASS
+  Strict mode               PASS
+  Secret memory pages       not asked for by this profile
+  Overall status            MET - for this process and this connection
+  Enforced in the app by    -Dseclume.strict=true
+```
+
 Add `--json` for the existing verify JSON envelope (`ok`, `status`, `sections`,
 `problems`). Exit codes for **doctor**: 0 completed without actionable findings,
-1 connection failure or actionable findings, 2 invalid invocation/configuration.
+1 connection failure or actionable findings (or an unmet `--profile`), 2 invalid invocation/configuration.
 `UNKNOWN` and `NOT CHECKED` remain visible even with exit 0; that exit code is not
 a security certification. Ordinary verify keeps its existing exit-code contract.
 
@@ -43,6 +83,105 @@ java --enable-native-access=ALL-UNNAMED -jar seclume-heapcheck.jar \
 python3 seclume-heapcheck/ci/compare.py previous.json heapcheck.json
 ```
 
+`--report heapcheck.html` writes one page to open in a browser: what was found, what holds it, and what the
+result does not say. It loads nothing and runs no script. For a history over many builds, keep their JSON
+reports in one directory:
+
+```sh
+python3 seclume-heapcheck/ci/history.py reports/ > history.html
+```
+
+### In a Maven or Gradle build
+
+Write the dump in an integration test, after the login and with test credentials:
+
+```java
+Path dump = Path.of(System.getProperty("heap.dump"));
+Files.createDirectories(dump.getParent());
+Files.deleteIfExists(dump);
+ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class).dumpHeap(dump.toString(), true);
+```
+
+The build then checks it and fails on a finding. Add `--secret-dir` for a password of no known shape;
+`--discover` does not recognise one.
+
+**Maven.** Set `heap.dump` to `${project.build.directory}/heapcheck/app.hprof` in Surefire's or Failsafe's
+`systemPropertyVariables`. With Failsafe, declare its plugin before these two:
+
+```xml
+<plugin>
+  <artifactId>maven-dependency-plugin</artifactId>
+  <version>3.9.0</version>
+  <executions><execution>
+    <id>heapcheck-jar</id><phase>pre-integration-test</phase><goals><goal>copy</goal></goals>
+    <configuration>
+      <artifactItems><artifactItem>
+        <groupId>space.seclume</groupId><artifactId>seclume-heapcheck</artifactId><version>0.18.0</version>
+        <destFileName>heapcheck.jar</destFileName>
+      </artifactItem></artifactItems>
+      <outputDirectory>${project.build.directory}/heapcheck</outputDirectory>
+    </configuration>
+  </execution></executions>
+</plugin>
+<plugin>
+  <groupId>org.codehaus.mojo</groupId><artifactId>exec-maven-plugin</artifactId>
+  <version>3.6.2</version>
+  <executions><execution>
+    <id>heapcheck</id><phase>verify</phase><goals><goal>exec</goal></goals>
+    <configuration>
+      <executable>java</executable>
+      <arguments>
+        <argument>--enable-native-access=ALL-UNNAMED</argument>
+        <argument>-jar</argument><argument>${project.build.directory}/heapcheck/heapcheck.jar</argument>
+        <argument>--dump</argument><argument>${project.build.directory}/heapcheck/app.hprof</argument>
+        <argument>--discover</argument>
+        <argument>--report</argument><argument>${project.build.directory}/heapcheck/heapcheck.json</argument>
+      </arguments>
+    </configuration>
+  </execution></executions>
+</plugin>
+```
+
+**Gradle** (Kotlin DSL):
+
+```kotlin
+val heapcheck by configurations.creating
+dependencies { heapcheck("space.seclume:seclume-heapcheck:0.18.0") { isTransitive = false } }
+
+val dump = layout.buildDirectory.file("heapcheck/app.hprof")
+tasks.test {
+    systemProperty("heap.dump", dump.get().asFile.path)
+    outputs.file(dump)
+}
+val heapcheckTask = tasks.register<JavaExec>("heapcheck") {
+    dependsOn(tasks.test)
+    classpath = heapcheck
+    mainClass = "space.seclume.heapcheck.HeapCheck"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    args("--dump", dump.get().asFile.path, "--discover",
+        "--report", layout.buildDirectory.file("heapcheck/heapcheck.json").get().asFile.path)
+}
+tasks.check { dependsOn(heapcheckTask) }
+```
+
+Gradle does not run a test again whose inputs are the same. The dump of the last run is checked then.
+
+### Installed on a machine
+
+[`install.sh`](seclume-heapcheck/install.sh) installs the released jar for the current user and a command
+`heapcheck`. It checks the signature against the release key and installs nothing if that fails. Read it, then:
+
+```sh
+sh seclume-heapcheck/install.sh
+heapcheck --dump app.hprof --discover --report heapcheck.md
+```
+
+### GitLab and containers
+
+For GitLab CI there is a job to extend, [`heapcheck.gitlab-ci.yml`](seclume-heapcheck/ci/heapcheck.gitlab-ci.yml).
+To run heapcheck in a container without a network, build [the image](seclume-heapcheck/Dockerfile) from the
+jar; no image is published yet.
+
 ## Credentials nobody named: `--discover`
 
 ```sh
@@ -54,7 +193,7 @@ java -jar seclume-heapcheck.jar --list-detectors
 `--secret-file` answers whether *this* secret is in the heap. `--discover` answers what
 *else* is: it goes through every run of printable text in the dump - as single bytes and as
 UTF-16 in both byte orders, the way a `String`, a `byte[]` and a `char[]` lie in an HPROF
-file - and holds it against 17 credential shapes: private keys in PEM, signed JWTs, AWS,
+file - and holds it against 18 credential shapes: private keys in PEM, signed JWTs, AWS,
 Vault/OpenBao, GitHub, GitLab, Slack, Stripe, Google, npm and AI-provider keys, Azure Storage
 keys and SAS signatures, passwords in URLs and URL parameters, and `Authorization` header
 values. It runs alone or together with named secrets.

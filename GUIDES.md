@@ -46,7 +46,7 @@ read (it is read from the file, never from the command line, and never printed).
 
 1. Download the tool:
    ```sh
-   curl -LO https://repo1.maven.org/maven2/space/seclume/seclume-heapcheck/0.15.0/seclume-heapcheck-0.15.0.jar
+   curl -LO https://repo1.maven.org/maven2/space/seclume/seclume-heapcheck/0.18.0/seclume-heapcheck-0.18.0.jar
    ```
 2. Find the application's process id: `jcmd -l`. On Windows an application on seclume is
    closed to other processes by default and does not show up there; start it with
@@ -58,7 +58,7 @@ read (it is read from the file, never from the command line, and never printed).
 3. Search its heap for the password - the tool takes a dump, searches it in every encoding, and
    deletes it again:
    ```sh
-   java -jar seclume-heapcheck-0.15.0.jar --pid <pid> --secret-file /run/secrets/db-password
+   java -jar seclume-heapcheck-0.18.0.jar --pid <pid> --secret-file /run/secrets/db-password
    ```
    It takes the dump with `jcmd`, so it needs a JDK, not a bare JRE; it never connects to an
    address the application names. Stopped with Ctrl-C or SIGTERM, it still deletes the dump; one
@@ -66,7 +66,7 @@ read (it is read from the file, never from the command line, and never printed).
    than an hour.
 4. And for credentials nobody named, by their shape (tokens, keys, passwords in URLs):
    ```sh
-   java -jar seclume-heapcheck-0.15.0.jar --pid <pid> --discover
+   java -jar seclume-heapcheck-0.18.0.jar --pid <pid> --discover
    ```
 
 `FOUND` is what an `OutOfMemoryError` dump, `/actuator/heapdump` or a support ticket would hand
@@ -88,12 +88,12 @@ Spring Boot 4.x, PostgreSQL, MySQL/MariaDB, SQL Server or Oracle.
    <dependency>
      <groupId>space.seclume</groupId>
      <artifactId>seclume-spring-boot-starter</artifactId>
-     <version>0.15.0</version>
+     <version>0.18.0</version>
    </dependency>
    <dependency>
      <groupId>space.seclume</groupId>
      <artifactId>seclume-postgresql</artifactId>   <!-- or -mysql, -sqlserver, -oracle -->
-     <version>0.15.0</version>
+     <version>0.18.0</version>
    </dependency>
    ```
    Remove `com.zaxxer:HikariCP` and the vendor driver if nothing else uses them.
@@ -126,12 +126,12 @@ Quarkus 3, with Agroal.
    <dependency>
      <groupId>space.seclume</groupId>
      <artifactId>seclume-quarkus</artifactId>
-     <version>0.15.0</version>
+     <version>0.18.0</version>
    </dependency>
    <dependency>
      <groupId>space.seclume</groupId>
      <artifactId>seclume-postgresql</artifactId>
-     <version>0.15.0</version>
+     <version>0.18.0</version>
    </dependency>
    ```
 2. The datasource, the secret named in the URL:

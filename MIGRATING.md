@@ -307,7 +307,7 @@ vulnerability in its dependencies with no open source fix to move to
 
 **The way that is meant: Boot 4.** Upgrade with Spring's
 [migration guide](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide),
-then add the starter as in the [quick start](README.md#quick-start). Your
+then add the starter as in the [quick start](README.md#install). Your
 `spring.datasource.*` translates with `seclume-verify --migrate`.
 
 **Until then, without the starter.** The drivers and the pool do not depend on Spring, and

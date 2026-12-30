@@ -18,6 +18,79 @@ Use a private report for security-sensitive details rather than a public issue
 or pull request. Public issues remain suitable for ordinary bugs that do not
 expose a vulnerability or sensitive data.
 
+## Security advisories
+
+Fixed weaknesses that touch credentials, encryption or the separation of sessions, newest first and all in
+one form. None of them has a CVE, and no use of one is known to the project.
+The ranges say "before" the fix: when a fault came in was not traced for each. The full list of fixes per
+release is in the [changelog](CHANGELOG.md).
+
+### SECLUME-2026-006: A rejected session setting let dependent writes commit
+
+| | |
+|---|---|
+| Affected versions | before 0.18.0 |
+| Fixed version | 0.18.0 |
+| Affected modules | `seclume-postgresql`, `seclume-mysql` |
+| Impact | If the server refused a pending session setting, such as a tenant context, the statement after it could still run and commit. The unread answer could reach the next call or the next borrower of the connection. |
+| Remediation | Update. |
+| Verification | 0.18.0 waits for the server to confirm the setting before it sends dependent work. `mvn dependency:tree -Dincludes=space.seclume` shows the version in use. |
+
+### SECLUME-2026-005: Windows: the AES-GCM key schedule of a live TLS connection was in ordinary memory
+
+| | |
+|---|---|
+| Affected versions | before 0.18.0, on Windows |
+| Fixed version | 0.18.0 |
+| Affected modules | `seclume-core` |
+| Impact | CNG kept the key object on its own heap: not locked against swap and not kept out of crash dumps. Reading it takes access to the process's memory, its page file or a crash dump. It was not on the Java heap. |
+| Remediation | Update. Until then, treat native crash dumps as sensitive. |
+| Verification | [TLS.md](TLS.md) lists where each key is. `mvn dependency:tree -Dincludes=space.seclume` shows the version in use. |
+
+### SECLUME-2026-004: A cluster seed under a public suffix admitted its neighbours
+
+| | |
+|---|---|
+| Affected versions | before 0.17.0 |
+| Fixed version | 0.17.0 |
+| Affected modules | `seclume-mongodb`, `seclume-kafka` |
+| Impact | With a seed such as `db.co.uk` or `mydb.duckdns.org`, a server list naming any other host under that suffix was accepted, and the login was sent there. Anybody can register such a name and get a valid certificate for it. |
+| Remediation | Update. If the login may have gone to a foreign host, rotate the credential. |
+| Verification | 0.17.0 refuses such a member unless `allowedHosts` names it. `mvn dependency:tree -Dincludes=space.seclume` shows the version in use. |
+
+### SECLUME-2026-003: SQL Server: up to 2 GB allocated before the login was authenticated
+
+| | |
+|---|---|
+| Affected versions | before 0.17.0 |
+| Fixed version | 0.17.0 |
+| Affected modules | `seclume-sqlserver` |
+| Impact | A server, or somebody in front of one whose certificate is not checked, could exhaust the client's memory with a length in the login answer. |
+| Remediation | Update. Keep `tls=verify-full`, the default. |
+| Verification | 0.17.0 checks the length against the answer and caps a session state at 1 MiB. `mvn dependency:tree -Dincludes=space.seclume` shows the version in use. |
+
+### SECLUME-2026-002: Oracle Native Network Encryption accepted AES without a checksum
+
+| | |
+|---|---|
+| Affected versions | before 0.17.0, with `nativeEncryption=required` |
+| Fixed version | 0.17.0 |
+| Affected modules | `seclume-oracle` |
+| Impact | A server or somebody on the path could choose encryption without integrity. Bits could then be changed in transit unnoticed. |
+| Remediation | Update, or use TCPS. |
+| Verification | 0.17.0 refuses a choice that was not offered. `mvn dependency:tree -Dincludes=space.seclume` shows the version in use. |
+
+### SECLUME-2026-001: An AES-GCM nonce could be used twice while a TLS connection was handed over
+
+| | |
+|---|---|
+| Affected versions | before 0.16.0, only while a connection was frozen or copied |
+| Fixed version | 0.16.0 |
+| Affected modules | `seclume-core` |
+| Impact | A `close` or a refusal on one thread, at the moment another thread froze or copied the connection, could send a record under a number already given away. Connections nobody hands over were not affected. |
+| Remediation | Update. |
+| Verification | 0.16.0 decides under the write lock whether a record may still be sent. `mvn dependency:tree -Dincludes=space.seclume` shows the version in use. |
+
 ## Verifying a release
 
 From 0.11.0 on, every release tag and every published file (jar, sources,

@@ -51,7 +51,7 @@ record AuditReport(Instant checkedAt, String host, Target target, Dump dump,
         this(checkedAt, host, target, dump, secrets, discovery, Map.of());
     }
 
-    private static final String TOO_SHORT = " - named like a secret, and so short that it "
+    static final String TOO_SHORT = " - named like a secret, and so short that it "
             + "would be found everywhere. Whether it is there was not checked.";
 
     /** What holds the raw finding at {@code position}, or {@code null}. */

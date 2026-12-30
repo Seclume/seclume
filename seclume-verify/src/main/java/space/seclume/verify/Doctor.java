@@ -23,6 +23,7 @@ final class Doctor {
         boolean json = false;
         String url = null;
         Integer poolSize = null;
+        Profile profile = null;
         try {
             for (int i = 0; i < args.length; i++) {
                 switch (args[i]) {
@@ -35,6 +36,12 @@ final class Doctor {
                         poolSize = Integer.valueOf(args[++i]);
                         if (poolSize <= 0) throw new IllegalArgumentException("pool size must be positive");
                     }
+                    case "--profile" -> {
+                        if (i + 1 >= args.length) {
+                            throw new IllegalArgumentException("--profile needs a value");
+                        }
+                        profile = Profile.of(args[++i]);
+                    }
                     default -> {
                         if (url != null || args[i].startsWith("--")) {
                             throw new IllegalArgumentException("expected one JDBC URL and supported doctor options");
@@ -45,11 +52,17 @@ final class Doctor {
             }
             if (url == null) throw new IllegalArgumentException("doctor requires a JDBC URL");
         } catch (IllegalArgumentException | IndexOutOfBoundsException invalid) {
-            err.println("usage: --doctor [--json] [--pool-size positive-integer] <seclume jdbc url>");
+            err.println("usage: --doctor [--json] [--pool-size positive-integer] [--profile "
+                    + Profile.options().replace(", ", "|") + "] <seclume jdbc url>");
             return 2;
         }
         Report report = new Report();
         int status = run(url, poolSize, report);
+        if (profile != null && status != 2) {
+            // With a profile the exit code answers one question: is it met?
+            // What else was found stays in the report.
+            status = profile.judge(report) ? 0 : 1;
+        }
         out.print(json ? report.json(status) : report.toString());
         return status;
     }
@@ -181,6 +194,10 @@ final class Doctor {
         report.line("secret pages", secretPages ? "PASS - memfd_secret pages hold the secrets"
                 : "NOT IN USE - locked pages hold the secrets; on Linux 6.5 or later "
                 + "-Dseclume.secretmem=required adds the stronger profile");
+        report.line("secret pages required", "required".equalsIgnoreCase(
+                System.getProperty("seclume.secretmem", "").strip())
+                ? "PASS - no secret is made without them"
+                : "NO - without them locked pages are used");
     }
 
     static void inspect(Connection connection, JdbcUrl.Parsed settings, Integer poolSize,

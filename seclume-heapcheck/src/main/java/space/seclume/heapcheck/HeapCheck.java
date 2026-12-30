@@ -55,7 +55,7 @@ import space.seclume.tck.HeapDumpScanner;
  * in a dump it takes itself or one that exists already ({@code --dump}, say
  * the one {@code -XX:+HeapDumpOnOutOfMemoryError} wrote), and writes what it
  * found as a report ({@code --report}: SARIF for {@code .sarif} or {@code .sarif.json},
- * JSON for {@code .json}, Markdown otherwise) that names secrets only by their files.
+ * JSON for {@code .json}, one HTML page for {@code .html}, Markdown otherwise) that names secrets only by their files.
  *
  * <p><b>The secret is never a command-line argument.</b> Arguments are visible
  * to every process on the machine - {@code ps} shows them, and on Linux so does
@@ -770,7 +770,8 @@ public final class HeapCheck {
             for (Path file : options.reports()) {
                 String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
                 Files.writeString(file, name.endsWith(".sarif") || name.endsWith(".sarif.json")
-                        ? report.sarif() : name.endsWith(".json") ? report.json() : report.markdown(),
+                        ? report.sarif() : name.endsWith(".json") ? report.json()
+                        : name.endsWith(".html") ? HtmlReport.of(report) : report.markdown(),
                         StandardCharsets.UTF_8);
                 System.out.println("report written to " + file);
             }
@@ -1222,6 +1223,7 @@ public final class HeapCheck {
                                  static, an array, unreferenced) - three more passes
                                  over the dump, which a very large one may not want
                   --report       SARIF for .sarif or .sarif.json, JSON for .json,
+                                 a page to open in a browser for .html,
                                  Markdown otherwise; may be given again. It names
                                  secrets by their files and holds none of them
                   --keep-dump    with --pid: write the dump here and keep it

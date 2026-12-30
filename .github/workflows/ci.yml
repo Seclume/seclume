@@ -1894,9 +1894,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 15 and 18, and the release candidate of 19, so that a protocol
-        # change shows up before the release reaches anyone.
-        version: ['15', '18', '19rc1']
+        # An older one and the two newest.
+        version: ['15', '18', '19']
         arch: ['x64']
         # The whole driver suite on Linux ARM64 as well (Graviton, Ampere):
         # the native paths - OpenSSL, memory locking, memfd_secret - are

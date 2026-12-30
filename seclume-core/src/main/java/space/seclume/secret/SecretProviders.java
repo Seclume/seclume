@@ -392,7 +392,7 @@ public final class SecretProviders {
             default -> throw new IllegalArgumentException(
                     "unknown secret provider - known are file, env-file, "
                     + "unix-socket, process, dpapi, credential-manager, libsecret, keychain, "
-                    + "rds-iam, encrypted, "
+                    + "rds-iam, encrypted, shamir, "
                     + "vault, vault-transit, kms-decrypt, aws-secrets-manager, azure-key-vault, "
                     + "gcp-secret-manager, azure-managed-identity, gcp-metadata, spiffe-jwt, "
                     + "none");

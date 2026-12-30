@@ -58,7 +58,7 @@ runs:
         set +e
         java --enable-native-access=ALL-UNNAMED -jar "$HEAPCHECK_JAR" "${args[@]}" \
           --report "$report_dir/heapcheck.json" --report "$report_dir/heapcheck.sarif" \
-          --report "$report_dir/heapcheck.md"
+          --report "$report_dir/heapcheck.md" --report "$report_dir/heapcheck.html"
         status=$?
         if [ "$status" -le 1 ] && [ -n "$HEAPCHECK_BASELINE" ]; then
           python3 "$HEAPCHECK_ACTION/../../../seclume-heapcheck/ci/compare.py" \

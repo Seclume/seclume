@@ -24,7 +24,7 @@ The security properties themselves, each with its attacker and its test, are in
 | Layer | What it shows | Where it runs |
 |---|---|---|
 | Unit tests | each class's behaviour, including its error paths | every pull request, `core` job (31 modules) |
-| Database tests | the drivers against real servers: PostgreSQL 15, 18, 19rc1; MySQL 8.4, 9.7, 26.10; MariaDB 11.4 to 13.1-rc; SQL Server 2022, 2025; Oracle Free; CockroachDB; YugabyteDB; PgBouncer | every pull request, one job per server |
+| Database tests | the drivers against real servers: PostgreSQL 15, 18, 19; MySQL 8.4, 9.7, 26.10; MariaDB 11.4 to 13.1-rc; SQL Server 2022, 2025; Oracle Free; CockroachDB; YugabyteDB; PgBouncer | every pull request, one job per server |
 | Heap and process proofs | no secret in a heap dump or anywhere in process memory after a real login - each with a negative control that must be found | `core`, `postgresql`, `security-platforms` |
 | Security gate | every test that carries a security claim ran and passed - a skip fails the job | every job with a group in [`.github/security-gate.json`](.github/security-gate.json) |
 | Property tests | invariants over thousands of seeded random cases: field encryption, the secret lifecycle (`SecretScopeModelTest`), URL redaction and parsing (`JdbcUrlPropertyTest`), the vendor drivers as oracles (`seclume-diff`, see below) | every pull request; `seclume-diff` on those that touch a driver or the core, and nightly (`differential.yml`, since 11.11.2026 - before, only `PgBouncerTest` of it ran in CI) |
