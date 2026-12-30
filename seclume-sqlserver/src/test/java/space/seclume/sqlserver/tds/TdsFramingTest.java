@@ -166,13 +166,35 @@ class TdsFramingTest {
                 "-1E+17", "999999999999999999", "-999999999999999999", "9.99999999999999999",
                 "0.999999999999999999", "0.000000000000000001", "1000000000000000000",
                 "9223372036854775807", "-9223372036854775808", "0.0000000000000000001",
-                "12345678901234567890123456789012345678", "0.1234567890123456789"}) {
+                "12345678901234567890123456789012345678", "0.1234567890123456789", "1E-38",
+                "-1E-38", "0E-38", "0.99999999999999999999999999999999999999",
+                "-0.12345678901234567890123456789012345678"}) {
             decimal(new BigDecimal(text));
+        }
+        // Every length at every scale: the largest number of each.
+        for (int digits = 1; digits <= 38; digits++) {
+            for (int scale = 0; scale <= 38; scale++) {
+                BigDecimal most = new BigDecimal("9".repeat(digits)).scaleByPowerOfTen(-scale);
+                decimal(most);
+                decimal(most.negate());
+            }
+        }
+        for (String text : new String[] {"1E-39", "9".repeat(39), "0." + "9".repeat(39),
+                "1E+38"}) {
+            TdsParameters parameters = new TdsParameters();
+            try (WireBuffer out = new WireBuffer(64)) {
+                java.sql.SQLException refused = org.junit.jupiter.api.Assertions.assertThrows(
+                        java.sql.SQLException.class, () -> {
+                            parameters.set(1, new BigDecimal(text));
+                            parameters.writeAll(out);
+                        }, text);
+                assertEquals("22003", refused.getSQLState());
+            }
         }
         SplittableRandom random = new SplittableRandom(30);
         for (int i = 0; i < 20_000; i++) {
             decimal(BigDecimal.valueOf(random.nextLong() >> random.nextInt(64),
-                    random.nextInt(0, 30)));
+                    random.nextInt(0, 39)));
         }
     }
 

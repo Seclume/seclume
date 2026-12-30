@@ -747,7 +747,7 @@ public final class TdsParameters {
      */
     private static void putDecimal(WireBuffer out, BigDecimal number) throws SQLException {
         int scale = scaleOf(number);
-        if (scale == number.scale() && scale <= 18 && number.precision() <= 18) {
+        if (scale == number.scale() && number.precision() <= 18) {
             // The digits fit a long, and are the magnitude: no text to take them from.
             putDecimalHead(out, number, scale);
             out.putLongLe(Math.abs(number.unscaledValue().longValue()));
@@ -755,11 +755,13 @@ public final class TdsParameters {
             return;
         }
         BigDecimal scaled = number.setScale(scale, java.math.RoundingMode.UNNECESSARY);
-        String digits = scaled.abs().toPlainString().replace(".", "");
-        if (digits.length() > MAX_PRECISION) {
-            throw new SQLException("the value has " + digits.length()
+        // Not the length of the text: the zero ahead of the point is no digit of the number, and
+        // 1E-38, which decimal(38,38) holds, was refused for it.
+        if (scaled.precision() > MAX_PRECISION) {
+            throw new SQLException("the value has " + scaled.precision()
                     + " digits, SQL Server takes at most " + MAX_PRECISION, "22003");
         }
+        String digits = scaled.abs().toPlainString().replace(".", "");
         int[] limbs = new int[4]; // seclume-allow: a numeric parameter, user payload and never a secret
         for (int i = 0; i < digits.length(); i++) {
             multiplyAdd(limbs, digits.charAt(i) - '0');

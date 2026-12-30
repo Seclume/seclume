@@ -37,6 +37,8 @@ final class StatementCache {
     private final int capacity;
     /** Access order, so that the least recently used one is the first to go. */
     private final Map<String, PreparedStatement> free;
+    /** What {@link #closeAll} could not close: the driver's failure, and no borrower's. */
+    private List<PreparedStatement> unclosed = List.of();
 
     StatementCache(int capacity) {
         this.capacity = capacity;
@@ -171,15 +173,31 @@ final class StatementCache {
         return false;
     }
 
+    /** Whether the last {@link #closeAll} tried to close it, and the driver would not. */
+    boolean couldNotClose(java.sql.Statement statement) {
+        for (PreparedStatement failed : unclosed) {
+            if (failed == statement) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Everything the cache holds - when the connection itself goes. */
     void closeAll() {
+        unclosed = List.of();
         if (free.isEmpty()) {
             return;
         }
         List<PreparedStatement> all = new ArrayList<>(free.values());
         free.clear();
         for (PreparedStatement statement : all) {
-            closeQuietly(statement);
+            if (!closeQuietly(statement)) {
+                if (unclosed.isEmpty()) {
+                    unclosed = new ArrayList<>();
+                }
+                unclosed.add(statement);
+            }
         }
     }
 
@@ -204,13 +222,15 @@ final class StatementCache {
         }
     }
 
-    private void closeQuietly(PreparedStatement statement) {
+    private boolean closeQuietly(PreparedStatement statement) {
         settings.remove(statement);
         try {
             statement.close();
+            return true;
         } catch (SQLException e) {
             // The connection is being given up anyway; a statement that will
             // not close cannot be helped and must not hide that.
+            return false;
         }
     }
 

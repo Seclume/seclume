@@ -77,9 +77,13 @@ final class Placeholders {
     record Parsed(String sql, Map<String, int[]> positions, List<String> names, boolean compound,
                   boolean numbered) {
 
-        /** {@code names}: the keys of {@code positions}, by index - looked up at every bind. */
+        /**
+         * {@code names}: the keys of {@code positions}, by index - looked up at every bind, and
+         * not needed where the index is the number in the name.
+         */
         Parsed(String sql, Map<String, int[]> positions, boolean compound, boolean numbered) {
-            this(sql, positions, List.copyOf(positions.keySet()), compound, numbered);
+            this(sql, positions, numbered ? List.of() : List.copyOf(positions.keySet()), compound,
+                    numbered);
         }
 
         int count() {

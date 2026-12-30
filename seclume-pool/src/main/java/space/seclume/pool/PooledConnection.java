@@ -336,7 +336,8 @@ final class PooledConnection implements Connection,
         }
         java.util.List<space.seclume.OpenStatements.Opened> leaked = new java.util.ArrayList<>();
         for (space.seclume.OpenStatements.Opened one : left) {
-            if (statements == null || !statements.holds(one.statement())) {
+            if (statements == null || !statements.holds(one.statement())
+                    && !statements.couldNotClose(one.statement())) {
                 leaked.add(one);
             }
         }

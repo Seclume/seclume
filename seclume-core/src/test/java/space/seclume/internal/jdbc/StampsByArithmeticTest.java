@@ -191,6 +191,53 @@ class StampsByArithmeticTest {
         }
     }
 
+    /** The zone changes in an open result: a value for a calendar stays on its day. */
+    @Test
+    void aCalendarsValueStandsWhateverTheZoneWasBefore() {
+        String[] zones = {"UTC", "America/New_York", "Asia/Tokyo", "Europe/Vienna"};
+        String[] days = {"2026-01-15", "2026-06-15", "2026-03-29", "2026-10-25", "1970-01-01"};
+        for (String before : zones) {
+            for (String after : zones) {
+                for (String asked : zones) {
+                    java.util.List<Object[]> rows = new java.util.ArrayList<>();
+                    for (String day : days) {
+                        rows.add(new Object[] {day, "08:15:30", day + " 08:15:30"});
+                    }
+                    java.util.Calendar calendar =
+                            java.util.Calendar.getInstance(TimeZone.getTimeZone(asked));
+                    TimeZone own = TimeZone.getDefault();
+                    try (ListResultSet result = new ListResultSet(new String[] {"d", "t", "s"},
+                            new int[] {java.sql.Types.DATE, java.sql.Types.TIME,
+                                java.sql.Types.TIMESTAMP},
+                            new String[] {"date", "time", "timestamp"}, rows)) {
+                        for (String day : days) {
+                            TimeZone.setDefault(TimeZone.getTimeZone(before));
+                            org.junit.jupiter.api.Assertions.assertTrue(result.next());
+                            result.getDate(1);
+                            result.getTime(2);
+                            result.getTimestamp(3);
+                            TimeZone.setDefault(TimeZone.getTimeZone(after));
+                            String what = day + " " + before + " > " + after + " for " + asked;
+                            java.time.ZoneId zone = java.time.ZoneId.of(asked);
+                            LocalDateTime at = LocalDateTime.parse(day + "T08:15:30");
+                            assertEquals(at.toLocalDate().atStartOfDay(zone).toInstant()
+                                    .toEpochMilli(), result.getDate(1, calendar).getTime(), what);
+                            assertEquals(at.toLocalTime().atDate(java.time.LocalDate.EPOCH)
+                                    .atZone(zone).toInstant().toEpochMilli(),
+                                    result.getTime(2, calendar).getTime(), what);
+                            assertEquals(at.atZone(zone).toInstant().toEpochMilli(),
+                                    result.getTimestamp(3, calendar).getTime(), what);
+                        }
+                    } catch (java.sql.SQLException e) {
+                        throw new AssertionError(e);
+                    } finally {
+                        TimeZone.setDefault(own);
+                    }
+                }
+            }
+        }
+    }
+
     /** The zone of the JVM can be set: what is kept is kept for the one it was found in. */
     @Test
     void anotherZoneIsAnotherTable() {

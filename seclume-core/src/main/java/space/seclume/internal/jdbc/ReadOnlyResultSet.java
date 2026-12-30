@@ -989,6 +989,16 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         return stamps;
     }
 
+    /**
+     * A value for a calendar is made in the JVM's zone and taken apart in it again: in the one
+     * of now, both times. With the zone changed since the first value it was the day before.
+     */
+    private void inTheZoneOfNow(Calendar calendar) {
+        if (calendar != null) {
+            stamps = null;
+        }
+    }
+
     /** {@code Timestamp.valueOf(fields)}; the JVM's zone is the one at this result's first. */
     protected final Timestamp stampOf(java.time.LocalDateTime fields) {
         return stamps().of(fields);
@@ -1587,6 +1597,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
      */
     @Override
     public final Date getDate(int columnIndex, Calendar calendar) throws SQLException {
+        inTheZoneOfNow(calendar);
         Date value = getDate(columnIndex);
         if (value == null || JdbcDates.isDefault(calendar)) {
             return value;
@@ -1605,6 +1616,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
 
     @Override
     public final Time getTime(int columnIndex, Calendar calendar) throws SQLException {
+        inTheZoneOfNow(calendar);
         Time value = getTime(columnIndex);
         if (value == null || JdbcDates.isDefault(calendar)) {
             return value;
@@ -1644,6 +1656,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         }
         // A calendar names the zone itself, and it wins over a connection's
         // (wallClockZone), as with Connector/J: the fields, read in its zone.
+        inTheZoneOfNow(calendar);
         Timestamp value = fieldsTimestamp(columnIndex);
         if (value == null || JdbcDates.isDefault(calendar)
                 || JdbcDates.infinite(value.getTime())) {

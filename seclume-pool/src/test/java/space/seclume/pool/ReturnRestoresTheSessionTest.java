@@ -261,6 +261,29 @@ class ReturnRestoresTheSessionTest {
         }
     }
 
+    /** The borrower closed it, and the cache could not: the driver's failure, and no leak. */
+    @Test
+    void aCachedStatementThatWillNotCloseIsNotTheBorrowersLeak() throws SQLException {
+        Recording source = new Recording();
+        source.tracksOpenStatements = true;
+        source.fakeStatements = true;
+        try (SeclumePool pool = new SeclumePool(source, settings(8))) {
+            Connection borrowed = pool.getConnection();
+            Recording.Physical physical = source.physical.getFirst();
+            physical.stub.sessionReset = new Counting();
+            prepare(borrowed);
+            physical.statements.getFirst().failing.add("close");
+            borrowed.close();
+            assertEquals(List.of(1), source.listed);
+            assertEquals(0, pool.statementLeaks());
+
+            Connection careless = pool.getConnection();
+            careless.prepareStatement("select 2");
+            careless.close();
+            assertEquals(1, pool.statementLeaks(), "one that was left open is found all the same");
+        }
+    }
+
     /**
      * A driver that cannot list what is open: the pool closes what it handed out, and closing a
      * prepared statement gives it to the cache. The reset takes that one as well.

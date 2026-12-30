@@ -79,16 +79,24 @@ class LostCommitLoopTest {
         assertTrue(said.getMessage().contains("no time left"), said.getMessage());
     }
 
-    /** 20 ms, 40, 80, 160: a server that recovers is not asked without a pause. */
+    /**
+     * 20 ms, 40, 80, 160, 320: a server that recovers is not asked without a pause. Each is
+     * measured, for a busy machine makes it longer and never shorter; how many questions fit
+     * into a time says nothing there.
+     */
     @Test
-    void thePausesBetweenTheQuestionsGrow() {
-        AtomicInteger asked = new AtomicInteger();
-        assertThrows(TransactionResolutionUnknownException.class,
-                () -> LostCommit.settle(unknown, failure, deadline -> {
-                    asked.incrementAndGet();
-                    return LostCommit.later("still under way");
-                }, System.nanoTime() + Duration.ofMillis(300).toNanos()));
-        assertTrue(asked.get() >= 2 && asked.get() <= 6, "asked " + asked.get() + " times");
+    void thePausesBetweenTheQuestionsGrow() throws SQLException {
+        java.util.List<Long> asked = new java.util.ArrayList<>();
+        LostCommit.settle(unknown, failure, deadline -> {
+            asked.add(System.nanoTime());
+            return asked.size() < 6 ? LostCommit.later("still under way") : LostCommit.COMMITTED;
+        }, System.nanoTime() + Duration.ofSeconds(15).toNanos());
+        assertEquals(6, asked.size());
+        for (int i = 1; i < asked.size(); i++) {
+            long pause = (asked.get(i) - asked.get(i - 1)) / 1_000_000;
+            // Windows wakes a sleeper up to a tick of its clock early.
+            assertTrue(pause >= (20L << i - 1) - 2, "pause " + i + " was " + pause + " ms");
+        }
     }
 
     /** The pause has grown to half a second; the last one ends with the deadline all the same. */

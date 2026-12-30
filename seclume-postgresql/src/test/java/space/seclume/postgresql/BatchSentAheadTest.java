@@ -75,6 +75,33 @@ class BatchSentAheadTest {
         }
     }
 
+    /** What ends a group takes its Sync along: five bytes on their own were a write more. */
+    @Test
+    void theLastPartOfAFullGroupLeavesWithItsSync() throws Exception {
+        for (int[] shape : new int[][] {{3, 70_000}, {200, 1_000}, {300, 200}}) {
+            Server server = new Server(-1);
+            try (PgSession session = session(server)) {
+                assertEquals(shape[0], batch(session, shape[0], "v".repeat(shape[1]), -1).length);
+                assertFalse(server.sizes.contains(5), shape[0] + " rows: " + server.sizes);
+            }
+            Server mixed = new Server(-1);
+            try (PgSession session = session(mixed)) {
+                String[] names = new String[shape[0]];
+                java.util.Arrays.fill(names, "s1");
+                PgParameters[] parameters = new PgParameters[shape[0]];
+                java.util.Arrays.setAll(parameters, i -> new PgParameters(1));
+                session.bindAndExecuteMixed(names, parameters,
+                        block -> parameters[block].set(1, "v".repeat(shape[1])));
+                assertFalse(mixed.sizes.contains(5), shape[0] + " blocks: " + mixed.sizes);
+            }
+        }
+        Server three = new Server(-1);
+        try (PgSession session = session(three)) {
+            batch(session, 3, "v".repeat(70_000), -1);
+            assertEquals(3, three.writes, "a group of one row is one write");
+        }
+    }
+
     @Test
     void aCancellationFindsTheGroupRunningOnceAPartIsOut() throws Exception {
         Server server = new Server(-1);
@@ -200,6 +227,7 @@ class BatchSentAheadTest {
         private int groupBytes;
         private int rows;
         private int writes;
+        private final List<Integer> sizes = new ArrayList<>();
         private int read;
         private boolean skipping;
         private boolean closed;
@@ -212,6 +240,7 @@ class BatchSentAheadTest {
         public int write(ByteBuffer from) {
             writes++;
             int length = from.remaining();
+            sizes.add(length);
             byte[] bytes = new byte[length];
             from.get(bytes);
             received.writeBytes(bytes);

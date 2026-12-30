@@ -3054,7 +3054,9 @@ public final class PgSession implements AutoCloseable {
                         writeBindAndExecute(statement, parameters);
                         at++;
                         sent++;
-                        if (at < count) {
+                        if (at < count && sent < PIPELINE_ROWS
+                                && ahead + channel.pending() < PIPELINE_BYTES) {
+                            // More of the group comes; its last part takes the Sync along.
                             ahead += sendAhead();
                         }
                     }
@@ -3148,7 +3150,9 @@ public final class PgSession implements AutoCloseable {
                         writeBindAndExecute(statements[at], parameters[at]);
                         at++;
                         sent++;
-                        if (at < count) {
+                        if (at < count && sent < PIPELINE_ROWS
+                                && ahead + channel.pending() < PIPELINE_BYTES) {
+                            // More of the group comes; its last part takes the Sync along.
                             ahead += sendAhead();
                         }
                     }
