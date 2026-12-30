@@ -278,9 +278,12 @@ class ReturnRestoresTheSessionTest {
             assertEquals(0, pool.statementLeaks());
 
             Connection careless = pool.getConnection();
-            careless.prepareStatement("select 2");
-            careless.close();
-            assertEquals(1, pool.statementLeaks(), "one that was left open is found all the same");
+            try (PreparedStatement left = careless.prepareStatement("select 2")) {
+                assertNotNull(left);
+                careless.close();                   // before the statement it leaves open
+                assertEquals(1, pool.statementLeaks(),
+                        "one that was left open is found all the same");
+            }
         }
     }
 
