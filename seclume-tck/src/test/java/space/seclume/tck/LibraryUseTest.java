@@ -77,9 +77,11 @@ class LibraryUseTest {
 
     /** Writes a new key to the file it is given, in a process of its own. */
     public static final class MakeKey {
+        private static final SecureRandom RANDOM = new SecureRandom();
+
         public static void main(String[] arguments) throws Exception {
             byte[] random = new byte[32]; // seclume-allow: gone with this process
-            new SecureRandom().nextBytes(random);
+            RANDOM.nextBytes(random);
             // Printable, so the heap search looks for exactly what the file holds.
             Files.writeString(Path.of(arguments[0]), HexFormat.of().formatHex(random),
                     StandardCharsets.US_ASCII);
