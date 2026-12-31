@@ -595,6 +595,8 @@ public final class SpiffeWorkloadApi {
         private long filled;
         private long unacknowledged;
         private int messages;
+        /** Whether the answer's HEADERS were there: DATA before them belongs to no answer. */
+        private boolean headers;
 
         Reader(SocketChannel channel, MemorySegment into) {
             this.channel = channel;
@@ -630,6 +632,10 @@ public final class SpiffeWorkloadApi {
                 int stream = ((head[5] & 0x7f) << 24) | ((head[6] & 0xff) << 16)
                         | ((head[7] & 0xff) << 8) | (head[8] & 0xff);
                 if (type == DATA && stream == 1) {
+                    if (!headers) {
+                        throw new IOException("the Workload API sent data before the headers of "
+                                + "its answer");
+                    }
                     int padding = 0;
                     int body = length;
                     if ((flags & PADDED) != 0) {
@@ -690,6 +696,7 @@ public final class SpiffeWorkloadApi {
                                     + "SVID - is this workload registered for one?"
                                     : "the Workload API ended the stream");
                         }
+                        headers |= stream == 1;
                     }
                     case RST_STREAM -> throw new IOException("the Workload API reset the call "
                             + "(HTTP/2 error " + (payload.length >= 4

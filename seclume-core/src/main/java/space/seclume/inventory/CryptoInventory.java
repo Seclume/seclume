@@ -223,6 +223,34 @@ public final class CryptoInventory {
         }
     }
 
+    /**
+     * A connection without TLS, which the drivers report once somebody has logged in on it:
+     * nobody was authenticated there either. Kept as {@link #unauthenticated} is, with
+     * {@code encrypted=false} beside it.
+     */
+    public static void unencrypted(String peer, String protocol) {
+        try {
+            Map<String, String> facts = new LinkedHashMap<>();
+            facts.put("peer", peer);
+            facts.put("protocol", protocol);
+            facts.put("encrypted", "false");
+            facts.put("authenticated", "false");
+            synchronized (SESSIONS) {
+                seen("protocol:in-the-clear:" + peer + ":" + protocol, Kind.PROTOCOL,
+                        protocol + " in the clear to " + peer, null, 0, "none",
+                        Instant.now(), null, facts);
+                while (SESSIONS.size() > MAX_SESSIONS) {
+                    String oldest = SESSIONS.values().stream()
+                            .min(Comparator.comparing(Asset::lastUsed)).map(Asset::ref)
+                            .orElseThrow();
+                    SESSIONS.remove(oldest);
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // best effort
+        }
+    }
+
     static void certificate(X509Certificate certificate, String peer, Instant now) {
         String[] key = algorithmOf(certificate.getPublicKey().getEncoded());
         Map<String, String> facts = new LinkedHashMap<>();

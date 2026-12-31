@@ -104,6 +104,23 @@ class ProviderAllowlistTest {
                 refused.getMessage());
     }
 
+    /** An RDS token is one database's password: neither a Vault's token nor a part of a key. */
+    @Test
+    void anRdsTokenIsNoPartOfAnotherProvider() {
+        for (Map<String, String> settings : java.util.List.of(
+                Map.of("provider", "vault", "address", "https://vault.example:8200",
+                        "path", "secret/data/db", "token-provider", "rds-iam", "token-host", "db.example"),
+                Map.of("provider", "encrypted", "cipher-provider", "RDS-IAM", "key-provider", "vault"),
+                Map.of("provider", "shamir", "threshold", "2", "share.1.provider", "rdsiam"))) {
+            with("shamir", () -> {
+                IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                        () -> SecretProviders.of(settings), settings.toString());
+                assertTrue(refused.getMessage().contains("the password of a database"),
+                        refused.getMessage());
+            });
+        }
+    }
+
     /**
      * The identity of the machine from a URL: the metadata service hands its
      * token to whatever asks, and the URL chose the host it went to as the

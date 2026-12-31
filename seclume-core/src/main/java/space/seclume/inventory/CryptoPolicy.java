@@ -262,8 +262,9 @@ public final class CryptoPolicy {
                     + ", not a post-quantum hybrid (X25519MLKEM768)");
         }
         if (requireAuthentication && "false".equals(facts.get("authenticated"))) {
-            add(findings, "tls.require-authentication", asset, "is encrypted to whoever "
-                    + "answered: the server's certificate was not checked");
+            add(findings, "tls.require-authentication", asset, "false".equals(facts.get("encrypted"))
+                    ? "is not encrypted, and nobody knows who answered"
+                    : "is encrypted to whoever answered: the server's certificate was not checked");
         }
         forbidden(asset, suite, findings);
         forbidden(asset, group, findings);

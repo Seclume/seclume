@@ -23,8 +23,27 @@ Everything merged since the last release, in full - each pull request adds its e
 - **PostgreSQL: a `timestamptz` before 1583 read as a `Timestamp` has the fields it was written with**, as pgjdbc reads it;
   an `Instant`, an `OffsetDateTime` and everything later are as before.
 - **PostgreSQL and MariaDB: a server cannot turn a password login into a Kerberos login.** With a password configured, a
-  server that asks for Kerberos is refused (`28000`) and gets no ticket. Kerberos needs `provider=none`, as documented,
-  or `requireAuth=gss` on PostgreSQL.
+  server that asks for Kerberos is refused (`28000`) and gets no ticket. Kerberos needs `provider=none`, as documented;
+  `requireAuth=gss` on PostgreSQL says what the server may ask for and does not replace it.
+- **The Spring Boot starter's `secret.provider=integrated` and the URL have to say the same.** `integrated` works for SQL
+  Server and Oracle as well now, with `authentication=kerberos` (or `nts`) in the URL. A password beside such a URL is
+  refused; it was used in place of the ticket.
+- **An option that stands in the URL and in the Properties with two values is refused.** Where only the spelling of its name
+  differed, the URL's could win without a word. The same value twice is fine.
+- **PostgreSQL, MySQL and Oracle: `tlsPin` with `tls=prefer` or `off` is refused.** The key is compared in the handshake,
+  and with a server that offers no TLS there is none: the login went out with nothing compared.
+- **`seclume.server.ssl.client-auth` without `seclume.server.ssl.bundle` stops the start.** It had no effect.
+- **`-Dseclume.tls.tls12=false` refuses SQL Server's `tds=7.4`**, whose handshake is TLS 1.2 whatever the server can do. It
+  had no effect there. Use `tds=8.0` (SQL Server 2022 and later).
+- **Oracle: a connection inside TLS does not take part in Native Network Encryption by itself.** A server that requires both
+  needs `nativeEncryption=requested`.
+- **The crypto policy's `tls.require-authentication` also fails for a connection without TLS**, and `tls=prefer` on Oracle is
+  logged as weakened, as on the others.
+- **`@SeclumeTransactionRetry` repeats a method only when its own transaction did not commit.** A failure that came after
+  the commit, from a listener for instance, is thrown. `Retry` counts its time limit from before each attempt, and ends with
+  `SQLTimeoutException` (`57014`).
+- **`ReadWriteSplit.readYourWrites` refuses a negative time**, and on MySQL a read whose remaining time is below a
+  millisecond goes to the primary; the server takes 0 for "without a limit".
 - **A running pool keeps the settings it was made with.** It takes a copy: a setter called later on the `PoolSettings`
   handed in is for the next pool, and on `pool.settings()` it throws `IllegalStateException`. A changed timeout used to
   take effect at once, a changed maximum only showed in the report.
@@ -253,6 +272,27 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **After a rollback that was not confirmed, `Retry` closes the connection.** It turned auto-commit back on, which commits
+  what is open, and then ran the work once more.
+- **PostgreSQL: a read behind your own write waits for that write.** The position asked for was the last one written to disk;
+  with `synchronous_commit=off` the write could be behind it, and the replica's older rows were returned.
+- **R2DBC: a commit that was done is reported as done.** When restoring the connection's settings failed afterwards, the
+  caller was told that the commit had failed. The connection is closed instead, with a warning.
+- **R2DBC: `rowsUpdated` of a statement that returns rows is their number**, a filter is applied to it, and a result can be
+  taken only once, as the specification says.
+- **A connection adopted while the pool shuts down is refused or closed.** It could be left over: open, and nobody's.
+- **A statement kept over the end of a borrow closes nothing of the next one.** Its handle no longer reaches the statement
+  cache once the connection is back.
+- **Login messages are taken once and in their order.** MySQL: a full password exchange only where the plugin has one. Before the login a server can make the driver
+  hold 64 KiB (SQL Server's first answer), 4 MiB (its login answer) or 1 MiB (MySQL), not what a length field says.
+- **A cancel request checks the server as the connection did**, with its pin or CA. PostgreSQL and MySQL open a second
+  connection for it, and that one knew only the defaults.
+- **Options of a secret provider get the connection's address on SQL Server and Oracle too**, and an RDS token is not made
+  for a provider beneath another one, which would send it elsewhere.
+- **The heap dump redactor finds the JVM's own dump.** It looks where the JVM writes one that has no `HeapDumpPath`, and for the
+  JVM's own file name in a configured folder.
+- **A SPIFFE Workload API answer has to begin with its headers.**
+- **A cryptographic inventory that is empty at the start is said**: nothing had connected, so the policy had nothing to judge.
 - **`SecretScope.open()` counts the open scopes.** It was the difference of two counters read one after the other, and
   far below zero at times while other threads opened and closed scopes. Now it is a counter of its own.
 - **What the pool says when it is exhausted is right.** The JFR event of a wait named every borrow the pool had ever

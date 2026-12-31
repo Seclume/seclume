@@ -179,6 +179,8 @@ final class MyUrl {
         try {
             HashMap<String, String> secretOptions = new HashMap<>(parsed.options());
             parsed.bindSecretTarget(secretOptions);
+            space.seclume.internal.TrustChoice.requireTlsForPin(parsed.options(),
+                    space.seclume.internal.jdbc.TlsMode.of(parsed.option("tls", null)));
             secret = SecretProviders.of(secretOptions);
         } catch (IllegalArgumentException e) {
             throw new SQLException(e.getMessage(), "08001", e);

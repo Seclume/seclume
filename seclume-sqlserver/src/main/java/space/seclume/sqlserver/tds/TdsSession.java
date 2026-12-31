@@ -998,6 +998,7 @@ public final class TdsSession implements AutoCloseable {
     private static TdsSession login(TdsChannel channel, Settings settings, byte[] recoveryData)
             throws IOException, SQLException {
         PreLogin preLogin;
+        channel.expectAtMost(TdsChannel.PRELOGIN_MOST);
         if (settings.tdsVersion().wrapsTheConnection()) {
             startStrictEncryption(channel, settings);
             // The pre-login still happens - the server wants the version and
@@ -1009,6 +1010,7 @@ public final class TdsSession implements AutoCloseable {
         } else {
             preLogin = negotiateEncryption(channel, settings);
         }
+        channel.expectAtMost(TdsChannel.LOGIN_MOST);
 
         // From here on it is the login alone: the pre-login is done and TLS is
         // up either way round. Timed apart from both, because a slow login is
@@ -1056,6 +1058,7 @@ public final class TdsSession implements AutoCloseable {
             if (response.packetSize() > 0) {
                 channel.packetSize(response.packetSize());
             }
+            channel.expectAtMost(Integer.MAX_VALUE);
             TdsSession session = new TdsSession(channel, response);
             if (settings.columnEncryption() != null) {
                 if (response.columnEncryption() < ColumnEncryption.VERSION) {

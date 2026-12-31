@@ -490,6 +490,10 @@ public final class MyChannel implements AutoCloseable {
         fill(HEADER);
         int length = (int) in.getUnsignedLe(3);
         sequence = (in.getByte() & 0xff) + 1;
+        if (length > most) {
+            throw new IOException("the server's answer is longer than the " + most
+                    + " bytes one can have before the login is done");
+        }
         fill(length);
         if (length == MyPackets.MAX_PAYLOAD) {
             length = joined(length);
@@ -505,6 +509,20 @@ public final class MyChannel implements AutoCloseable {
 
     /** What {@code max_allowed_packet} can be at most: no payload is longer. */
     private static final int LONGEST_MESSAGE = 1 << 30;
+
+    /** What one message of a login can have: the greeting comes in the clear, from anybody. */
+    private static final int LOGIN_MOST = 1 << 20;
+
+    private int most = LONGEST_MESSAGE;
+
+    /**
+     * While {@code underWay}, a message longer than a megabyte is refused as it is announced; a
+     * greeting is a hundred bytes, a Kerberos token some thousand. Without that whoever answers
+     * on the port had up to a gibibyte collected before TLS.
+     */
+    public void login(boolean underWay) {
+        most = underWay ? LOGIN_MOST : LONGEST_MESSAGE;
+    }
 
     /**
      * A full packet means that its payload goes on in the next one: a value of 16 MB and more,

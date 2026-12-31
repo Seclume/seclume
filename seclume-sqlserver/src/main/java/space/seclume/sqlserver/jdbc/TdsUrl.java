@@ -191,7 +191,9 @@ final class TdsUrl {
                         "MSSQLSvc/" + parsed.host() + ":" + parsed.port());
                 secret = space.seclume.sqlserver.tds.Kerberos.of(spn);
             } else {
-                secret = SecretProviders.of(new HashMap<>(parsed.options()));
+                HashMap<String, String> secretOptions = new HashMap<>(parsed.options());
+                parsed.bindSecretTarget(secretOptions);
+                secret = SecretProviders.of(secretOptions);
             }
             if (token) {
                 secret = space.seclume.sqlserver.tds.AccessToken.of(secret);

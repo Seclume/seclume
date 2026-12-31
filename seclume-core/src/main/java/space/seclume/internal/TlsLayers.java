@@ -183,6 +183,11 @@ public final class TlsLayers {
 
     private static TlsLayer startTls12Now(Transport transport, String host, int port,
             boolean verify, ClientIdentity identity) throws IOException {
+        if ("false".equalsIgnoreCase(System.getProperty("seclume.tls.tls12"))) {
+            throw new IOException("this handshake is TLS 1.2 - SQL Server's tds=7.4 has it inside "
+                    + "the pre-login, which 1.3 does not fit into - and -Dseclume.tls.tls12=false "
+                    + "refuses that. Use tds=8.0 (SQL Server 2022 and later)");
+        }
         space.seclume.jfr.SeclumeEvents.TlsHandshake event =
                 space.seclume.jfr.Observed.beginHandshake();
         TlsLayer layer = null;

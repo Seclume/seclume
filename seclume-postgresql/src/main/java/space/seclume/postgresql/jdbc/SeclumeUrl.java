@@ -55,6 +55,8 @@ final class SeclumeUrl {
         try {
             HashMap<String, String> secretOptions = new HashMap<>(parsed.options());
             parsed.bindSecretTarget(secretOptions);
+            space.seclume.internal.TrustChoice.requireTlsForPin(parsed.options(),
+                    space.seclume.internal.jdbc.TlsMode.of(parsed.option("tls", null)));
             secret = SecretProviders.of(secretOptions);
         } catch (IllegalArgumentException e) {
             // The DriverManager only passes SQLException on; the caller still

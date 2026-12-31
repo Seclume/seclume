@@ -42,6 +42,34 @@ class BytesBeforeTlsTest {
         }
     }
 
+    /** The answer goes on for as long as its packets say so: 64 KiB of it are taken, and no more. */
+    @Test
+    void aPreLoginAnswerThatNeverEndsIsRefused() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            CompletableFuture<Long> sent = CompletableFuture.supplyAsync(() -> {
+                long bytes = 0;
+                try (Socket socket = listener.accept()) {
+                    readPacket(new DataInputStream(socket.getInputStream()));
+                    byte[] more = new byte[4096];
+                    more[0] = 4;                                        // not the last: status 0
+                    more[2] = 16;
+                    while (bytes < 64L << 20) {
+                        socket.getOutputStream().write(more);
+                        bytes += more.length;
+                    }
+                } catch (IOException gone) {
+                    // the client gave up
+                }
+                return bytes;
+            });
+            SQLException refused = assertThrows(SQLException.class, () -> TdsSession.open(
+                    settings(listener.getLocalPort(), TlsStack.SECLUME)).close());
+            assertTrue(refused.getMessage().contains("before the login is done"),
+                    refused.getMessage());
+            assertTrue(sent.get(30, TimeUnit.SECONDS) < 64L << 20, "all of it was taken");
+        }
+    }
+
     /** One byte, not yet a packet, is as much not the server's. */
     @Test
     void aSingleByteIsRefusedToo() throws Exception {

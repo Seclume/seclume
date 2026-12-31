@@ -655,6 +655,9 @@ on Windows through SSPI, with the logon session's credentials.
 - **SQL Server and Oracle:** `authentication=kerberos`. For Oracle, the database user is
   `IDENTIFIED EXTERNALLY AS 'alice@REALM'`.
 
+With the
+Spring Boot starter, `secret.provider=integrated` goes with such a URL.
+
 Against an Oracle database on Windows, `authentication=nts` does the same with the Windows
 logon session (NTLM through SSPI; the user is `"OPS$HOST\ALICE" IDENTIFIED EXTERNALLY`).
 NTLM does not prove who the server is, so prefer Kerberos where there is a domain.

@@ -183,7 +183,21 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
 
     /** The provider directly, when the application builds it itself. */
     public void setSecretProvider(SecretProvider secret) {
-        this.secret = secret;
+        if (space.seclume.sqlserver.tds.Kerberos.is(this.secret)) {
+            throw new IllegalStateException("the URL asks for an integrated login "
+                    + "(authentication=kerberos or integratedSecurity=true), which takes no secret "
+                    + "provider - with one it would log in by password instead. Leave one of the "
+                    + "two out");
+        }
+        // authentication=token stays what the URL says: replaced by the bare provider, the access
+        // token went out as a SQL login's password.
+        this.secret = secret != null && space.seclume.sqlserver.tds.AccessToken.is(this.secret)
+                ? space.seclume.sqlserver.tds.AccessToken.of(secret) : secret;
+    }
+
+    /** Whether the URL asks for a login by the process's Kerberos ticket or Windows session. */
+    public boolean isIntegratedLogin() {
+        return space.seclume.sqlserver.tds.Kerberos.is(secret);
     }
 
     /**
@@ -338,7 +352,8 @@ public final class TdsDataSource implements DataSource, ExpiringCredentials {
     TdsSession.Settings settings() throws SQLException {
         SecretProvider provider = resolvedSecret();
         if ((user == null || user.isBlank())
-                && !space.seclume.sqlserver.tds.AccessToken.is(provider)) {
+                && !space.seclume.sqlserver.tds.AccessToken.is(provider)
+                && !space.seclume.sqlserver.tds.Kerberos.is(provider)) {
             throw new SQLException("no user configured - seclume does not guess it");
         }
         TdsSession.Settings.Intent intent;

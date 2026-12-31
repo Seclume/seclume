@@ -246,7 +246,7 @@ class RequireAuthTest {
                     }
                 });
                 SQLException refused = assertThrows(SQLException.class,
-                        () -> PgSession.open(settings(listener.getLocalPort(), "gss")).close());
+                        () -> PgSession.open(kerberosSettings(listener.getLocalPort())).close());
                 if (!served.get(10, TimeUnit.SECONDS)) {
                     org.junit.jupiter.api.Assumptions.abort("no first Kerberos token here (no "
                             + "ticket or KDC): " + refused.getMessage());
@@ -260,23 +260,20 @@ class RequireAuthTest {
 
     /**
      * A password is configured and the server asks for Kerberos: the process's ticket is not
-     * the answer to that, unless requireAuth names gss.
+     * the answer to that. Kerberos is a login without a password, and says so: provider=none.
      */
     @Test
     void aServerDoesNotTurnAPasswordLoginIntoKerberos() throws Exception {
-        for (String requireAuth : new String[] {null, "!md5", "gss"}) {
+        for (String requireAuth : new String[] {null, "!md5", "gss", "scram-sha-256,gss"}) {
             try (ServerSocket listener = listener()) {
                 CompletableFuture<Integer> answer = serve(listener, GSS);
                 SQLException refused = assertThrows(SQLException.class,
                         () -> PgSession.open(settings(listener.getLocalPort(), requireAuth)));
-                boolean meant = "gss".equals(requireAuth);
-                if (!meant) {
-                    assertEquals("28000", refused.getSQLState(), refused.getMessage());
-                }
-                assertEquals(!meant, refused.getMessage().contains("this connection has a password"),
+                assertEquals("28000", refused.getSQLState(), refused.getMessage());
+                assertTrue(refused.getMessage().contains("this connection has a password"),
                         requireAuth + ": " + refused.getMessage());
                 int next = answer.get(10, TimeUnit.SECONDS);
-                assertTrue(meant || next != 'p', "a token was sent: " + (char) next);
+                assertTrue(next != 'p', "a token was sent: " + (char) next);
             }
         }
     }
@@ -350,6 +347,13 @@ class RequireAuthTest {
     private static void writeInt(OutputStream out, int value) throws IOException {
         out.write(new byte[] {(byte) (value >>> 24), (byte) (value >>> 16),
                 (byte) (value >>> 8), (byte) value});
+    }
+
+    private static PgSession.Settings kerberosSettings(int port) {
+        return new PgSession.Settings("127.0.0.1", port, "app", "app",
+                space.seclume.secret.NoSecretProvider.INSTANCE, "seclume-test", 5_000,
+                HostList.of("127.0.0.1", port), ResultLimit.NONE, TlsMode.OFF,
+                space.seclume.internal.jdbc.TlsStack.AUTO, null, false, RequireAuth.of("gss"));
     }
 
     private static PgSession.Settings settings(int port, String requireAuth) {

@@ -25,6 +25,28 @@ one form. None of them has a CVE, and no use of one is known to the project.
 The ranges say "before" the fix: when a fault came in was not traced for each. The full list of fixes per
 release is in the [changelog](CHANGELOG.md).
 
+### SECLUME-2026-008: A server could ask for a Kerberos ticket that was not meant for it
+
+| | |
+|---|---|
+| Affected versions | before 0.19.0 |
+| Fixed version | 0.19.0 |
+| Affected modules | `seclume-postgresql`, `seclume-mysql` |
+| Impact | A PostgreSQL or MariaDB server could ask for Kerberos although a password was configured, and a process that held a Kerberos ticket logged in with it. A malicious server, or one in the middle under `tls=require` or `off`, could so be given a ticket for another service. Processes without a Kerberos ticket are not affected. |
+| Remediation | Update. Kerberos needs `provider=none` ([PROVIDERS.md](PROVIDERS.md)). Until then, set `requireAuth` on PostgreSQL and `disabledAuthenticationPlugins=auth_gssapi_client` on MariaDB, and keep `tls=verify-full`. |
+| Verification | `mvn dependency:tree -Dincludes=space.seclume` shows the version in use. |
+
+### SECLUME-2026-007: SQL Server: data sent in the clear before TLS counted as the server's answer
+
+| | |
+|---|---|
+| Affected versions | before 0.19.0 |
+| Fixed version | 0.19.0 |
+| Affected modules | `seclume-sqlserver` |
+| Impact | Somebody on the network path could put an answer of their own in front of the encrypted login's, and with it send the client, and its password, to another server. |
+| Remediation | Update. Until then, use `tds=8.0`, `tlsPin`, or `tlsRootCert` with a CA of your own; none of the three is affected. |
+| Verification | 0.19.0 refuses anything that arrives between the greeting and TLS. `mvn dependency:tree -Dincludes=space.seclume` shows the version in use. |
+
 ### SECLUME-2026-006: A rejected session setting let dependent writes commit
 
 | | |

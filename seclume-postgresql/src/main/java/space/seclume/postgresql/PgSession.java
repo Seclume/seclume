@@ -630,6 +630,11 @@ public final class PgSession implements AutoCloseable {
         PgSession session = new PgSession(channel);
         session.setResultLimit(settings.resultLimit());
         session.settings = settings;
+        session.trust = space.seclume.internal.TrustChoice.current();
+        if (channel.tlsDescription() == null) {
+            space.seclume.inventory.CryptoInventory.unencrypted(
+                    settings.host() + ":" + settings.port(), "postgresql");
+        }
         // Null: nothing in the URL asks for this yet, so what decides is the
         // system property. See space.seclume.Flight for why that is where it
         // stands rather than in the settings record.
@@ -3433,8 +3438,17 @@ public final class PgSession implements AutoCloseable {
             // PgChannel#isAwaitingAnswer.
             return;
         }
-        PgCancel.send(channel, where, backendProcessId, backendSecretKey, run);
+        // On a thread of its own, which knows nothing of the CA or the pin this session was
+        // opened with: checked against the JVM's trust store, the server was refused, or
+        // another one taken for it.
+        space.seclume.internal.TrustChoice.using(trust, () -> {
+            PgCancel.send(channel, where, backendProcessId, backendSecretKey, run);
+            return null;
+        });
     }
+
+    /** Whom the login trusted, for the connection beside it. */
+    private space.seclume.internal.TrustChoice.Choice trust;
 
     /**
      * The connection is gone, and the session with it.

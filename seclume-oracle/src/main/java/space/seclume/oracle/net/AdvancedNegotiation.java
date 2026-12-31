@@ -39,7 +39,8 @@ public final class AdvancedNegotiation {
          * The default, as with Oracle's own client: not offered in the CONNECT,
          * but negotiated when the server's ACCEPT asks for it - a listener
          * with SQLNET.ENCRYPTION_SERVER=REQUIRED works without a setting, and
-         * any other costs nothing.
+         * any other costs nothing. Inside TLS a server that asks is offered no
+         * encryption: there is one already, and Oracle refuses two.
          */
         ACCEPTED,
         /** Offered in the CONNECT; used when the server agrees, plain when it does not. */
@@ -570,7 +571,9 @@ public final class AdvancedNegotiation {
             }
         }
         throw new IOException("the server chose " + what + " algorithm " + chosen
-                + (chosen == 0 ? " (none)" : "") + ", which this connection did not offer");
+                + (chosen == 0 ? " (none)" : "") + ", which this connection did not offer"
+                + (offered.length == 1 && offered[0] == 0 ? " - inside TLS native encryption has "
+                        + "to be asked for with nativeEncryption=requested" : ""));
     }
 
     private static void header(WireBuffer out, int length, int services) {

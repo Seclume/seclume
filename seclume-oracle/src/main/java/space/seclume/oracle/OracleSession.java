@@ -918,6 +918,16 @@ public final class OracleSession implements AutoCloseable {
                     session.openSessionThrough();
                 }
                 loggedIn = true;
+                if (channel.tlsDescription() == null) {
+                    // Oracle's own encryption does not say who the server is; without it there
+                    // is not even that.
+                    String peer = settings.host() + ":" + settings.port();
+                    if (channel.nativeEncryption() != null) {
+                        space.seclume.inventory.CryptoInventory.unauthenticated(peer, "oracle native");
+                    } else {
+                        space.seclume.inventory.CryptoInventory.unencrypted(peer, "oracle");
+                    }
+                }
                 return session;
             } finally {
                 space.seclume.jfr.Observed.endLogin(event, "oracle",

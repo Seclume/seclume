@@ -84,7 +84,7 @@ class LoginFailureWipeTest {
     void aSwitchToKerberosWithoutATicketIsRefusedAsALoginFailure() throws Exception {
         long open = SecretScope.open();
         try (FakeMySqlServer server = new FakeMySqlServer(USER, PASSWORD)) {
-            server.switchToKerberos().start();
+            server.switchToKerberos("mariadb/127.0.0.1@TEST.REALM").start();
             SQLException refused = assertThrows(SQLException.class,
                     () -> MySession.open(settings(server, NoSecretProvider.INSTANCE)).close());
             assertEquals("28000", refused.getSQLState(), refused.getMessage());
@@ -113,6 +113,43 @@ class LoginFailureWipeTest {
             assertFalse(server.kerberosAnswered(), "something was sent after the switch");
         }
         assertEquals(open, SecretScope.open());
+    }
+
+    /** "The password itself" is caching_sha2_password's question: asked of another plugin it is none. */
+    @Test
+    void anotherPluginsLoginIsNotAskedForThePasswordItself() throws Exception {
+        try (FakeMySqlServer server = new FakeMySqlServer(USER, PASSWORD)) {
+            server.offerPublicKeyUnasked(new byte[] {0x04}).start();     // "full authentication"
+            SQLException refused = assertThrows(SQLException.class,
+                    () -> MySession.open(settings(server)).close());
+            assertEquals("28000", refused.getSQLState(), refused.getMessage());
+            assertTrue(refused.getMessage().contains("did not ask for"), refused.getMessage());
+            server.awaitDone();
+            assertEquals(null, server.answerToUnaskedKey(), "something was sent after it");
+        }
+    }
+
+    /** A greeting comes in the clear and from anybody: announced as 2 MiB it is not waited for. */
+    @Test
+    void aGreetingOfTwoMebibytesIsRefusedFromItsHeader() throws Exception {
+        try (java.net.ServerSocket listener = new java.net.ServerSocket(0, 1,
+                java.net.InetAddress.getLoopbackAddress())) {
+            Thread.ofPlatform().daemon().start(() -> {
+                try (java.net.Socket socket = listener.accept()) {
+                    socket.getOutputStream().write(new byte[] {0, 0, 0x20, 0});
+                    socket.getInputStream().read();
+                } catch (java.io.IOException gone) {
+                    // the client gave up
+                }
+            });
+            long begun = System.nanoTime();
+            SQLException refused = assertThrows(SQLException.class, () -> MySession.open(
+                    new MySession.Settings("127.0.0.1", listener.getLocalPort(), "testdb", USER,
+                            secret())).close());
+            assertTrue(System.nanoTime() - begun < 5_000_000_000L, "it was waited for");
+            assertTrue(String.valueOf(refused.getCause()).contains("before the login is done"),
+                    refused + " / " + refused.getCause());
+        }
     }
 
     /**

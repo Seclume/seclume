@@ -711,6 +711,22 @@ public final class TdsChannel implements AutoCloseable {
         return in;
     }
 
+    /**
+     * How long a message may be while nobody has logged in: 64 KiB for the PRELOGIN answer, which
+     * comes in the clear, 4 MiB for the login's own - with the state of a session to recover it
+     * is about a megabyte. A message ends with the packet that says so, and without a limit
+     * whoever answers on the port decides how much memory it takes.
+     */
+    static final int PRELOGIN_MOST = 64 * 1024;
+    static final int LOGIN_MOST = 4 * 1024 * 1024;
+
+    private int most = Integer.MAX_VALUE;
+
+    /** From here on a message longer than {@code bytes} is refused. */
+    void expectAtMost(int bytes) {
+        most = bytes;
+    }
+
     /** Append one payload without shifting the packets already read after it. */
     private void readPacket() throws IOException {
         fillPacket(Tds.HEADER_SIZE);
@@ -720,6 +736,10 @@ public final class TdsChannel implements AutoCloseable {
                 | (packets.getByte(packetPosition + 3) & 0xff);
         if (length < Tds.HEADER_SIZE) {
             throw new IOException("the server announced a packet of " + length + " bytes");
+        }
+        if (messageLength + length - Tds.HEADER_SIZE > most) {
+            throw new IOException("the server's answer is longer than the " + most
+                    + " bytes one can have before the login is done");
         }
         fillPacket(length);
         in.position(messageLength);

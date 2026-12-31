@@ -1750,6 +1750,44 @@ See the follow-up below for the status of the separate pull requests.
   multiple reports mapped to one cell, a passing report could hide another report's failure.
   The tests cover an empty class and two reports in different packages for the same cell.
 
+## Reviews of 31 December 2026
+
+Three reviews by others, each with its own question - the logins as a server or somebody in the middle sees them, what is
+reachable before a login, and how the settings work together - and one of the whole tree that came with failing tests. In
+this repository they named 39 places. Each was reproduced or read to its end before it was changed. All are in one pull
+request with the parts the drivers' largest classes were split into.
+
+**Severity** is what it takes and what it gives: *high* is a credential for somebody on the network path.
+
+| # | Component | Finding | Severity |
+|---|---|---|---|
+| 1 | SQL Server | Bytes in the clear between the greeting and TLS counted as the answer to the login (SECLUME-2026-007). | high |
+| 2 | PostgreSQL, MariaDB | A server could turn a password login into a Kerberos login (SECLUME-2026-008). | high |
+| 5 | Drivers, trust | Cancel requests of PostgreSQL and MySQL did not know the connection's pin or CA. `tlsPin` with `tls=prefer` compared nothing with a server that offers no TLS. | medium |
+| 6 | Starter, data sources | A secret provider set beside `authentication=kerberos` replaced it without a word; one set for a token login sent the token as a password. | medium |
+| 7 | JDBC URLs | One option in two spellings, in the URL and in the Properties: which won depended on the spelling. | medium |
+| 8 | MySQL | The full password exchange for a plugin that has none. | medium |
+| 9 | Oracle | Native Network Encryption was offered inside TLS too, where its key exchange adds a decoder and no protection. | low |
+| 10 | SQL Server, MySQL | A length field before the login decided how much was allocated, up to 16 MiB. | low |
+| 11 | SPIFFE | Data ahead of the answer's headers. | low |
+| 12 | RDS IAM | A token was made for a provider under another one, and sent to that. The connection's address did not reach the providers of SQL Server and Oracle. | medium |
+| 13 | TLS | `seclume.tls.tls12=false` had no effect on SQL Server's `tds=7.4`. | low |
+| 14 | Starter | `client-auth` without a bundle asked nobody for a certificate. An empty inventory passed the crypto policy without a word, and so did a database connection without TLS. | medium |
+| 15 | Heap dump redaction | The JVM's own dump, where no path is set, was not found. | medium |
+| 16 | `Retry` | After a rollback that was not confirmed, auto-commit was turned back on - which commits - and the work ran again. | high (data) |
+| 17 | Starter | `@SeclumeTransactionRetry` repeated a method whose transaction had committed. | high (data) |
+| 18 | `ReadWriteSplit` | With `synchronous_commit=off` the position asked for could be the one before the write, and the replica's older rows were returned; a rest of the time below a millisecond meant no limit on MySQL. | medium (data) |
+| 19 | R2DBC | A commit that was done could be reported as failed. `rowsUpdated` of a statement that returns rows was wrong, and a result could be taken twice. | medium (data) |
+| 20 | Pool | A connection adopted during the shutdown could be left open, and a statement kept over the end of a borrow could close one of the next borrower. | medium |
+
+**Left as it is.** MySQL's connection id and server version come from the greeting, which is in the clear by the protocol.
+Somebody in the middle can change them. The id names the connection a cancel request ends, on a server that asks for the login
+again, and proxies hand out numbers of their own, so a comparison after TLS would refuse those that are right. What is left is
+a cancel that does not arrive.
+
+**How it was checked.** Findings 1 to 3 against real servers through a proxy that did what the finding says: the released
+driver followed, this one refuses. The login suites and all others ran against PostgreSQL, MySQL, SQL Server and Oracle.
+
 ## The next review
 
 ### Follow-up to rounds 25 and 26, 28 December 2026

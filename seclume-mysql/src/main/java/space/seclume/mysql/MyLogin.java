@@ -77,6 +77,7 @@ final class MyLogin {
             // The scramble is needed until the end of the login: a plugin
             // switch sends a new one, the old holds until then.
             MemorySegment scramble = arena.allocate(NativePassword.SCRAMBLE_LENGTH);
+            channel.login(true);
             Handshake greeting = readHandshake(channel, scramble);
 
             int wanted = MyCapabilities.CLIENT_DEFAULTS;
@@ -123,6 +124,7 @@ final class MyLogin {
                 session = new MySession(channel, clientCapabilities, greeting.version(),
                         greeting.connectionId(), plugin);
                 new MyLogin(session, channel).finishAuthentication(settings, plugin, scramble, arena);
+                channel.login(false);
                 session.setResultLimit(settings.resultLimit());
                 loggedIn = true;
                 return session;
@@ -656,13 +658,22 @@ final class MyLogin {
     private String handleAuthMoreData(Settings settings, String plugin, MemorySegment scramble,
                                       WireBuffer in, Arena arena)
             throws SQLException, IOException {
+        if (!"caching_sha2_password".equals(plugin) && !"sha256_password".equals(plugin)) {
+            // Only these two go on after their answer. Asked for "the password itself" under
+            // another plugin's name, the client sent it - past a caching_sha2_password that
+            // disabledAuthenticationPlugins excludes.
+            throw new java.sql.SQLInvalidAuthorizationSpecException("the server sent "
+                    + "authentication data the driver did not ask for, to a login by " + plugin
+                    + ", which ends with one answer; nothing was sent", "28000");
+        }
         int marker = in.getByte(in.position()) & 0xff;
         if (marker == CachingSha2Password.FAST_AUTH_SUCCESS && in.remaining() == 1) {
             // The server knows the user; the OK packet follows right away.
             channel.endPacket();
             return plugin;
         }
-        if (marker == CachingSha2Password.FULL_AUTH_REQUIRED && in.remaining() == 1) {
+        if (marker == CachingSha2Password.FULL_AUTH_REQUIRED && in.remaining() == 1
+                && "caching_sha2_password".equals(plugin)) {
             channel.endPacket();
             if (channel.isEncrypted()) {
                 // Inside TLS the password travels as it is - that is what the

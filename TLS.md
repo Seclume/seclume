@@ -170,7 +170,8 @@ the one way to reach it, at the cost of the password passing through the heap.
 server chooses, with the checks against weak and malicious parameters that Logjam and the
 small-subgroup attacks made necessary - a field of known mistakes, for servers old or unusual
 enough to offer DHE and no ECDHE. Such a server is reached with `tlsStack=jsse` as well.
-`-Dseclume.tls.tls12=false` keeps the own stack to TLS 1.3.
+`-Dseclume.tls.tls12=false` keeps the own stack to TLS 1.3. SQL Server's `tds=7.4` is TLS 1.2 by
+its protocol and refused then; `tds=8.0` is TLS 1.3.
 A TLS 1.2 server without the extended master secret - Oracle 18c and 21c among them - is
 accepted, and the master secret derived as RFC 5246 does: what RFC 7627 closes is the triple
 handshake, which needs resumption or renegotiation, and the own stack does neither.

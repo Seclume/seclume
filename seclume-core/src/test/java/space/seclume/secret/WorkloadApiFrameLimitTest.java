@@ -55,6 +55,36 @@ class WorkloadApiFrameLimitTest {
         }
     }
 
+    /** An answer begins with its headers; data without them was read as one. */
+    @Test
+    void dataBeforeTheHeadersIsRefused() throws Exception {
+        Path directory = Files.createTempDirectory("seclume-no-headers");
+        Path socket = directory.resolve("agent.sock");
+        try (ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            server.bind(UnixDomainSocketAddress.of(socket));
+            Thread.ofVirtual().start(() -> {
+                try (SocketChannel client = server.accept()) {
+                    client.read(ByteBuffer.allocate(24));             // the preface
+                    // DATA on stream 1 with an empty message in it.
+                    client.write(ByteBuffer.wrap(new byte[] {
+                        0, 0, 5, 0x00, 0x01, 0, 0, 0, 1, 0, 0, 0, 0, 0}));
+                    while (client.read(ByteBuffer.allocate(1024)) >= 0) {
+                        // until the client goes
+                    }
+                } catch (IOException gone) {
+                    // the client gave up
+                }
+            });
+            SpiffeWorkloadApi api = new SpiffeWorkloadApi(socket, 10_000);
+            IOException refused = assertThrows(IOException.class, api::fetchX509Svid);
+            assertTrue(String.valueOf(refused.getMessage()).contains("before the headers"),
+                    refused.toString());
+        } finally {
+            Files.deleteIfExists(socket);
+            Files.deleteIfExists(directory);
+        }
+    }
+
     /** A frame of exactly 16 KiB is HTTP/2's default and is read - an unknown type, then ignored. */
     @Test
     void aFrameOfExactly16KibIsRead() throws Exception {

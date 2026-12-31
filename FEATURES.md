@@ -205,7 +205,7 @@ process cannot start processes ([CONFIGURATION.md](CONFIGURATION.md)). On a Linu
 
   | Value | What happens |
   |---|---|
-  | `accepted` (default) | As Oracle's own client: negotiated when the server asks for it, otherwise nothing changes, not even a round trip |
+  | `accepted` (default) | As Oracle's own client: negotiated when the server asks for it, otherwise nothing changes, not even a round trip. Inside TLS it is not negotiated: name `requested` for a server that wants both |
   | `requested` | Offered in the CONNECT; used when the server agrees |
   | `required` | Offered, and the connection refused without it. A server left at Oracle's defaults agrees, so this encrypts without anyone touching the server |
   | `off` | Never; a server that requires it is refused before the login, saying why |

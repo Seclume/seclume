@@ -1250,13 +1250,18 @@ public final class NsChannel implements AutoCloseable {
     public String negotiate(AdvancedNegotiation.Mode mode, String authService)
             throws IOException {
         boolean wanted = AdvancedNegotiation.wanted(acceptFlags0, acceptFlags1);
+        // By default the server decides whether there is native encryption. Inside TLS it does
+        // not: nothing of it is offered, so no key exchange over a group of the server's
+        // choosing runs ahead of the login.
+        AdvancedNegotiation.Mode offer = mode == AdvancedNegotiation.Mode.ACCEPTED && tls != null
+                ? AdvancedNegotiation.Mode.OFF : mode;
         if (authService != null) {
             if (!wanted) {
                 throw new IOException("the server does not negotiate, and Oracle's " + authService
                         + " login runs inside the negotiation - is "
                         + "SQLNET.AUTHENTICATION_SERVICES set to " + authService + " on it?");
             }
-            nativeEncryption = AdvancedNegotiation.negotiate(this, mode, authService);
+            nativeEncryption = AdvancedNegotiation.negotiate(this, offer, authService);
             return nativeEncryption == null ? null : nativeEncryption.description();
         }
         if (mode == AdvancedNegotiation.Mode.OFF) {
@@ -1274,7 +1279,7 @@ public final class NsChannel implements AutoCloseable {
             }
             return null;
         }
-        nativeEncryption = AdvancedNegotiation.negotiate(this, mode, null);
+        nativeEncryption = AdvancedNegotiation.negotiate(this, offer, null);
         return nativeEncryption == null ? null : nativeEncryption.description();
     }
 

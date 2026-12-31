@@ -109,7 +109,17 @@ public final class OraDataSource implements DataSource, ExpiringCredentials {
 
     /** The provider directly, when the application builds it itself. */
     public void setSecretProvider(SecretProvider secret) {
+        if (space.seclume.oracle.OracleOsLogin.of(this.secret) != null) {
+            throw new IllegalStateException("the URL asks for a login by the operating system "
+                    + "(authentication=kerberos or nts), which takes no secret provider - with one "
+                    + "it would log in by password instead. Leave one of the two out");
+        }
         this.secret = secret;
+    }
+
+    /** Whether the URL asks for a login by the process's Kerberos ticket or Windows session. */
+    public boolean isIntegratedLogin() {
+        return space.seclume.oracle.OracleOsLogin.of(secret) != null;
     }
 
     /**

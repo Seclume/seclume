@@ -566,7 +566,18 @@ public final class SecretProviders {
      * without the two sets of settings getting in each other's way.
      */
     static Map<String, String> nested(Map<String, String> settings, String prefix) {
-        return space.seclume.internal.UrlOptions.nested(settings, prefix);
+        Map<String, String> inner = space.seclume.internal.UrlOptions.nested(settings, prefix);
+        String kind = value(inner, "provider");
+        if (kind != null && kind.replace("-", "").equalsIgnoreCase("rdsiam")
+                && !Boolean.getBoolean(RDS_IAM_OTHER_HOST_PROPERTY)) {
+            // A Vault's token, a share, a key: none of them is an RDS database's password, and
+            // that is what this would send there.
+            throw new IllegalArgumentException(prefix + "provider=" + kind + " would send an RDS "
+                    + "login token, the password of a database, to something that is none. "
+                    + "Name another provider under " + prefix + ", or start the JVM with -D"
+                    + RDS_IAM_OTHER_HOST_PROPERTY + "=true");
+        }
+        return inner;
     }
 
     /**
