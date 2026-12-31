@@ -2,7 +2,6 @@ package space.seclume.postgresql;
 
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
-import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
 import java.util.ArrayList;
@@ -10,14 +9,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import space.seclume.postgresql.auth.Md5Password;
 import space.seclume.postgresql.auth.ScramSha256;
 import space.seclume.postgresql.wire.PgChannel;
 import space.seclume.internal.WireBuffer;
 import space.seclume.internal.jdbc.HostList;
 import space.seclume.internal.jdbc.TlsMode;
 import space.seclume.internal.jdbc.ResultLimit;
-import space.seclume.secret.NoSecretProvider;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretScope;
 
@@ -352,7 +349,7 @@ public final class PgSession implements AutoCloseable {
     private final Map<String, String> parameters = new HashMap<>();
     /** PostgreSQL reports a couple of dozen; a server reporting thousands is not one. */
     static final int MAX_PARAMETERS = 256;
-    private List<Field> fields = List.of();
+    List<Field> fields = List.of();
 
     /**
      * The one row window of this session, plus its index arrays.
@@ -418,7 +415,7 @@ public final class PgSession implements AutoCloseable {
             flushPending();
         }
     }
-    private String lastCommandTag = "";
+    String lastCommandTag = "";
     /** The tag of a batch's last row, as it came, and as a text. */
     private MemorySegment tagSent = MemorySegment.NULL;
     private String tagRead;
@@ -638,17 +635,20 @@ public final class PgSession implements AutoCloseable {
         // stands rather than in the settings record.
         channel.recordFlight(space.seclume.internal.FlightRecorder.from(null));
         try {
-            session.negotiateTls(channel, settings);
+            PgLogin.negotiateTls(channel, settings);
             // The login alone, timed apart from the connect and the handshake:
             // a slow one here is the directory behind the database and nothing
             // this process did. See SeclumeEvents.Authentication.
             space.seclume.jfr.SeclumeEvents.Authentication login =
                     space.seclume.jfr.Observed.beginLogin();
+            PgLogin exchange = new PgLogin(session, channel);
             boolean loggedIn = false;
             try {
-                session.startup(settings);
+                exchange.startup(settings);
                 loggedIn = true;
             } finally {
+                session.authenticationMethod = exchange.authenticationMethod();
+                session.channelBinding = exchange.channelBinding();
                 space.seclume.jfr.Observed.endLogin(login, "postgresql",
                         settings.host() + ":" + settings.port(),
                         session.authenticationMethod(), loggedIn);
@@ -657,46 +657,6 @@ public final class PgSession implements AutoCloseable {
         } catch (SQLException | RuntimeException e) {
             channel.close();
             throw e;
-        }
-    }
-
-    /**
-     * Asks for TLS before anything else happens on the connection.
-     *
-     * <p>The order is not ours to choose: the login has to travel inside TLS,
-     * so the switch happens before the startup message and after nothing.
-     */
-    private void negotiateTls(PgChannel channel, Settings settings) throws SQLException {
-        TlsMode mode = settings.tls();
-        if (mode == TlsMode.OFF) {
-            return;
-        }
-        try {
-            if (settings.directTls()) {
-                // PostgreSQL 17's direct TLS: the handshake at once, no
-                // SSLRequest before it and no round trip for its answer. The
-                // server tells TLS for it from plain text by the ClientHello
-                // and insists on ALPN "postgresql", so nothing else speaking
-                // TLS on the port can be mistaken for it.
-                channel.startTls(settings.host(), settings.port(), mode.verifies(),
-                        settings.tlsStack(), settings.identity(), "postgresql");
-                return;
-            }
-            if (!channel.requestTls()) {
-                if (mode.demands()) {
-                    throw new SQLNonTransientConnectionException(
-                            "the server at " + settings.host() + ":" + settings.port()
-                            + " does not offer TLS, and tls=" + mode.name().toLowerCase()
-                            + " was asked for", "08001");
-                }
-                return;
-            }
-            channel.startTls(settings.host(), settings.port(), mode.verifies(),
-                    settings.tlsStack(), settings.identity());
-        } catch (IOException | WireBuffer.Truncated e) {
-            throw new SQLNonTransientConnectionException(
-                    "TLS to " + settings.host() + ":" + settings.port() + " failed: "
-                    + e.getMessage(), "08001", e);
         }
     }
 
@@ -709,7 +669,6 @@ public final class PgSession implements AutoCloseable {
             return null;
         }
     }
-
 
     /** What TLS this connection uses, or {@code null} without it. */
     public String tlsDescription() {
@@ -740,9 +699,6 @@ public final class PgSession implements AutoCloseable {
         return id;
     }
 
-    /** The user this login went out as: the URL's, or a dynamic secret's own (Vault). */
-    private String loginUser;
-
     /**
      * The protocol carries a statement as a string ended by a zero byte: one
      * inside it would end the statement there and make the rest the next
@@ -765,452 +721,6 @@ public final class PgSession implements AutoCloseable {
         return value;
     }
 
-    private void startup(Settings settings) throws SQLException {
-        // The server does not send the database back among its parameters, so
-        // it is kept here - getCatalog() has to answer with something, and
-        // guessing from the URL in the JDBC layer would be a second source of
-        // truth for the same fact.
-        this.database = settings.database();
-        try {
-            WireBuffer out = channel.beginUntagged();
-            out.putInt(PgProtocol.VERSION_3);
-            loginUser = space.seclume.secret.DynamicUser.loginUser(settings.user(),
-                    settings.secret());
-            out.putCString("user").putCString(startupValue("user", loginUser));
-            out.putCString("database").putCString(startupValue("database", settings.database()));
-            out.putCString("application_name").putCString(startupValue("applicationName", settings.applicationName()));
-            out.putCString("client_encoding").putCString("UTF8");
-            // Dates in ISO, whatever the role or database default: getString
-            // passes the server's text on, and pgjdbc asks for ISO the same
-            // way. Held to it below - see handleAsynchronous.
-            out.putCString("DateStyle").putCString("ISO");
-            if (settings.currentSchema() != null && !settings.currentSchema().isBlank()) {
-                // pgjdbc's currentSchema, sent as it sends it: the search path
-                // from the first statement on, and - being a startup value -
-                // still the session's default after a pool's RESET ALL.
-                out.putCString("search_path").putCString(
-                        startupValue("currentSchema", settings.currentSchema()));
-            }
-            if (settings.options() != null && !settings.options().isBlank()) {
-                // pgjdbc's options: -c name=value settings, applied by the
-                // server as the session's own defaults - a pool's RESET ALL
-                // keeps them. Sent before seclume's own values below, which
-                // the server applies after the options and which so stay as
-                // the driver reads the session.
-                out.putCString("options").putCString(startupValue("options", settings.options()));
-            }
-            if (settings.replication()) {
-                // A walsender for logical replication of this database: simple
-                // queries and the replication commands - see PgReplicationStream.
-                out.putCString("replication").putCString("database");
-            }
-            // The JVM's zone, as pgjdbc sends it: ::date, date_trunc and
-            // timestamptz text then agree with the vendor driver.
-            out.putCString("TimeZone").putCString(sessionTimeZone());
-            // Every digit of a float in text: before PostgreSQL 12 the default
-            // was 15 significant digits, so 1.0/3 came back as
-            // 0.333333333333333 in text and as 0.3333333333333333 in binary.
-            // 3 is what pgjdbc sends; from 12 on any positive value means the
-            // shortest exact form, which is the default there anyway.
-            out.putCString("extra_float_digits").putCString("3");
-            out.putByte((byte) 0);
-            channel.end();
-            channel.flush();
-
-            authenticate(settings);
-            waitForReady();
-        } catch (IOException | WireBuffer.Truncated e) {
-            // 08001: the connection was being established, not lost in the
-            // middle of work. Without a SQLState this failure is invisible to
-            // everything that reacts to one - a host list would not move on to
-            // the next server, which is exactly what a failed startup should
-            // cause it to do.
-            channel.close();
-            throw new SQLNonTransientConnectionException(
-                    "the connection failed during startup: " + e.getMessage(), "08001", e);
-        }
-    }
-
-    /**
-     * Runs the login, whichever method the server demands.
-     *
-     * <p>The {@link SecretScope} wraps the whole procedure: several methods
-     * only need the password in the second step, and every reload would be a
-     * second reach into the secret source.
-     */
-    private void authenticate(Settings settings) throws IOException, SQLException {
-        try {
-            authenticating(settings);
-        } catch (IllegalStateException refused) {
-            // Every refusal SCRAM can raise - a server nonce that is not ours,
-            // an implausible iteration count, a server signature that does not
-            // verify - used to leave here as an IllegalStateException, out of
-            // a method whose signature promises SQLException. That is the
-            // wrong shape for any failure and the wrong shape twice over for
-            // this one: "the server could not prove that it knows the
-            // password" is not a mishap, it is the driver saying the far end
-            // may not be the database. An application catches SQLException;
-            // what went past it here was the one exception it most needed to
-            // see. Found by the login fuzz corpus on 23.09.2026.
-            throw new java.sql.SQLInvalidAuthorizationSpecException(
-                    "the authentication exchange was refused: " + refused.getMessage(),
-                    "28000", refused);
-        }
-    }
-
-    /**
-     * The login, from the startup message to AuthenticationOk. The login ends
-     * at AuthenticationOk and nowhere else - every check hangs on it: the
-     * SCRAM server signature, requireAuth, GSSAPI's mutual authentication. A
-     * second way out - a ReadyForQuery or an error read as the end - is a way
-     * round all of them, and was one (audit, finding 8).
-     */
-    private void authenticating(Settings settings) throws IOException, SQLException {
-        space.seclume.internal.Gssapi.Context gss = null;
-        try (SecretScope secret = SecretScope.fromProvider(settings.secret());
-             ScramSha256 scram = new ScramSha256()) {
-            boolean scramStarted = false;
-            boolean scramServerProved = false;
-            boolean oauthStarted = false;
-            boolean asked = false;
-            // Set once the password itself went out: what the server says after
-            // that may repeat it - "password authentication failed for ..." -
-            // and is masked in native memory before any of it becomes text.
-            boolean passwordSent = false;
-            while (true) {
-                byte tag = channel.nextMessage();
-                WireBuffer in = channel.message();
-                if (passwordSent && (tag == PgProtocol.ERROR_RESPONSE
-                        || tag == PgProtocol.NOTICE_RESPONSE)) {
-                    space.seclume.internal.EchoMask.mask(
-                            in.segment().asSlice(in.position(), in.limit() - in.position()),
-                            in.limit() - in.position(), secret.secret(), secret.length());
-                }
-                if (tag == PgProtocol.ERROR_RESPONSE) {
-                    throw readError();
-                }
-                if (tag != PgProtocol.AUTHENTICATION) {
-                    if (tag == PgProtocol.READY_FOR_QUERY) {
-                        // The login ends with AuthenticationOk and nothing else:
-                        // every check below (requireAuth, SCRAM's server proof,
-                        // Kerberos' mutual authentication) hangs on it.
-                        throw new java.sql.SQLInvalidAuthorizationSpecException(
-                                "the server sent ReadyForQuery before AuthenticationOk - "
-                                + "refused as a server that skipped the login", "28000");
-                    }
-                    // ParameterStatus and friends may already arrive here.
-                    handleAsynchronous(tag);
-                    continue;
-                }
-                int code = in.getInt();
-                boolean kerberos = code == PgProtocol.AUTH_GSS || code == PgProtocol.AUTH_GSS_CONTINUE;
-                if (code != PgProtocol.AUTH_OK && !kerberos
-                        && NoSecretProvider.isNone(settings.secret())) {
-                    throw new java.sql.SQLInvalidAuthorizationSpecException(
-                            "the server asks for a password (authentication request " + code
-                            + "), but this connection has provider=none - it was meant to log "
-                            + "in by client certificate alone. pg_hba.conf has to say 'cert' "
-                            + "for this user and address; nothing was sent", "28000");
-                }
-                switch (code) {
-                    case PgProtocol.AUTH_OK -> {
-                        channel.endMessage();
-                        if (!asked) {
-                            settings.requireAuth().check("none");
-                        }
-                        // An OK is only as good as the exchange before it. A
-                        // server that skips SCRAM's final message never proved
-                        // it knows the password (and skips channel binding with
-                        // it), and one that skips Kerberos's reply never proved
-                        // it is the service the ticket was for. Either would
-                        // otherwise be let in (found in review, 25.09.2026).
-                        if (scramStarted && !scramServerProved) {
-                            throw new java.sql.SQLInvalidAuthorizationSpecException(
-                                    "the server accepted the SCRAM login without its final "
-                                    + "message, so it never proved it knows the password - "
-                                    + "refused as a server that may not be the database",
-                                    "28000");
-                        }
-                        if (gss != null && !gss.complete()) {
-                            throw new java.sql.SQLInvalidAuthorizationSpecException(
-                                    "the server accepted the Kerberos login before mutual "
-                                    + "authentication was complete - refused as a server that "
-                                    + "may not be the service the ticket was for", "28000");
-                        }
-                        if (settings.identity() != null
-                                && NoSecretProvider.isNone(settings.secret())) {
-                            // Nothing was asked and no password exists: the
-                            // certificate is what let this session in. (With
-                            // a password configured, an unasked login is
-                            // trust, whatever certificate went along.)
-                            authenticationMethod = "cert";
-                        }
-                        return;
-                    }
-                    case PgProtocol.AUTH_CLEARTEXT -> {
-                        settings.requireAuth().check("password");
-                        refuseUnlessAuthenticated(settings, "the password itself (password "
-                                + "authentication: pg_hba.conf's password, ldap, pam or radius)");
-                        asked = true;
-                        authenticationMethod = "password";
-                        channel.endMessage();
-                        sendPassword(secret.secret());
-                        passwordSent = true;
-                        // password, ldap, pam, radius - and RDS IAM - are checked
-                        // elsewhere, and that can be slow: see awaitingVerdict.
-                        space.seclume.internal.Transports.awaitingVerdict(channel.transport());
-                    }
-                    case PgProtocol.AUTH_MD5 -> {
-                        settings.requireAuth().check("md5");
-                        // md5(md5(password || user) || salt), for a salt the
-                        // server chose: a server in the middle of unverified
-                        // TLS takes it and guesses against a fast hash.
-                        if (!settings.allowLegacyHashOverUnverifiedTls()) {
-                            refuseUnlessAuthenticated(settings, "md5, whose answer a server in "
-                                    + "the middle can take and guess the password against "
-                                    + "(allowLegacyHashOverUnverifiedTls=true allows it anyway)");
-                        }
-                        asked = true;
-                        authenticationMethod = "md5";
-                        MemorySegment salt = in.slice(in.position(), 4);
-                        sendMd5(loginUser, secret.secret(), salt);
-                        channel.endMessage();
-                    }
-                    case PgProtocol.AUTH_SASL -> {
-                        String mechanism = chooseMechanism(in, scram, settings);
-                        settings.requireAuth().check(OAUTHBEARER.equals(mechanism) ? "oauth"
-                                : "scram-sha-256");
-                        asked = true;
-                        authenticationMethod = mechanism.toLowerCase(java.util.Locale.ROOT);
-                        channel.endMessage();
-                        if (OAUTHBEARER.equals(mechanism)) {
-                            sendBearerToken(secret);
-                            oauthStarted = true;
-                        } else {
-                            startScram(scram, mechanism);
-                            scramStarted = true;
-                        }
-                    }
-                    case PgProtocol.AUTH_SASL_CONTINUE -> {
-                        if (oauthStarted) {
-                            // The token was refused; the server says why in
-                            // JSON (RFC 7628) and waits for the one-byte
-                            // acknowledgement before it sends the error.
-                            channel.endMessage();
-                            WireBuffer out = channel.begin(PgProtocol.PASSWORD);
-                            out.putByte((byte) 0x01);
-                            channel.end();
-                            channel.flush();
-                            continue;
-                        }
-                        if (!scramStarted) {
-                            throw protocolError("the server continued a SASL exchange "
-                                    + "that never started");
-                        }
-                        continueScram(scram, secret.secret());
-                    }
-                    case PgProtocol.AUTH_SASL_FINAL -> {
-                        if (!scramStarted) {
-                            throw protocolError("the server finished a SASL exchange that "
-                                    + "was not SCRAM");
-                        }
-                        int length = channel.messageRemaining();
-                        scram.verifyServerFinal(in.segment(), in.position(), length);
-                        scramServerProved = true;
-                        channel.endMessage();
-                    }
-                    case PgProtocol.AUTH_GSS -> {
-                        // Kerberos: the ticket is the operating system's, in its
-                        // credential cache - nothing secret passes through here.
-                        channel.endMessage();
-                        settings.requireAuth().check("gss");
-                        asked = true;
-                        if (!space.seclume.internal.Gssapi.available()) {
-                            throw new SQLException("this server asks for Kerberos (GSSAPI), "
-                                    + "which seclume speaks through the system's GSSAPI library "
-                                    + "on Linux (libgssapi_krb5) and through SSPI on Windows - "
-                                    + "neither is there on this platform", "28000");
-                        }
-                        authenticationMethod = "gss";
-                        gss = kerberos(space.seclume.internal.Gssapi.initiate("postgres",
-                                settings.host()), null, 0, 0);
-                    }
-                    case PgProtocol.AUTH_GSS_CONTINUE -> {
-                        if (gss == null) {
-                            throw protocolError("the server continued a GSSAPI exchange "
-                                    + "that never started");
-                        }
-                        kerberos(gss, in.segment(), in.position(), channel.messageRemaining());
-                        channel.endMessage();
-                    }
-                    case PgProtocol.AUTH_SSPI, PgProtocol.AUTH_KERBEROS_V5 -> {
-                        if (code == PgProtocol.AUTH_SSPI) {
-                            settings.requireAuth().check("sspi");
-                        }
-                        throw new SQLException(
-                                    "this server asks for " + (code == PgProtocol.AUTH_SSPI
-                                    ? "SSPI" : "Kerberos V5 (the pre-GSSAPI kind)")
-                                    + " authentication, which seclume does not speak - "
-                                    + "GSSAPI ('gss' in pg_hba.conf) it does", "28000");
-                    }
-                    default -> throw new SQLException(
-                            "unknown authentication request " + code, "28000");
-                }
-            }
-        } catch (IllegalStateException kerberosRefused) {
-            if (gss == null) {
-                throw kerberosRefused;
-            }
-            throw new java.sql.SQLInvalidAuthorizationSpecException("the Kerberos login did "
-                    + "not succeed: " + kerberosRefused.getMessage(), "28000", kerberosRefused);
-        } finally {
-            if (gss != null) {
-                gss.close();
-            }
-        }
-    }
-
-    /** One GSSAPI step: the server's token in, ours out - when there is one to send. */
-    private space.seclume.internal.Gssapi.Context kerberos(
-            space.seclume.internal.Gssapi.Context gss, MemorySegment token, long at, int length)
-            throws IOException {
-        byte[] next = gss.step(token, at, length);
-        if (next.length > 0) {
-            WireBuffer out = channel.begin(PgProtocol.PASSWORD);
-            out.putBytes(MemorySegment.ofArray(next), 0, next.length);
-            channel.end();
-            channel.flush();
-        }
-        return gss;
-    }
-
-    /**
-     * A credential that works for whoever receives it - the password itself -
-     * goes only to a server that has proved who it is: tls=verify-full, or
-     * the pinned key. Under the default tls=prefer, TLS that checks nothing,
-     * a server in the middle asked for the password and got it; so did one
-     * that answered the SSLRequest with "no".
-     */
-    private void refuseUnlessAuthenticated(Settings settings, String what)
-            throws java.sql.SQLInvalidAuthorizationSpecException {
-        boolean encrypted = channel.tlsDescription() != null;
-        if (encrypted && (settings.tls().verifies()
-                || space.seclume.internal.TrustChoice.pinned())) {
-            return;
-        }
-        throw new java.sql.SQLInvalidAuthorizationSpecException(
-                "the server asks for " + what + ", which may only go to a server whose "
-                + "certificate was checked - this connection "
-                + (encrypted ? "does not check it (tls=" + settings.tls().name()
-                        .toLowerCase(java.util.Locale.ROOT).replace('_', '-') + ")"
-                    : "is not encrypted")
-                + ". Use tls=verify-full (with tlsRootCert for your own CA) or tlsPin, or have "
-                + "the server ask for scram-sha-256; nothing was sent", "28000");
-    }
-
-    private void sendPassword(MemorySegment password) throws IOException {
-        WireBuffer out = channel.begin(PgProtocol.PASSWORD);
-        out.putBytes(password);
-        out.putByte((byte) 0);
-        channel.end();
-        channel.flush();
-    }
-
-    private void sendMd5(String user, MemorySegment password, MemorySegment salt)
-            throws IOException {
-        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
-            byte[] userBytes = user.getBytes(StandardCharsets.UTF_8); // seclume-allow: the user name is configuration, not a secret
-            MemorySegment userSegment = arena.allocate(userBytes.length);
-            MemorySegment.copy(MemorySegment.ofArray(userBytes), 0, userSegment, 0,
-                    userBytes.length);
-            MemorySegment response = arena.allocate(Md5Password.RESPONSE_LENGTH);
-            try {
-                int length = Md5Password.response(password, userSegment, salt, response);
-                WireBuffer out = channel.begin(PgProtocol.PASSWORD);
-                out.putBytes(response, 0, length);
-                channel.end();
-                channel.flush();
-            } finally {
-                response.fill((byte) 0);
-            }
-        }
-    }
-
-    /**
-     * Picks the mechanism and tells the exchange what to say about channel
-     * binding.
-     *
-     * <p>Three cases, and the middle one is the interesting one:
-     *
-     * <ul>
-     *   <li>encrypted and PLUS offered - bind to this connection's
-     *       certificate;</li>
-     *   <li>encrypted and PLUS <b>not</b> offered - plain SCRAM, but the GS2
-     *       header says {@code y}: „I can do this, you did not offer it". A
-     *       server that can do it sees the contradiction and refuses, which is
-     *       what catches somebody who stripped the PLUS from the list on the
-     *       way;</li>
-     *   <li>not encrypted - {@code n}, because there is nothing to bind
-     *       to.</li>
-     * </ul>
-     */
-    private String chooseMechanism(WireBuffer in, ScramSha256 scram, Settings settings)
-            throws SQLException {
-        List<String> mechanisms = new ArrayList<>();
-        while (channel.messageRemaining() > 0) {
-            int length = in.cStringLength();
-            if (length == 0) {
-                break;
-            }
-            mechanisms.add(in.readCString());
-        }
-        if (!mechanisms.contains("SCRAM-SHA-256")
-                && !mechanisms.contains("SCRAM-SHA-256-PLUS")) {
-            if (mechanisms.contains(OAUTHBEARER)) {
-                // A bearer token works for whoever holds it, and unlike SCRAM
-                // nothing in it is bound to this connection - so it goes only
-                // to a server that has proved who it is: verify-full, or the
-                // pinned key. tls=require encrypts but would hand the token to
-                // anybody in the middle (found in review, 25.09.2026).
-                boolean authenticated = channel.tlsDescription() != null
-                        && (settings.tls() == TlsMode.VERIFY_FULL
-                            || space.seclume.internal.TrustChoice.pinned());
-                if (!authenticated) {
-                    throw new java.sql.SQLInvalidAuthorizationSpecException(
-                            "the server asks for an OAuth token (OAUTHBEARER), which may only "
-                            + "go to a server whose certificate was checked - this connection "
-                            + (channel.tlsDescription() == null ? "is not encrypted"
-                               : "does not check it (tls=" + settings.tls().name()
-                                 .toLowerCase(java.util.Locale.ROOT).replace('_', '-') + ")")
-                            + ". Use tls=verify-full or tlsPin; nothing was sent", "28000");
-                }
-                return OAUTHBEARER;
-            }
-            throw new SQLException(
-                    "the server offers " + mechanisms + ", but seclume speaks SCRAM-SHA-256, "
-                    + "SCRAM-SHA-256-PLUS and OAUTHBEARER", "28000");
-        }
-        if (channel.tlsDescription() == null) {
-            return "SCRAM-SHA-256";
-        }
-        if (!mechanisms.contains("SCRAM-SHA-256-PLUS")) {
-            scram.channelBindingNotOffered();
-            return "SCRAM-SHA-256";
-        }
-        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
-            MemorySegment fingerprint =
-                    arena.allocate(space.seclume.internal.ChannelBinding.MAX_LENGTH);
-            int length = space.seclume.internal.ChannelBinding.endPoint(
-                    channel.peerCertificate(), fingerprint);
-            scram.useChannelBinding(fingerprint, length);
-            return "SCRAM-SHA-256-PLUS";
-        } catch (IOException | IllegalArgumentException e) {
-            throw new SQLException(
-                    "the server offers channel binding, but seclume cannot compute it for "
-                    + "this connection: " + e.getMessage(), "28000", e);
-        }
-    }
-
     /**
      * What the login said about channel binding - {@code used},
      * {@code supported-not-offered} or {@code not-possible}.
@@ -1223,81 +733,6 @@ public final class PgSession implements AutoCloseable {
     }
 
     private ScramSha256.Binding channelBinding = ScramSha256.Binding.NOT_POSSIBLE;
-
-    /** PostgreSQL 18's OAuth login (SASL, RFC 7628). */
-    private static final String OAUTHBEARER = "OAUTHBEARER";
-    private static final String BEARER_PREFIX = "n,,auth=Bearer ";
-
-    /**
-     * The OAUTHBEARER client response: {@code n,,^Aauth=Bearer <token>^A^A}.
-     * The token is the provider's secret - an Azure managed identity's, the
-     * GCP metadata server's, a file's - and goes from its scope straight into
-     * the send buffer, as a password does.
-     */
-    private void sendBearerToken(SecretScope token) throws IOException {
-        WireBuffer out = channel.begin(PgProtocol.PASSWORD);
-        out.putCString(OAUTHBEARER);
-        out.putInt(BEARER_PREFIX.length() + token.length() + 2);
-        for (int i = 0; i < BEARER_PREFIX.length(); i++) {
-            out.putByte((byte) BEARER_PREFIX.charAt(i));
-        }
-        out.putBytes(token.secret(), 0, token.length());
-        out.putByte((byte) 0x01);
-        out.putByte((byte) 0x01);
-        channel.end();
-        channel.flush();
-    }
-
-    private void startScram(ScramSha256 scram, String mechanism) throws IOException {
-        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
-            MemorySegment first = arena.allocate(256);
-            int length = scram.clientFirst(first);
-            this.channelBinding = scram.binding();
-            WireBuffer out = channel.begin(PgProtocol.PASSWORD);
-            out.putCString(mechanism);
-            out.putInt(length);
-            out.putBytes(first, 0, length);
-            channel.end();
-            channel.flush();
-        }
-    }
-
-    private void continueScram(ScramSha256 scram, MemorySegment password)
-            throws IOException {
-        WireBuffer in = channel.message();
-        int length = channel.messageRemaining();
-        scram.serverFirst(in.segment(), in.position(), length);
-        channel.endMessage();
-
-        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
-            MemorySegment message = arena.allocate(512);
-            try {
-                int written = scram.clientFinal(message, password);
-                WireBuffer out = channel.begin(PgProtocol.PASSWORD);
-                out.putBytes(message, 0, written);
-                channel.end();
-                channel.flush();
-            } finally {
-                message.fill((byte) 0);
-            }
-        }
-    }
-
-    /** Reads up to the ReadyForQuery - after that the session is usable. */
-    private void waitForReady() throws IOException, SQLException {
-        while (true) {
-            byte tag = channel.nextMessage();
-            if (tag == PgProtocol.READY_FOR_QUERY) {
-                ready();
-                channel.endMessage();
-                return;
-            }
-            if (tag == PgProtocol.ERROR_RESPONSE) {
-                throw readError();
-            }
-            handleAsynchronous(tag);
-        }
-    }
 
     /**
      * Runs a statement in the simple protocol.
@@ -1464,7 +899,7 @@ public final class PgSession implements AutoCloseable {
     }
 
     /** Ends a COPY the server has started and this side has nothing for. */
-    private void refuseCopy(String why) throws IOException {
+    void refuseCopy(String why) throws IOException {
         WireBuffer fail = channel.begin(PgProtocol.COPY_FAIL);
         fail.putCString(why);
         channel.end();
@@ -1497,20 +932,6 @@ public final class PgSession implements AutoCloseable {
         return null;
     }
 
-    /** What stopped the caller's stream, once the server's answer has been read to its end. */
-    private static SQLException streamFailed(String doing, Throwable failed) {
-        if (failed instanceof RuntimeException own) {
-            throw own;                      // the caller's, and the session is in step
-        }
-        if (failed instanceof Error own) {
-            throw own;
-        }
-        return new SQLException(doing + failed.getMessage(), "58030", failed);
-    }
-
-    /** How much of the caller's stream goes into one CopyData message. */
-    private static final int COPY_CHUNK = 64 * 1024;
-
     /**
      * {@code COPY ... FROM STDIN}: the rows come from {@code data}, as the
      * statement's format says (text, csv or binary), streamed in chunks - the
@@ -1523,113 +944,17 @@ public final class PgSession implements AutoCloseable {
      * @return the rows the server says it copied
      */
     public long copyIn(String sql, java.io.InputStream data) throws SQLException {
-        noNul(sql);
-        flushPipeline();
-        Throwable reading = null;
-        try {
-            // What waits is settled first, in a round trip of its own: behind a setting that
-            // failed, the COPY would still run and wait for data nobody sends.
-            flushPending();
-            WireBuffer out = command(PgProtocol.QUERY);
-            out.putCString(sql);
-            channel.end();
-            channel.flush();
-            fields = List.of();
-            SQLException failure = null;
-            while (true) {
-                byte tag = channel.nextMessage();
-                switch (tag) {
-                    case PgProtocol.COPY_IN_RESPONSE -> {
-                        channel.endMessage();
-                        reading = streamIn(data);
-                    }
-                    case PgProtocol.COPY_OUT_RESPONSE -> {
-                        // Thrown here, the rows the server streams next were read by
-                        // whoever called next (review, 15.12.2026): they are read to the
-                        // end and dropped, and the failure is thrown at ReadyForQuery.
-                        channel.endMessage();
-                        if (failure == null) {
-                            failure = new SQLException("copyIn was given a COPY ... TO "
-                                    + "statement - use copyOut", "42601");
-                        }
-                    }
-                    case PgProtocol.COPY_DATA, PgProtocol.COPY_DONE -> channel.endMessage();
-                    case PgProtocol.COPY_BOTH_RESPONSE -> throw unaskedCopyBoth();
-                    case PgProtocol.COMMAND_COMPLETE -> {
-                        lastCommandTag = commandComplete();
-                        channel.endMessage();
-                    }
-                    case PgProtocol.ERROR_RESPONSE -> {
-                        SQLException error = readError();
-                        if (failure == null) {
-                            failure = error;
-                        }
-                    }
-                    case PgProtocol.READY_FOR_QUERY -> {
-                        ready();
-                        channel.endMessage();
-                        settleParses();
-                        if (reading != null) {
-                            throw streamFailed("reading the data for COPY failed - nothing "
-                                    + "was copied: ", reading);
-                        }
-                        if (failure != null) {
-                            throw failure;
-                        }
-                        return copiedRows();
-                    }
-                    default -> handleAsynchronous(tag);
-                }
-            }
-        } catch (IOException | WireBuffer.Truncated e) {
-            throw brokenConnection("the connection broke during COPY", e);
-        }
+        return new PgCopy(this, channel).copyIn(sql, data);
     }
 
     /**
      * CopyBoth - replication - is a conversation this session does not hold: the server waits
      * for data in both directions until the connection ends. Closed, rather than read on.
      */
-    private SQLException unaskedCopyBoth() {
+    SQLException unaskedCopyBoth() {
         channel.close();
         return new SQLException("the statement started a COPY BOTH (replication), which "
                 + "copyIn and copyOut do not speak - the connection is closed", "08006");
-    }
-
-    /**
-     * Sends the caller's stream as CopyData, then CopyDone - or CopyFail when
-     * the stream could not be read. What stopped it is returned, whatever it was: thrown
-     * from here, it left the server waiting for the rest.
-     */
-    private Throwable streamIn(java.io.InputStream data) throws IOException {
-        byte[] chunk = new byte[COPY_CHUNK]; // seclume-allow: the caller's bulk data, not a secret
-        java.lang.foreign.MemorySegment view = java.lang.foreign.MemorySegment.ofArray(chunk);
-        while (true) {
-            int read;
-            loading = true;
-            try {
-                read = data.read(chunk);
-            } catch (Throwable failed) {
-                refuseCopy("the client could not read its data: "
-                        + failed.getClass().getSimpleName());
-                return failed;
-            } finally {
-                loading = false;
-            }
-            if (read < 0) {
-                break;
-            }
-            if (read > 0) {
-                WireBuffer out = channel.begin(PgProtocol.COPY_DATA);
-                out.putBytes(view, 0, read);
-                channel.end();
-                channel.flush();
-            }
-        }
-        channel.begin(PgProtocol.COPY_DONE);
-        channel.end();
-        channel.flush();
-        return null;
     }
 
     /**
@@ -1641,98 +966,7 @@ public final class PgSession implements AutoCloseable {
      * @return the rows the server says it copied
      */
     public long copyOut(String sql, java.io.OutputStream sink) throws SQLException {
-        noNul(sql);
-        flushPipeline();
-        Throwable writing = null;
-        try {
-            // What waits is settled first, in a round trip of its own: behind a setting that
-            // failed, the COPY would still run and wait for data nobody sends.
-            flushPending();
-            WireBuffer out = command(PgProtocol.QUERY);
-            out.putCString(sql);
-            channel.end();
-            channel.flush();
-            fields = List.of();
-            SQLException failure = null;
-            byte[] chunk = new byte[0]; // seclume-allow: the caller's bulk data, not a secret
-            while (true) {
-                byte tag = channel.nextMessage();
-                switch (tag) {
-                    case PgProtocol.COPY_OUT_RESPONSE, PgProtocol.COPY_DONE ->
-                            channel.endMessage();
-                    case PgProtocol.COPY_DATA -> {
-                        int length = channel.messageRemaining();
-                        if (writing == null) {
-                            if (chunk.length < length) {
-                                chunk = new byte[Math.max(length, 8192)]; // seclume-allow: the caller's bulk data, not a secret
-                            }
-                            WireBuffer in = channel.message();
-                            java.lang.foreign.MemorySegment.copy(in.segment(), in.position(),
-                                    java.lang.foreign.MemorySegment.ofArray(chunk), 0, length);
-                            loading = true;
-                            try {
-                                sink.write(chunk, 0, length);
-                            } catch (Throwable failed) {
-                                writing = failed;
-                            } finally {
-                                loading = false;
-                            }
-                        }
-                        channel.endMessage();
-                    }
-                    case PgProtocol.COPY_BOTH_RESPONSE -> throw unaskedCopyBoth();
-                    case PgProtocol.COPY_IN_RESPONSE -> {
-                        channel.endMessage();
-                        WireBuffer fail = command(PgProtocol.COPY_FAIL);
-                        fail.putCString("copyOut was given a COPY ... FROM statement");
-                        channel.end();
-                        channel.flush();
-                        if (failure == null) {
-                            failure = new SQLException("copyOut was given a COPY ... FROM "
-                                    + "statement - use copyIn", "42601");
-                        }
-                    }
-                    case PgProtocol.COMMAND_COMPLETE -> {
-                        lastCommandTag = commandComplete();
-                        channel.endMessage();
-                    }
-                    case PgProtocol.ERROR_RESPONSE -> {
-                        SQLException error = readError();
-                        if (failure == null) {
-                            failure = error;
-                        }
-                    }
-                    case PgProtocol.READY_FOR_QUERY -> {
-                        ready();
-                        channel.endMessage();
-                        settleParses();
-                        if (failure != null) {
-                            throw failure;
-                        }
-                        if (writing != null) {
-                            throw streamFailed("writing the COPY output failed: ", writing);
-                        }
-                        return copiedRows();
-                    }
-                    default -> handleAsynchronous(tag);
-                }
-            }
-        } catch (IOException | WireBuffer.Truncated e) {
-            throw brokenConnection("the connection broke during COPY", e);
-        }
-    }
-
-    /** The count in the last command tag, {@code COPY 42}. */
-    private long copiedRows() {
-        String tag = lastCommandTag;
-        if (tag != null && tag.startsWith("COPY ")) {
-            try {
-                return Long.parseLong(tag.substring(5).trim());
-            } catch (NumberFormatException ignored) {
-                // a server that does not count - none known
-            }
-        }
-        return -1;
+        return new PgCopy(this, channel).copyOut(sql, sink);
     }
 
     // ---- extended protocol -----------------------------------------------
@@ -1777,7 +1011,7 @@ public final class PgSession implements AutoCloseable {
     }
 
     /** At ReadyForQuery every Parse still unconfirmed was skipped or failed. */
-    private void settleParses() {
+    void settleParses() {
         while (!unconfirmedParses.isEmpty()) {
             InFlightParse unconfirmed = unconfirmedParses.poll();
             pendingParses.putIfAbsent(unconfirmed.name(), unconfirmed.statement());
@@ -2182,7 +1416,7 @@ public final class PgSession implements AutoCloseable {
      * beyond that end, it was set again by a later rollback: over what the next user of the
      * connection had said by then.
      */
-    private void ready() {
+    void ready() {
         transactionStatus = (char) channel.message().getByte();
         untouched = false;
         boolean over = transactionStatus == 'I';
@@ -2650,7 +1884,6 @@ public final class PgSession implements AutoCloseable {
         return channel.roundTrips();
     }
 
-
     // ---- the pipeline block ---------------------------------------------
 
     /**
@@ -2925,7 +2158,6 @@ public final class PgSession implements AutoCloseable {
         }
         pipelineCounts[pipelineCount++] = count;
     }
-
 
     /**
      * Whether the server stopped the last execution at its row limit, with the portal still
@@ -3573,7 +2805,7 @@ public final class PgSession implements AutoCloseable {
      * deferred reset exactly as safe as the one that waited - no statement
      * ever reaches a session whose reset was not confirmed.
      */
-    private WireBuffer command(byte tag) throws SQLException {
+    WireBuffer command(byte tag) throws SQLException {
         if (loading) {
             throw loadUnderWay();
         }
@@ -3591,23 +2823,16 @@ public final class PgSession implements AutoCloseable {
     // ---- logical replication --------------------------------------------
 
     /** Whether a replication stream holds the connection - see PgReplicationStream. */
-    private boolean replicating;
-    /** The last position received, the last one the caller has made safe, and when told. */
-    private long replicationReceived;
-    private long replicationFlushed;
-    private long replicationToldAt;
-
-    /** How often the server hears where this client stands, at the least. */
-    private static final long STATUS_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-    /** Microseconds from 1970 to 2000-01-01, PostgreSQL's epoch. */
-    private static final long PG_EPOCH_MICROS = 946_684_800_000_000L;
+    boolean replicating;
+    /** What it received and told the server; null until the first one is started. */
+    private PgReplication replication;
 
     public boolean isReplicating() {
         return replicating;
     }
 
     /** Counts the streams started on this session; the one running is the last. */
-    private long replicationStarts;
+    long replicationStarts;
 
     /**
      * Which start the running stream is - 0 when none runs. A stream that
@@ -3629,46 +2854,10 @@ public final class PgSession implements AutoCloseable {
             throw new SQLException("logical replication needs a connection opened with "
                     + "replication=database", "55000");
         }
-        flushPipeline();
-        try {
-            flushPending();
-            WireBuffer out = command(PgProtocol.QUERY);
-            out.putCString(command);
-            channel.end();
-            channel.flush();
-            SQLException failure = null;
-            while (true) {
-                byte tag = channel.nextMessage();
-                switch (tag) {
-                    case PgProtocol.COPY_BOTH_RESPONSE -> {
-                        channel.endMessage();
-                        replicating = true;
-                        replicationStarts++;
-                        replicationReceived = from;
-                        replicationFlushed = from;
-                        replicationToldAt = System.nanoTime();
-                        return;
-                    }
-                    case PgProtocol.ERROR_RESPONSE -> {
-                        SQLException error = readError();
-                        if (failure == null) {
-                            failure = error;
-                        }
-                    }
-                    case PgProtocol.READY_FOR_QUERY -> {
-                        ready();
-                        channel.endMessage();
-                        throw failure != null ? failure : new SQLException("the server did "
-                                + "not start a replication stream", "08P01");
-                    }
-                    case PgProtocol.ROW_DESCRIPTION, PgProtocol.DATA_ROW,
-                         PgProtocol.COMMAND_COMPLETE -> channel.endMessage();
-                    default -> handleAsynchronous(tag);
-                }
-            }
-        } catch (IOException | WireBuffer.Truncated e) {
-            throw brokenConnection("the connection broke while starting replication", e);
+        if (replication == null) {
+            replication = new PgReplication(this, channel);
         }
+        replication.start(command, from);
     }
 
     /**
@@ -3677,65 +2866,7 @@ public final class PgSession implements AutoCloseable {
      */
     public PgReplicationStream.Change readReplication() throws SQLException {
         requireReplicating();
-        try {
-            while (true) {
-                if (System.nanoTime() - replicationToldAt > STATUS_NANOS) {
-                    sendReplicationStatus(false);
-                }
-                byte tag = channel.nextMessage();
-                switch (tag) {
-                    case PgProtocol.COPY_DATA -> {
-                        WireBuffer in = channel.message();
-                        byte kind = in.getByte();
-                        if (kind == 'w') {
-                            long start = longOf(in);
-                            long end = longOf(in);
-                            longOf(in);                       // the server's clock
-                            int length = channel.messageRemaining();
-                            byte[] data = new byte[length]; // seclume-allow: the database's changes, application data, not a secret
-                            java.lang.foreign.MemorySegment.copy(in.segment(), in.position(),
-                                    java.lang.foreign.MemorySegment.ofArray(data), 0, length);
-                            channel.endMessage();
-                            replicationReceived = later(replicationReceived, start);
-                            if (System.nanoTime() - replicationToldAt > STATUS_NANOS) {
-                                // A wait that ran past the interval reports
-                                // now - not at the next read, however late.
-                                sendReplicationStatus(false);
-                            }
-                            return PgReplicationStream.Change.received(start, end, data);
-                        }
-                        if (kind == 'k') {
-                            long end = longOf(in);
-                            longOf(in);
-                            boolean reply = in.getByte() != 0;
-                            channel.endMessage();
-                            replicationReceived = later(replicationReceived, end);
-                            if (reply) {
-                                sendReplicationStatus(false);
-                            }
-                            continue;
-                        }
-                        channel.endMessage();
-                        throw WireBuffer.malformed("a replication message of kind "
-                                + (kind & 0xff));
-                    }
-                    case PgProtocol.COPY_DONE -> {
-                        channel.endMessage();
-                        finishReplication(false);
-                        return null;
-                    }
-                    case PgProtocol.ERROR_RESPONSE -> {
-                        SQLException error = readError();
-                        replicating = false;
-                        throw brokenConnection("the server ended the replication stream: "
-                                + error.getMessage(), new IOException(error));
-                    }
-                    default -> handleAsynchronous(tag);
-                }
-            }
-        } catch (IOException | WireBuffer.Truncated e) {
-            throw brokenConnection("the connection broke while streaming changes", e);
-        }
+        return replication.read();
     }
 
     /**
@@ -3744,90 +2875,20 @@ public final class PgSession implements AutoCloseable {
      */
     public void acknowledgeReplication(long lsn) throws SQLException {
         requireReplicating();
-        replicationFlushed = later(replicationFlushed, lsn);
-        replicationReceived = later(replicationReceived, replicationFlushed);
-        try {
-            sendReplicationStatus(false);
-        } catch (IOException | WireBuffer.Truncated e) {
-            throw brokenConnection("the connection broke while acknowledging changes", e);
-        }
+        replication.acknowledge(lsn);
     }
 
     /** Ends the stream: CopyDone, and the server's answers to it read to the end. */
     public void stopReplication() throws SQLException {
-        if (!replicating) {
-            return;
+        if (replicating) {
+            replication.stop();
         }
-        try {
-            sendReplicationStatus(false);
-            channel.begin(PgProtocol.COPY_DONE);
-            channel.end();
-            channel.flush();
-            finishReplication(true);
-        } catch (IOException | WireBuffer.Truncated e) {
-            throw brokenConnection("the connection broke while ending replication", e);
-        }
-    }
-
-    private void finishReplication(boolean weEnded) throws IOException, SQLException {
-        boolean doneSent = !weEnded;
-        if (!weEnded) {
-            channel.begin(PgProtocol.COPY_DONE);      // our half of the stream, too
-            channel.end();
-            channel.flush();
-        }
-        SQLException failure = null;
-        while (true) {
-            byte tag = channel.nextMessage();
-            switch (tag) {
-                case PgProtocol.COPY_DATA, PgProtocol.COPY_DONE, PgProtocol.COMMAND_COMPLETE,
-                     PgProtocol.ROW_DESCRIPTION, PgProtocol.DATA_ROW -> channel.endMessage();
-                case PgProtocol.ERROR_RESPONSE -> {
-                    SQLException error = readError();
-                    if (failure == null) {
-                        failure = error;
-                    }
-                }
-                case PgProtocol.READY_FOR_QUERY -> {
-                    ready();
-                    channel.endMessage();
-                    replicating = false;
-                    if (failure != null && !doneSent) {
-                        throw failure;
-                    }
-                    return;
-                }
-                default -> handleAsynchronous(tag);
-            }
-        }
-    }
-
-    private void sendReplicationStatus(boolean replyNow) throws IOException, SQLException {
-        WireBuffer out = channel.begin(PgProtocol.COPY_DATA);
-        out.putByte((byte) 'r');
-        putLong(out, replicationReceived);            // written
-        putLong(out, replicationFlushed);             // flushed
-        putLong(out, replicationFlushed);             // applied
-        putLong(out, System.currentTimeMillis() * 1000 - PG_EPOCH_MICROS); // seclume-allow: the status message carries the wall-clock time the protocol asks for, it measures nothing
-        out.putByte((byte) (replyNow ? 1 : 0));
-        channel.end();
-        channel.flush();
-        replicationToldAt = System.nanoTime();
     }
 
     private void requireReplicating() throws SQLException {
         if (!replicating) {
             throw new SQLException("no replication stream is open on this connection", "55000");
         }
-    }
-
-    private static long longOf(WireBuffer in) {
-        return ((long) in.getInt() << 32) | (in.getInt() & 0xffff_ffffL);
-    }
-
-    private static void putLong(WireBuffer out, long value) {
-        out.putInt((int) (value >>> 32));
-        out.putInt((int) value);
     }
 
     /**
@@ -3843,7 +2904,7 @@ public final class PgSession implements AutoCloseable {
     }
 
     /** A CommandComplete's tag - noting one that dropped every prepared statement. */
-    private String commandComplete() {
+    String commandComplete() {
         String tag = channel.message().readCString();
         // DEALLOCATE PREPARE ALL answers DEALLOCATE ALL as well.
         if (tag.equals("DISCARD ALL") || tag.equals("DEALLOCATE ALL")) {
@@ -4072,7 +3133,7 @@ public final class PgSession implements AutoCloseable {
      * a query on the same one reads what another writes - and that request went into the middle
      * of the load: rows were lost, or both sides waited. It is refused.
      */
-    private boolean loading;
+    boolean loading;
 
     private static SQLException loadUnderWay() {
         return new SQLException("rows are being loaded over this connection, so nothing else can "
@@ -4157,7 +3218,7 @@ public final class PgSession implements AutoCloseable {
     }
 
     /** ParameterStatus, Notice, Notification - everything that may arrive at any time. */
-    private void handleAsynchronous(byte tag) {
+    void handleAsynchronous(byte tag) {
         WireBuffer in = channel.message();
         switch (tag) {
             case PgProtocol.PARAMETER_STATUS -> {
@@ -4224,7 +3285,7 @@ public final class PgSession implements AutoCloseable {
     }
 
     /** Reads an ErrorResponse into a {@link PgException}. */
-    private PgException readError() {
+    PgException readError() {
         WireBuffer in = channel.message();
         if (!sensitive.isEmpty()) {
             space.seclume.internal.jdbc.SensitiveEcho.mask(in.segment(), in.position(),
@@ -4263,7 +3324,7 @@ public final class PgSession implements AutoCloseable {
     /** What the server said last before it closed the connection - see brokenConnection. */
     private PgException fatal;
 
-    private SQLException protocolError(String message) {
+    SQLException protocolError(String message) {
         return new SQLException(message, "08P01");
     }
 
@@ -4372,50 +3433,7 @@ public final class PgSession implements AutoCloseable {
             // PgChannel#isAwaitingAnswer.
             return;
         }
-        PgChannel aside;
-        try {
-            aside = PgChannel.connect(where.host(), where.port(),
-                    where.connectTimeoutMillis());
-        } catch (IOException | WireBuffer.Truncated e) {
-            throw new SQLNonTransientConnectionException("cannot reach "
-                    + where.host() + ":" + where.port() + " to cancel", "08001", e);
-        }
-        try {
-            negotiateTls(aside, where);
-            space.seclume.internal.jdbc.CancelGate.send(run, () -> {
-                if (channel.isAwaitingAnswer()) {
-                    deliver(aside);
-                }
-            });
-        } catch (WireBuffer.Truncated e) {
-            throw new SQLNonTransientConnectionException(
-                    "the cancellation could not be sent: " + e.getMessage(), "08006", e);
-        } finally {
-            aside.close();
-        }
-    }
-
-    /** How long the end of a statement waits at most for its cancellation to have arrived. */
-    private static final int CANCEL_WAIT_MILLIS = 2_000;
-
-    /** Sends the request and waits for the server to close: by then the backend has it. */
-    private void deliver(PgChannel aside) throws SQLException {
-        try {
-            aside.sendCancelRequest(backendProcessId, backendSecretKey);
-        } catch (IOException e) {
-            throw new SQLNonTransientConnectionException(
-                    "the cancellation could not be sent: " + e.getMessage(), "08006", e);
-        }
-        space.seclume.internal.Transport stream = aside.transport();
-        java.nio.ByteBuffer nothing = java.nio.ByteBuffer.allocateDirect(256);
-        try {
-            stream.networkTimeout(CANCEL_WAIT_MILLIS);
-            while (stream.read(nothing) >= 0) {
-                nothing.clear();
-            }
-        } catch (IOException late) {
-            // It is on its way, and more there is not to know.
-        }
+        PgCancel.send(channel, where, backendProcessId, backendSecretKey, run);
     }
 
     /**
@@ -4455,7 +3473,7 @@ public final class PgSession implements AutoCloseable {
      * application, and leaves a connection in a pool that nobody marked
      * broken. Found by the fuzz corpus on 23.09.2026.
      */
-    private SQLException brokenConnection(String what, Exception cause) {
+    SQLException brokenConnection(String what, Exception cause) {
         String flight = channel.flightTail();
         channel.close();
         if (fatal != null && cause instanceof IOException) {
