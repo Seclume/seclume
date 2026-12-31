@@ -76,7 +76,7 @@ class LegacyHashOverUnverifiedTlsTest {
             assertTrue(refused.getMessage().contains("mysql_native_password"),
                     refused.getMessage());
             server.awaitDone();
-            assertEquals(MySession.NO_FAST_HASH, server.firstAnswerPlugin(),
+            assertEquals(MyLogin.NO_FAST_HASH, server.firstAnswerPlugin(),
                     "caching_sha2_password's answer is a fast hash too");
             assertEquals(0, server.firstAnswerLength(), "the first answer carried something");
             assertNull(server.answerToSwitchBack(), "a native answer went out");
@@ -99,7 +99,7 @@ class LegacyHashOverUnverifiedTlsTest {
             assertTrue(!refused.getMessage().contains("allowLegacyHashOverUnverifiedTls"),
                     refused.getMessage());
             server.awaitDone();
-            assertEquals(MySession.NO_FAST_HASH, server.firstAnswerPlugin());
+            assertEquals(MyLogin.NO_FAST_HASH, server.firstAnswerPlugin());
             assertNull(server.answerToSwitchBack(), "the password went out in the clear");
         } finally {
             if (optedOut != null) {
@@ -118,13 +118,13 @@ class LegacyHashOverUnverifiedTlsTest {
             for (String plugin : new String[] {"mysql_native_password", "caching_sha2_password",
                 "client_ed25519"}) {
                 SQLException refused = assertThrows(SQLException.class,
-                        () -> MySession.refuseFastHash(unchecked, false, plugin), plugin);
+                        () -> MyLogin.refuseFastHash(unchecked, false, plugin), plugin);
                 assertTrue(refused.getMessage().contains("tls=require"), refused.getMessage());
-                MySession.refuseFastHash(unchecked, true, plugin);          // a checked server
-                MySession.refuseFastHash(unchecked.allowingLegacyHash(), false, plugin);
+                MyLogin.refuseFastHash(unchecked, true, plugin);          // a checked server
+                MyLogin.refuseFastHash(unchecked.allowingLegacyHash(), false, plugin);
             }
-            MySession.refuseFastHash(unchecked, false, "parsec");
-            MySession.refuseFastHash(unchecked, false, "auth_gssapi_client");
+            MyLogin.refuseFastHash(unchecked, false, "parsec");
+            MyLogin.refuseFastHash(unchecked, false, "auth_gssapi_client");
         } finally {
             if (optedOut != null) {
                 System.setProperty(MySession.Settings.LEGACY_HASH_PROPERTY, optedOut);

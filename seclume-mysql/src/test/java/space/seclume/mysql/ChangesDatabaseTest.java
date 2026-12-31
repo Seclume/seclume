@@ -30,7 +30,7 @@ class ChangesDatabaseTest {
             "-- why\nuse x", "# why\nuse x", "/* why */ use x", "/* a */ /* b */use x",
             "/*!50000 use x */", "/*M!100100 use x */", "(use x", "use", "drop database x",
             "DROP  \n SCHEMA if exists x"}) {
-            assertTrue(MySession.changesDatabase(moves), moves);
+            assertTrue(MyStatementText.changesDatabase(moves), moves);
         }
     }
 
@@ -39,7 +39,7 @@ class ChangesDatabaseTest {
         for (String stays : new String[] {"select 1", "/* use x */ select 1", "users", "use_it()",
             "drop table database_x", "drop databases", "droppeddatabase x", "drop", "", "-- use x",
             "/* open", "select 'use x'", "-- a\n-- b\nupdate t set a = 1", "u", "drop index i"}) {
-            assertFalse(MySession.changesDatabase(stays), stays);
+            assertFalse(MyStatementText.changesDatabase(stays), stays);
         }
     }
 
@@ -50,13 +50,13 @@ class ChangesDatabaseTest {
             "execute s", "begin not atomic use x; end", "if 1 then call p(); end if", "",
             "set statement max_statement_time=1 for call p()", "/*!50000 select 1 */",
             "while 1 do call p(); end while", "selected"}) {
-            assertTrue(MySession.runsOthers(runs), runs);
+            assertTrue(MyStatementText.runsOthers(runs), runs);
         }
         for (String itself : new String[] {"select 1", "(select 1) union (select 2)",
             "INSERT into t values (1)", "-- call\nupdate t set a = 1", "delete from t",
             "replace into t values (1)", "with x as (select 1) select * from x", "commit",
             "create table t (a int)", "load data local infile 'x' into table t"}) {
-            assertFalse(MySession.runsOthers(itself), itself);
+            assertFalse(MyStatementText.runsOthers(itself), itself);
         }
     }
 
