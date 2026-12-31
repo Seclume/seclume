@@ -25,6 +25,19 @@ Everything merged since the last release, in full - each pull request adds its e
 - **PostgreSQL and MariaDB: a server cannot turn a password login into a Kerberos login.** With a password configured, a
   server that asks for Kerberos is refused (`28000`) and gets no ticket. Kerberos needs `provider=none`, as documented;
   `requireAuth=gss` on PostgreSQL says what the server may ask for and does not replace it.
+- **A login with this process's own identity, chosen in a URL or Properties, needs the JVM's leave**, as the providers that
+  read this machine do. Whoever writes a URL also picks the host it goes to. Add the names in use to the start-up option
+  `-Dseclume.secret.providers=...`; without it the connection is refused, and the message names the word:
+
+  | In the URL | Name |
+  |---|---|
+  | Kerberos: `authentication=kerberos`, `integratedSecurity=true`, or `provider=none` with a server that asks for it | `kerberos` |
+  | Oracle `authentication=nts` | `nts` |
+  | `clientCertSpiffe=` | `spiffe-x509` |
+  | `clientCertThumbprint=` | `windows-store` |
+  | MongoDB `ENVIRONMENT:k8s` | `file` |
+
+  Set up in code, through a data source's setter or a `ClientIdentity`, it needs nothing.
 - **MariaDB and Oracle: the Kerberos service a server names has to be on the host connected to.** Behind an alias, an
   address or a cluster's common name, name the service at start-up:
   `-Dseclume.kerberos.services=mariadb/db1.example.com`. A short host name stands for the first part of the long one.

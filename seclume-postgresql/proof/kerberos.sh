@@ -74,7 +74,7 @@ client() {
     docker.io/library/eclipse-temurin:25-jdk-alpine sh -c "
       apk add -q krb5 >/dev/null
       $1
-      java --enable-native-access=ALL-UNNAMED \
+      java --enable-native-access=ALL-UNNAMED -Dseclume.secret.providers=kerberos \
         -cp /jars/seclume-core.jar:/jars/seclume-postgresql.jar /proof/${2:-KerberosProof}.java"
 }
 echo "== with a ticket (kinit from alice's keytab)"

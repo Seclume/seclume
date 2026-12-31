@@ -495,6 +495,7 @@ final class MyLogin {
                                         + "provider=none; nothing was sent", "28000");
                             }
                             try {
+                                NoSecretProvider.requireKerberosAllowed(settings.secret());
                                 space.seclume.internal.KerberosService.requireHost(principal,
                                         settings.host());
                             } catch (IllegalArgumentException refused) {

@@ -329,7 +329,8 @@ check and the working identity carries on; the replaced key leaves native memory
 short grace period.
 
 **Or a key that never enters the process at all.** On Windows, `clientCertThumbprint=...`
-names a certificate in the certificate store, and its key is used through CNG by handle. With
+names a certificate in the certificate store, and its key is used through CNG by handle (from a
+URL only with `windows-store` in `-Dseclume.secret.providers`). With
 a non-exportable key not even the owning account can read it out, and enrolled with the
 Microsoft Platform Crypto Provider it lives in the TPM and never leaves it. On Linux,
 `clientCertPkcs11=/usr/lib/softhsm/libsofthsm2.so` (with `clientCertPkcs11Token` and
@@ -360,7 +361,8 @@ this way, by certificate alone, against real Vault and OpenBao PKI engines.
 
 **Or the workload's SPIFFE identity.** `clientCertSpiffe=true` fetches the X.509-SVID from
 the SPIFFE Workload API at `SPIFFE_ENDPOINT_SOCKET` - or name the socket,
-`clientCertSpiffe=unix:///run/spire/agent.sock` - and presents it. The answer is read into
+`clientCertSpiffe=unix:///run/spire/agent.sock` - and presents it. In a URL it needs `spiffe-x509`
+in `-Dseclume.secret.providers`. The answer is read into
 native memory and parsed there; its PKCS#8 key goes from there into OpenSSL or CNG. SPIRE
 rotates the SVID; past 55% of its lifetime seclume asks again, and a new one is presented from
 the next handshake on, the old key freed a minute later, as with Vault:

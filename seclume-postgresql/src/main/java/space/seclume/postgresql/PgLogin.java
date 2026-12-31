@@ -398,6 +398,7 @@ final class PgLogin {
                                     + "has a password to log in with. If Kerberos is meant, use "
                                     + "provider=none; nothing was sent", "28000");
                         }
+                        requireKerberosAllowed(settings);
                         asked = true;
                         if (!space.seclume.internal.Gssapi.available()) {
                             throw new SQLException("this server asks for Kerberos (GSSAPI), "
@@ -441,6 +442,16 @@ final class PgLogin {
             if (gss != null) {
                 gss.close();
             }
+        }
+    }
+
+    private static void requireKerberosAllowed(Settings settings)
+            throws java.sql.SQLInvalidAuthorizationSpecException {
+        try {
+            NoSecretProvider.requireKerberosAllowed(settings.secret());
+        } catch (IllegalArgumentException refused) {
+            throw new java.sql.SQLInvalidAuthorizationSpecException(refused.getMessage(), "28000",
+                    refused);
         }
     }
 

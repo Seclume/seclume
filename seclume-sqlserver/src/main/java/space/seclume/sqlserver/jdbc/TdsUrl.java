@@ -187,6 +187,8 @@ final class TdsUrl {
         try {
             if (kerberos) {
                 SecretProviders.rejectInlineSecrets(parsed.options());
+                SecretProviders.requireAllowed("kerberos", "an integrated login uses this "
+                        + "process's Kerberos ticket or Windows session");
                 String spn = parsed.option("serverSpn",
                         "MSSQLSvc/" + parsed.host() + ":" + parsed.port());
                 secret = space.seclume.sqlserver.tds.Kerberos.of(spn);

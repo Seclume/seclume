@@ -40,6 +40,17 @@ So these are chosen from a URL or Properties only where the JVM names them:
 -Dseclume.secret.providers=file,env-file
 ```
 
+The same list names the logins that use an identity of the process instead of a secret, where a
+URL or Properties ask for one:
+
+| Name | What it allows |
+|---|---|
+| `kerberos` | a login with the process's Kerberos ticket: `authentication=kerberos`, `integratedSecurity=true`, and `provider=none` where the server asks for it |
+| `nts` | Oracle's `authentication=nts`, the Windows logon session |
+| `spiffe-x509` | `clientCertSpiffe=`, the workload's certificate |
+| `windows-store` | `clientCertThumbprint=`, a certificate of the Windows store |
+| `file` | also MongoDB's `ENVIRONMENT:k8s`, the pod's service account token |
+
 Nested providers are checked the same way (an `encrypted` provider whose key is a `file`).
 Providers that only reach a remote service - Vault, the cloud secret stores and KMSs, RDS IAM -
 are not affected, nor is a provider the application builds in code. `process` keeps its own
@@ -655,13 +666,15 @@ on Windows through SSPI, with the logon session's credentials.
 - **SQL Server and Oracle:** `authentication=kerberos`. For Oracle, the database user is
   `IDENTIFIED EXTERNALLY AS 'alice@REALM'`.
 
-A MariaDB or Oracle server names its own Kerberos service, and that has to be on the
+Start the JVM with `-Dseclume.secret.providers=kerberos`: a URL that asks for a ticket also names
+who gets it. A MariaDB or Oracle server names its own Kerberos service, and that has to be on the
 host the URL names. Where it cannot be - an alias, an address, a cluster's common name - list
 the service: `-Dseclume.kerberos.services=mariadb/db1.example.com` (several with commas). With the
 Spring Boot starter, `secret.provider=integrated` goes with such a URL.
 
 Against an Oracle database on Windows, `authentication=nts` does the same with the Windows
-logon session (NTLM through SSPI; the user is `"OPS$HOST\ALICE" IDENTIFIED EXTERNALLY`).
+logon session (NTLM through SSPI; the user is `"OPS$HOST\ALICE" IDENTIFIED EXTERNALLY`), allowed
+with `-Dseclume.secret.providers=nts`.
 NTLM does not prove who the server is, so prefer Kerberos where there is a domain.
 Everywhere else:
 

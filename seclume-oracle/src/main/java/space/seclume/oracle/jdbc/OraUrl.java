@@ -69,6 +69,12 @@ final class OraUrl {
 
         SecretProvider secret;
         try {
+            if (osLogin != null) {
+                boolean nts = osLogin == space.seclume.oracle.OracleOsLogin.NTS;
+                SecretProviders.requireAllowed(nts ? "nts" : "kerberos", "authentication="
+                        + (nts ? "nts" : "kerberos") + " logs in with this process's "
+                        + (nts ? "Windows session" : "Kerberos ticket"));
+            }
             space.seclume.internal.jdbc.TlsMode tls =
                     space.seclume.internal.jdbc.TlsMode.of(parsed.option("tls", null));
             space.seclume.internal.TrustChoice.requireTlsForPin(parsed.options(), tls);

@@ -133,6 +133,11 @@ public final class ClientIdentities {
     private ClientIdentities() {
     }
 
+    private static void requireStoreAllowed(String setting) {
+        SecretProviders.requireAllowed("windows-store", setting + " presents a certificate of "
+                + "this machine's Windows store");
+    }
+
     /**
      * The identity these settings describe, or {@code null} for none.
      *
@@ -161,6 +166,8 @@ public final class ClientIdentities {
                         + " settings both get a client certificate - one connection presents "
                         + "one");
             }
+            SecretProviders.requireAllowed("spiffe-x509", SPIFFE + " presents this workload's "
+                    + "SPIFFE certificate");
             String where = spiffe.trim();
             java.nio.file.Path socket = where.equalsIgnoreCase("true") ? null
                     : space.seclume.secret.SpiffeWorkloadApi.socketOf(where);
@@ -209,6 +216,7 @@ public final class ClientIdentities {
                         + "so does " + (settings.get(CERTIFICATE) != null ? CERTIFICATE
                         : THUMBPRINT) + " - one connection presents one");
             }
+            requireStoreAllowed(SUBJECT);
             boolean machine = machine(settings);
             return IDENTITIES.computeIfAbsent("windows-subject " + machine + " "
                     + subject.trim().toLowerCase(java.util.Locale.ROOT),
@@ -220,6 +228,7 @@ public final class ClientIdentities {
                 throw new IllegalArgumentException(CERTIFICATE + " and " + THUMBPRINT + " both "
                         + "name a client certificate - one connection presents one");
             }
+            requireStoreAllowed(THUMBPRINT);
             String store = settings.getOrDefault(STORE, "CurrentUser");
             boolean machine = machine(settings);
             return IDENTITIES.computeIfAbsent("windows " + store.toLowerCase(java.util.Locale.ROOT)

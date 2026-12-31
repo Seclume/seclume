@@ -33,7 +33,7 @@ release is in the [changelog](CHANGELOG.md).
 | Fixed version | 0.19.0 |
 | Affected modules | `seclume-postgresql`, `seclume-mysql`, `seclume-oracle` |
 | Impact | A PostgreSQL or MariaDB server could ask for Kerberos although a password was configured, and a process that held a Kerberos ticket logged in with it. MariaDB and Oracle servers name the service the ticket is for, and any name was accepted. A malicious server, or one in the middle under `tls=require` or `off`, could so be given a ticket for another service. Processes without a Kerberos ticket are not affected. |
-| Remediation | Update. Kerberos needs `provider=none` and a service on the host connected to ([PROVIDERS.md](PROVIDERS.md)). Until then, set `requireAuth` on PostgreSQL and `disabledAuthenticationPlugins=auth_gssapi_client` on MariaDB, and keep `tls=verify-full`. |
+| Remediation | Update. Kerberos needs `provider=none`, `-Dseclume.secret.providers=kerberos`, and a service on the host connected to ([PROVIDERS.md](PROVIDERS.md)). Until then, set `requireAuth` on PostgreSQL and `disabledAuthenticationPlugins=auth_gssapi_client` on MariaDB, and keep `tls=verify-full`. |
 | Verification | `mvn dependency:tree -Dincludes=space.seclume` shows the version in use. |
 
 ### SECLUME-2026-007: SQL Server: data sent in the clear before TLS counted as the server's answer

@@ -121,6 +121,34 @@ class ProviderAllowlistTest {
         }
     }
 
+    /** What is no provider and the process's or machine's own all the same: a login, a certificate. */
+    @Test
+    void anIdentityOfTheProcessIsChosenFromSettingsOnlyWhereNamed() {
+        with("file", () -> {
+            refusedNaming("kerberos", () -> SecretProviders.requireAllowed("kerberos", "x"));
+            refusedNaming("kerberos", () -> NoSecretProvider.requireKerberosAllowed(
+                    SecretProviders.of(Map.of("provider", "none"))));
+            // Set up in code it is the application's own decision.
+            NoSecretProvider.requireKerberosAllowed(NoSecretProvider.INSTANCE);
+            refusedNaming("spiffe-x509", () -> space.seclume.tls.ClientIdentities.of(Map.of(
+                    "clientCertSpiffe", "unix:///nowhere/agent.sock")));
+            refusedNaming("windows-store", () -> space.seclume.tls.ClientIdentities.of(Map.of(
+                    "clientCertThumbprint", "00".repeat(20))));
+            refusedNaming("windows-store", () -> space.seclume.tls.ClientIdentities.of(Map.of(
+                    "clientCertSubject", "CN=app")));
+        });
+        with(" Kerberos , nts", () -> {
+            SecretProviders.requireAllowed("kerberos", "x");
+            SecretProviders.requireAllowed("nts", "x");
+            NoSecretProvider.requireKerberosAllowed(SecretProviders.of(Map.of("provider", "none")));
+            assertThrows(IllegalArgumentException.class,
+                    () -> SecretProviders.requireAllowed("nt", "x"));
+        });
+        assertTrue(NoSecretProvider.isNone(SecretProviders.of(Map.of("provider", "none"))));
+        assertTrue(NoSecretProvider.isNone(NoSecretProvider.INSTANCE));
+        assertFalse(NoSecretProvider.isNone(null));
+    }
+
     /**
      * The identity of the machine from a URL: the metadata service hands its
      * token to whatever asks, and the URL chose the host it went to as the

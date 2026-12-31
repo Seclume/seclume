@@ -335,8 +335,10 @@ public record MongoUrl(String host, int port, String user, String authSource,
             if (file == null) {
                 file = space.seclume.mongodb.internal.MongoOidc.KUBERNETES_TOKEN;
             }
-            // The platform's path - an environment variable or Kubernetes' own -
-            // not one a URL chose: read as such, without the provider=file check.
+            // The platform's path, not one a URL chose - but the URL chose the
+            // host this token goes to, as for ENVIRONMENT:azure and gcp.
+            SecretProviders.requireAllowed("file", "ENVIRONMENT:k8s reads this pod's service "
+                    + "account token from its file");
             return new space.seclume.secret.FileSecretProvider(java.nio.file.Path.of(file),
                     16_384);
         }

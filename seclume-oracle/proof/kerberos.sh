@@ -65,7 +65,7 @@ run)
   for j in "$2"/seclume-core.jar "$2"/seclume-oracle.jar "$(dirname "$0")/KerberosProof.java"; do
     podman cp "$j" seclume-ora-krb-client:/tmp/
   done
-  J="java --enable-native-access=ALL-UNNAMED -cp /tmp/seclume-core.jar:/tmp/seclume-oracle.jar /tmp/KerberosProof.java ${3:-}"
+  J="java --enable-native-access=ALL-UNNAMED -Dseclume.secret.providers=kerberos -cp /tmp/seclume-core.jar:/tmp/seclume-oracle.jar /tmp/KerberosProof.java ${3:-}"
   podman exec seclume-ora-krb-client sh -c "
     echo '== with a ticket for alice'; kinit -kt /shared/alice.keytab alice@SECLUME.TEST; $J 2>&1 | grep PROOF
     kdestroy; echo '== without a ticket'; $J 2>&1 | grep PROOF"

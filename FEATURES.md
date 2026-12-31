@@ -234,7 +234,7 @@ process cannot start processes ([CONFIGURATION.md](CONFIGURATION.md)). On a Linu
     [PROVENANCE.md](PROVENANCE.md)).
 - **Kerberos.** `authentication=kerberos` logs in with the ticket the operating system holds.
   There is no user and no password: `kinit` or a keytab through GSSAPI on Linux, the logon
-  session through SSPI on Windows.
+  session through SSPI on Windows. In a URL it needs `-Dseclume.secret.providers=kerberos`.
   - **How:** the exchange runs inside Oracle's advanced negotiation. The server names its
     service and host, and the client answers with an AP-REQ for `service/host`, if that is the
     host it connected to or `-Dseclume.kerberos.services` lists it.
@@ -254,7 +254,8 @@ process cannot start processes ([CONFIGURATION.md](CONFIGURATION.md)). On a Linu
   enters the process.
   - **How:** NTLM's three messages travel inside Oracle's advanced negotiation.
   - **NTLM proves nothing about the server.** Where there is a domain, prefer Kerberos. NTS is
-    only used when the URL asks for it by name; Kerberos never falls back to NTLM.
+    only used when the URL asks for it by name and the JVM allows it
+    (`-Dseclume.secret.providers=nts`); Kerberos never falls back to NTLM.
   - **The database user** is the Windows account with Oracle's prefix
     (`"OPS$HOST\ALICE" IDENTIFIED EXTERNALLY`).
   - **Combines with native encryption**, and a Windows server encrypts by default.
@@ -1130,7 +1131,8 @@ The URL is the same as above.
   client identities (the key never on the heap); `MONGODB-AWS` with the workload's role
   (`credentials=instance|container|web-identity`) or an access key from a secret provider,
   signed with SigV4 off the heap; `MONGODB-OIDC` with a token from any secret provider
-  (`token-provider=...`), the Kubernetes service account (`ENVIRONMENT:k8s`), an Azure
+  (`token-provider=...`), the Kubernetes service account (`ENVIRONMENT:k8s`, with
+  `-Dseclume.secret.providers=file`), an Azure
   managed identity (`ENVIRONMENT:azure`, the user as its client id) or a Google service
   account's identity token (`ENVIRONMENT:gcp`), both for the cluster's `TOKEN_RESOURCE` and read
   from the metadata service into native memory; logged in again when the server says the token
