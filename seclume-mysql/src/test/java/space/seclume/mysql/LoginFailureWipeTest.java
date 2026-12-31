@@ -1,6 +1,7 @@
 package space.seclume.mysql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -11,6 +12,7 @@ import java.sql.SQLException;
 import org.junit.jupiter.api.Test;
 
 import space.seclume.secret.CallbackSecretProvider;
+import space.seclume.secret.NoSecretProvider;
 import space.seclume.secret.SecretProvider;
 import space.seclume.secret.SecretScope;
 
@@ -44,8 +46,12 @@ class LoginFailureWipeTest {
     }
 
     private static MySession.Settings settings(FakeMySqlServer server) {
+        return settings(server, secret());
+    }
+
+    private static MySession.Settings settings(FakeMySqlServer server, SecretProvider secret) {
         // The stand-in logs in with mysql_native_password, without TLS.
-        return new MySession.Settings("127.0.0.1", server.port(), "testdb", USER, secret()).withTls(space.seclume.internal.jdbc.TlsMode.PREFER)
+        return new MySession.Settings("127.0.0.1", server.port(), "testdb", USER, secret).withTls(space.seclume.internal.jdbc.TlsMode.PREFER)
                 .allowingLegacyHash();
     }
 
@@ -80,10 +86,31 @@ class LoginFailureWipeTest {
         try (FakeMySqlServer server = new FakeMySqlServer(USER, PASSWORD)) {
             server.switchToKerberos().start();
             SQLException refused = assertThrows(SQLException.class,
-                    () -> MySession.open(settings(server)).close());
+                    () -> MySession.open(settings(server, NoSecretProvider.INSTANCE)).close());
             assertEquals("28000", refused.getSQLState(), refused.getMessage());
             assertTrue(refused.getMessage().contains("Kerberos"), refused.getMessage());
+            assertFalse(refused.getMessage().contains("has a password"), refused.getMessage());
             server.awaitDone();
+        }
+        assertEquals(open, SecretScope.open());
+    }
+
+    /**
+     * The same switch where a password is configured: the server names the service the ticket
+     * would be for, and a connection that was to log in with a password fetches none.
+     */
+    @Test
+    void aServerDoesNotTurnAPasswordLoginIntoKerberos() throws Exception {
+        long open = SecretScope.open();
+        try (FakeMySqlServer server = new FakeMySqlServer(USER, PASSWORD)) {
+            server.switchToKerberos().start();
+            SQLException refused = assertThrows(SQLException.class,
+                    () -> MySession.open(settings(server)).close());
+            assertEquals("28000", refused.getSQLState(), refused.getMessage());
+            assertTrue(refused.getMessage().contains("this connection has a password"),
+                    refused.getMessage());
+            server.awaitDone();
+            assertFalse(server.kerberosAnswered(), "something was sent after the switch");
         }
         assertEquals(open, SecretScope.open());
     }

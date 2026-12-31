@@ -41,6 +41,7 @@ class RequireAuthTest {
     private static final int OK = 0;
     private static final int CLEARTEXT = 3;
     private static final int MD5 = 5;
+    private static final int GSS = 7;
 
     @Test
     void theOptionReadsAsLibpqDoes() {
@@ -245,7 +246,7 @@ class RequireAuthTest {
                     }
                 });
                 SQLException refused = assertThrows(SQLException.class,
-                        () -> PgSession.open(settings(listener.getLocalPort(), null)).close());
+                        () -> PgSession.open(settings(listener.getLocalPort(), "gss")).close());
                 if (!served.get(10, TimeUnit.SECONDS)) {
                     org.junit.jupiter.api.Assumptions.abort("no first Kerberos token here (no "
                             + "ticket or KDC): " + refused.getMessage());
@@ -253,6 +254,29 @@ class RequireAuthTest {
                 assertEquals("28000", refused.getSQLState(), refused.getMessage());
                 assertTrue(refused.getMessage().contains(skip == 'Z' ? "before AuthenticationOk"
                         : "before mutual authentication was complete"), refused.getMessage());
+            }
+        }
+    }
+
+    /**
+     * A password is configured and the server asks for Kerberos: the process's ticket is not
+     * the answer to that, unless requireAuth names gss.
+     */
+    @Test
+    void aServerDoesNotTurnAPasswordLoginIntoKerberos() throws Exception {
+        for (String requireAuth : new String[] {null, "!md5", "gss"}) {
+            try (ServerSocket listener = listener()) {
+                CompletableFuture<Integer> answer = serve(listener, GSS);
+                SQLException refused = assertThrows(SQLException.class,
+                        () -> PgSession.open(settings(listener.getLocalPort(), requireAuth)));
+                boolean meant = "gss".equals(requireAuth);
+                if (!meant) {
+                    assertEquals("28000", refused.getSQLState(), refused.getMessage());
+                }
+                assertEquals(!meant, refused.getMessage().contains("this connection has a password"),
+                        requireAuth + ": " + refused.getMessage());
+                int next = answer.get(10, TimeUnit.SECONDS);
+                assertTrue(meant || next != 'p', "a token was sent: " + (char) next);
             }
         }
     }

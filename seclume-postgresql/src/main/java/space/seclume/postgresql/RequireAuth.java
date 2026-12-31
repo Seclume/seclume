@@ -74,6 +74,11 @@ public final class RequireAuth {
         return negated != methods.contains(method);
     }
 
+    /** Whether the option asks for {@code method} by name - not merely lets it pass. */
+    boolean names(String method) {
+        return !negated && methods.contains(method);
+    }
+
     /**
      * Refuses a method the option does not allow - before anything of the
      * answer is sent.

@@ -22,6 +22,9 @@ Everything merged since the last release, in full - each pull request adds its e
   the other's server does, in its strict mode.
 - **PostgreSQL: a `timestamptz` before 1583 read as a `Timestamp` has the fields it was written with**, as pgjdbc reads it;
   an `Instant`, an `OffsetDateTime` and everything later are as before.
+- **PostgreSQL and MariaDB: a server cannot turn a password login into a Kerberos login.** With a password configured, a
+  server that asks for Kerberos is refused (`28000`) and gets no ticket. Kerberos needs `provider=none`, as documented,
+  or `requireAuth=gss` on PostgreSQL.
 - **The pool ends each connection up to a fortieth before `maxLifetime`**, where that is more than ten seconds. Never later.
 
 - **The pool never retries a commit or SQLState `08007` on a replacement connection.**

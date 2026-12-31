@@ -71,6 +71,8 @@ final class FakeMySqlServer implements AutoCloseable {
     private volatile boolean stopped;
     /** Whether to switch the login to MariaDB's Kerberos plugin - see {@link #switchToKerberos()}. */
     private volatile boolean kerberos;
+    private volatile boolean kerberosAnswered;
+    private volatile String principal;
 
     FakeMySqlServer(String user, String password) throws IOException {
         this.serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
@@ -165,8 +167,19 @@ final class FakeMySqlServer implements AutoCloseable {
      * then wait for the client to give up.
      */
     FakeMySqlServer switchToKerberos() {
+        return switchToKerberos("mariadb/db.test@TEST.REALM");
+    }
+
+    /** The same, naming the service the ticket is to be for. */
+    FakeMySqlServer switchToKerberos(String principal) {
+        this.principal = principal;
         this.kerberos = true;
         return this;
+    }
+
+    /** Whether the client sent anything after the switch to Kerberos. */
+    boolean kerberosAnswered() {
+        return kerberosAnswered;
     }
 
     /**
@@ -402,7 +415,9 @@ final class FakeMySqlServer implements AutoCloseable {
                         : "Access denied for user '" + expectedUser + "'@'localhost'");
                 return;
             }
-            checkLogin(login);
+            if (!kerberos) {                    // an account of auth_gssapi has no hash to check
+                checkLogin(login);
+            }
             if (unaskedKey != null) {
                 ByteArrayOutputStream more = new ByteArrayOutputStream();
                 more.write(0x01);                               // AuthMoreData
@@ -418,12 +433,12 @@ final class FakeMySqlServer implements AutoCloseable {
             if (kerberos) {
                 java.io.ByteArrayOutputStream request = new java.io.ByteArrayOutputStream();
                 request.write(0xfe);
-                request.writeBytes("auth_gssapi_client\0mariadb/db.test@TEST.REALM\0Kerberos\0"
+                request.writeBytes(("auth_gssapi_client\0" + principal + "\0Kerberos\0")
                         .getBytes(StandardCharsets.US_ASCII));
                 writePacket(out, request.toByteArray(), 2);
                 try {
                     while (readPacket(in) != null) {
-                        // whatever a client that has no ticket still sends
+                        kerberosAnswered = true;    // whatever a client still sends
                     }
                 } catch (IOException hungUp) {
                     // the client gave up, as it should

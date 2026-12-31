@@ -358,6 +358,17 @@ final class PgLogin {
                         // credential cache - nothing secret passes through here.
                         channel.endMessage();
                         settings.requireAuth().check("gss");
+                        if (!NoSecretProvider.isNone(settings.secret())
+                                && !settings.requireAuth().names("gss")) {
+                            // The ticket is the process's identity, not this
+                            // connection's password: a server - or whoever is
+                            // in front of one - does not get it for asking.
+                            throw new java.sql.SQLInvalidAuthorizationSpecException(
+                                    "the server asks for Kerberos (gss), but this connection "
+                                    + "has a password to log in with. If Kerberos is meant, use "
+                                    + "provider=none or requireAuth=gss; nothing was sent",
+                                    "28000");
+                        }
                         asked = true;
                         if (!space.seclume.internal.Gssapi.available()) {
                             throw new SQLException("this server asks for Kerberos (GSSAPI), "

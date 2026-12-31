@@ -19,6 +19,7 @@ import space.seclume.mysql.auth.ServerPublicKey;
 import space.seclume.mysql.wire.MyChannel;
 import space.seclume.mysql.wire.MyPackets;
 import space.seclume.secret.SecretProvider;
+import space.seclume.secret.NoSecretProvider;
 import space.seclume.secret.SecretScope;
 
 /**
@@ -481,6 +482,16 @@ final class MyLogin {
                         if (KERBEROS_PLUGIN.equals(currentPlugin)) {
                             String principal = in.readCString();
                             channel.endPacket();
+                            if (!NoSecretProvider.isNone(settings.secret())) {
+                                // The server names the service the ticket is
+                                // for. A connection with a password was not
+                                // meant to fetch one, for any service.
+                                throw new java.sql.SQLInvalidAuthorizationSpecException(
+                                        "the server switches the login to Kerberos ("
+                                        + KERBEROS_PLUGIN + "), but this connection has a "
+                                        + "password to log in with. If Kerberos is meant, use "
+                                        + "provider=none; nothing was sent", "28000");
+                            }
                             kerberos(principal);
                             continue;
                         }
