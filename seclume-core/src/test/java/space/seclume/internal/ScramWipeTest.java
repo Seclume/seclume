@@ -31,7 +31,7 @@ import space.seclume.crypto.HashAlgorithm;
  * client refused.
  *
  * <p>The class promises an arena "zeroed on close" (its javadoc, and the
- * external audit of 28.09.2026 that added the wiping in {@code close()}). No
+ * review of 28.09.2026 that added the wiping in {@code close()}). No
  * test looked at the memory: every {@code wipe} in {@code close()} could be
  * removed and the tests stayed green (run 43416680859: seven survivors there,
  * and one for the {@code arena.close()} itself).

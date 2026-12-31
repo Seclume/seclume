@@ -19,7 +19,7 @@ SBOM states.
 |---|---|
 | `SecretProviders.fromUri("file:/run/secrets/key")` | Where the secret comes from, in one line. Every provider in [PROVIDERS.md](PROVIDERS.md) works: files, Vault, the cloud vaults, DPAPI, workload identity |
 | `SecretProvider` | The same, as an object: your users configure it, or implement it themselves |
-| `SecretScope.fromProvider(provider)` | The secret in native memory that is locked against swapping and left out of crash dumps. It is wiped on `close()` |
+| `SecretScope.fromProvider(provider)` | The secret in native memory, off the Java heap, and wiped on `close()`. It is also locked against swapping and kept out of crash dumps where the platform and its limits allow it: [what holds where](README.md#limits) |
 | `space.seclume.crypto.Hmac`, `Pbkdf2`, `AesGcm`, … | Cryptography that works on `MemorySegment`, so the secret is used where it lies |
 
 ## The pattern

@@ -38,13 +38,17 @@ public final class SecretScope implements AutoCloseable {
     private static final AtomicLong ALLOCATIONS = new AtomicLong();
 
     /**
-     * How many of those have been closed again.
+     * How many of those are open now: one more with each allocation, one less
+     * with each close.
      *
-     * <p>Counted separately from {@link #ALLOCATIONS} rather than kept as one
-     * balance, because the difference is what the tests actually ask for and a
-     * single counter could not tell "never opened" from "opened and closed".
+     * <p>A count of its own beside {@link #ALLOCATIONS}, which tells "never
+     * opened" from "opened and closed". It was the difference of two counters,
+     * allocations and closes, read one after the other: what other threads
+     * opened and closed in between was in the second and not in the first, and
+     * the gauge went as far as -2,353 with two scopes open at most (review,
+     * 31.12.2026).
      */
-    private static final AtomicLong CLOSES = new AtomicLong();
+    private static final AtomicLong OPEN = new AtomicLong();
 
     private final Arena arena;
     private final boolean ownsArena;
@@ -124,6 +128,7 @@ public final class SecretScope implements AutoCloseable {
         this.segment = allocated;
         this.length = 0;
         ALLOCATIONS.incrementAndGet();
+        OPEN.incrementAndGet();
         if (TRACE) {
             ORIGINS.put(this, origin());
         }
@@ -400,7 +405,7 @@ public final class SecretScope implements AutoCloseable {
      * large as the number of logins running at this instant.
      */
     public static long open() {
-        return ALLOCATIONS.get() - CLOSES.get();
+        return OPEN.get();
     }
 
     /**
@@ -415,8 +420,8 @@ public final class SecretScope implements AutoCloseable {
         // thread used to set it and then fail in fill() with
         // WrongThreadException - the secret neither wiped nor released, and
         // every later close() a no-op, the owner's included. Now the wrong
-        // thread is refused and the owner can still close it. Found in an
-        // external audit, 28.09.2026.
+        // thread is refused and the owner can still close it. Found in a
+        // review, 28.09.2026.
         if (!closed.get() && !segment.isAccessibleBy(Thread.currentThread())) {
             throw new WrongThreadException("this secret scope belongs to another thread, "
                     + "and only that thread can wipe it - it is still open");
@@ -427,7 +432,7 @@ public final class SecretScope implements AutoCloseable {
         try {
             segment.fill((byte) 0);
         } finally {
-            CLOSES.incrementAndGet();
+            OPEN.decrementAndGet();
             if (TRACE) {
                 ORIGINS.remove(this);
             }

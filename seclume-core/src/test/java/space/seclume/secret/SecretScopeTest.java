@@ -99,7 +99,7 @@ class SecretScopeTest {
      * A confined scope closed from the wrong thread used to mark itself closed
      * and then fail in the wipe - the secret stayed, unwiped, and the owner's
      * own close() did nothing any more. Now the wrong thread is refused and
-     * the scope is still open for its owner (external audit, 28.09.2026).
+     * the scope is still open for its owner (review, 28.09.2026).
      */
     @Test
     void closingFromAnotherThreadIsRefusedAndTheOwnerCanStillWipe() throws Exception {
@@ -166,6 +166,50 @@ class SecretScopeTest {
                     java.util.stream.Stream.of(own, read, trusted, shared, others)
                             .map(scope -> scope.segment().isAccessibleBy(other)).toList());
         }
+        assertEquals(open, SecretScope.open());
+    }
+
+    /**
+     * The gauge while others open and close: never below what is open, never above. It was the
+     * difference of two counters read one after the other, and went far below zero.
+     */
+    @Test
+    @org.junit.jupiter.api.Timeout(120)
+    void theGaugeIsNeverOutsideWhatIsOpen() throws Exception {
+        int workers = 2;
+        long open = SecretScope.open();
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.List<Thread> threads = new java.util.ArrayList<>();
+        java.util.concurrent.atomic.AtomicReference<Throwable> failed =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        for (int i = 0; i < workers; i++) {
+            threads.add(Thread.ofPlatform().start(() -> {
+                try {
+                    start.await();
+                    for (int round = 0; round < 200_000; round++) {
+                        SecretScope.allocateConfined(64).close();      // one at a time
+                    }
+                } catch (Throwable failure) {
+                    failed.set(failure);
+                }
+            }));
+        }
+        start.countDown();
+        long least = open;
+        long most = open;
+        while (threads.stream().anyMatch(Thread::isAlive)) {
+            for (int i = 0; i < 1_000; i++) {
+                long now = SecretScope.open();
+                least = Math.min(least, now);
+                most = Math.max(most, now);
+            }
+        }
+        for (Thread thread : threads) {
+            thread.join();
+        }
+        assertEquals(null, failed.get());
+        assertTrue(least >= open, "as low as " + least + " with " + open + " open throughout");
+        assertTrue(most <= open + workers, "as high as " + most + " with " + workers + " more at most");
         assertEquals(open, SecretScope.open());
     }
 }

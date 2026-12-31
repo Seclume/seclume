@@ -16,7 +16,7 @@ import space.seclume.internal.jdbc.TlsStack;
  * <p>The default is seclume's own TLS 1.3 client. Over the JDK's
  * {@code SSLEngine}, AES-GCM decrypts a direct buffer through short-lived heap
  * arrays, so a secret manager's answer - the password in clear text - passed
- * through the heap on its way into native memory (external audit,
+ * through the heap on its way into native memory (review,
  * 28.09.2026). JSSE stays available, by name, for a server that cannot do
  * TLS 1.3 with P-256.
  */

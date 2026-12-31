@@ -63,8 +63,8 @@ public final class SecretFetch {
      * those arrays until the next collection reclaims them. A heap dump
      * taken with {@code live=false} before that collection - what
      * {@code jmap -dump:format=b} and {@code HeapDumpOnOutOfMemoryError}
-     * write - held the whole password from a Vault answer. Found in an
-     * external audit, 28.09.2026; see {@code SecretFetchTlsStackTest}.
+     * write - held the whole password from a Vault answer. Found in a
+     * review, 28.09.2026; see {@code SecretFetchTlsStackTest}.
      */
     public static final String TLS_STACK_PROPERTY = "seclume.secretFetch.tlsStack";
 

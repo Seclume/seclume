@@ -111,7 +111,9 @@ Releases are on [Maven Central](https://central.sonatype.com/namespace/space.sec
 ## Limits
 
 seclume keeps the credentials **it handles** out of the heap dump. It does not make a dump harmless, and
-it does not protect a compromised host.
+it does not protect a compromised host. The promise covers the built-in providers and seclume's own TLS;
+[SECURITY-VERIFICATION.md](SECURITY-VERIFICATION.md) names the combinations tested, how, and what each test
+cannot show. A provider you write answers for the secret until it has handed it over.
 
 - **A dump still holds your data:** customer data, query results, bound parameters. It also holds tokens
   another library keeps, and passwords in configuration that seclume does not manage. Treat every

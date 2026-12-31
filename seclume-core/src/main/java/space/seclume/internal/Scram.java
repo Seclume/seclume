@@ -468,7 +468,7 @@ public class Scram implements AutoCloseable {
         // arena releases memory without erasing it. The password-derived keys
         // are wiped where they are used; what is left - the server
         // signature expected, the auth message, nonces and salt - is wiped
-        // here, so the promise holds for everything. (External audit,
+        // here, so the promise holds for everything. (Review,
         // 28.09.2026.)
         try {
             wipe(expectedServerSignature);
