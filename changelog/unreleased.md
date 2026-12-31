@@ -25,6 +25,7 @@ Everything merged since the last release, in full - each pull request adds its e
 - **PostgreSQL and MariaDB: a server cannot turn a password login into a Kerberos login.** With a password configured, a
   server that asks for Kerberos is refused (`28000`) and gets no ticket. Kerberos needs `provider=none`, as documented;
   `requireAuth=gss` on PostgreSQL says what the server may ask for and does not replace it.
+  Advisory SECLUME-2026-008 in [SECURITY.md](../SECURITY.md).
 - **A login with this process's own identity, chosen in a URL or Properties, needs the JVM's leave**, as the providers that
   read this machine do. Whoever writes a URL also picks the host it goes to. Add the names in use to the start-up option
   `-Dseclume.secret.providers=...`; without it the connection is refused, and the message names the word:
@@ -322,6 +323,7 @@ Everything merged since the last release, in full - each pull request adds its e
   and read as the answer to the login. Somebody on the network path could send the login, and with it the password, to
   a server of theirs that had a certificate the client accepts. TDS 8.0 (`encrypt=strict`), `tlsPin` and a
   `tlsRootCert` of your own CA were not open to it.
+  Advisory SECLUME-2026-007 in [SECURITY.md](../SECURITY.md).
 - **`getTimestamp` with a calendar is right after the JVM's default zone changed in the middle of a result.** The value
   was made in the zone before and taken apart in the one after, and was hours off.
 - **SQL Server takes a decimal with 38 places after the point.** `1E-38` and every other number of that scale was refused
