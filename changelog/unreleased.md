@@ -247,6 +247,8 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **`SecretScope.open()` counts the open scopes.** It was the difference of two counters read one after the other, and
+  far below zero at times while other threads opened and closed scopes. Now it is a counter of its own.
 - **`getTimestamp` with a calendar is right after the JVM's default zone changed in the middle of a result.** The value
   was made in the zone before and taken apart in the one after, and was hours off.
 - **SQL Server takes a decimal with 38 places after the point.** `1E-38` and every other number of that scale was refused
