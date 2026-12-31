@@ -175,7 +175,7 @@ class PoolEntryTest {
 
         long deadline = now + 1_000;
         long expires = now + 2_000;
-        entry.credential(new SeclumePool.CredentialTimes(deadline, expires));
+        entry.credential(new CredentialClock.CredentialTimes(deadline, expires));
         assertEquals(deadline, entry.credentialDeadline());
         assertFalse(entry.credentialLapsed(deadline - 1));
         assertTrue(entry.credentialLapsed(deadline));
@@ -196,7 +196,7 @@ class PoolEntryTest {
     void aDeadlineAcrossTheWrapOfNanoTimeStillLapses() throws SQLException {
         PoolEntry entry = entry();
         long deadline = Long.MIN_VALUE + 5;              // just past the wrap
-        entry.credential(new SeclumePool.CredentialTimes(deadline, deadline + 10));
+        entry.credential(new CredentialClock.CredentialTimes(deadline, deadline + 10));
         assertFalse(entry.credentialLapsed(Long.MAX_VALUE - 5), "before the wrap is before the deadline");
         assertTrue(entry.credentialLapsed(deadline));
         assertFalse(entry.credentialExpired(deadline + 9));

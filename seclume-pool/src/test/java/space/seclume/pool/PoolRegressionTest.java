@@ -205,7 +205,7 @@ class PoolRegressionTest {
         settings.setCredentialSpread(Duration.ZERO);
         settings.setCredentialExpiry(() -> Instant.now().plusSeconds(3600));
         try (SeclumePool pool = new SeclumePool(source, settings)) {
-            SeclumePool.CredentialTimes times = pool.credentialTimes();
+            CredentialClock.CredentialTimes times = pool.credentialTimes();
             long gap = times.expires() - times.deadline();
             assertTrue(Math.abs(gap - Duration.ofMinutes(1).toNanos())
                     < Duration.ofSeconds(1).toNanos(), "gap " + Duration.ofNanos(gap));
