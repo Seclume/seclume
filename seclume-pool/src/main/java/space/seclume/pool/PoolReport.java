@@ -38,10 +38,14 @@ final class PoolReport {
                 holders.add(entry);
             }
         }
-        holders.sort((a, b) -> Long.compare(b.borrowedNanos(now), a.borrowedNanos(now)));
+        // Only a borrow that was timed has an age to be ranked by. The others said the time since
+        // the clock's own zero, days for a connection out for a moment.
+        List<PoolEntry> timed = new ArrayList<>(holders);
+        timed.removeIf(entry -> !entry.borrowedSince());
+        timed.sort((a, b) -> Long.compare(b.borrowedNanos(now), a.borrowedNanos(now)));
         boolean watched = !settings.getLeakDetectionThreshold().isZero();
-        for (int i = 0; i < Math.min(3, holders.size()); i++) {
-            PoolEntry entry = holders.get(i);
+        for (int i = 0; i < Math.min(3, timed.size()); i++) {
+            PoolEntry entry = timed.get(i);
             text.append(System.lineSeparator()).append("  out for ")
                     .append(entry.borrowedNanos(now) / 1_000_000L)
                     .append(" ms");
@@ -56,9 +60,12 @@ final class PoolReport {
         }
         if (!holders.isEmpty() && !watched) {
             text.append(System.lineSeparator())
-                    .append("  (no stack traces: leak detection is off - set ")
+                    .append("  (no stack traces")
+                    .append(timed.isEmpty() ? " and no times" : "")
+                    .append(": leak detection is off - set ")
                     .append("leak-detection-threshold to see where the connections ")
-                    .append("were borrowed)");
+                    .append("were borrowed")
+                    .append(timed.isEmpty() ? ", and how long ago" : "").append(')');
         }
         return text.toString();
     }
@@ -85,8 +92,10 @@ final class PoolReport {
             boolean out = entry.state() == PoolEntry.State.IN_USE;
             text.append("  #").append(++number).append(' ').append(entry.state())
                     .append(", opened ").append(millis(entry.ageNanos(now))).append(" ms ago");
-            if (out) {
+            if (out && entry.borrowedSince()) {
                 text.append(", out for ").append(millis(entry.borrowedNanos(now))).append(" ms");
+            } else if (out) {
+                text.append(", out, not timed");
             } else {
                 text.append(", idle for ").append(millis(entry.idleNanos(now))).append(" ms");
             }

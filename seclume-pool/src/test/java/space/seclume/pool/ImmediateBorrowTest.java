@@ -107,16 +107,26 @@ class ImmediateBorrowTest {
             var tenant = java.util.Map.of("app.tenant", "one");
             assertNull(space.seclume.BorrowContext.with(tenant, pool::getConnectionIfReady));
             assertTrue(source.handedOut().getFirst().context.isEmpty());
-            settings.setSessionContext(() -> {
+            assertEquals(1, source.openedCount());
+        }
+        java.util.concurrent.atomic.AtomicBoolean allowed =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
+        settings.setSessionContext(() -> {
+            if (!allowed.get()) {
                 throw new AssertionError("an immediate borrow must not call a blocking supplier");
-            });
+            }
+            return java.util.Map.of();
+        });
+        try (SeclumePool pool = new SeclumePool(source, settings)) {
+            pool.getConnection().close();
+            allowed.set(false);
             assertNull(pool.getConnectionIfReady());
             // An explicitly empty context overrides the supplier and costs no I/O.
             try (Connection ready = space.seclume.BorrowContext.with(
                     java.util.Map.of(), pool::getConnectionIfReady)) {
                 assertNotNull(ready);
             }
-            assertEquals(1, source.openedCount());
+            assertEquals(2, source.openedCount(), "one in each pool");
         }
     }
 

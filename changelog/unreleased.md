@@ -22,6 +22,9 @@ Everything merged since the last release, in full - each pull request adds its e
   the other's server does, in its strict mode.
 - **PostgreSQL: a `timestamptz` before 1583 read as a `Timestamp` has the fields it was written with**, as pgjdbc reads it;
   an `Instant`, an `OffsetDateTime` and everything later are as before.
+- **A running pool keeps the settings it was made with.** It takes a copy: a setter called later on the `PoolSettings`
+  handed in is for the next pool, and on `pool.settings()` it throws `IllegalStateException`. A changed timeout used to
+  take effect at once, a changed maximum only showed in the report.
 - **The pool ends each connection up to a fortieth before `maxLifetime`**, where that is more than ten seconds. Never later.
 
 - **The pool never retries a commit or SQLState `08007` on a replacement connection.**
@@ -247,6 +250,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **What the pool says when it is exhausted is right.** The JFR event of a wait named every borrow the pool had ever
+  seen as the connections in use. Without leak detection the message of a timeout and `report()` gave a borrowed
+  connection the clock's own age, days for one out for a moment; they say "not timed" now. With it, the time spent
+  waiting for the connection no longer counts as time it was held, in the leak report and the return event.
 - **`getTimestamp` with a calendar is right after the JVM's default zone changed in the middle of a result.** The value
   was made in the zone before and taken apart in the one after, and was hours off.
 - **SQL Server takes a decimal with 38 places after the point.** `1E-38` and every other number of that scale was refused

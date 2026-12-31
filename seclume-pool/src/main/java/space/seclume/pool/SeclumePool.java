@@ -223,22 +223,26 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     /** Taken only to decide which close() closes. */
     private final Object closing = new Object();
 
+    /**
+     * A pool over {@code source}. The settings are taken as they are now: changing the object
+     * afterwards does not change this pool.
+     */
     public SeclumePool(DataSource source, PoolSettings settings) {
         this.source = source;
-        this.settings = settings;
-        this.credentials = new CredentialClock(settings);
-        this.advice = new PoolAdvice(settings);
-        this.keepaliveNanos = settings.getKeepaliveTime().toNanos();
-        this.capacity = settings.getMaximumPoolSize();
+        this.settings = settings.fixed();
+        this.credentials = new CredentialClock(this.settings);
+        this.advice = new PoolAdvice(this.settings);
+        this.keepaliveNanos = this.settings.getKeepaliveTime().toNanos();
+        this.capacity = this.settings.getMaximumPoolSize();
         this.permits = new Semaphore(capacity);
-        this.logins = new LoginGate(settings.getMaximumConcurrentLogins() > 0
-                ? Math.min(capacity, settings.getMaximumConcurrentLogins()) : capacity);
-        this.lanes = PoolLanes.of(settings);
+        this.logins = new LoginGate(this.settings.getMaximumConcurrentLogins() > 0
+                ? Math.min(capacity, this.settings.getMaximumConcurrentLogins()) : capacity);
+        this.lanes = PoolLanes.of(this.settings);
         // More slots than connections, on purpose: threads pick their slot by
         // a hash, and eight threads in sixteen slots collide far more often
         // than the numbers suggest. With room to spare each thread mostly
         // finds its own slot and writes a cache line nobody else wants.
-        int slots = slotCount(settings.getMaximumPoolSize());
+        int slots = slotCount(this.settings.getMaximumPoolSize());
         this.free = new java.util.concurrent.atomic.AtomicReferenceArray<>(slots * STRIDE);
         this.slotMask = slots - 1;
         this.housekeeper = newHousekeeper();
@@ -404,12 +408,15 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             // nothing, and an event saying so on every call would drown the
             // ones that mean something.
             PoolEvents.Wait waiting = PoolEvents.beginWait();
+            // Counted when somebody records it, and before the wait, as the event says: it goes
+            // through all the entries. borrowed.sum() stood here, every borrow there ever was.
+            int inUse = waiting == null ? 0 : activeCount();
             boolean timedOut = true;
             try {
                 entry = openOrWait(now + left, byRequest);
                 timedOut = false;
             } finally {
-                PoolEvents.endWait(waiting, settings.getName(), borrowed.sum(), timedOut);
+                PoolEvents.endWait(waiting, settings.getName(), inUse, timedOut);
             }
         }
         return entry;
@@ -521,11 +528,14 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 && applySessionContext(entry, named);
         boolean watched = !settings.getLeakDetectionThreshold().isZero();
         PoolListener told = listener;
+        // Read again where somebody wants the times: the borrower has it from here on. What came
+        // before - waiting, opening it - is the wait, and was counted as holding it as well.
+        long handedOut = watched || told != null ? System.nanoTime() : 0;
         if (told != null) {
-            long waited = System.nanoTime() - now;
+            long waited = handedOut - now;
             tell(l -> l.acquired(waited));
         }
-        entry.markBorrowed(watched || told != null ? now : 0,
+        entry.markBorrowed(handedOut,
                 watched ? new Throwable("this connection was borrowed here") : null);
         borrowed.increment();
         PooledConnection handle = new PooledConnection(this, entry,
@@ -1935,6 +1945,10 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                 leaksReported.sum(), renewed.sum(), prewarmed.sum());
     }
 
+    /**
+     * The settings this pool runs with, as they were when it was made. Its setters refuse: a pool
+     * does not change while it runs.
+     */
     public PoolSettings settings() {
         return settings;
     }
