@@ -2,15 +2,14 @@ package space.seclume.oracle.net;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
-import java.lang.management.ManagementFactory;
-import java.lang.management.ThreadMXBean;
+import java.lang.foreign.ValueLayout;
 import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.security.SecureRandom;
+import java.util.Arrays;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -37,29 +36,30 @@ class DhGroupTest {
         assertEquals(512, AdvancedNegotiation.checkGroup(512, 512));
     }
 
-    // The bound that matters is publicValue's, asserted below; finding a
-    // 4096-bit prime takes a random while, and under a full build's load more
-    // than 20 s (seen 27.11.2026). That bound is CPU time of this thread, not
-    // the clock: the four classes beside it made 1.4 s of work take over 10 s
-    // (seen 31.12.2026). An exponent as long as the prime is 17 s of CPU.
+    /**
+     * The exponent has 32 bytes, and the public value is the generator to the power of these 32
+     * and nothing else. Worked out again rather than timed: what an exponent as long as the
+     * modulus would cost was the test before, and a slow machine took as long for the short one -
+     * by the clock on 31.12.2026, and by the thread's CPU time (13 s) on the same day.
+     */
     @Test
     @Timeout(120)
     void theExponentIs256Bits() throws Exception {
-        byte[] prime = BigInteger.probablePrime(4096, new SecureRandom()).toByteArray();
-        byte[] exact = new byte[512];
-        System.arraycopy(prime, prime.length - 512, exact, 0, 512);
+        // Odd and of full length is all the arithmetic asks for; a prime takes a random while.
+        BigInteger modulus = new BigInteger(4096, new SecureRandom()).setBit(4095).setBit(0);
+        byte[] exact = Arrays.copyOfRange(modulus.toByteArray(), 1, 513);
         try (DiffieHellman dh = AdvancedNegotiation.keyPair(MemorySegment.ofArray(exact),
                 MemorySegment.ofArray(new byte[] {2}))) {
-            Field exponent = DiffieHellman.class.getDeclaredField("exponent");
-            exponent.setAccessible(true);
-            assertEquals(32, ((SecretScope) exponent.get(dh)).length());
-            MemorySegment own = MemorySegment.ofArray(new byte[512]);
-            ThreadMXBean threads = ManagementFactory.getThreadMXBean();
-            long began = threads.getCurrentThreadCpuTime();
-            assertTrue(began >= 0, "this JVM does not measure a thread's CPU time");
-            dh.publicValue(own, 0);
-            long spent = threads.getCurrentThreadCpuTime() - began;
-            assertTrue(spent < 10_000_000_000L, () -> spent / 1_000_000 + " ms of CPU");
+            Field field = DiffieHellman.class.getDeclaredField("exponent");
+            field.setAccessible(true);
+            SecretScope exponent = (SecretScope) field.get(dh);
+            assertEquals(32, exponent.length());
+            byte[] own = new byte[512];
+            dh.publicValue(MemorySegment.ofArray(own), 0);
+            byte[] used = exponent.secret().toArray(ValueLayout.JAVA_BYTE);
+            assertEquals(32, used.length);
+            assertEquals(BigInteger.TWO.modPow(new BigInteger(1, used), modulus),
+                    new BigInteger(1, own));
         }
     }
 }

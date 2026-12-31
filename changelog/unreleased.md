@@ -1156,8 +1156,8 @@ Everything merged since the last release, in full - each pull request adds its e
 
 - **The checksum list is complete for a release again.** 329 files of the release and API check builds had no
   entry in `.mvn/checksums`, since Dependabot changes the versions and not the list. No entry changed.
-- **`DhGroupTest` measures CPU time, not the clock.** Four test classes side by side made 1.4 s of work take more
-  than the 10 s it is allowed.
+- **`DhGroupTest` works the public value out again instead of timing it.** On a busy or slow machine the right exponent
+  took as long as the wrong one was allowed to.
 
 - The CI tools' axios is pinned to 1.22.0 (GHSA-26pv-57r2-4g6r, a request sent past a slash-only base URL). It comes
   with Azure's storage emulator, which only seclume's own tests start; nothing of it ships.
