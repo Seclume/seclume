@@ -84,6 +84,36 @@ class LocalCancelTest {
     }
 
     /**
+     * The connection for the {@code KILL} logs in, so it checks the server as this one did - with
+     * its pin, which the thread that cancels knows nothing of.
+     */
+    @Test
+    void theCancellationTrustsWhomTheConnectionTrusts() throws Exception {
+        SQLException wrong = org.junit.jupiter.api.Assertions.assertThrows(SQLException.class,
+                () -> DriverManager.getConnection(url.replace("tls=prefer", "tls=verify-full")
+                        + "&tlsPin=sha256/" + "A".repeat(43) + "=").close());
+        var shown = java.util.regex.Pattern.compile("sha256/(?!A{43}=)[A-Za-z0-9+/]{43}=")
+                .matcher(wrong + " " + wrong.getCause());
+        Assumptions.assumeTrue(shown.find(), "no TLS on this server: " + wrong.getMessage());
+        try (Connection connection = DriverManager.getConnection(
+                url.replace("tls=prefer", "tls=verify-full") + "&tlsPin=" + shown.group()
+                        .replace("+", "%2B"));
+             Statement statement = connection.createStatement()) {
+            var slept = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try (ResultSet rows = statement.executeQuery("select sleep(30)")) {
+                    return rows.next() ? String.valueOf(rows.getInt(1)) : "nothing";
+                } catch (SQLException killed) {
+                    return killed.getSQLState();
+                }
+            });
+            Thread.sleep(500);
+            statement.cancel();
+            String outcome = slept.get(20, TimeUnit.SECONDS);
+            assertTrue(outcome.equals("1") || outcome.equals(QUERY_CANCELED), outcome);
+        }
+    }
+
+    /**
      * A sleeping query is stopped, and MySQL says so in its own way.
      *
      * <p><b>Not by failing.</b> A killed {@code SLEEP()} does not raise

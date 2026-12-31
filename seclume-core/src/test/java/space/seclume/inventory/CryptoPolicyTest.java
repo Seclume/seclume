@@ -97,6 +97,21 @@ class CryptoPolicyTest {
         assertTrue(findings.get(0).message().contains("not checked"), findings.get(0).message());
     }
 
+    /** A connection without TLS authenticated nobody either: the rule passed it, for not being there. */
+    @Test
+    void aConnectionInTheClearFailsWhenAuthenticationIsRequired() {
+        String peer = "in-the-clear-test.example:1521";
+        space.seclume.inventory.CryptoInventory.unencrypted(peer, "oracle");
+        List<Asset> kept = space.seclume.inventory.CryptoInventory.snapshot().stream()
+                .filter(a -> peer.equals(a.facts().get("peer"))).toList();
+        assertEquals(1, kept.size());
+        assertEquals(List.of(), CryptoPolicy.of(Map.of("quantum", "off")).check(kept, T));
+        List<Finding> findings = CryptoPolicy.of(Map.of("quantum", "off",
+                "tls.require-authentication", "true")).check(kept, T);
+        assertEquals(List.of("tls.require-authentication"), rules(findings, Severity.FAIL));
+        assertTrue(findings.get(0).message().contains("not encrypted"), findings.get(0).message());
+    }
+
     /** What the inventory keeps for such a connection is what the rule looks at. */
     @Test
     void theInventoryKeepsAnUnauthenticatedConnection() {

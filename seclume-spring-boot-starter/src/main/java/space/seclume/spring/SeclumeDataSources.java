@@ -190,7 +190,9 @@ final class SeclumeDataSources {
      */
     private static java.util.Properties beside(String user) {
         java.util.Properties properties = new java.util.Properties();
-        properties.setProperty("user", user);
+        if (!user.isEmpty()) {
+            properties.setProperty("user", user);
+        }
         properties.setProperty("provider", "none");
         return properties;
     }
@@ -234,10 +236,15 @@ final class SeclumeDataSources {
 
         static DataSource create(String url, String user, SecretProvider secret)
                 throws java.sql.SQLException {
+            // Asked with a name in any case: without one the driver would only say that it is
+            // missing, whichever of the two the URL lacks.
+            var asked = new space.seclume.sqlserver.jdbc.TdsDataSource();
+            asked.setUrl(url, beside(user.isEmpty() ? "-" : user));
+            boolean system = byTheSystem(secret, asked.isIntegratedLogin(),
+                    "authentication=kerberos (or integratedSecurity=true)");
             var source = new space.seclume.sqlserver.jdbc.TdsDataSource();
             source.setUrl(url, beside(user));
-            if (byTheSystem(secret, source.isIntegratedLogin(),
-                    "authentication=kerberos (or integratedSecurity=true)")) {
+            if (system) {
                 return source;
             }
             source.setUser(user);
@@ -256,9 +263,13 @@ final class SeclumeDataSources {
 
         static DataSource create(String url, String user, SecretProvider secret)
                 throws java.sql.SQLException {
+            var asked = new space.seclume.oracle.jdbc.OraDataSource();
+            asked.setUrl(url, beside(user.isEmpty() ? "-" : user));     // as for SQL Server
+            boolean system = byTheSystem(secret, asked.isIntegratedLogin(),
+                    "authentication=kerberos or nts");
             var source = new space.seclume.oracle.jdbc.OraDataSource();
             source.setUrl(url, beside(user));
-            if (byTheSystem(secret, source.isIntegratedLogin(), "authentication=kerberos or nts")) {
+            if (system) {
                 return source;
             }
             source.setUser(user);
