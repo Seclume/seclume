@@ -16,7 +16,7 @@ import java.util.Locale;
  * 1.3, and for a server without it a small TLS 1.2 profile (ECDHE, AES-GCM,
  * the extended master secret where the server has it). JSSE's AES-GCM copies the plaintext - the
  * password among it - through short-lived {@code byte[]} on the heap
- * (external audit SEC-04, 30.09.2026), so it is never chosen silently.
+ * (review of 30.09.2026, SEC-04), so it is never chosen silently.
  * {@link #JSSE} remains for whoever asks for it by name: a server that speaks
  * neither profile - static RSA key exchange, CBC suites - and nothing newer.
  */
