@@ -334,7 +334,16 @@ public final class BenchRecord {
     /** The figure, or NaN: one that is not there is not a measurement of 0. */
     private static double figure(Pattern pattern, String block) {
         Matcher found = pattern.matcher(block);
-        return found.find() ? Double.parseDouble(found.group(1)) : Double.NaN;
+        if (!found.find()) {
+            return Double.NaN;
+        }
+        try {
+            double value = Double.parseDouble(found.group(1));
+            return Double.isFinite(value) ? value : Double.NaN;
+        } catch (NumberFormatException malformed) {
+            // A truncated exponent, for example, is not a measurement.
+            return Double.NaN;
+        }
     }
 
     private static String printed(double figure) {
