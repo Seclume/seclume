@@ -25,6 +25,9 @@ Everything merged since the last release, in full - each pull request adds its e
 - **PostgreSQL and MariaDB: a server cannot turn a password login into a Kerberos login.** With a password configured, a
   server that asks for Kerberos is refused (`28000`) and gets no ticket. Kerberos needs `provider=none`, as documented,
   or `requireAuth=gss` on PostgreSQL.
+- **A running pool keeps the settings it was made with.** It takes a copy: a setter called later on the `PoolSettings`
+  handed in is for the next pool, and on `pool.settings()` it throws `IllegalStateException`. A changed timeout used to
+  take effect at once, a changed maximum only showed in the report.
 - **The pool ends each connection up to a fortieth before `maxLifetime`**, where that is more than ten seconds. Never later.
 
 - **The pool never retries a commit or SQLState `08007` on a replacement connection.**
@@ -252,6 +255,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 - **`SecretScope.open()` counts the open scopes.** It was the difference of two counters read one after the other, and
   far below zero at times while other threads opened and closed scopes. Now it is a counter of its own.
+- **What the pool says when it is exhausted is right.** The JFR event of a wait named every borrow the pool had ever
+  seen as the connections in use. Without leak detection the message of a timeout and `report()` gave a borrowed
+  connection the clock's own age, days for one out for a moment; they say "not timed" now. With it, the time spent
+  waiting for the connection no longer counts as time it was held, in the leak report and the return event.
 - **`getTimestamp` with a calendar is right after the JVM's default zone changed in the middle of a result.** The value
   was made in the zone before and taken apart in the one after, and was hours off.
 - **SQL Server takes a decimal with 38 places after the point.** `1E-38` and every other number of that scale was refused

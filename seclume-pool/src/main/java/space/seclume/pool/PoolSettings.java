@@ -7,9 +7,10 @@ import java.util.function.Supplier;
 /**
  * The settings of a pool.
  *
- * <p>A mutable object with setters, because that is exactly how Spring binds -
- * and because the pool reads the values once at startup and never again. The
- * defaults are the ones most applications get by with.
+ * <p>A mutable object with setters, because that is exactly how Spring binds. A
+ * pool takes a copy when it is made: what is set here afterwards is for the
+ * next pool, and {@link SeclumePool#settings()} of one that runs refuses every
+ * setter. The defaults are the ones most applications get by with.
  *
  * <p>What is <b>not</b> here matters as much as what is: no password and no
  * configuration of a secret source. The pool receives a {@code DataSource} and
@@ -89,8 +90,56 @@ public final class PoolSettings {
     private boolean renewBrokenConnections = true;
     private int maximumConcurrentLogins;
 
+    /** A running pool's own: read by its threads, and not to be changed any more. */
+    private final boolean fixed;
+
     /** Defaults; frameworks fill in from here through the setters. */
     public PoolSettings() {
+        fixed = false;
+    }
+
+    private PoolSettings(PoolSettings from) {
+        fixed = true;
+        name = from.name;
+        maximumPoolSize = from.maximumPoolSize;
+        minimumIdle = from.minimumIdle;
+        connectionTimeout = from.connectionTimeout;
+        idleTimeout = from.idleTimeout;
+        maxLifetime = from.maxLifetime;
+        credentialMargin = from.credentialMargin;
+        credentialSpread = from.credentialSpread;
+        lanes = from.lanes;
+        otherLaneLimit = from.otherLaneLimit;
+        lane = from.lane;
+        credentialExpiry = from.credentialExpiry;
+        keepaliveTime = from.keepaliveTime;
+        shutdownTimeout = from.shutdownTimeout;
+        sessionContext = from.sessionContext;
+        resetSql = from.resetSql;
+        validationTimeout = from.validationTimeout;
+        validationBypassWindow = from.validationBypassWindow;
+        leakDetectionThreshold = from.leakDetectionThreshold;
+        warmup = from.warmup;
+        statementCacheSize = from.statementCacheSize;
+        renewBrokenConnections = from.renewBrokenConnections;
+        maximumConcurrentLogins = from.maximumConcurrentLogins;
+    }
+
+    /**
+     * These settings as they are now, for a pool to keep. The maximum of a running pool cannot
+     * change - its slots and permits are counted out at the start - and the object handed in
+     * was read again on every borrow: a changed timeout took effect, a changed maximum only
+     * showed in the report (review, 31.12.2026).
+     */
+    PoolSettings fixed() {
+        return fixed ? this : new PoolSettings(this);
+    }
+
+    private void changeable() {
+        if (fixed) {
+            throw new IllegalStateException(name + " runs with these settings, and they do not "
+                    + "change while it does - make another pool with other ones");
+        }
     }
 
     /**
@@ -102,6 +151,7 @@ public final class PoolSettings {
      * {@code maximumPoolSize}; the limits need not add up to it.
      */
     public void setLanes(java.util.Map<String, Integer> lanes) {
+        changeable();
         this.lanes = java.util.Map.copyOf(lanes);
     }
 
@@ -115,6 +165,7 @@ public final class PoolSettings {
      * default: such lanes are not limited.
      */
     public void setOtherLaneLimit(int otherLaneLimit) {
+        changeable();
         if (otherLaneLimit < 0) {
             throw new IllegalArgumentException("otherLaneLimit is 0 or more, not "
                     + otherLaneLimit);
@@ -132,6 +183,7 @@ public final class PoolSettings {
      * refuses the borrow.
      */
     public void setLane(Supplier<String> lane) {
+        changeable();
         this.lane = lane;
     }
 
@@ -145,6 +197,7 @@ public final class PoolSettings {
 
     /** Shows up in the housekeeping thread names - helpful in a thread dump. */
     public void setName(String name) {
+        changeable();
         this.name = name;
     }
 
@@ -153,6 +206,7 @@ public final class PoolSettings {
     }
 
     public void setMaximumPoolSize(int maximumPoolSize) {
+        changeable();
         if (maximumPoolSize < 1) {
             throw new IllegalArgumentException("maximumPoolSize must be at least 1");
         }
@@ -165,6 +219,7 @@ public final class PoolSettings {
     }
 
     public void setMinimumIdle(int minimumIdle) {
+        changeable();
         if (minimumIdle < 0) {
             throw new IllegalArgumentException("minimumIdle must not be negative");
         }
@@ -177,6 +232,7 @@ public final class PoolSettings {
     }
 
     public void setConnectionTimeout(Duration connectionTimeout) {
+        changeable();
         this.connectionTimeout = requirePositive(connectionTimeout, "connectionTimeout");
     }
 
@@ -186,6 +242,7 @@ public final class PoolSettings {
     }
 
     public void setIdleTimeout(Duration idleTimeout) {
+        changeable();
         this.idleTimeout = requireNonNegative(idleTimeout, "idleTimeout");
     }
 
@@ -206,6 +263,7 @@ public final class PoolSettings {
     }
 
     public void setMaxLifetime(Duration maxLifetime) {
+        changeable();
         this.maxLifetime = requireNonNegative(maxLifetime, "maxLifetime");
     }
 
@@ -221,11 +279,13 @@ public final class PoolSettings {
 
     /** @see #credentialSpread */
     public void setCredentialSpread(Duration credentialSpread) {
+        changeable();
         this.credentialSpread = requireNonNegative(credentialSpread, "credentialSpread");
     }
 
     /** @see #credentialMargin */
     public void setCredentialMargin(Duration credentialMargin) {
+        changeable();
         this.credentialMargin = requireNonNegative(credentialMargin, "credentialMargin");
     }
 
@@ -236,6 +296,7 @@ public final class PoolSettings {
 
     /** @see #credentialExpiry */
     public void setCredentialExpiry(Supplier<Instant> credentialExpiry) {
+        changeable();
         this.credentialExpiry = credentialExpiry;
     }
 
@@ -250,6 +311,7 @@ public final class PoolSettings {
     }
 
     public void setShutdownTimeout(Duration shutdownTimeout) {
+        changeable();
         this.shutdownTimeout = requireNonNegative(shutdownTimeout, "shutdownTimeout");
     }
 
@@ -267,6 +329,7 @@ public final class PoolSettings {
     }
 
     public void setResetSql(String resetSql) {
+        changeable();
         this.resetSql = resetSql == null || resetSql.isBlank() ? null : resetSql;
     }
 
@@ -281,6 +344,7 @@ public final class PoolSettings {
     }
 
     public void setSessionContext(Supplier<java.util.Map<String, String>> sessionContext) {
+        changeable();
         this.sessionContext = sessionContext;
     }
 
@@ -290,6 +354,7 @@ public final class PoolSettings {
     }
 
     public void setKeepaliveTime(Duration keepaliveTime) {
+        changeable();
         this.keepaliveTime = requireNonNegative(keepaliveTime, "keepaliveTime");
     }
 
@@ -311,6 +376,7 @@ public final class PoolSettings {
     }
 
     public void setValidationBypassWindow(Duration validationBypassWindow) {
+        changeable();
         this.validationBypassWindow =
                 requireNonNegative(validationBypassWindow, "validationBypassWindow");
     }
@@ -320,6 +386,7 @@ public final class PoolSettings {
     }
 
     public void setValidationTimeout(Duration validationTimeout) {
+        changeable();
         this.validationTimeout = requirePositive(validationTimeout, "validationTimeout");
     }
 
@@ -334,6 +401,7 @@ public final class PoolSettings {
     }
 
     public void setLeakDetectionThreshold(Duration leakDetectionThreshold) {
+        changeable();
         this.leakDetectionThreshold =
                 requireNonNegative(leakDetectionThreshold, "leakDetectionThreshold");
     }
@@ -380,6 +448,7 @@ public final class PoolSettings {
      * physical connection and goes when it does.
      */
     public void setStatementCacheSize(int statementCacheSize) {
+        changeable();
         if (statementCacheSize < 0) {
             throw new IllegalArgumentException(
                     "the statement cache size cannot be negative: " + statementCacheSize);
@@ -417,6 +486,7 @@ public final class PoolSettings {
      * session variable - is gone, and that is why this stays switchable.
      */
     public void setRenewBrokenConnections(boolean renewBrokenConnections) {
+        changeable();
         this.renewBrokenConnections = renewBrokenConnections;
     }
 
@@ -435,6 +505,7 @@ public final class PoolSettings {
      * instances share a small database.
      */
     public void setMaximumConcurrentLogins(int maximumConcurrentLogins) {
+        changeable();
         if (maximumConcurrentLogins < 0) {
             throw new IllegalArgumentException("maximumConcurrentLogins must not be negative");
         }
@@ -446,6 +517,7 @@ public final class PoolSettings {
     }
 
     public void setWarmup(boolean warmup) {
+        changeable();
         this.warmup = warmup;
     }
 
