@@ -1,6 +1,7 @@
 package space.seclume.pool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
@@ -26,8 +27,7 @@ class ForgottenStatementsTest {
         try (SeclumePool pool = new SeclumePool(source, settings)) {
             for (int i = 0; i < 100; i++) {
                 Connection connection = pool.getConnection();
-                PreparedStatement forgotten = connection.prepareStatement("select " + i % 5);
-                assertTrue(forgotten != null);
+                assertNotNull(connection.prepareStatement("select " + i % 5));   // and forgotten
                 try (PreparedStatement closed = connection.prepareStatement("select 'kept'")) {
                     closed.getMaxRows();
                 }

@@ -16,7 +16,7 @@ class OptionsBesideTheUrlTest {
 
     private static JdbcUrl.Parsed parse(String query, String... properties) {
         Properties beside = new Properties();
-        for (int i = 0; i < properties.length; i += 2) {
+        for (int i = 0; i < properties.length - 1; i += 2) {
             beside.setProperty(properties[i], properties[i + 1]);
         }
         return JdbcUrl.parse("jdbc:x://h:1/db?" + query, beside, "jdbc:x:", 1);

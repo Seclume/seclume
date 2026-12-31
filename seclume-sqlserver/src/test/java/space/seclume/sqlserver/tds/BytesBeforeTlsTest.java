@@ -48,8 +48,9 @@ class BytesBeforeTlsTest {
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             CompletableFuture<Long> sent = CompletableFuture.supplyAsync(() -> {
                 long bytes = 0;
-                try (Socket socket = listener.accept()) {
-                    readPacket(new DataInputStream(socket.getInputStream()));
+                try (Socket socket = listener.accept();
+                        DataInputStream in = new DataInputStream(socket.getInputStream())) {
+                    readPacket(in);
                     byte[] more = new byte[4096];
                     more[0] = 4;                                        // not the last: status 0
                     more[2] = 16;

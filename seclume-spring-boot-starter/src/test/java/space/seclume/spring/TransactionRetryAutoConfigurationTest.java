@@ -114,12 +114,11 @@ class TransactionRetryAutoConfigurationTest {
     @Test
     void anotherTransactionsCommitDoesNotStandForThisOnes() {
         try (AnnotationConfigApplicationContext context = context(ON)) {
-            Orders orders = context.getBean(Orders.class);
             context.getBean(Shop.class).auditThenFailOnce(
                     new SQLTransactionRollbackException("deadlock", "40001"));
             assertEquals(List.of("begin", "begin", "audited", "commit", "rollback",
                     "begin", "begin", "audited", "commit", "commit"),
-                    context.getBean(Log.class).lines, orders.toString());
+                    context.getBean(Log.class).lines);
         }
     }
 
