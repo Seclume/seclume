@@ -1769,7 +1769,7 @@ request with the parts the drivers' largest classes were split into.
 | 8 | MySQL | The full password exchange for a plugin that has none. | medium |
 | 9 | Oracle | Native Network Encryption was offered inside TLS too, where its key exchange adds a decoder and no protection. | low |
 | 10 | SQL Server, MySQL | A length field before the login decided how much was allocated, up to 16 MiB. | low |
-| 11 | SPIFFE | Data ahead of the answer's headers. | low |
+| 11 | SPIFFE, NATS | Data ahead of the answer's headers; data between the greeting and TLS, refused so far by the library beneath only. | low |
 | 12 | RDS IAM | A token was made for a provider under another one, and sent to that. The connection's address did not reach the providers of SQL Server and Oracle. | medium |
 | 13 | TLS | `seclume.tls.tls12=false` had no effect on SQL Server's `tds=7.4`. | low |
 | 14 | Starter | `client-auth` without a bundle asked nobody for a certificate. An empty inventory passed the crypto policy without a word, and so did a database connection without TLS. | medium |

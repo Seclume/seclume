@@ -292,6 +292,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **The heap dump redactor finds the JVM's own dump.** It looks where the JVM writes one that has no `HeapDumpPath`, and for the
   JVM's own file name in a configured folder.
 - **A SPIFFE Workload API answer has to begin with its headers.**
+- **NATS: with an NKey or a credentials file, what comes between the greeting and TLS is refused** by seclume itself, not
+  only by the library beneath.
 - **A cryptographic inventory that is empty at the start is said**: nothing had connected, so the policy had nothing to judge.
 - **`SecretScope.open()` counts the open scopes.** It was the difference of two counters read one after the other, and
   far below zero at times while other threads opened and closed scopes. Now it is a counter of its own.

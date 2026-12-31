@@ -137,6 +137,47 @@ class NatsPortTest {
         }
     }
 
+    /**
+     * Behind the INFO nothing comes in the clear: whoever is on the way can have written it. With
+     * an NKey there is no guard on the answers that would notice, so the port counts itself.
+     */
+    @Test
+    void whatStandsBehindTheInfoIsRefusedBeforeTls() throws Exception {
+        for (String behind : new String[] {"", "+OK\r\n"}) {
+            try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+                Thread.ofPlatform().daemon().start(() -> {
+                    try (Socket socket = listener.accept()) {
+                        socket.getOutputStream().write(("INFO {\"tls_required\":true}\r\n" + behind)
+                                .getBytes(StandardCharsets.US_ASCII));
+                        socket.getInputStream().read();
+                    } catch (IOException gone) {
+                        // the client went
+                    }
+                });
+                SeclumeNatsDataPort port = new SeclumeNatsDataPort();
+                port.afterConstruct(SeclumeNats.build(new Options.Builder(), "tls://127.0.0.1:"
+                        + listener.getLocalPort() + "?auth=nkey&provider=file&path="
+                        + seed.toString().replace('\\', '/')));
+                try (Socket socket = new Socket(InetAddress.getLoopbackAddress(),
+                        listener.getLocalPort())) {
+                    for (var part : java.util.Map.of("socket", socket, "in", socket.getInputStream(),
+                            "out", socket.getOutputStream(), "host", "127.0.0.1").entrySet()) {
+                        java.lang.reflect.Field field =
+                                io.nats.client.impl.SocketDataPort.class.getDeclaredField(part.getKey());
+                        field.setAccessible(true);
+                        field.set(port, part.getValue());
+                    }
+                    Thread.sleep(200);                       // all of it in one read
+                    byte[] read = new byte[4096];
+                    assertTrue(port.read(read, 0, read.length) > 0);
+                    IOException refused = assertThrows(IOException.class, port::upgradeToSecure);
+                    assertEquals(!behind.isEmpty(), refused.getMessage().contains(
+                            "more than its INFO"), behind + ": " + refused.getMessage());
+                }
+            }
+        }
+    }
+
     /** The server stopped reading: after jnats' own socketWriteTimeout the client goes elsewhere. */
     @Test
     void aWriteThatHangsEndsTheConnectionAfterItsTimeout() throws Exception {
