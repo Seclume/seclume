@@ -114,7 +114,7 @@ final class PoolAdvice {
         // This pool's own first connection is already counted in use.
         int free = capacity.free() + 1;
         int instances = Math.max(0, free / Math.max(1, maximum));
-        if (maximum <= free && instances >= 2) {
+        if (instances >= 2) {
             return null;
         }
         return name + ": up to " + maximum + " connections, and the server allows "

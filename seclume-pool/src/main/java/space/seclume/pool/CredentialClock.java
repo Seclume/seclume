@@ -86,23 +86,23 @@ final class CredentialClock {
         long jitter = spread <= 0 ? 0
                 : java.util.concurrent.ThreadLocalRandom.current().nextLong(spread);
         long wait = Math.max(0, leftNanos - jitter);
-        if (wait >= Long.MAX_VALUE / 4) {
-            // decades; also keeps the sum below from overflowing
-            return new CredentialTimes(Long.MAX_VALUE, expires);
-        }
-        return new CredentialTimes(now + wait, expires);
+        return new CredentialTimes(deadline(now, wait), expires);
     }
 
     /** {@code until} on the {@code System.nanoTime()} scale, clamped; MAX_VALUE for decades away. */
-    private static long nanoTimeOf(long now, Instant clock, Instant until, Duration before) {
+    static long nanoTimeOf(long now, Instant clock, Instant until, Duration before) {
         long left;
         try {
             left = Duration.between(clock, until).minus(before).toNanos();
         } catch (ArithmeticException beyondLong) {
             return until.isBefore(clock) ? now : Long.MAX_VALUE;
         }
-        left = Math.max(0, left);
-        return left >= Long.MAX_VALUE / 4 ? Long.MAX_VALUE : now + left;
+        return deadline(now, Math.max(0, left));
+    }
+
+    /** Decades away counts as never, for both the expiry and the planned replacement. */
+    private static long deadline(long now, long wait) {
+        return wait >= Long.MAX_VALUE / 4 ? Long.MAX_VALUE : now + wait;
     }
 
     /** How long a connection lives when its credential's expiry could not be read. */

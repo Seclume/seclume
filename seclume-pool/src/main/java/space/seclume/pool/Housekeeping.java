@@ -41,10 +41,10 @@ final class Housekeeping implements Runnable {
             }
             try {
                 prewarm();
-                sweepIdle();
+                sweepIdle(System.nanoTime());
                 markLapsedForReturn();
                 replenish();
-                reportLeaks();
+                reportLeaks(System.nanoTime());
             } catch (RuntimeException | Error e) {
                 // Housekeeping must never die; the next round carries on. Every
                 // Error too: an AssertionError or a LinkageError out of a driver
@@ -129,8 +129,7 @@ final class Housekeeping implements Runnable {
         }
     }
 
-    private void sweepIdle() {
-        long now = System.nanoTime();
+    void sweepIdle(long now) {
         int spare = pool.idleCount() - settings.getMinimumIdle();
         for (int logical = 0; logical <= pool.slotMask; logical++) {
             int i = pool.indexOf(logical);
@@ -248,11 +247,10 @@ final class Housekeeping implements Runnable {
      * stack trace of the borrow. Without it nobody knows which piece of code is
      * keeping them, and the report would be an annoyance rather than a hint.
      */
-    private void reportLeaks() {
+    void reportLeaks(long now) {
         if (settings.getLeakDetectionThreshold().isZero()) {
             return;
         }
-        long now = System.nanoTime();
         long threshold = settings.getLeakDetectionThreshold().toNanos();
         for (PoolEntry entry : pool.entries) {
             if (entry.state() == PoolEntry.State.IN_USE
