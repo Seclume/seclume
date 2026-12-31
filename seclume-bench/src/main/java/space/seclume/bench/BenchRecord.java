@@ -46,7 +46,10 @@ public final class BenchRecord {
     private BenchRecord() {
     }
 
-    /** One measured line out of the JMH JSON. */
+    /**
+     * One measured line out of the JMH JSON. A score or an error the file does not hold as a
+     * number - JMH writes "NaN" for the error of a single iteration - is NaN, not 0.
+     */
     record Measured(String benchmark, String mode, double score, double error,
                             String unit, int forks, int warmupIterations,
                             int measurementIterations, String params, List<Double> raw) {
@@ -264,10 +267,10 @@ public final class BenchRecord {
             }
             measured.add(new Measured(
                     benchmark.group(1),
-                    first(MODE, block, "?"),
-                    number(SCORE, block),
-                    number(ERROR, block),
-                    first(UNIT, block, "?"),
+                    first(MODE, block, UNKNOWN),
+                    figure(SCORE, block),
+                    figure(ERROR, block),
+                    first(UNIT, block, UNKNOWN),
                     (int) number(FORKS, block),
                     (int) number(WARMUP, block),
                     (int) number(ITERATIONS, block),
@@ -325,6 +328,20 @@ public final class BenchRecord {
         return found.find() ? Double.parseDouble(found.group(1)) : 0;
     }
 
+    /** A mode or a unit the file does not name. */
+    static final String UNKNOWN = "?";
+
+    /** The figure, or NaN: one that is not there is not a measurement of 0. */
+    private static double figure(Pattern pattern, String block) {
+        Matcher found = pattern.matcher(block);
+        return found.find() ? Double.parseDouble(found.group(1)) : Double.NaN;
+    }
+
+    private static String printed(double figure) {
+        return Double.isNaN(figure) ? "not recorded"
+                : String.format(java.util.Locale.ROOT, "%.3f", figure);
+    }
+
     // ---- the page ----------------------------------------------------------
 
     /**
@@ -358,8 +375,8 @@ public final class BenchRecord {
             .append("|---|---|---|---|---|---|---|---|\n");
         for (Measured one : measured) {
             page.append("| `").append(one.shortName()).append("` | ").append(one.mode())
-                .append(" | ").append(String.format(java.util.Locale.ROOT, "%.3f", one.score()))
-                .append(" | ± ").append(String.format(java.util.Locale.ROOT, "%.3f", one.error()))
+                .append(" | ").append(printed(one.score()))
+                .append(" | ± ").append(printed(one.error()))
                 .append(" | ").append(one.unit())
                 .append(" | ").append(one.forks())
                 .append(" | ").append(one.warmupIterations())

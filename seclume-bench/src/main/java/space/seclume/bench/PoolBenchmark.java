@@ -87,10 +87,48 @@ public class PoolBenchmark {
             default -> throw new IllegalArgumentException("unknown combination: " + combination);
         };
         // Fill the pool before measuring; otherwise the first iterations
-        // measure logins.
+        // measure logins. One borrow opens one connection: seclume's pool fills
+        // when it is told to, HikariCP on a thread of its own.
         try (Connection connection = pool.getConnection()) {
             connection.getCatalog();
         }
+        if (pool instanceof SeclumePool own) {
+            own.warmup();
+        }
+        System.out.println("# " + combination + ": " + awaitFull(this::connections, size,
+                Duration.ofSeconds(60)) + " connections open before the first iteration");
+    }
+
+    /** How many connections the pool under test has open. */
+    private int connections() {
+        return switch (pool) {
+            case SeclumePool own -> own.totalCount();
+            case HikariDataSource hikari -> total(hikari);
+            case ResettingDataSource resetting when resetting.pool() instanceof HikariDataSource hikari ->
+                    total(hikari);
+            default -> throw new IllegalStateException("no count of " + pool.getClass());
+        };
+    }
+
+    private static int total(HikariDataSource hikari) {
+        return hikari.getHikariPoolMXBean().getTotalConnections();
+    }
+
+    /**
+     * Waits until all {@code size} connections are open. A pool that does not get there is not
+     * measured: its figure would hold logins, and be compared with one that does not.
+     */
+    static int awaitFull(java.util.function.IntSupplier open, int size, Duration patience) {
+        long until = System.nanoTime() + patience.toNanos();
+        int now;
+        while ((now = open.getAsInt()) < size) {
+            if (System.nanoTime() - until > 0) {
+                throw new IllegalStateException("the pool holds " + now + " of " + size
+                        + " connections after " + patience.toSeconds() + " s - not measured");
+            }
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        }
+        return now;
     }
 
     private DataSource hikari() throws SQLException {
