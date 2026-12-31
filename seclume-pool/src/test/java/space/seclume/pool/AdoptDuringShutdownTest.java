@@ -16,6 +16,35 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 
 class AdoptDuringShutdownTest {
+    /** The two ends of the race: close() did not see the entry, or it did and has closed it. */
+    @Test
+    void whoClosesTheConnectionIsWhoeverHadItsEntry() throws Exception {
+        SeclumePool pool = new SeclumePool(new StubDataSource(), new PoolSettings());
+        Connection jdbc = new StubDataSource().getConnection();
+        PoolEntry entry = new PoolEntry(jdbc, true, false, Connection.TRANSACTION_READ_COMMITTED);
+        pool.refuseIfShut(entry);                            // open: nothing to say
+        pool.close(Duration.ZERO);
+        pool.entries.add(entry);
+        SQLException unseen = assertThrows(SQLException.class, () -> pool.refuseIfShut(entry));
+        assertFalse(unseen instanceof SeclumePool.Shut, "nobody closed it: it stays the caller's");
+        assertEquals("this pool is closed", unseen.getMessage());
+        assertTrue(pool.entries.isEmpty());
+        SQLException seen = assertThrows(SQLException.class, () -> pool.refuseIfShut(entry));
+        assertInstanceOf(SeclumePool.Shut.class, seen, "the entry was gone: close() had it");
+        assertEquals("08003", seen.getSQLState());
+    }
+
+    @Test
+    void whatIsAdoptedCountsAsBorrowed() throws Exception {
+        PoolSettings settings = new PoolSettings();
+        settings.setMinimumIdle(0);
+        try (SeclumePool pool = new SeclumePool(new StubDataSource(), settings);
+             Connection handle = pool.adopt(new StubDataSource().getConnection())) {
+            assertFalse(handle.isClosed());
+            assertEquals(1, pool.activeCount());
+        }
+    }
+
     @Test
     void shutdownFinishesWhileAdoptionIsReadingTheDefaults() throws Exception {
         var entered = new CountDownLatch(1);

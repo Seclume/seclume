@@ -240,7 +240,7 @@ final class StatementCache {
      * left its defaults here - and with them itself, for as long as the connection lived.
      */
     void forgetHandedOut() {
-        if (settings.size() > free.size()) {
+        if (settings.size() > free.size()) { // mutation-equivalent: (>= for >) with as many as it holds, there is none to remove
             settings.keySet().removeIf(statement -> !holds(statement));
         }
     }

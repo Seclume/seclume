@@ -77,6 +77,8 @@ class HousekeepingRoundTest {
                 housekeeping.sweepIdle(returned + interval.toNanos() + 1);
                 assertEquals(enabled ? List.of(PoolEntry.State.RESERVED) : List.of(), checks);
                 assertEquals(PoolEntry.State.IDLE, entry.state());
+                housekeeping.sweepIdle(returned + interval.toNanos() + 1);
+                assertEquals(enabled ? 1 : 0, checks.size(), "asked again though it just answered");
             }
         }
     }

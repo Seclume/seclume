@@ -43,8 +43,11 @@ public final class KerberosService {
         }
         String service = withoutRealm(principal);
         int slash = service.indexOf('/');
-        if (slash < 1 || service.indexOf('/', slash + 1) >= 0) {
-            return false;                       // no host in it, or a third part
+        if (slash < 1) {
+            return false;                       // no host in it
+        }
+        if (service.indexOf('/', slash + 1) >= 0) { // mutation-equivalent: (> for >=) a second slash is never at 0
+            return false;                       // a third part
         }
         String named = plain(service.substring(slash + 1));
         String own = plain(host);

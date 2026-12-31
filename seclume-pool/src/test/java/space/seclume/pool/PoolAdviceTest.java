@@ -84,6 +84,11 @@ class PoolAdviceTest {
             assertFalse(last.contains("Statement.prepare"), last);
             assertFalse(last.contains("no stack traces"), last);
             assertEquals(1000L, advice.statementLeaks());
+
+            PoolAdvice another = new PoolAdvice(settings());
+            another.statementsLeaked(List.of(new Opened(null, "select 1",
+                    new StackTraceElement[] {driver})));
+            assertTrue(warnings.messages.getLast().endsWith("select 1"), "all of it is the library");
         }
     }
 
@@ -138,6 +143,7 @@ class PoolAdviceTest {
             CredentialClock clock = new CredentialClock(settings);
             try (Warnings warnings = new Warnings()) {
                 clock.times();
+                assertEquals(1, warnings.messages.size(), "the first time says it");
                 clock.times();
                 assertEquals(1, warnings.messages.size());
                 String message = warnings.messages.getFirst();

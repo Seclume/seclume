@@ -410,7 +410,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             PoolEvents.Wait waiting = PoolEvents.beginWait();
             // Counted when somebody records it, and before the wait, as the event says: it goes
             // through all the entries. borrowed.sum() stood here, every borrow there ever was.
-            int inUse = waiting == null ? 0 : activeCount();
+            int inUse = waiting == null ? 0 : activeCount(); // mutation-equivalent: counted for nobody it costs time and changes no answer
             boolean timedOut = true;
             try {
                 entry = openOrWait(now + left, byRequest);
@@ -1469,18 +1469,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             made.set(PoolEntry.State.IN_USE);
             entry = made;
             entries.add(made);
-            // Added first and checked after, as for a login - see newEntry: asking the
-            // connection above may take as long as the whole of close(), which then never saw
-            // this entry, and a closed pool lent a connection nobody would ever close.
-            if (closed) {
-                if (!entries.remove(made)) {
-                    // close() saw it as well: it closed it, and gave the permit back.
-                    space.seclume.jfr.Observed.poolHandover(settings.getName(), "adopt", false);
-                    throw new Shut("this pool was closed while it took the connection over, "
-                            + "and closed that too");
-                }
-                throw new SQLException("this pool is closed", "08003");
-            }
+            refuseIfShut(made);
             boolean watched = !settings.getLeakDetectionThreshold().isZero();
             entry.markBorrowed(watched ? System.nanoTime() : 0,
                     watched ? new Throwable("this connection was adopted here") : null);
@@ -1510,8 +1499,27 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
     }
 
+    /**
+     * Refuses an entry of a pool that closed meanwhile. Added first and checked after, as for a
+     * login - see newEntry: asking the connection for its settings may take as long as the whole
+     * of close(), which then never saw this entry, and a closed pool lent a connection nobody
+     * would ever close.
+     */
+    void refuseIfShut(PoolEntry made) throws SQLException {
+        if (!closed) {
+            return;
+        }
+        if (!entries.remove(made)) {
+            // close() saw it as well: it closed it, and gave the permit back.
+            space.seclume.jfr.Observed.poolHandover(settings.getName(), "adopt", false);
+            throw new Shut("this pool was closed while it took the connection over, "
+                    + "and closed that too");
+        }
+        throw new SQLException("this pool is closed", "08003");
+    }
+
     /** The pool closed around an adoption, and has the connection's end behind it. */
-    private static final class Shut extends SQLException {
+    static final class Shut extends SQLException {
         private static final long serialVersionUID = 1L;
 
         Shut(String message) {

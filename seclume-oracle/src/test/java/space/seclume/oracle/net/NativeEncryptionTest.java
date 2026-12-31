@@ -205,6 +205,14 @@ class NativeEncryptionTest {
         IOException none = assertThrows(IOException.class,
                 () -> AdvancedNegotiation.requireOffered("checksum", 0, required));
         assertTrue(none.getMessage().contains("(none)"), none.getMessage());
+        // The advice for a connection inside TLS, which offers "none" alone - and for no other.
+        assertFalse(none.getMessage().contains("inside TLS"), none.getMessage());
+        for (byte[] offered : new byte[][] {{0}, {17}, {0, 17}}) {
+            IOException other = assertThrows(IOException.class,
+                    () -> AdvancedNegotiation.requireOffered("encryption", 0x99, offered));
+            assertEquals(offered.length == 1 && offered[0] == 0,
+                    other.getMessage().contains("nativeEncryption=requested"), other.getMessage());
+        }
         assertThrows(IOException.class,
                 () -> AdvancedNegotiation.requireOffered("encryption", 0x99, new byte[] {17, 0}));
         AdvancedNegotiation.requireOffered("checksum", NativeEncryption.SHA512, required);

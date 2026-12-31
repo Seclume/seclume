@@ -26,6 +26,12 @@ class KerberosServiceTest {
         assertFalse(KerberosService.matches("mariadb/db10.example.com", "db1"));
         assertFalse(KerberosService.matches("mariadb/db1.example.com", null));
         assertFalse(KerberosService.matches("mariadb/db1.example.com", " "));
+        // Only a first label stands for more than itself, and what begins with the realm's sign
+        // is a realm.
+        assertFalse(KerberosService.matches("mariadb/.db1.example.com", ".db1"));
+        assertFalse(KerberosService.matches("mariadb/:1.example.com", ":1"));
+        assertFalse(KerberosService.matches("@mariadb/db1.example.com", "db1.example.com"));
+        assertTrue(KerberosService.matches("m/db1.example.com", "db1.example.com"));
     }
 
     @Test
@@ -36,6 +42,7 @@ class KerberosServiceTest {
         assertFalse(KerberosService.listed("oracle/scan.example.com@EXAMPLE.COM", list), "another realm");
         assertFalse(KerberosService.listed("mariadb/db2.example.com", list));
         assertFalse(KerberosService.listed("", ","));
+        assertFalse(KerberosService.listed("@x@EXAMPLE.COM", "@x"), "no service, a realm");
         assertFalse(KerberosService.listed("mariadb/db1.example.com", null));
     }
 
