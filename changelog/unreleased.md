@@ -1077,6 +1077,9 @@ Everything merged since the last release, in full - each pull request adds its e
 - The framework table shows a class with zero tests as unverified. When several test reports
   describe the same cell, their counts are combined so that every failure remains visible.
 
+- **The three examples build with the current release.** Their `pom.xml` still said 0.14.0 beside a README that said
+  0.18.0, and CI overrides the version, so nothing noticed. `test_example_versions.py` holds the two together.
+
 - The CI tools' axios is pinned to 1.22.0 (GHSA-26pv-57r2-4g6r, a request sent past a slash-only base URL). It comes
   with Azure's storage emulator, which only seclume's own tests start; nothing of it ships.
 - **Mutation testing takes over fewer earlier results.** Where the tests can load classes by a name made at run
