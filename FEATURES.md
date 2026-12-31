@@ -236,7 +236,8 @@ process cannot start processes ([CONFIGURATION.md](CONFIGURATION.md)). On a Linu
   There is no user and no password: `kinit` or a keytab through GSSAPI on Linux, the logon
   session through SSPI on Windows.
   - **How:** the exchange runs inside Oracle's advanced negotiation. The server names its
-    service and host, and the client answers with an AP-REQ for `service/host`.
+    service and host, and the client answers with an AP-REQ for `service/host`, if that is the
+    host it connected to or `-Dseclume.kerberos.services` lists it.
   - **Mutual authentication:** the server's AP-REP is checked, so the login counts only once
     the server has proved it holds the service key.
   - **The database user** is the one the principal maps to (`IDENTIFIED EXTERNALLY AS

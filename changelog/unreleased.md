@@ -25,6 +25,9 @@ Everything merged since the last release, in full - each pull request adds its e
 - **PostgreSQL and MariaDB: a server cannot turn a password login into a Kerberos login.** With a password configured, a
   server that asks for Kerberos is refused (`28000`) and gets no ticket. Kerberos needs `provider=none`, as documented;
   `requireAuth=gss` on PostgreSQL says what the server may ask for and does not replace it.
+- **MariaDB and Oracle: the Kerberos service a server names has to be on the host connected to.** Behind an alias, an
+  address or a cluster's common name, name the service at start-up:
+  `-Dseclume.kerberos.services=mariadb/db1.example.com`. A short host name stands for the first part of the long one.
 - **The Spring Boot starter's `secret.provider=integrated` and the URL have to say the same.** `integrated` works for SQL
   Server and Oracle as well now, with `authentication=kerberos` (or `nts`) in the URL. A password beside such a URL is
   refused; it was used in place of the ticket.

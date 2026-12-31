@@ -494,6 +494,13 @@ final class MyLogin {
                                         + "password to log in with. If Kerberos is meant, use "
                                         + "provider=none; nothing was sent", "28000");
                             }
+                            try {
+                                space.seclume.internal.KerberosService.requireHost(principal,
+                                        settings.host());
+                            } catch (IllegalArgumentException refused) {
+                                throw new java.sql.SQLInvalidAuthorizationSpecException(
+                                        refused.getMessage(), "28000", refused);
+                            }
                             kerberos(principal);
                             continue;
                         }

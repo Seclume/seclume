@@ -95,6 +95,20 @@ class LoginFailureWipeTest {
         assertEquals(open, SecretScope.open());
     }
 
+    /** The ticket would be for another host's service: the server could pass it on to that one. */
+    @Test
+    void aServerDoesNotNameAnotherHostsService() throws Exception {
+        try (FakeMySqlServer server = new FakeMySqlServer(USER, PASSWORD)) {
+            server.switchToKerberos("HTTP/intranet.example@TEST.REALM").start();
+            SQLException refused = assertThrows(SQLException.class,
+                    () -> MySession.open(settings(server, NoSecretProvider.INSTANCE)).close());
+            assertEquals("28000", refused.getSQLState(), refused.getMessage());
+            assertTrue(refused.getMessage().contains("HTTP/intranet.example"), refused.getMessage());
+            server.awaitDone();
+            assertFalse(server.kerberosAnswered(), "a ticket went out");
+        }
+    }
+
     /**
      * The same switch where a password is configured: the server names the service the ticket
      * would be for, and a connection that was to log in with a password fetches none.

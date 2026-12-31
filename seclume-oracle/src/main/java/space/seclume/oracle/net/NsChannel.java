@@ -132,6 +132,13 @@ public final class NsChannel implements AutoCloseable {
         this.channel = channel;
     }
 
+    /** The host this was connected to, or null on a transport somebody else opened. */
+    private String host;
+
+    String host() {
+        return host;
+    }
+
     public static NsChannel connect(String host, int port, int connectTimeoutMillis)
             throws IOException {
         return connect(host, port, connectTimeoutMillis, null);
@@ -147,7 +154,10 @@ public final class NsChannel implements AutoCloseable {
             String transport) throws IOException {
         // Blocking and TCP_NODELAY live in the transport now - they belong to
         // whoever owns the descriptor, not to whoever writes packets into it.
-        return new NsChannel(space.seclume.internal.Transports.open(transport, host, port, connectTimeoutMillis));
+        NsChannel channel = new NsChannel(space.seclume.internal.Transports.open(transport, host,
+                port, connectTimeoutMillis));
+        channel.host = host;
+        return channel;
     }
 
     /**

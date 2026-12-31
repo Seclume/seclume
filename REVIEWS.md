@@ -1763,6 +1763,7 @@ request with the parts the drivers' largest classes were split into.
 |---|---|---|---|
 | 1 | SQL Server | Bytes in the clear between the greeting and TLS counted as the answer to the login (SECLUME-2026-007). | high |
 | 2 | PostgreSQL, MariaDB | A server could turn a password login into a Kerberos login (SECLUME-2026-008). | high |
+| 3 | MariaDB, Oracle | The service a server named for its ticket was not compared with the host connected to (SECLUME-2026-008). | high |
 | 5 | Drivers, trust | Cancel requests of PostgreSQL and MySQL did not know the connection's pin or CA. `tlsPin` with `tls=prefer` compared nothing with a server that offers no TLS. | medium |
 | 6 | Starter, data sources | A secret provider set beside `authentication=kerberos` replaced it without a word; one set for a token login sent the token as a password. | medium |
 | 7 | JDBC URLs | One option in two spellings, in the URL and in the Properties: which won depended on the spelling. | medium |

@@ -407,6 +407,7 @@
        "property": "a failed login leaves no secret in its buffers",
        "methods": ["aRefusedLoginWipesThePassword",
                    "aSwitchToKerberosWithoutATicketIsRefusedAsALoginFailure",
+                   "aServerDoesNotNameAnotherHostsService",
                    "aServerDoesNotTurnAPasswordLoginIntoKerberos",
                    "anotherPluginsLoginIsNotAskedForThePasswordItself",
                    "aGreetingOfTwoMebibytesIsRefusedFromItsHeader",

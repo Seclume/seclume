@@ -334,7 +334,8 @@ public final class AdvancedNegotiation {
      * {@code service/host} - from the system's GSSAPI or SSPI, which hold the
      * ticket - and the server's AP-REP comes back and is checked, so the
      * login counts only once the server has proved it holds the service's
-     * key. Oracle takes the bare Kerberos messages, without the GSS-API
+     * key. That proves the name the server chose, so the name has to be that of
+     * the host this connection was made to. Oracle takes the bare Kerberos messages, without the GSS-API
      * framing the libraries put around them.
      */
     private static void kerberos(NsChannel channel) throws IOException {
@@ -349,6 +350,12 @@ public final class AdvancedNegotiation {
         String host = in.readString(expect(in, FIELD_STRING));
         if (service.isEmpty() || host.isEmpty()) {
             throw new IOException("the server named no Kerberos service or host");
+        }
+        try {
+            space.seclume.internal.KerberosService.requireHost(service + "/" + host,
+                    channel.host());
+        } catch (IllegalArgumentException elsewhere) {
+            throw new IOException(elsewhere.getMessage(), elsewhere);
         }
         if (!space.seclume.internal.Gssapi.available()) {
             throw new IOException("Kerberos needs the system's GSSAPI library on Linux or "
