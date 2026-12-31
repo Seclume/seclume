@@ -468,6 +468,9 @@ final class PooledConnection implements Connection,
         }
         if (is(USED)) {
             closeLeftStatements();
+            if (statements != null) {
+                statements.forgetHandedOut();
+            }
         }
         if (session != null) {
             if (statements != null) {

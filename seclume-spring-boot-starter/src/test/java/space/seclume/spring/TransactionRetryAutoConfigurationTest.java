@@ -110,6 +110,35 @@ class TransactionRetryAutoConfigurationTest {
         }
     }
 
+    /** An inner transaction that committed is not the outer one, which rolled back and runs again. */
+    @Test
+    void anotherTransactionsCommitDoesNotStandForThisOnes() {
+        try (AnnotationConfigApplicationContext context = context(ON)) {
+            Orders orders = context.getBean(Orders.class);
+            context.getBean(Shop.class).auditThenFailOnce(
+                    new SQLTransactionRollbackException("deadlock", "40001"));
+            assertEquals(List.of("begin", "begin", "audited", "commit", "rollback",
+                    "begin", "begin", "audited", "commit", "commit"),
+                    context.getBean(Log.class).lines, orders.toString());
+        }
+    }
+
+    /**
+     * A rollback that failed on a connection that lives left the transaction open, and Spring
+     * turns auto-commit on again behind it: it may be committed yet. On a lost one it is gone.
+     */
+    @Test
+    void aRollbackThatFailedCountsOnlyForALostConnection() {
+        try (AnnotationConfigApplicationContext context = context(ON)) {
+            Orders orders = context.getBean(Orders.class);
+            Log log = context.getBean(Log.class);
+            log.rollbacks.add(new SQLException("not reached", "HYT00"));
+            orders.failWith(new SQLTransactionRollbackException("deadlock", "40001"));
+            assertThrows(RuntimeException.class, orders::place);
+            assertEquals(List.of("begin", "place", "rollback"), log.lines);
+        }
+    }
+
     /** What another driver throws for a lost connection may have been its COMMIT. */
     @Test
     void aLostConnectionCountsOnlyFromADriverThatNamesALostCommit() {
@@ -180,6 +209,11 @@ class TransactionRetryAutoConfigurationTest {
             return work("place");
         }
 
+        @Transactional(propagation = Propagation.REQUIRES_NEW)
+        public void audit() {
+            log.lines.add("audited");
+        }
+
         @Transactional(propagation = Propagation.NOT_SUPPORTED)
         public String outside() {
             return work("outside");
@@ -205,6 +239,18 @@ class TransactionRetryAutoConfigurationTest {
             this.orders = orders;
         }
 
+        /** Another transaction inside that commits, and then this one's own failure, once. */
+        @Transactional
+        public void auditThenFailOnce(SQLException failure) {
+            orders.audit();
+            if (!failed) {
+                failed = true;
+                throw new IllegalStateException(failure);
+            }
+        }
+
+        private boolean failed;
+
         @Transactional
         public void sell() {
             log.lines.add("sell");
@@ -219,7 +265,8 @@ class TransactionRetryAutoConfigurationTest {
 
         final transient List<String> lines = new ArrayList<>();
         final transient Deque<SQLException> commits = new ArrayDeque<>();
-        private boolean open;
+        final transient Deque<SQLException> rollbacks = new ArrayDeque<>();
+        private int open;
 
         @Override
         protected Object doGetTransaction() {
@@ -228,18 +275,29 @@ class TransactionRetryAutoConfigurationTest {
 
         @Override
         protected boolean isExistingTransaction(Object transaction) {
-            return open;
+            return open > 0;
+        }
+
+        /** The outer one waits while the inner one runs. */
+        @Override
+        protected Object doSuspend(Object transaction) {
+            return this;
+        }
+
+        @Override
+        protected void doResume(Object transaction, Object suspended) {
+            // nothing was put aside
         }
 
         @Override
         protected void doBegin(Object transaction, TransactionDefinition definition) {
-            open = true;
+            open++;
             lines.add("begin");
         }
 
         @Override
         protected void doCommit(DefaultTransactionStatus status) {
-            open = false;
+            open--;
             lines.add("commit");
             SQLException failure = commits.poll();
             if (failure != null) {
@@ -249,8 +307,12 @@ class TransactionRetryAutoConfigurationTest {
 
         @Override
         protected void doRollback(DefaultTransactionStatus status) {
-            open = false;
+            open--;
             lines.add("rollback");
+            SQLException failure = rollbacks.poll();
+            if (failure != null) {
+                throw new TransactionSystemException("rollback", failure);
+            }
         }
 
         @Override

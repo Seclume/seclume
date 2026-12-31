@@ -46,7 +46,7 @@ import javax.sql.DataSource;
  * on, the position of the primary is noted when a writing connection is given
  * back, and a replica connection waits until it has replayed that far before
  * its first statement - up to a limit, after which the read goes to the
- * primary instead. PostgreSQL through {@code pg_current_wal_lsn} and
+ * primary instead. PostgreSQL through {@code pg_current_wal_insert_lsn} and
  * {@code pg_last_wal_replay_lsn}; MySQL through the executed GTID set and
  * {@code WAIT_FOR_EXECUTED_GTID_SET} (GTID mode on); elsewhere the setting is
  * refused rather than ignored - when a connection first goes to the primary,
@@ -87,9 +87,16 @@ public final class ReadWriteSplit implements DataSource {
     /**
      * Reads wait until the replica has caught up with the last write, up to
      * {@code maxWait}; beyond it they go to the primary. {@code null} or zero
-     * switches it off (the default).
+     * switches it off (the default). MySQL's server is asked to wait in whole
+     * milliseconds: with less than one, a read behind a write goes to the primary.
+     *
+     * @throws IllegalArgumentException for a negative wait
      */
     public ReadWriteSplit readYourWrites(Duration maxWait) {
+        if (maxWait != null && maxWait.isNegative()) {
+            throw new IllegalArgumentException("readYourWrites is how long a read may wait for "
+                    + "the replica: null or zero for off, or more, not " + maxWait);
+        }
         this.readYourWrites = maxWait == null || maxWait.isZero() ? null : maxWait;
         return this;
     }
@@ -666,17 +673,26 @@ public final class ReadWriteSplit implements DataSource {
     }
 
     /**
+     * Where the primary's log ends, the part in memory included. Not {@code pg_current_wal_lsn}:
+     * that is how far it is written out, and with {@code synchronous_commit=off} a commit is
+     * confirmed before its record is. A replica that had caught up with the position before the
+     * commit was then taken for one that has it. What others wrote meanwhile is in it as well,
+     * so a read may wait for a little more than it has to.
+     */
+    static final String POSITION = "select pg_current_wal_insert_lsn()";
+
+    /**
      * PostgreSQL's position, asked outside of a transaction: in one, it began the next, and
      * left it open - the isolation level and read-only, set between two transactions, were
      * refused from then on.
      */
     private static String position(Connection primary, boolean nothingOpen) throws SQLException {
         if (!nothingOpen || primary.getAutoCommit()) {
-            return one(primary, "select pg_current_wal_lsn()");
+            return one(primary, POSITION);
         }
         primary.setAutoCommit(true);
         try {
-            return one(primary, "select pg_current_wal_lsn()");
+            return one(primary, POSITION);
         } finally {
             primary.setAutoCommit(false);
         }
@@ -713,6 +729,9 @@ public final class ReadWriteSplit implements DataSource {
                 if (gtids == null) {
                     yield true;
                 }
+                if (wait.toMillis() == 0) {
+                    yield false;                 // 0 is "for ever" to the function below
+                }
                 // One call, and the server does the waiting: 0 applied, 1 timed out.
                 try (java.sql.PreparedStatement statement = replica.prepareStatement(
                         "select WAIT_FOR_EXECUTED_GTID_SET(?, ?)")) {
@@ -737,7 +756,7 @@ public final class ReadWriteSplit implements DataSource {
      * before it went to the primary.
      */
     static final String REPLAYED = "select case when pg_is_in_recovery() "
-            + "then pg_last_wal_replay_lsn() else pg_current_wal_lsn() end";
+            + "then pg_last_wal_replay_lsn() else pg_current_wal_insert_lsn() end";
 
     private static boolean caughtUpWal(Connection replica, long position, Duration wait)
             throws SQLException {

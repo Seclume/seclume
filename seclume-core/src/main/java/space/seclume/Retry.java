@@ -237,14 +237,28 @@ public final class Retry {
      * the option {@code commitOutcome}, and "it was not applied" arrives here as a rollback.
      *
      * <p>No connection to be had is not retried: the pool has waited for one already. And with
-     * a {@link RequestDeadline} no attempt begins after it.
+     * a {@link RequestDeadline} no attempt begins after it, the first neither.
      *
-     * @throws SQLException the last failure, if every attempt failed
+     * <p>Where the rollback fails on a connection that lives, the connection is aborted: closed
+     * as it is, with auto-commit off. Turned on again it would commit what the block had done,
+     * under an exception that says it failed.
+     *
+     * @throws SQLException the last failure, if every attempt failed; a
+     *         {@link java.sql.SQLTimeoutException} if the deadline had passed before the first
      */
     public <T> T run(DataSource source, Work<T> work) throws SQLException {
         Duration wait = firstWait.compareTo(cap) > 0 ? cap : firstWait;
+        SQLException last = null;
         for (int attempt = 1;; attempt++) {
+            refusePastDeadline(last);
             Connection connection = source.getConnection();
+            try {
+                refusePastDeadline(last);           // the pool may have waited until then
+            } catch (SQLException past) {
+                try (connection) {
+                    throw past;
+                }
+            }
             boolean committing = false;
             SQLException failed;
             try {
@@ -252,29 +266,40 @@ public final class Retry {
                 T answer = work.run(connection);
                 committing = true;
                 connection.commit();
-                end(connection, null);
+                end(connection, null, true);
                 return answer;
             } catch (SQLException failure) {
                 failed = failure;
             } catch (RuntimeException | Error failure) {
-                rollback(connection, failure);
-                end(connection, failure);
+                end(connection, failure, rollback(connection, failure));
                 throw failure;
             }
             boolean undone = rollback(connection, failed);
-            end(connection, failed);
+            end(connection, failed, undone);
             // A rollback that fails is no obstacle on a connection that is gone with everything
             // in it. On one that lives it is: what it left open is not known.
             boolean again = brokeOff(failed) ? !committing : undone && worthRetrying(failed)
                     || failed instanceof java.sql.SQLTransactionRollbackException
                             && "40000".equals(failed.getSQLState());
+            long pause = again && attempt < attempts ? pause(wait) : 0;
             if (!again || attempt >= attempts || RequestDeadline.nanosLeft(System.nanoTime(),
-                    Long.MAX_VALUE) <= wait.toNanos()) {
+                    Long.MAX_VALUE) <= pause) {
                 throw failed;
             }
-            sleep(wait);
+            last = failed;
+            sleep(pause);
             wait = grow(wait);
         }
+    }
+
+    /** No attempt begins after the request's deadline; what failed before it is the better reason. */
+    private static void refusePastDeadline(SQLException last) throws SQLException {
+        if (RequestDeadline.nanosLeft(System.nanoTime(), Long.MAX_VALUE) > 0) {
+            return;
+        }
+        throw last != null ? last : new SQLTimeoutException(
+                "the request's deadline had passed before the transaction began; nothing was done",
+                "57014");
     }
 
     /**
@@ -293,13 +318,22 @@ public final class Retry {
         };
     }
 
-    /** Back to its pool with auto-commit on, as it came; closed for good if that fails. */
-    private static void end(Connection connection, Throwable failure) {
+    /**
+     * Back to its pool with auto-commit on, as it came; closed for good if that fails. Where the
+     * transaction may still be open - {@code ended} is false - auto-commit stays off and the
+     * connection is aborted: a pool gives it to nobody else, and no driver commits on a close.
+     */
+    private static void end(Connection connection, Throwable failure, boolean ended) {
         try (connection) {
-            if (!connection.isClosed()) {
-                connection.setAutoCommit(true);
+            if (connection.isClosed()) {
+                return;
             }
-        } catch (SQLException broken) {
+            if (ended) {
+                connection.setAutoCommit(true);
+            } else {
+                connection.abort(Runnable::run);
+            }
+        } catch (SQLException | RuntimeException broken) {
             if (failure != null) {
                 failure.addSuppressed(broken);
             }
@@ -319,6 +353,7 @@ public final class Retry {
         Duration wait = firstWait.compareTo(cap) > 0 ? cap : firstWait;
         SQLException last = null;
         for (int attempt = 1; attempt <= attempts; attempt++) {
+            refusePastDeadline(last);               // the last transaction, if any, has ended
             state.ended = false;
             T answer;
             try {
@@ -330,7 +365,7 @@ public final class Retry {
                 if (!state.ended || attempt == attempts || !worthRetrying(failed)) {
                     throw failed;
                 }
-                sleep(wait);
+                sleep(pause(wait));
                 wait = grow(wait);
                 continue;
             } catch (RuntimeException | Error failed) {
@@ -357,7 +392,7 @@ public final class Retry {
                     throw failed;
                 }
             }
-            sleep(wait);
+            sleep(pause(wait));
             wait = grow(wait);
         }
         // Unreachable: the loop either returns or throws.
@@ -465,12 +500,13 @@ public final class Retry {
         return next.compareTo(cap) > 0 ? cap : next;
     }
 
-    private void sleep(Duration wait) throws SQLException {
-        if (wait.isZero() || wait.isNegative()) {
-            return;
-        }
-        long jittered = jittered(wait.toNanos(), cap.toNanos(),
+    /** How long to wait this time, in nanoseconds. */
+    private long pause(Duration wait) {
+        return wait.isZero() || wait.isNegative() ? 0 : jittered(wait.toNanos(), cap.toNanos(),
                 java.util.concurrent.ThreadLocalRandom.current()::nextLong);
+    }
+
+    private static void sleep(long jittered) throws SQLException {
         if (jittered <= 0) {
             return;
         }

@@ -237,10 +237,6 @@ final class SeclumeStatement implements Statement {
         }
     }
 
-    /** Whether the rows of a statement are those it wrote: a {@code returning} hands them back. */
-    private static final java.util.regex.Pattern WRITES = java.util.regex.Pattern.compile(
-            "\\s*(?:insert|update|delete|merge)\\b", java.util.regex.Pattern.CASE_INSENSITIVE);
-
     /**
      * Several statements in one text, without parameters: each result read
      * in full, because the next one closes it - see {@link MaterializedResult}.
@@ -329,7 +325,7 @@ final class SeclumeStatement implements Statement {
             }
             if (statement.execute()) {
                 return List.of(SeclumeResult.ofRows(lane, statement, statement.getResultSet(),
-                        WRITES.matcher(originalSql).lookingAt() ? SeclumeResult.AS_MANY_AS_ROWS
+                        Writes.rowsAreWritten(originalSql) ? SeclumeResult.AS_MANY_AS_ROWS
                                 : SeclumeResult.NO_COUNT));
             }
             if (generatedColumns != null) {

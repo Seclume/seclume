@@ -1466,9 +1466,21 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                     : new PoolEntry(connection, template.initialAutoCommit(),
                             template.initialReadOnly(), template.initialIsolation());
             made.credential(credentialTimes());
-            entries.add(made);
+            made.set(PoolEntry.State.IN_USE);
             entry = made;
-            entry.set(PoolEntry.State.IN_USE);
+            entries.add(made);
+            // Added first and checked after, as for a login - see newEntry: asking the
+            // connection above may take as long as the whole of close(), which then never saw
+            // this entry, and a closed pool lent a connection nobody would ever close.
+            if (closed) {
+                if (!entries.remove(made)) {
+                    // close() saw it as well: it closed it, and gave the permit back.
+                    space.seclume.jfr.Observed.poolHandover(settings.getName(), "adopt", false);
+                    throw new Shut("this pool was closed while it took the connection over, "
+                            + "and closed that too");
+                }
+                throw new SQLException("this pool is closed", "08003");
+            }
             boolean watched = !settings.getLeakDetectionThreshold().isZero();
             entry.markBorrowed(watched ? System.nanoTime() : 0,
                     watched ? new Throwable("this connection was adopted here") : null);
@@ -1479,6 +1491,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             borrowed.increment();
             space.seclume.jfr.Observed.poolHandover(settings.getName(), "adopt", true);
             return handle;
+        } catch (Shut gone) {
+            throw gone;
         } catch (SQLException | RuntimeException | Error e) {
             // A connection that cannot say its state - closed, broken - is
             // refused like one for a full pool: the caller's, not closed here.
@@ -1493,6 +1507,15 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             permits.release();
             space.seclume.jfr.Observed.poolHandover(settings.getName(), "adopt", false);
             throw e;
+        }
+    }
+
+    /** The pool closed around an adoption, and has the connection's end behind it. */
+    private static final class Shut extends SQLException {
+        private static final long serialVersionUID = 1L;
+
+        Shut(String message) {
+            super(message, "08003");
         }
     }
 
