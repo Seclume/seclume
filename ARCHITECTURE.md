@@ -101,6 +101,10 @@ Each JDBC driver has the same shape:
   result sets, metadata, XA.
 - A session class (`PgSession` and its equivalents) that owns one connection: transport, TLS,
   login, and the reset that returns it to a clean state for the pool.
+  What such a session does once or seldom stands in package-private classes beside it: for
+  PostgreSQL the login (`PgLogin`), `COPY` (`PgCopy`), the replication stream (`PgReplication`)
+  and the cancellation (`PgCancel`). What a hand-over needs - `resume`, `detach`, `snapshot`,
+  `replaceTransport` - stays in the session.
 
 Underneath, every driver writes into a buffer and reads from one through `Transport`. It is
 blocking on purpose: virtual threads unmount on it, and nothing in the drivers needs a selector.
