@@ -33,6 +33,11 @@ final class ResettingDataSource implements DataSource, AutoCloseable {
         this.kind = kind;
     }
 
+    /** The pool underneath. */
+    DataSource pool() {
+        return pool;
+    }
+
     private void reset(Connection connection) throws SQLException {
         if (kind == BenchDatabase.Kind.POSTGRESQL) {
             try (Statement statement = connection.createStatement()) {

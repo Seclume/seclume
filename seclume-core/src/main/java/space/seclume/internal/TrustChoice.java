@@ -322,6 +322,31 @@ public final class TrustChoice {
         }
     }
 
+    /**
+     * The choice of the connection being opened on this thread, or null. For a session that
+     * opens another connection to the same server later, on another thread - to cancel a
+     * statement: that one is to trust whom this one does, and no more.
+     */
+    public static Choice current() {
+        return CHOSEN.get();
+    }
+
+    /**
+     * Refuses a pin for a connection that may do without TLS. The pin is compared in the
+     * handshake: under {@code tls=prefer} a server that offers none - or somebody in front of
+     * one - got the login with nothing compared, and under {@code off} there never was one.
+     *
+     * @throws IllegalArgumentException with what to set
+     */
+    public static void requireTlsForPin(java.util.Map<String, String> options,
+            space.seclume.internal.jdbc.TlsMode mode) {
+        if (!mode.demands() && mapOption(options, PIN) != null) {
+            throw new IllegalArgumentException(PIN + " names the server's key, which is compared "
+                    + "in the TLS handshake, and tls=" + mode.name().toLowerCase(java.util.Locale.ROOT)
+                    + " goes on without one. Use tls=require, or verify-full");
+        }
+    }
+
     /** Runs an open with {@code choice} for the handshakes on this thread; null changes nothing. */
     public static <T> T using(Choice choice, Transports.Opening<T> opening) throws SQLException {
         if (choice == null) {
@@ -408,11 +433,6 @@ public final class TrustChoice {
             seen.compareAndSet(null, layer.peerCertificate());
             throw new CertificateTaken(TAKEN);
         }
-    }
-
-    /** The choice for a handshake starting on this thread, or null. */
-    static Choice current() {
-        return CHOSEN.get();
     }
 
     /**

@@ -15,6 +15,7 @@ import java.util.Map;
  *
  * <pre>
  *   java -cp seclume-bench.jar space.seclume.bench.BenchRegression baseline.properties jmh.json
+ *   java -cp seclume-bench.jar space.seclume.bench.BenchRegression --complete baseline.properties jmh.json
  *   java -cp seclume-bench.jar space.seclume.bench.BenchRegression --write baseline.properties jmh.json
  * </pre>
  *
@@ -32,8 +33,13 @@ import java.util.Map;
  *       the README is no longer true, however small the step.</li>
  * </ul>
  *
- * <p>A pair the run did not measure is reported and not failed: the nightly
- * job runs a subset. A pair the baseline does not know is reported as new.
+ * <p>A pair the run did not measure is reported and not failed: a run by hand
+ * is often of one benchmark. The nightly job passes {@code --complete}: it runs
+ * every pair of the baseline, and one it did not measure fails it. A run that
+ * measured none of them compared nothing, and fails either way with a status
+ * of its own (3) - an empty result file once read "no regression". A pair the
+ * baseline does not know is reported as new. A score that is missing, and two
+ * scores in different units, make no pair.
  *
  * <p>On GitHub Actions a failing pair is also an error annotation on the run,
  * and the whole comparison a table in the job summary - with, for a failing
@@ -66,19 +72,27 @@ public final class BenchRegression {
 
     public static void main(String[] args) throws IOException {
         boolean write = args.length == 3 && "--write".equals(args[0]);
-        if (!write && args.length != 2) {
-            System.err.println("usage: BenchRegression [--write] <baseline.properties> <jmh.json>");
+        boolean complete = args.length == 3 && "--complete".equals(args[0]);
+        if (!write && !complete && args.length != 2) {
+            System.err.println("usage: BenchRegression [--write | --complete] "
+                    + "<baseline.properties> <jmh.json>");
             System.exit(2);
         }
-        Path baseline = Path.of(args[write ? 1 : 0]);
-        String json = Files.readString(Path.of(args[write ? 2 : 1]), StandardCharsets.UTF_8); // seclume-allow: JMH results, no secret
+        Path baseline = Path.of(args[args.length - 2]);
+        String json = Files.readString(Path.of(args[args.length - 1]), StandardCharsets.UTF_8); // seclume-allow: JMH results, no secret
         Map<String, Double> measured = ratios(BenchRecord.parse(json));
         if (write) {
+            if (measured.isEmpty()) {
+                System.err.println("no pair of seclume and the vendor in the results - "
+                        + baseline + " is as it was");
+                System.exit(NOTHING_COMPARED);
+            }
             Files.writeString(baseline, render(measured), StandardCharsets.UTF_8);
             System.out.println("wrote " + measured.size() + " ratios to " + baseline);
             return;
         }
-        Report report = compare(Files.readString(baseline, StandardCharsets.UTF_8), measured); // seclume-allow: benchmark ratios, no secret
+        Report report = compare(Files.readString(baseline, StandardCharsets.UTF_8), measured, // seclume-allow: benchmark ratios, no secret
+                complete);
         report.lines().forEach(System.out::println);
         if (System.getenv("GITHUB_ACTIONS") != null) { // seclume-allow: the runner's own flag, no secret
             annotations(report).forEach(System.out::println);
@@ -88,7 +102,7 @@ public final class BenchRegression {
             Files.writeString(Path.of(summary), summary(report), StandardCharsets.UTF_8,
                     java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
         }
-        System.exit(report.failed() ? 1 : 0);
+        System.exit(report.status());
     }
 
     /**
@@ -100,16 +114,40 @@ public final class BenchRegression {
         boolean failed() {
             return "REGRESSED".equals(verdict) || "LOST LEAD".equals(verdict);
         }
+
+        /** Asked for, and not there. */
+        boolean missing() {
+            return MISSING.equals(verdict);
+        }
     }
 
-    /** What a comparison found, line by line, and whether the run fails. */
-    record Report(List<String> lines, boolean failed, List<Row> rows) {
+    private static final String MISSING = "MISSING";
+
+    /** The status of a run that compared nothing. */
+    static final int NOTHING_COMPARED = 3;
+
+    /** What a comparison found, line by line, and the process's exit status. */
+    record Report(List<String> lines, int status, List<Row> rows) {
+
+        /** Whether the run fails. */
+        boolean failed() {
+            return status != 0;
+        }
     }
 
     /** One GitHub error annotation per failing pair: the run page names it, not only the log. */
     static List<String> annotations(Report report) {
         List<String> out = new ArrayList<>();
+        if (report.status() == NOTHING_COMPARED) {
+            out.add("::error title=Nothing compared::the results hold no pair of the baseline - "
+                    + "the benchmarks did not run, or wrote no scores");
+            return out;
+        }
         for (Row row : report.rows()) {
+            if (row.missing()) {
+                out.add("::error title=MISSING " + row.key() + "::the baseline has this pair and "
+                        + "the run did not measure it");
+            }
             if (row.failed()) {
                 out.add(String.format(Locale.ROOT,
                         "::error title=%s %s::seclume / vendor %.3f -> %.3f (%+.0f %%). If the cost "
@@ -121,10 +159,21 @@ public final class BenchRegression {
         return out;
     }
 
+    private static String headline(Report report) {
+        if (report.status() == NOTHING_COMPARED) {
+            return "**Nothing was compared.** ";
+        }
+        if (report.rows().stream().anyMatch(Row::failed)) {
+            return "**Regression.** ";
+        }
+        return report.failed() ? "**Incomplete: a pair of the baseline was not measured.** "
+                : "No regression. ";
+    }
+
     /** The comparison as a Markdown table, for the job summary. */
     static String summary(Report report) {
         StringBuilder text = new StringBuilder("### seclume / vendor against the baseline\n\n")
-                .append(report.failed() ? "**Regression.** " : "No regression. ")
+                .append(headline(report))
                 .append("Below 1: seclume ahead. A ratio, so the runner's own speed cancels out.\n\n")
                 .append("| | benchmark | baseline | this run | change |\n|---|---|---:|---:|---:|\n");
         List<String> replacements = new ArrayList<>();
@@ -133,7 +182,7 @@ public final class BenchRegression {
             String now = Double.isNaN(row.now()) ? "not measured" : String.format(Locale.ROOT, "%.3f", row.now());
             String change = Double.isNaN(row.before()) || Double.isNaN(row.now()) ? ""
                     : String.format(Locale.ROOT, "%+.0f %%", (row.now() / row.before() - 1) * 100);
-            String verdict = row.failed() ? "**" + row.verdict() + "**" : row.verdict();
+            String verdict = row.failed() || row.missing() ? "**" + row.verdict() + "**" : row.verdict();
             text.append("| ").append(verdict).append(" | `").append(row.key()).append("` | ")
                     .append(before).append(" | ").append(now).append(" | ").append(change).append(" |\n");
             if (row.failed()) {
@@ -157,10 +206,9 @@ public final class BenchRegression {
      * that below 1 always means seclume is ahead.
      */
     static Map<String, Double> ratios(List<BenchRecord.Measured> results) {
-        Map<String, Double> seclume = new LinkedHashMap<>();
-        Map<String, Double> vendor = new LinkedHashMap<>();
-        Map<String, Map<String, Double>> references = new LinkedHashMap<>();
-        Map<String, Boolean> throughput = new LinkedHashMap<>();
+        Map<String, BenchRecord.Measured> seclume = new LinkedHashMap<>();
+        Map<String, BenchRecord.Measured> vendor = new LinkedHashMap<>();
+        Map<String, Map<String, BenchRecord.Measured>> references = new LinkedHashMap<>();
         for (BenchRecord.Measured result : results) {
             String side = null;
             List<String> workload = new ArrayList<>();
@@ -181,33 +229,35 @@ public final class BenchRegression {
             String key = shortName(result.benchmark())
                     + (workload.isEmpty() ? "" : " [" + String.join(", ", workload) + "]");
             if (SECLUME.contains(side)) {
-                seclume.put(key, result.score());
+                seclume.put(key, result);
             } else if (VENDOR.contains(side)) {
-                vendor.put(key, result.score());
+                vendor.put(key, result);
             } else if (REFERENCES.contains(side)) {
                 references.computeIfAbsent(side, any -> new LinkedHashMap<>())
-                        .put(key, result.score());
+                        .put(key, result);
             }
-            throughput.put(key, "thrpt".equals(result.mode()));
         }
         Map<String, Double> ratios = new LinkedHashMap<>();
-        for (Map.Entry<String, Double> entry : seclume.entrySet()) {
-            put(ratios, entry.getKey(), entry.getValue(), vendor.get(entry.getKey()),
-                    throughput.get(entry.getKey()));
-            for (Map.Entry<String, Map<String, Double>> reference : references.entrySet()) {
+        for (Map.Entry<String, BenchRecord.Measured> entry : seclume.entrySet()) {
+            put(ratios, entry.getKey(), entry.getValue(), vendor.get(entry.getKey()));
+            for (Map.Entry<String, Map<String, BenchRecord.Measured>> reference : references.entrySet()) {
                 put(ratios, entry.getKey() + " vs " + reference.getKey(), entry.getValue(),
-                        reference.getValue().get(entry.getKey()), throughput.get(entry.getKey()));
+                        reference.getValue().get(entry.getKey()));
             }
         }
         return ratios;
     }
 
-    private static void put(Map<String, Double> ratios, String key, double seclume, Double other,
-                            boolean throughput) {
-        if (other == null || other <= 0 || seclume <= 0) {
+    private static void put(Map<String, Double> ratios, String key, BenchRecord.Measured seclume,
+                            BenchRecord.Measured other) {
+        // Written so that a NaN - a score that is not there - makes no pair either.
+        if (other == null || !(other.score() > 0) || !(seclume.score() > 0)
+                || !seclume.mode().equals(other.mode()) || !seclume.unit().equals(other.unit())
+                || BenchRecord.UNKNOWN.equals(seclume.unit())) {
             return;
         }
-        ratios.put(key, throughput ? other / seclume : seclume / other);
+        ratios.put(key, "thrpt".equals(seclume.mode()) ? other.score() / seclume.score()
+                : seclume.score() / other.score());
     }
 
     /** {@code space.seclume.bench.QueryBenchmark.selectOne} -> {@code QueryBenchmark.selectOne}. */
@@ -218,6 +268,11 @@ public final class BenchRegression {
     }
 
     static Report compare(String baselineText, Map<String, Double> measured) {
+        return compare(baselineText, measured, false);
+    }
+
+    /** {@code complete}: a pair of the baseline that was not measured fails the run. */
+    static Report compare(String baselineText, Map<String, Double> measured, boolean complete) {
         Map<String, Double> baseline = new LinkedHashMap<>();
         double tolerance = DEFAULT_TOLERANCE;
         for (String raw : baselineText.split("\\R")) {
@@ -240,17 +295,22 @@ public final class BenchRegression {
         List<String> lines = new ArrayList<>();
         List<Row> rows = new ArrayList<>();
         boolean failed = false;
+        boolean missing = false;
+        int compared = 0;
         lines.add(String.format(Locale.ROOT, "seclume / vendor per benchmark (below 1: seclume "
                 + "ahead); tolerance %.0f %%", tolerance * 100));
         for (Map.Entry<String, Double> entry : baseline.entrySet()) {
             Double now = measured.get(entry.getKey());
             double before = entry.getValue();
             if (now == null) {
-                lines.add(String.format(Locale.ROOT, "  not measured  %-55s was %.3f",
+                String verdict = complete ? MISSING : "not measured";
+                missing |= complete;
+                lines.add(String.format(Locale.ROOT, "  %-12s  %-55s was %.3f", verdict,
                         entry.getKey(), before));
-                rows.add(new Row("not measured", entry.getKey(), before, Double.NaN));
+                rows.add(new Row(verdict, entry.getKey(), before, Double.NaN));
                 continue;
             }
+            compared++;
             String verdict;
             // A lead within the noise (a baseline of 0.99, say) is not a
             // claim anyone should make, and losing it is not news.
@@ -274,8 +334,13 @@ public final class BenchRegression {
                 rows.add(new Row("new", entry.getKey(), Double.NaN, entry.getValue()));
             }
         }
-        lines.add(failed ? "REGRESSION - see the lines above" : "no regression");
-        return new Report(lines, failed, rows);
+        if (compared == 0) {
+            lines.add("NOTHING COMPARED - the results hold no pair of the baseline");
+            return new Report(lines, NOTHING_COMPARED, rows);
+        }
+        lines.add(failed ? "REGRESSION - see the lines above"
+                : missing ? "INCOMPLETE - see the lines above" : "no regression");
+        return new Report(lines, failed || missing ? 1 : 0, rows);
     }
 
     private static String render(Map<String, Double> ratios) {

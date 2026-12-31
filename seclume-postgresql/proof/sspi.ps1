@@ -76,7 +76,7 @@ public static class NetOnly {
 '@
         $java = (Get-Command java).Source
         $out = Join-Path $env:TEMP 'seclume-sspi-proof.txt'
-        $command = "cmd.exe /c `"`"$java`" --enable-native-access=ALL-UNNAMED -cp `"$Jars`" `"$Proof`" $Port > `"$out`" 2>&1`""
+        $command = "cmd.exe /c `"`"$java`" --enable-native-access=ALL-UNNAMED -Dseclume.secret.providers=kerberos -cp `"$Jars`" `"$Proof`" $Port > `"$out`" 2>&1`""
         if (Test-Path $out) { Remove-Item $out }
         # The test user's password, read here and handed to the LSA - never to the JVM.
         $password = (Get-Content -Raw $PasswordFile).Trim()
@@ -85,7 +85,7 @@ public static class NetOnly {
         '== with alice''s network credentials (runas /netonly)'
         Get-Content $out | Select-String 'PROOF'
         '== as this user, without them'
-        & $java --enable-native-access=ALL-UNNAMED -cp $Jars $Proof $Port 2>&1 | Select-String 'PROOF'
+        & $java --enable-native-access=ALL-UNNAMED -Dseclume.secret.providers=kerberos -cp $Jars $Proof $Port 2>&1 | Select-String 'PROOF'
         if (Test-Path $out) { Remove-Item $out }
     }
     'teardown' {

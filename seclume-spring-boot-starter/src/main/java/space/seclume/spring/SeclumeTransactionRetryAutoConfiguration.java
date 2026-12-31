@@ -12,6 +12,7 @@ import org.springframework.aop.ProxyMethodInvocation;
 import org.springframework.aop.support.DefaultPointcutAdvisor;
 import org.springframework.aop.support.StaticMethodMatcherPointcut;
 import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -20,7 +21,10 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Role;
 import org.springframework.core.Ordered;
 import org.springframework.core.env.Environment;
+import org.springframework.transaction.ConfigurableTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionExecution;
+import org.springframework.transaction.TransactionExecutionListener;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionAttribute;
 import org.springframework.transaction.interceptor.TransactionAttributeSource;
@@ -38,9 +42,12 @@ import space.seclume.Retry;
  * database, a mail, a call to another service, it does again too.
  *
  * <p>Only the method that began the transaction is repeated, never one inside it: the work
- * around it is gone as well. And only where Spring rolled back - an exception the method's rules
- * let commit stands. What is worth it is {@link Retry}'s decision; an outcome nobody knows
- * ({@code 08007}) never is.
+ * around it is gone as well. And only where that transaction is known to have ended without a
+ * commit: an exception the method's rules let commit stands, and so does one that comes after the
+ * commit, from an {@code afterCommit} callback - a deadlock in another transaction begun there
+ * says nothing of this one. The transaction manager tells how it ended; one that cannot
+ * (no {@code ConfigurableTransactionManager}) gets no repetition. What is worth it is
+ * {@link Retry}'s decision; an outcome nobody knows ({@code 08007}) never is.
  *
  * <pre>
  * seclume.transaction-retry.enabled=true
@@ -84,6 +91,94 @@ public class SeclumeTransactionRetryAutoConfiguration {
         return advisor;
     }
 
+    /** Has every transaction manager say how a transaction ended. */
+    @Bean
+    @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
+    static BeanPostProcessor seclumeTransactionOutcomes() {
+        return new BeanPostProcessor() {
+            @Override
+            public Object postProcessAfterInitialization(Object bean, String name) {
+                if (bean instanceof ConfigurableTransactionManager manager
+                        && !manager.getTransactionExecutionListeners().contains(Outcome.LISTENER)) {
+                    manager.addListener(Outcome.LISTENER);
+                }
+                return bean;
+            }
+        };
+    }
+
+    /** What became of the transaction one attempt began. */
+    static final class Outcome {
+
+        /** The attempt this thread is in; an inner one of its own, for REQUIRES_NEW, on top. */
+        private static final ThreadLocal<Outcome> CURRENT = new ThreadLocal<>();
+
+        private final Outcome outer = CURRENT.get();
+        /** The first transaction begun in this attempt is its own; others begin inside it. */
+        private TransactionExecution own;
+        private boolean told;
+        private boolean committed;
+        private Throwable undoing;
+
+        static Outcome begin() {
+            Outcome outcome = new Outcome();
+            CURRENT.set(outcome);
+            return outcome;
+        }
+
+        void end() {
+            if (outer == null) {
+                CURRENT.remove();
+            } else {
+                CURRENT.set(outer);
+            }
+        }
+
+        /**
+         * Whether the method may run again as far as its transaction goes: rolled back, never
+         * begun, or a commit that failed - whose failure then says whether it was applied. A
+         * rollback that failed counts only for a lost connection: on one that lives the
+         * transaction is open, and what is done with it next may commit it.
+         */
+        boolean notCommitted(Throwable failure) {
+            return told && !committed && (undoing == null || Again.lost(failure));
+        }
+
+        static final TransactionExecutionListener LISTENER = new TransactionExecutionListener() {
+            @Override
+            public void afterBegin(TransactionExecution transaction, Throwable failure) {
+                Outcome attempt = CURRENT.get();
+                if (attempt != null && attempt.own == null) {
+                    attempt.own = transaction;
+                    attempt.told = failure != null;             // nothing began, nothing is kept
+                }
+            }
+
+            @Override
+            public void afterCommit(TransactionExecution transaction, Throwable failure) {
+                Outcome attempt = of(transaction);
+                if (attempt != null) {
+                    attempt.told = true;
+                    attempt.committed = failure == null;
+                }
+            }
+
+            @Override
+            public void afterRollback(TransactionExecution transaction, Throwable failure) {
+                Outcome attempt = of(transaction);
+                if (attempt != null) {
+                    attempt.told = true;
+                    attempt.undoing = failure;
+                }
+            }
+
+            private static Outcome of(TransactionExecution transaction) {
+                Outcome attempt = CURRENT.get();
+                return attempt != null && attempt.own == transaction ? attempt : null;
+            }
+        };
+    }
+
     /** Runs the method again, a transaction per attempt. */
     record Again(TransactionAttributeSource attributes, int attempts, Duration first,
                  Duration longest) implements MethodInterceptor {
@@ -98,13 +193,17 @@ public class SeclumeTransactionRetryAutoConfiguration {
             }
             long wait = first.toNanos();
             for (int attempt = 1;; attempt++) {
+                Outcome outcome = Outcome.begin();
                 try {
                     return proxied.invocableClone().proceed();
                 } catch (Throwable failure) {
                     if (attempt >= attempts || !attribute.rollbackOn(failure) || !safe(failure)
+                            || !outcome.notCommitted(failure)
                             || RequestDeadline.nanosLeft(System.nanoTime(), Long.MAX_VALUE) <= wait) {
                         throw failure;
                     }
+                } finally {
+                    outcome.end();
                 }
                 long jittered = Math.min(longest.toNanos(), wait);
                 Thread.sleep(Duration.ofNanos(jittered / 2
@@ -132,6 +231,17 @@ public class SeclumeTransactionRetryAutoConfiguration {
             for (Throwable at = failure; at != null && depth < 20; at = at.getCause(), depth++) {
                 if (at instanceof SQLException sql) {
                     return Retry.worthRetrying(sql) || Retry.brokeOff(sql) && bySeclume(sql);
+                }
+            }
+            return false;
+        }
+
+        /** Whether the connection is gone, with whatever was open on it. */
+        static boolean lost(Throwable failure) {
+            int depth = 0;
+            for (Throwable at = failure; at != null && depth < 20; at = at.getCause(), depth++) {
+                if (at instanceof SQLException sql) {
+                    return Retry.brokeOff(sql);
                 }
             }
             return false;

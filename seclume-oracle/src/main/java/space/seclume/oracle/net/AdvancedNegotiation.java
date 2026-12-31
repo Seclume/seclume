@@ -39,7 +39,8 @@ public final class AdvancedNegotiation {
          * The default, as with Oracle's own client: not offered in the CONNECT,
          * but negotiated when the server's ACCEPT asks for it - a listener
          * with SQLNET.ENCRYPTION_SERVER=REQUIRED works without a setting, and
-         * any other costs nothing.
+         * any other costs nothing. Inside TLS a server that asks is offered no
+         * encryption: there is one already, and Oracle refuses two.
          */
         ACCEPTED,
         /** Offered in the CONNECT; used when the server agrees, plain when it does not. */
@@ -333,7 +334,8 @@ public final class AdvancedNegotiation {
      * {@code service/host} - from the system's GSSAPI or SSPI, which hold the
      * ticket - and the server's AP-REP comes back and is checked, so the
      * login counts only once the server has proved it holds the service's
-     * key. Oracle takes the bare Kerberos messages, without the GSS-API
+     * key. That proves the name the server chose, so the name has to be that of
+     * the host this connection was made to. Oracle takes the bare Kerberos messages, without the GSS-API
      * framing the libraries put around them.
      */
     private static void kerberos(NsChannel channel) throws IOException {
@@ -348,6 +350,12 @@ public final class AdvancedNegotiation {
         String host = in.readString(expect(in, FIELD_STRING));
         if (service.isEmpty() || host.isEmpty()) {
             throw new IOException("the server named no Kerberos service or host");
+        }
+        try {
+            space.seclume.internal.KerberosService.requireHost(service + "/" + host,
+                    channel.host());
+        } catch (IllegalArgumentException elsewhere) {
+            throw new IOException(elsewhere.getMessage(), elsewhere);
         }
         if (!space.seclume.internal.Gssapi.available()) {
             throw new IOException("Kerberos needs the system's GSSAPI library on Linux or "
@@ -570,7 +578,9 @@ public final class AdvancedNegotiation {
             }
         }
         throw new IOException("the server chose " + what + " algorithm " + chosen
-                + (chosen == 0 ? " (none)" : "") + ", which this connection did not offer");
+                + (chosen == 0 ? " (none)" : "") + ", which this connection did not offer"
+                + (offered.length == 1 && offered[0] == 0 ? " - inside TLS native encryption has "
+                        + "to be asked for with nativeEncryption=requested" : ""));
     }
 
     private static void header(WireBuffer out, int length, int services) {

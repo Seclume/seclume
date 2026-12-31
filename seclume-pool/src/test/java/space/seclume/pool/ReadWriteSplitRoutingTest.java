@@ -64,7 +64,7 @@ class ReadWriteSplitRoutingTest {
 
         private String answer(String sql) throws SQLException {
             switch (sql) {
-                case "select pg_current_wal_lsn()":
+                case ReadWriteSplit.POSITION:
                     if (inRecovery) {
                         throw new SQLException("recovery is in progress", "55000");
                     }
@@ -501,6 +501,29 @@ class ReadWriteSplitRoutingTest {
         assertTrue(read().endsWith("primary"), "the server's wait timed out");
     }
 
+    /** Zero is "for ever" to MySQL: a wait that rounds to it is not sent. */
+    @Test
+    void aWaitBelowAMillisecondGoesToThePrimary() throws Exception {
+        primary.product = replica.product = "MySQL";
+        primary.version = replica.version = "8.4.3";
+        primary.gtids = "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5";
+        replica.waitAnswer = 0;
+        for (long nanos : new long[] {1, 500_000, 999_999}) {
+            split.readYourWrites(Duration.ofNanos(nanos));
+            write();
+            assertTrue(read().endsWith("primary"), nanos + " ns");
+        }
+        assertFalse(replica.calls.stream().anyMatch(call -> call.startsWith("wait")),
+                replica.calls.toString());
+        split.readYourWrites(Duration.ofMillis(1));
+        assertTrue(read().endsWith("replica"));
+        assertTrue(replica.calls.contains("wait 0.001"), replica.calls.toString());
+        assertThrows(IllegalArgumentException.class,
+                () -> split.readYourWrites(Duration.ofNanos(-1)));
+        split.readYourWrites(Duration.ZERO);
+        assertTrue(read().endsWith("replica"), "off");
+    }
+
     @Test
     void readYourWritesIsRefusedWhereTheSplitKnowsNoPosition() {
         primary.product = replica.product = "MySQL";
@@ -542,7 +565,7 @@ class ReadWriteSplitRoutingTest {
         split.readYourWrites(Duration.ofMillis(40));
         write();
         assertTrue(read().endsWith("replica"), "caught up with the noted write");
-        primary.inRecovery = true;                       // pg_current_wal_lsn() fails now
+        primary.inRecovery = true;                       // its position cannot be read now
         List<String> warned = new java.util.concurrent.CopyOnWriteArrayList<>();
         java.util.logging.Handler listening = new java.util.logging.Handler() {
             @Override

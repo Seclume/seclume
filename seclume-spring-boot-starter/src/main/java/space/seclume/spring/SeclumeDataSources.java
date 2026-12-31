@@ -41,23 +41,18 @@ final class SeclumeDataSources {
         String url = withResultLimit(name, configured, Runtime.getRuntime().maxMemory());
         SecretProvider secret = new SecretProviderFactory(beans)
                 .create(name, properties.getSecret(), url, properties.getUsername());
-        if (secret == null) {
-            // 'integrated': Kerberos, with the operating system's ticket and no
-            // secret here at all - which PostgreSQL and MariaDB on Linux speak
-            // (GSSAPI).
-            if (url.startsWith("jdbc:seclume:postgresql:") || url.startsWith("jdbc:seclume:mariadb:")
-                    || url.startsWith("jdbc:seclume:mysql:")) {
-                secret = space.seclume.secret.SecretProviders.of(java.util.Map.of("provider", "none"));
-            } else {
-                throw new IllegalStateException(
-                        "seclume.datasources." + name + ".secret.provider is 'integrated': "
-                        + "Kerberos works for PostgreSQL and MariaDB on Linux (GSSAPI); for "
-                        + "this database (SQL Server Integrated Security, Oracle) and for "
-                        + "Windows (SSPI) it is not implemented yet");
-            }
+        boolean integrated = secret == null;
+        if (integrated) {
+            // 'integrated': the operating system's ticket or session, and no
+            // secret here at all. PostgreSQL and MariaDB ask for it themselves;
+            // for SQL Server and Oracle the URL does - see SqlServer, Oracle.
+            secret = space.seclume.secret.SecretProviders.of(java.util.Map.of("provider", "none"));
         }
         String user = properties.getUsername();
-        if (user == null || user.isBlank()) {
+        if (integrated && (url.startsWith("jdbc:seclume:sqlserver:")
+                || url.startsWith("jdbc:seclume:mssql:") || url.startsWith("jdbc:seclume:oracle:"))) {
+            user = "";                                  // the system says who it is
+        } else if (user == null || user.isBlank()) {
             throw new IllegalStateException(
                     "seclume.datasources." + name + ".username is missing - seclume does not "
                     + "guess the database user");
@@ -195,9 +190,32 @@ final class SeclumeDataSources {
      */
     private static java.util.Properties beside(String user) {
         java.util.Properties properties = new java.util.Properties();
-        properties.setProperty("user", user);
+        if (!user.isEmpty()) {
+            properties.setProperty("user", user);
+        }
         properties.setProperty("provider", "none");
         return properties;
+    }
+
+    /**
+     * Whether the URL's login is the operating system's, and {@code secret.provider=integrated}
+     * agrees. Where one says so and the other does not the start stops: a secret configured
+     * beside {@code authentication=kerberos} replaced it, and the application logged in by
+     * password.
+     */
+    private static boolean byTheSystem(SecretProvider secret, boolean urlSays, String how)
+            throws java.sql.SQLException {
+        boolean none = space.seclume.secret.NoSecretProvider.isNone(secret);
+        if (urlSays && !none) {
+            throw new java.sql.SQLException("the URL asks for a login by the operating system, and "
+                    + "secret.provider names a password: set secret.provider=integrated, or take "
+                    + "the login out of the URL", "08001");
+        }
+        if (none && !urlSays) {
+            throw new java.sql.SQLException("secret.provider=integrated (or none) is a login by the "
+                    + "operating system here, and the URL has to say which: " + how, "08001");
+        }
+        return urlSays;
     }
 
     /** Loaded only once the URL points at PostgreSQL. */
@@ -218,8 +236,17 @@ final class SeclumeDataSources {
 
         static DataSource create(String url, String user, SecretProvider secret)
                 throws java.sql.SQLException {
+            // Asked with a name in any case: without one the driver would only say that it is
+            // missing, whichever of the two the URL lacks.
+            var asked = new space.seclume.sqlserver.jdbc.TdsDataSource();
+            asked.setUrl(url, beside(user.isEmpty() ? "-" : user));
+            boolean system = byTheSystem(secret, asked.isIntegratedLogin(),
+                    "authentication=kerberos (or integratedSecurity=true)");
             var source = new space.seclume.sqlserver.jdbc.TdsDataSource();
             source.setUrl(url, beside(user));
+            if (system) {
+                return source;
+            }
             source.setUser(user);
             source.setSecretProvider(secret);
             return source;
@@ -236,8 +263,15 @@ final class SeclumeDataSources {
 
         static DataSource create(String url, String user, SecretProvider secret)
                 throws java.sql.SQLException {
+            var asked = new space.seclume.oracle.jdbc.OraDataSource();
+            asked.setUrl(url, beside(user.isEmpty() ? "-" : user));     // as for SQL Server
+            boolean system = byTheSystem(secret, asked.isIntegratedLogin(),
+                    "authentication=kerberos or nts");
             var source = new space.seclume.oracle.jdbc.OraDataSource();
             source.setUrl(url, beside(user));
+            if (system) {
+                return source;
+            }
             source.setUser(user);
             source.setSecretProvider(secret);
             return source;

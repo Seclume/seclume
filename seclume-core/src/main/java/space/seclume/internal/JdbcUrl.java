@@ -135,9 +135,7 @@ public final class JdbcUrl {
             rest = rest.substring(0, question);
         }
         if (properties != null) {
-            for (String name : properties.stringPropertyNames()) {
-                options.put(name, properties.getProperty(name));
-            }
+            beside(options, properties);
         }
 
         space.seclume.internal.jdbc.DriverOptions.warnOfMisspelt(options.keySet());
@@ -234,6 +232,25 @@ public final class JdbcUrl {
                         + i + ") - refused, it would end its field in the login");
             }
         }
+    }
+
+    /**
+     * The properties over the URL's options, whichever way each spells a name. Put beside a
+     * {@code tls=prefer} of the URL, a {@code TLS=verify-full} of the properties was an option of
+     * its own, and the URL's was found first. Two spellings of one name among the properties are
+     * refused, as in the URL: which one counts would be a guess.
+     */
+    private static void beside(Map<String, String> options, Properties properties) {
+        Map<String, String> spelt = new java.util.HashMap<>();
+        for (String name : properties.stringPropertyNames()) {
+            String same = spelt.put(normalize(name), name);
+            if (same != null && !properties.getProperty(same).equals(properties.getProperty(name))) {
+                throw new IllegalArgumentException("the properties give " + name + " and " + same
+                        + ", which are one option - give it once");
+            }
+        }
+        options.keySet().removeIf(name -> spelt.containsKey(normalize(name)));
+        spelt.values().forEach(name -> options.put(name, properties.getProperty(name)));
     }
 
     /**

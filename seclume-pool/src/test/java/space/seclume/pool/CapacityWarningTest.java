@@ -12,21 +12,21 @@ class CapacityWarningTest {
 
     @Test
     void aPoolThatCouldFillTheServerAloneIsWarnedAbout() {
-        String warning = SeclumePool.capacityWarning("orders", 50, new Capacity(100, 70));
+        String warning = PoolAdvice.capacityWarning("orders", 50, new Capacity(100, 70));
         assertTrue(warning.contains("this pool alone can exhaust the server"), warning);
         assertTrue(warning.contains("allows 100 with 70 in use"), warning);
     }
 
     @Test
     void roomForOnlyOneInstanceIsWarnedAbout() {
-        String warning = SeclumePool.capacityWarning("orders", 20, new Capacity(100, 70));
+        String warning = PoolAdvice.capacityWarning("orders", 20, new Capacity(100, 70));
         assertTrue(warning.contains("1 instance(s)"), warning);
     }
 
     @Test
     void roomForSeveralInstancesAndUnknownNumbersStayQuiet() {
-        assertNull(SeclumePool.capacityWarning("orders", 10, new Capacity(200, 20)));
-        assertNull(SeclumePool.capacityWarning("orders", 10, new Capacity(-1, -1)));
-        assertNull(SeclumePool.capacityWarning("orders", 10, new Capacity(100, -1)));
+        assertNull(PoolAdvice.capacityWarning("orders", 10, new Capacity(200, 20)));
+        assertNull(PoolAdvice.capacityWarning("orders", 10, new Capacity(-1, -1)));
+        assertNull(PoolAdvice.capacityWarning("orders", 10, new Capacity(100, -1)));
     }
 }

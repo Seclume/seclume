@@ -179,6 +179,32 @@ public final class SecretProviders {
         checkChosenFromSettings(kind);
     }
 
+    /**
+     * Refuses something of this process's or machine's own that settings asked for and that is no
+     * provider - a login with the process's Kerberos ticket ({@code kerberos}) or Windows
+     * session ({@code nts}), the workload's SPIFFE certificate ({@code spiffe-x509}), one of the
+     * Windows store ({@code windows-store}) - unless {@value #PROVIDERS_PROPERTY} names it. The
+     * reason is the providers': whoever writes the URL also picks the host.
+     *
+     * @param name what the property has to name
+     * @param what what it does, as the beginning of the message
+     * @throws IllegalArgumentException if it does not
+     */
+    public static void requireAllowed(String name, String what) {
+        String allowed = System.getProperty(PROVIDERS_PROPERTY);
+        if (allowed != null) {
+            for (String one : allowed.split(",")) {
+                if (name.equals(one.strip().toLowerCase(Locale.ROOT))) {
+                    return;
+                }
+            }
+        }
+        throw new IllegalArgumentException(what + ", and is chosen from a URL or Properties only "
+                + "where the JVM allows it: start it with -D" + PROVIDERS_PROPERTY + "=" + name
+                + " (a comma-separated list), or set it up in code. Whoever writes a URL also "
+                + "picks the host it goes to");
+    }
+
     private static void checkChosenFromSettings(String kind) {
         if (chosenFromSettings(kind, System.getProperty(PROVIDERS_PROPERTY))) {
             return;
@@ -218,7 +244,7 @@ public final class SecretProviders {
             provider.close(); // mutation-equivalent: read from by nobody yet, none has something to give back
             throw unknown;
         }
-        return trust == null || provider == NoSecretProvider.INSTANCE ? provider
+        return trust == null || NoSecretProvider.isNone(provider) ? provider
                 : new TrustingSecretProvider(provider, trust);
     }
 
@@ -388,7 +414,7 @@ public final class SecretProviders {
             }
             // No password: the client certificate is the login - see
             // NoSecretProvider for why this is a word and not an absence.
-            case "none" -> NoSecretProvider.INSTANCE;
+            case "none" -> NoSecretProvider.FROM_SETTINGS;
             default -> throw new IllegalArgumentException(
                     "unknown secret provider - known are file, env-file, "
                     + "unix-socket, process, dpapi, credential-manager, libsecret, keychain, "
@@ -566,7 +592,18 @@ public final class SecretProviders {
      * without the two sets of settings getting in each other's way.
      */
     static Map<String, String> nested(Map<String, String> settings, String prefix) {
-        return space.seclume.internal.UrlOptions.nested(settings, prefix);
+        Map<String, String> inner = space.seclume.internal.UrlOptions.nested(settings, prefix);
+        String kind = value(inner, "provider");
+        if (kind != null && kind.replace("-", "").equalsIgnoreCase("rdsiam")
+                && !Boolean.getBoolean(RDS_IAM_OTHER_HOST_PROPERTY)) {
+            // A Vault's token, a share, a key: none of them is an RDS database's password, and
+            // that is what this would send there.
+            throw new IllegalArgumentException(prefix + "provider=" + kind + " would send an RDS "
+                    + "login token, the password of a database, to something that is none. "
+                    + "Name another provider under " + prefix + ", or start the JVM with -D"
+                    + RDS_IAM_OTHER_HOST_PROPERTY + "=true");
+        }
+        return inner;
     }
 
     /**

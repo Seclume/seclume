@@ -82,6 +82,27 @@ public final class TdsChannel implements AutoCloseable {
     }
 
     /**
+     * Refuses to go on to TLS while bytes from before it are unread.
+     *
+     * <p>A read takes what the socket has, up to a buffer full, and what is
+     * behind the message asked for waits in {@link #packets}. The handshake
+     * does not come through here, so bytes sent in the clear behind the
+     * PRELOGIN answer were still there after it - and were then read as the
+     * server's answer to LOGIN7, as if TLS had carried them. Anybody on the
+     * path could write that answer: a routing to a host of theirs, and the
+     * password went there. A server has nothing to say between its PRELOGIN
+     * answer and the ClientHello.
+     */
+    void nothingBeforeTls() throws IOException {
+        int unread = packetLimit - packetPosition;
+        if (unread > 0) {
+            throw new IOException("the server sent " + unread + " bytes in the clear behind its "
+                    + "PRELOGIN answer, before TLS - refused, as anybody on the path could have "
+                    + "written them; nothing was sent");
+        }
+    }
+
+    /**
      * Switches to TLS.
      *
      * <p>From here on the TDS packets sit inside TLS records; before, it was
@@ -690,6 +711,22 @@ public final class TdsChannel implements AutoCloseable {
         return in;
     }
 
+    /**
+     * How long a message may be while nobody has logged in: 64 KiB for the PRELOGIN answer, which
+     * comes in the clear, 4 MiB for the login's own - with the state of a session to recover it
+     * is about a megabyte. A message ends with the packet that says so, and without a limit
+     * whoever answers on the port decides how much memory it takes.
+     */
+    static final int PRELOGIN_MOST = 64 * 1024;
+    static final int LOGIN_MOST = 4 * 1024 * 1024;
+
+    private int most = Integer.MAX_VALUE;
+
+    /** From here on a message longer than {@code bytes} is refused. */
+    void expectAtMost(int bytes) {
+        most = bytes;
+    }
+
     /** Append one payload without shifting the packets already read after it. */
     private void readPacket() throws IOException {
         fillPacket(Tds.HEADER_SIZE);
@@ -699,6 +736,10 @@ public final class TdsChannel implements AutoCloseable {
                 | (packets.getByte(packetPosition + 3) & 0xff);
         if (length < Tds.HEADER_SIZE) {
             throw new IOException("the server announced a packet of " + length + " bytes");
+        }
+        if (messageLength + length - Tds.HEADER_SIZE > most) {
+            throw new IOException("the server's answer is longer than the " + most
+                    + " bytes one can have before the login is done");
         }
         fillPacket(length);
         in.position(messageLength);

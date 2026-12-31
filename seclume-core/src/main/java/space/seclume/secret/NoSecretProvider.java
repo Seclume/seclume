@@ -34,12 +34,30 @@ public final class NoSecretProvider implements SecretProvider {
     /** The one instance; there is nothing to configure. */
     public static final NoSecretProvider INSTANCE = new NoSecretProvider();
 
+    /** The same, chosen by {@code provider=none} in a URL or Properties. */
+    static final NoSecretProvider FROM_SETTINGS = new NoSecretProvider();
+
     private NoSecretProvider() {
     }
 
     /** Whether this connection was configured to log in without a password. */
     public static boolean isNone(SecretProvider provider) {
-        return provider == INSTANCE;
+        return provider instanceof NoSecretProvider;
+    }
+
+    /**
+     * Refuses a Kerberos login the server asks for, where {@code provider=none} came from a URL
+     * or Properties and the JVM does not allow {@code kerberos} from there. Without a password
+     * the login is a client certificate's or the process's own ticket, and only the server says
+     * which.
+     *
+     * @throws IllegalArgumentException with what to set
+     */
+    public static void requireKerberosAllowed(SecretProvider provider) {
+        if (provider == FROM_SETTINGS) {
+            SecretProviders.requireAllowed("kerberos", "the server asks for Kerberos, which logs "
+                    + "in with this process's ticket");
+        }
     }
 
     @Override

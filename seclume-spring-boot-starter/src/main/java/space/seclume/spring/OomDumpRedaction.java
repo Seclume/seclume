@@ -107,16 +107,43 @@ public final class OomDumpRedaction implements AutoCloseable {
     }
 
     /**
-     * Where to look: the folder configured, else where this JVM writes its
-     * dumps - {@code HeapDumpPath} if it is a directory; the file it names,
+     * Where to look: the folder configured, for dumps under the name this JVM
+     * gives them as well, and where this JVM writes them - {@code HeapDumpPath} if it is a directory; the file it names,
      * under that name, otherwise, and the path as a directory too while it
      * does not exist; the working directory if it is empty - or nothing when
      * the JVM writes none.
      */
     static List<Place> places(String configured, VmOptions vm) {
-        if (configured != null && !configured.isBlank()) {
-            return List.of(new Place(Path.of(configured.trim()), null));
+        List<Place> own = own(vm);
+        if (configured == null || configured.isBlank()) {
+            return own;
         }
+        // Beside the JVM's places, not in place of them: a dump nobody moved, or moved under a
+        // name without .hprof, kept its secrets.
+        Path folder = Path.of(configured.trim());
+        List<Place> places = new ArrayList<>();
+        for (Place place : own) {
+            if (place.name() != null) {
+                places.add(new Place(folder, place.name()));
+            }
+        }
+        if (places.isEmpty()) {
+            places.add(new Place(folder, null));
+        }
+        for (Place place : own) {
+            if (!same(place.folder(), folder)) {
+                places.add(place);
+            }
+        }
+        return places;
+    }
+
+    private static boolean same(Path one, Path other) {
+        return one.toAbsolutePath().normalize().equals(other.toAbsolutePath().normalize());
+    }
+
+    /** Where this JVM writes its dumps; nothing when it writes none. */
+    private static List<Place> own(VmOptions vm) {
         String path = vm.heapDumpPath() == null ? "" : vm.heapDumpPath().trim();
         if (!vm.dumpOnOutOfMemory()) {
             return List.of();

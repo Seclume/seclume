@@ -727,6 +727,11 @@ public final class MySession implements AutoCloseable {
             // to reach the same instance, and on a host list the one that
             // answered is not necessarily the first.
             opened.settings = settings;
+            opened.trust = space.seclume.internal.TrustChoice.current();
+            if (!opened.channel.isEncrypted()) {
+                space.seclume.inventory.CryptoInventory.unencrypted(
+                        settings.host() + ":" + settings.port(), "mysql");
+            }
             opened.loginDatabase = settings.database() == null ? "" : settings.database();
             opened.database = opened.loginDatabase;
             opened.elsewhere = false;            // the login's own OK says where it is, too
@@ -2001,7 +2006,10 @@ public final class MySession implements AutoCloseable {
                     + "(@@hostname, @@port, @@server_id), so a second connection could not "
                     + "confirm it reached the same one before a KILL QUERY", "0A000");
         }
-        try (MySession aside = openOne(where)) {
+        // On a thread of its own, which knows nothing of the CA or the pin this session was
+        // opened with - and this one logs in.
+        try (MySession aside = space.seclume.internal.TrustChoice.using(trust,
+                () -> openOne(where))) {
             aside.settleReset();
             String there = aside.serverIdentity();
             if (!here.equals(there)) {
@@ -2017,6 +2025,9 @@ public final class MySession implements AutoCloseable {
             });
         }
     }
+
+    /** Whom the login trusted, for the connection beside it. */
+    private space.seclume.internal.TrustChoice.Choice trust;
 
     /** {@code COM_PING} - the cheapest way to ask whether the line still stands. */
     public void ping() throws SQLException {

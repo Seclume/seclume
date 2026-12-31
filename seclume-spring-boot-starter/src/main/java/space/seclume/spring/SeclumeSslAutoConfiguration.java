@@ -213,6 +213,13 @@ public class SeclumeSslAutoConfiguration {
 
     @Bean
     public SslBundleRegistrar seclumeSslBundles(Environment environment) {
+        String ours = "seclume.server.ssl.client-auth";
+        if (asksForClientCertificates(environment.getProperty(ours))
+                && environment.getProperty("seclume.server.ssl.bundle") == null) {
+            throw new IllegalStateException(ours + " asks clients for a certificate on the "
+                    + "connector of seclume.server.ssl.bundle, and there is none: nobody would be "
+                    + "asked. Beside Boot's server.ssl.bundle set server.ssl.client-auth");
+        }
         return registry -> bundles(environment).forEach((name, properties) -> {
             bundle(environment, name);                     // the parts fit together
             if (properties.getSpiffe() != null) {

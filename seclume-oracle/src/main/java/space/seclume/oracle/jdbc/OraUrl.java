@@ -69,8 +69,24 @@ final class OraUrl {
 
         SecretProvider secret;
         try {
-            secret = osLogin != null ? osLogin
-                    :SecretProviders.of(new HashMap<>(parsed.options()));
+            if (osLogin != null) {
+                boolean nts = osLogin == space.seclume.oracle.OracleOsLogin.NTS;
+                SecretProviders.requireAllowed(nts ? "nts" : "kerberos", "authentication="
+                        + (nts ? "nts" : "kerberos") + " logs in with this process's "
+                        + (nts ? "Windows session" : "Kerberos ticket"));
+            }
+            space.seclume.internal.jdbc.TlsMode tls =
+                    space.seclume.internal.jdbc.TlsMode.of(parsed.option("tls", null));
+            space.seclume.internal.TrustChoice.requireTlsForPin(parsed.options(), tls);
+            if (tls == space.seclume.internal.jdbc.TlsMode.PREFER) {
+                System.getLogger(OraUrl.class.getName()).log(System.Logger.Level.WARNING,
+                        "tls=prefer is a connection in the clear on Oracle: a listener speaks TLS "
+                        + "from the first byte or never, so there is nothing to try. Use "
+                        + "tls=verify-full with the TCPS port, or say tls=off");
+            }
+            HashMap<String, String> secretOptions = new HashMap<>(parsed.options());
+            parsed.bindSecretTarget(secretOptions);
+            secret = osLogin != null ? osLogin : SecretProviders.of(secretOptions);
         } catch (IllegalArgumentException e) {
             throw new SQLException(e.getMessage(), "08001", e);
         }

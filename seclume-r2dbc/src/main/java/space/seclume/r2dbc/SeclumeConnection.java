@@ -181,10 +181,7 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
             if (!jdbc.getAutoCommit()) {
                 boolean failed = hasFailed();
                 jdbc.commit();
-                jdbc.setAutoCommit(true);
-                autoCommit = true;
-                savepoints.clear();
-                restoreAfterTransaction();
+                afterwards(true);
                 refuseIf(failed);
             }
         });
@@ -216,13 +213,45 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
         return lane.run(() -> {
             if (!jdbc.getAutoCommit()) {
                 jdbc.rollback();
-                jdbc.setAutoCommit(true);
-                autoCommit = true;
-                savepoints.clear();
-                restoreAfterTransaction();
+                afterwards(true);
             }
         });
     }
+
+    /**
+     * The transaction has ended: auto-commit is on again, and what its definition changed is put
+     * back. What fails here is no failure of the commit or the rollback, and is not reported as
+     * one - told that a commit had failed, an application would do the work twice. But the
+     * connection is no longer what it says it is: read-only or at another isolation level, it
+     * ran the next transaction under them. It is closed, for good in a pool too, and whoever
+     * uses it next is told so.
+     *
+     * @param autoCommitToo whether that is still to be done
+     */
+    private void afterwards(boolean autoCommitToo) {
+        try {
+            if (autoCommitToo) {
+                jdbc.setAutoCommit(true);
+            }
+            autoCommit = true;
+            savepoints.clear();
+            restoreAfterTransaction();
+        } catch (java.sql.SQLException | RuntimeException failed) {
+            autoCommit = true;
+            savepoints.clear();
+            LOG.log(System.Logger.Level.WARNING, "the transaction ended, and what it had changed "
+                    + "on its connection could not be put back ({0}): the connection is closed",
+                    failed instanceof java.sql.SQLException sql ? "SQLState " + sql.getSQLState()
+                            : failed.getClass().getSimpleName());
+            try (jdbc) {
+                jdbc.abort(Runnable::run);
+            } catch (java.sql.SQLException | RuntimeException closing) {
+                // It goes one way or the other.
+            }
+        }
+    }
+
+    private static final System.Logger LOG = System.getLogger(SeclumeConnection.class.getName());
 
     @Override
     public Mono<Void> createSavepoint(String name) {
@@ -283,8 +312,7 @@ final class SeclumeConnection implements Connection, Wrapped<java.sql.Connection
             jdbc.setAutoCommit(value);
             autoCommit = value;
             if (ending) {
-                savepoints.clear();
-                restoreAfterTransaction();
+                afterwards(false);
                 refuseIf(failed);
             }
         });

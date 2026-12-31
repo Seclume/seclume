@@ -61,6 +61,16 @@ class OomDumpRedactionTest {
                 null)), OomDumpRedaction.places(null, new OomDumpRedaction.VmOptions(true, "")));
         assertEquals(List.of(new OomDumpRedaction.Place(Path.of("/elsewhere"), null)),
                 OomDumpRedaction.places("/elsewhere", new OomDumpRedaction.VmOptions(false, "")));
+        // A folder configured is watched beside the JVM's own places, not in place of them, and
+        // for the JVM's name for the file as well.
+        Path archive = directory.resolve("archive");
+        assertEquals(List.of(new OomDumpRedaction.Place(archive, "app.hprof"),
+                new OomDumpRedaction.Place(directory, "app.hprof"),
+                new OomDumpRedaction.Place(named, null)), OomDumpRedaction.places(
+                        archive.toString(), new OomDumpRedaction.VmOptions(true, named.toString())));
+        assertEquals(List.of(new OomDumpRedaction.Place(directory, null)), OomDumpRedaction.places(
+                directory.toString(), new OomDumpRedaction.VmOptions(true, directory + "/.")),
+                "the same folder once");
         // The name HotSpot gives: %p the pid, a second dump with .1 appended.
         var names = new OomDumpRedaction.Place(directory, "oom-%p.bin").names();
         assertTrue(names.test("oom-4711.bin"));

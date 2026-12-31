@@ -239,6 +239,18 @@ class SslAutoConfigurationTest {
         }
     }
 
+    /** It asks on the connector of the bundle; without one the application believed it asked. */
+    @Test
+    void clientAuthWithoutABundleStopsTheStart() {
+        for (String asks : new String[] {"need", "want"}) {
+            Exception refused = assertThrows(Exception.class,
+                    () -> context("seclume.server.ssl.client-auth=" + asks).close());
+            assertTrue(rootMessage(refused).contains("seclume.server.ssl.bundle"),
+                    rootMessage(refused));
+        }
+        context("seclume.server.ssl.client-auth=none").close();
+    }
+
     private static final String MESH = "spiffe://example.org/mesh";
 
     /** One mutual TLS connection between two contexts; the SPIFFE ID the server saw. */

@@ -72,6 +72,41 @@ class AnnouncedLengthTest {
         }
     }
 
+    /** Before the login is done a packet has a limit: the last length it allows, and the next. */
+    @Test
+    void aPacketOfTheLoginMayHaveAMebibyteAndNoMore() throws Exception {
+        for (int over = 0; over <= 1; over++) {
+            int length = (1 << 20) + over;
+            byte[] packet = new byte[4 + length];
+            packet[0] = (byte) length;
+            packet[1] = (byte) (length >>> 8);
+            packet[2] = (byte) (length >>> 16);
+            packet[4] = 7;
+            try (ServerSocketChannel listener = ServerSocketChannel.open()
+                    .bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                    SocketChannel client = SocketChannel.open(listener.getLocalAddress());
+                    SocketChannel server = listener.accept();
+                    MyChannel channel = MyChannel.wrap(client)) {
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        send(server, packet);
+                    } catch (IOException gone) {
+                        // refused from the header: nobody reads on
+                    }
+                });
+                channel.login(true);
+                if (over == 0) {
+                    assertEquals(7, channel.nextPacket());
+                    assertEquals(length, channel.packet().remaining());
+                } else {
+                    IOException refused = assertThrows(IOException.class, channel::nextPacket);
+                    assertTrue(refused.getMessage().contains("before the login is done"),
+                            refused.getMessage());
+                }
+            }
+        }
+    }
+
     private static void send(SocketChannel server, byte[] bytes) throws IOException {
         ByteBuffer out = ByteBuffer.wrap(bytes);
         while (out.hasRemaining()) {

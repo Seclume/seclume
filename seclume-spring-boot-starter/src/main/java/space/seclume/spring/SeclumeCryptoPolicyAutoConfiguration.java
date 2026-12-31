@@ -93,8 +93,16 @@ public class SeclumeCryptoPolicyAutoConfiguration {
             if (onStart.equals("off")) {
                 return;
             }
-            List<CryptoPolicy.Finding> findings = policy.check(CryptoInventory.snapshot(),
-                    Instant.now());
+            var inventory = CryptoInventory.snapshot();
+            if (inventory.isEmpty()) {
+                // Pools that open their first connection with the first request, for one.
+                LOG.log(System.Logger.Level.WARNING, "the crypto policy had nothing to check at "
+                        + "start-up: no connection was made and no key loaded yet, so this is no "
+                        + "pass, with " + PREFIX + ".on-start=" + onStart + " either. The "
+                        + "cryptoPolicy health contributor checks what comes; pool.warmup=true "
+                        + "has the data sources connect before this check");
+            }
+            List<CryptoPolicy.Finding> findings = policy.check(inventory, Instant.now());
             // The log names rules and counts, not assets: what an asset is called comes
             // from the inventory, and the log is read by more people than the health
             // endpoint, which has the findings in full.

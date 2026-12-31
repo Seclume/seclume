@@ -38,6 +38,7 @@ import space.seclume.internal.jdbc.HostList;
 import space.seclume.internal.jdbc.ResultLimit;
 import space.seclume.internal.jdbc.TlsMode;
 import space.seclume.internal.jdbc.TlsStack;
+import space.seclume.inventory.CryptoInventory;
 import space.seclume.secret.CallbackSecretProvider;
 import space.seclume.secret.SecretProvider;
 
@@ -151,45 +152,56 @@ class CleartextPasswordTest {
     private static CompletableFuture<Void> serveTrusted(ServerSocket listener) {
         return CompletableFuture.runAsync(() -> {
             try (Socket plain = listener.accept()) {
-                plain.setSoTimeout(30_000);
-                InputStream request = plain.getInputStream();
-                request.readNBytes(readInt(request) - 4);           // SSLRequest
-                plain.getOutputStream().write('S');
-                plain.getOutputStream().flush();
-                SSLSocket tls = (SSLSocket) serverContext.getSocketFactory()
-                        .createSocket(plain, "127.0.0.1", plain.getPort(), true);
-                tls.setUseClientMode(false);
-                tls.startHandshake();
-                InputStream in = tls.getInputStream();
-                OutputStream out = tls.getOutputStream();
-                in.readNBytes(readInt(in) - 4);                      // startup message
-                out.write('R');
-                writeInt(out, 8);
-                writeInt(out, 0);                                    // AuthenticationOk
-                for (String[] parameter : new String[][] {{"server_version", "18.0"},
-                    {"client_encoding", "UTF8"}, {"integer_datetimes", "on"},
-                    {"DateStyle", "ISO, MDY"}, {"TimeZone", "UTC"}}) {
-                    byte[] body = (parameter[0] + "\0" + parameter[1] + "\0")
-                            .getBytes(StandardCharsets.US_ASCII);
-                    out.write('S');
-                    writeInt(out, 4 + body.length);
-                    out.write(body);
-                }
-                out.write('K');
-                writeInt(out, 12);
-                writeInt(out, 7);
-                writeInt(out, 9);
-                out.write('Z');
-                writeInt(out, 5);
-                out.write('I');
-                out.flush();
-                while (in.read() >= 0) {
+                SSLSocket tls = encrypted(plain);
+                letIn(tls);
+                while (tls.getInputStream().read() >= 0) {
                     // until the client goes
                 }
             } catch (IOException e) {
                 // the client went
             }
         });
+    }
+
+    /** Says yes to the SSLRequest, with the server's own certificate. */
+    private static SSLSocket encrypted(Socket plain) throws IOException {
+        plain.setSoTimeout(30_000);
+        InputStream request = plain.getInputStream();
+        request.readNBytes(readInt(request) - 4);                    // SSLRequest
+        plain.getOutputStream().write('S');
+        plain.getOutputStream().flush();
+        SSLSocket tls = (SSLSocket) serverContext.getSocketFactory()
+                .createSocket(plain, "127.0.0.1", plain.getPort(), true);
+        tls.setUseClientMode(false);
+        tls.startHandshake();
+        return tls;
+    }
+
+    /** Takes the startup message and asks for nothing: process 7, key 9. */
+    private static void letIn(SSLSocket tls) throws IOException {
+        InputStream in = tls.getInputStream();
+        OutputStream out = tls.getOutputStream();
+        in.readNBytes(readInt(in) - 4);                              // startup message
+        out.write('R');
+        writeInt(out, 8);
+        writeInt(out, 0);                                            // AuthenticationOk
+        for (String[] parameter : new String[][] {{"server_version", "18.0"},
+            {"client_encoding", "UTF8"}, {"integer_datetimes", "on"},
+            {"DateStyle", "ISO, MDY"}, {"TimeZone", "UTC"}}) {
+            byte[] body = (parameter[0] + "\0" + parameter[1] + "\0")
+                    .getBytes(StandardCharsets.US_ASCII);
+            out.write('S');
+            writeInt(out, 4 + body.length);
+            out.write(body);
+        }
+        out.write('K');
+        writeInt(out, 12);
+        writeInt(out, 7);
+        writeInt(out, 9);
+        out.write('Z');
+        writeInt(out, 5);
+        out.write('I');
+        out.flush();
     }
 
     /**
@@ -209,12 +221,67 @@ class CleartextPasswordTest {
         try (ServerSocket listener = listener()) {
             CompletableFuture<Void> served = serveTrusted(listener);
             TrustChoice.Choice pin = TrustChoice.of("jdbc:x://h/db?tlsPin=" + serverPin, null);
+            String peer = "127.0.0.1:" + listener.getLocalPort();
+            long before = clearLogins(peer);
             try (PgSession session = TrustChoice.using(pin,
                     () -> PgSession.open(settings(listener.getLocalPort(), TlsMode.VERIFY_FULL)))) {
                 assertEquals(Boolean.TRUE, session.serverAuthenticated(), "the pinned key was checked");
+                assertEquals(before, clearLogins(peer), "the encrypted login was also recorded in the clear");
             }
             served.get(30, TimeUnit.SECONDS);
         }
+    }
+
+    /**
+     * A cancellation opens a second connection, from a thread that knows nothing of this
+     * session's CA or pin. It checks the server as the session did: against the JVM's trust
+     * store the server was refused, and nothing was cancelled.
+     */
+    @Test
+    void theCancellationTrustsWhomTheSessionTrusts() throws Exception {
+        try (ServerSocket listener = listener()) {
+            CompletableFuture<byte[]> cancelled = CompletableFuture.supplyAsync(() -> {
+                try (Socket session = listener.accept()) {
+                    SSLSocket tls = encrypted(session);
+                    letIn(tls);
+                    readInt(skipped(tls.getInputStream(), 1));       // the statement
+                    byte[] request;
+                    try (Socket aside = listener.accept()) {
+                        InputStream in = encrypted(aside).getInputStream();
+                        request = in.readNBytes(readInt(in) - 4);
+                    }
+                    byte[] error = "SERROR\0C57014\0Mcanceled\0\0".getBytes(StandardCharsets.US_ASCII);
+                    OutputStream out = tls.getOutputStream();
+                    out.write('E');
+                    writeInt(out, 4 + error.length);
+                    out.write(error);
+                    out.write('Z');
+                    writeInt(out, 5);
+                    out.write('I');
+                    out.flush();
+                    return request;
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            });
+            TrustChoice.Choice pin = TrustChoice.of("jdbc:x://h/db?tlsPin=" + serverPin, null);
+            try (PgSession session = TrustChoice.using(pin,
+                    () -> PgSession.open(settings(listener.getLocalPort(), TlsMode.VERIFY_FULL)))) {
+                CompletableFuture<SQLException> statement = CompletableFuture.supplyAsync(() ->
+                        assertThrows(SQLException.class, () -> session.execute("select pg_sleep(30)")),
+                        task -> Thread.ofPlatform().daemon().start(task));
+                Thread.sleep(300);                                   // it is on its way
+                session.cancel();
+                assertEquals("57014", statement.get(30, TimeUnit.SECONDS).getSQLState());
+            }
+            byte[] request = cancelled.get(30, TimeUnit.SECONDS);
+            assertArrayEquals(new byte[] {4, (byte) 210, 22, 46, 0, 0, 0, 7, 0, 0, 0, 9}, request);
+        }
+    }
+
+    private static InputStream skipped(InputStream in, int count) throws IOException {
+        in.readNBytes(count);
+        return in;
     }
 
     private static int readInt(InputStream in) throws IOException {
@@ -239,6 +306,14 @@ class CleartextPasswordTest {
             MemorySegment.copy(bytes, 0, target, ValueLayout.JAVA_BYTE, 0, bytes.length);
             return bytes.length;
         });
+    }
+
+    private static long clearLogins(String peer) {
+        return CryptoInventory.snapshot().stream()
+                .filter(asset -> peer.equals(asset.facts().get("peer")))
+                .filter(asset -> "postgresql".equals(asset.facts().get("protocol")))
+                .filter(asset -> "false".equals(asset.facts().get("encrypted")))
+                .mapToLong(CryptoInventory.Asset::uses).sum();
     }
 
     private static PgSession.Settings settings(int port, TlsMode tls) {

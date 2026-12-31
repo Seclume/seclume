@@ -57,6 +57,8 @@ final class StubDataSource implements DataSource {
          */
         volatile boolean cacheable;
         final List<FakePreparedStatement> prepared = new CopyOnWriteArrayList<>();
+        /** Whether it can say which of {@link #prepared} are open, as seclume's drivers can. */
+        volatile boolean listsOpen;
         /** The session context the server would hold - see {@link StubContext}. */
         final java.util.Map<String, String> context = new java.util.concurrent.ConcurrentHashMap<>();
         /** Whether it can be unwrapped to a {@link space.seclume.SessionContext}. */
@@ -182,7 +184,8 @@ final class StubDataSource implements DataSource {
                         && state.sessionReset != null)
                         || ((args[0] == space.seclume.SessionContext.class
                         || args[0] == StubContext.class) && state.takesContext)
-                        || (args[0] == space.seclume.internal.jdbc.Fronted.class && state.fronted);
+                        || (args[0] == space.seclume.internal.jdbc.Fronted.class && state.fronted)
+                        || (args[0] == space.seclume.OpenStatements.class && state.listsOpen);
                 case "unwrap" -> {
                     if (args[0] == space.seclume.SessionReset.class && state.sessionReset != null) {
                         yield state.sessionReset;
@@ -193,6 +196,20 @@ final class StubDataSource implements DataSource {
                     }
                     if (args[0] == space.seclume.internal.jdbc.Fronted.class && state.fronted) {
                         yield state.frontedView;
+                    }
+                    if (args[0] == space.seclume.OpenStatements.class && state.listsOpen) {
+                        yield new space.seclume.OpenStatements() {
+                            @Override
+                            public List<Opened> openStatements() {
+                                return state.prepared.stream().filter(one -> !one.closed)
+                                        .map(one -> new Opened(one.proxy, null, null)).toList();
+                            }
+
+                            @Override
+                            public void traceStatements(boolean on) {
+                                // there is no trace to show
+                            }
+                        };
                     }
                     throw new SQLException("not a wrapper");
                 }

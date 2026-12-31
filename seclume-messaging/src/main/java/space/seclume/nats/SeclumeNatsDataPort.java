@@ -186,7 +186,7 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
         }
         ensureOpened();
         GuardedReplies clear = answers;
-        if (clear != null && !clear.empty()) {
+        if (clear != null && !clear.empty() || behindInfo) {
             throw new IOException("the server sent more than its INFO ahead of the TLS handshake - "
                     + "whoever is on the way can have written that");
         }
@@ -230,7 +230,11 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
         try {
             GuardedReplies login = answers;
             if (login == null) {
-                return receive(ByteBuffer.wrap(dst, off, len));
+                int count = receive(ByteBuffer.wrap(dst, off, len));
+                if (tls == null) {
+                    noteBehindInfo(dst, off, count);
+                }
+                return count;
             }
             int read = login.read(dst, off, len, this::receive);
             if (login.over()) {
@@ -242,6 +246,25 @@ public final class SeclumeNatsDataPort extends SocketDataPort {
                 throw new SocketTimeoutException("no answer from NATS at " + host + ":" + port);
             }
             throw e;
+        }
+    }
+
+    /** In the clear, the server says one line, its INFO: whether one ended and whether more came. */
+    private boolean infoEnded;
+    private boolean behindInfo;
+
+    /**
+     * An NKey or credentials login has no guard on its answers - it sends no secret - but the
+     * bytes behind the INFO are as much anybody's as with a password. The NATS client refuses
+     * them itself in the version tested here; the application brings its own.
+     */
+    private void noteBehindInfo(byte[] read, int off, int count) {
+        for (int i = off; i < off + count; i++) {
+            if (infoEnded) {
+                behindInfo = true;
+                return;
+            }
+            infoEnded = read[i] == '\n';
         }
     }
 

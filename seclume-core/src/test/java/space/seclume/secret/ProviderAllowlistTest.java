@@ -104,6 +104,51 @@ class ProviderAllowlistTest {
                 refused.getMessage());
     }
 
+    /** An RDS token is one database's password: neither a Vault's token nor a part of a key. */
+    @Test
+    void anRdsTokenIsNoPartOfAnotherProvider() {
+        for (Map<String, String> settings : java.util.List.of(
+                Map.of("provider", "vault", "address", "https://vault.example:8200",
+                        "path", "secret/data/db", "token-provider", "rds-iam", "token-host", "db.example"),
+                Map.of("provider", "encrypted", "cipher-provider", "RDS-IAM", "key-provider", "vault"),
+                Map.of("provider", "shamir", "threshold", "2", "share.1.provider", "rdsiam"))) {
+            with("shamir", () -> {
+                IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                        () -> SecretProviders.of(settings), settings.toString());
+                assertTrue(refused.getMessage().contains("the password of a database"),
+                        refused.getMessage());
+            });
+        }
+    }
+
+    /** What is no provider and the process's or machine's own all the same: a login, a certificate. */
+    @Test
+    void anIdentityOfTheProcessIsChosenFromSettingsOnlyWhereNamed() {
+        with("file", () -> {
+            refusedNaming("kerberos", () -> SecretProviders.requireAllowed("kerberos", "x"));
+            refusedNaming("kerberos", () -> NoSecretProvider.requireKerberosAllowed(
+                    SecretProviders.of(Map.of("provider", "none"))));
+            // Set up in code it is the application's own decision.
+            NoSecretProvider.requireKerberosAllowed(NoSecretProvider.INSTANCE);
+            refusedNaming("spiffe-x509", () -> space.seclume.tls.ClientIdentities.of(Map.of(
+                    "clientCertSpiffe", "unix:///nowhere/agent.sock")));
+            refusedNaming("windows-store", () -> space.seclume.tls.ClientIdentities.of(Map.of(
+                    "clientCertThumbprint", "00".repeat(20))));
+            refusedNaming("windows-store", () -> space.seclume.tls.ClientIdentities.of(Map.of(
+                    "clientCertSubject", "CN=app")));
+        });
+        with(" Kerberos , nts", () -> {
+            SecretProviders.requireAllowed("kerberos", "x");
+            SecretProviders.requireAllowed("nts", "x");
+            NoSecretProvider.requireKerberosAllowed(SecretProviders.of(Map.of("provider", "none")));
+            assertThrows(IllegalArgumentException.class,
+                    () -> SecretProviders.requireAllowed("nt", "x"));
+        });
+        assertTrue(NoSecretProvider.isNone(SecretProviders.of(Map.of("provider", "none"))));
+        assertTrue(NoSecretProvider.isNone(NoSecretProvider.INSTANCE));
+        assertFalse(NoSecretProvider.isNone(null));
+    }
+
     /**
      * The identity of the machine from a URL: the metadata service hands its
      * token to whatever asks, and the URL chose the host it went to as the

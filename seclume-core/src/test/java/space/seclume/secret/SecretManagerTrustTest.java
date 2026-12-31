@@ -486,8 +486,8 @@ class SecretManagerTrustTest {
             assertNull(assertInstanceOf(DynamicUser.class, file).currentUser());
             assertNull(assertInstanceOf(ExpiringCredentials.class, file).credentialsValidUntil());
         }
-        assertSame(NoSecretProvider.INSTANCE, SecretProviders.of(Map.of("provider", "none",
-                "tlsRootCert", databaseCaFile)));
+        assertTrue(NoSecretProvider.isNone(SecretProviders.of(Map.of("provider", "none",
+                "tlsRootCert", databaseCaFile))));
     }
 
     @Test

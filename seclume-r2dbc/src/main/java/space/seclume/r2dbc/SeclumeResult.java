@@ -82,23 +82,26 @@ final class SeclumeResult implements Result {
     public Publisher<Long> getRowsUpdated() {
         // A write whose rows come back - generated values, a "returning" - has a count all the
         // same: an application that asked for it was told of none.
-        return Mono.defer(() -> consumed.get() || written == NO_COUNT
+        // Consumed on subscription, as by the other views, and before anything runs on the lane:
+        // a second one closed the first one's cursor under it. And a count is a segment, which a
+        // filter may leave out.
+        return Mono.defer(() -> consumed.compareAndSet(false, true)
                 ? lane.<Long>call(() -> {
-                    closeQuietly();
-                    return null;
-                })
-                : lane.call(() -> {
-                    consumed.set(true);
                     try {
+                        if (written == NO_COUNT) {
+                            return null;
+                        }
                         long count = Math.max(written, 0);
                         while (written == AS_MANY_AS_ROWS && rows.next()) {
                             count++;
                         }
-                        return count;
+                        long whole = count;
+                        return filter.test((UpdateCount) () -> whole) ? whole : null;
                     } finally {
                         closeQuietly();
                     }
-                }));
+                })
+                : Mono.error(new IllegalStateException("a result can be consumed only once")));
     }
 
     @Override

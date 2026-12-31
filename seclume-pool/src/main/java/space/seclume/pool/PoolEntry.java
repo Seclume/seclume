@@ -278,7 +278,7 @@ final class PoolEntry {
     }
 
     /** Both moments of the credential this connection was opened with. */
-    void credential(SeclumePool.CredentialTimes times) {
+    void credential(CredentialClock.CredentialTimes times) {
         this.credentialDeadline = times.deadline();
         this.credentialExpires = times.expires();
     }
@@ -308,6 +308,7 @@ final class PoolEntry {
         return now - lastUsedAt;
     }
 
+    /** How long the borrower has had it; only where {@link #borrowedSince} says it was timed. */
     long borrowedNanos(long now) {
         return now - borrowedAt;
     }
@@ -320,8 +321,8 @@ final class PoolEntry {
     /**
      * Notes when this went out - and only then, when somebody is watching.
      *
-     * <p>The timestamp exists for the leak detection alone, so with that
-     * switched off it is not taken: reading the clock is one of the few things
+     * <p>The timestamp exists for the leak detection and for a listener, so
+     * without either it is not taken: reading the clock is one of the few things
      * a borrow does at all, and on Windows it is a call into the kernel.
      *
      * @param now   the current time, or 0 when nobody needs it

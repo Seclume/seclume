@@ -461,7 +461,7 @@ The inventory judged against rules - `space.seclume.inventory.CryptoPolicy`:
 | `tls.min-version` | 1.2 | a session below it (`1.2` or `1.3`) |
 | `tls.forward-secrecy` | true | a TLS 1.2 suite without (EC)DHE |
 | `tls.require-hybrid` | false | a key exchange that is not the ML-KEM hybrid |
-| `tls.require-authentication` | false | a TLS connection whose server was not authenticated, by its chain and name or by a pin (`tls=require`, `trustServerCertificate=true`) |
+| `tls.require-authentication` | false | a TLS connection whose server was not authenticated, by its chain and name or by a pin (`tls=require`, `trustServerCertificate=true`), and a database connection without TLS |
 | `certificate.min-days` | 14 | a server certificate this close to its end, or past it |
 | `signature.forbidden` | `SHA1,MD5` | a certificate signed with one of them |
 | `algorithm.forbidden` | - | a key, cipher suite or key exchange that names one |
@@ -480,7 +480,8 @@ seclume.crypto-policy.on-start=fail
 ```
 
 At start-up, when the pools have made their first connections, `warn` logs every finding and
-`fail` stops the application on a failing one. The `cryptoPolicy` health contributor is `DOWN`
+`fail` stops the application on a failing one. Where nothing had connected by then, a warning says
+that there was nothing to judge; the health check looks again. The `cryptoPolicy` health contributor is `DOWN`
 while the policy fails - a session that fell back to a classical key exchange, a certificate
 about to lapse - with the findings as details; warnings never decide it.
 `seclume.crypto-policy.enabled=false` turns all of it off.

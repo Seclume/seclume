@@ -45,19 +45,26 @@ class WorkingValuesInSecretMemoryTest {
 
     /** Whether {@code looked} turned up in ordinary memory while {@code work} ran. */
     private static boolean seen(MemorySegment looked, Work work) throws Exception {
-        return seen(looked, work, READS);
+        return seen(looked, work, null);
     }
 
-    private static boolean seen(MemorySegment looked, Work work, int reads) throws Exception {
+    private static final class Control {
+        final CompletableFuture<Long> ready = new CompletableFuture<>();
+        final CompletableFuture<Void> inspected = new CompletableFuture<>();
+    }
+
+    private static boolean seen(MemorySegment looked, Work work, Control control) throws Exception {
         assumeTrue(SecretMemory.inUse(), "no secret pages here: nothing to be in or out of");
         AtomicBoolean stop = new AtomicBoolean();
         AtomicReference<Throwable> failure = new AtomicReference<>();
         // Where the C library gives this thread its memory: looked at whatever its size.
-        CompletableFuture<Long> its = new CompletableFuture<>();
+        CompletableFuture<Long> its = control == null ? new CompletableFuture<>() : control.ready;
         Thread worker = Thread.ofPlatform().start(() -> {
             try {
-                try (Arena arena = Arena.ofConfined()) {
-                    its.complete(arena.allocate(24).address());
+                if (control == null) {
+                    try (Arena arena = Arena.ofConfined()) {
+                        its.complete(arena.allocate(24).address());
+                    }
                 }
                 while (!stop.get()) {
                     try (Arena arena = Arena.ofConfined()) {
@@ -66,10 +73,11 @@ class WorkingValuesInSecretMemoryTest {
                 }
             } catch (Throwable t) {
                 failure.set(t);
+                its.completeExceptionally(t);
             }
         });
         try {
-            for (int i = 0; i < reads; i++) {
+            for (int i = 0; i < READS; i++) {
                 if (inMemory(looked, its.join())) {
                     return true;
                 }
@@ -77,6 +85,9 @@ class WorkingValuesInSecretMemoryTest {
             return false;
         } finally {
             stop.set(true);
+            if (control != null) {
+                control.inspected.complete(null);
+            }
             worker.join();
             if (failure.get() != null) {
                 throw new AssertionError("the work itself failed", failure.get());
@@ -127,16 +138,21 @@ class WorkingValuesInSecretMemoryTest {
         return scope;
     }
 
-    /** The search finds what is there: an ordinary buffer that holds it for a moment. */
+    /** Keep the positive control present for a whole pass, independent of thread scheduling. */
     @Test
     void anOrdinaryBufferIsFound() throws Exception {
         try (SecretScope secret = random(24)) {
+            Control control = new Control();
             assertTrue(seen(secret.secret(), arena -> {
                 MemorySegment copy = arena.allocate(24);
-                MemorySegment.copy(secret.segment(), 0, copy, 0, 24);
-                java.util.concurrent.locks.LockSupport.parkNanos(200_000);
-                copy.fill((byte) 0);
-            }, 100 * READS));
+                try {
+                    MemorySegment.copy(secret.segment(), 0, copy, 0, 24);
+                    control.ready.complete(copy.address());
+                    control.inspected.join();
+                } finally {
+                    copy.fill((byte) 0);
+                }
+            }, control));
         }
     }
 

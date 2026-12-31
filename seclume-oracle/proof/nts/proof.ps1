@@ -2,7 +2,7 @@
 # required, and with encryption off - and the control: a Windows user the database does
 # not know is refused. Jars in C:\work.
 $java = 'C:\jdk\bin\java.exe'
-$run = '--enable-native-access=ALL-UNNAMED -cp C:\work\seclume-core.jar;C:\work\seclume-oracle.jar C:\work\NtsProof.java'
+$run = '--enable-native-access=ALL-UNNAMED -Dseclume.secret.providers=nts -cp C:\work\seclume-core.jar;C:\work\seclume-oracle.jar C:\work\NtsProof.java'
 whoami
 foreach ($options in '', 'nativeEncryption=required', 'nativeEncryption=off') {
     Write-Output "with '$options':"

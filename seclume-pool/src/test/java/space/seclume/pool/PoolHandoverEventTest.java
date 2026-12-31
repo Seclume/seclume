@@ -52,16 +52,20 @@ class PoolHandoverEventTest {
                 pool.adoptIdle(free, Duration.ZERO);
                 pool.adoptIdle(free, Duration.ofSeconds(-1));
                 pool.partIdle();
+                // And one the pool's own end came across, and closed with the rest.
+                PoolEntry taken = new PoolEntry(standIn(false));
+                pool.close(Duration.ZERO);
+                assertThrows(SeclumePool.Shut.class, () -> pool.refuseIfShut(taken));
             }
 
             long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-            while (ours(seen).size() < 7 && System.nanoTime() < deadline) {
+            while (ours(seen).size() < 8 && System.nanoTime() < deadline) {
                 Thread.sleep(50);
             }
             assertEquals(List.of(POOL + " adopt false", POOL + " adopt true",
                     POOL + " detach true", POOL + " detach false",
-                    POOL + " adopt true", POOL + " adopt false", POOL + " detach true"),
-                    ours(seen));
+                    POOL + " adopt true", POOL + " adopt false", POOL + " detach true",
+                    POOL + " adopt false"), ours(seen));
         }
     }
 

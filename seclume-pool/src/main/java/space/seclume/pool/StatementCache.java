@@ -234,6 +234,22 @@ final class StatementCache {
         }
     }
 
+    /**
+     * The borrow is over: what was handed out in it and is not back in the cache is closed, by
+     * the borrower, the pool or the reset. Closed at the driver, without this cache, each one
+     * left its defaults here - and with them itself, for as long as the connection lived.
+     */
+    void forgetHandedOut() {
+        if (settings.size() > free.size()) { // mutation-equivalent: (>= for >) with as many as it holds, there is none to remove
+            settings.keySet().removeIf(statement -> !holds(statement));
+        }
+    }
+
+    /** How many statements it has the defaults of. */
+    int known() {
+        return settings.size();
+    }
+
     /** An abandoned handle must never put its statement back into circulation. */
     void discard(PreparedStatement statement) throws SQLException {
         settings.remove(statement);

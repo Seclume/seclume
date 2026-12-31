@@ -170,7 +170,8 @@ the one way to reach it, at the cost of the password passing through the heap.
 server chooses, with the checks against weak and malicious parameters that Logjam and the
 small-subgroup attacks made necessary - a field of known mistakes, for servers old or unusual
 enough to offer DHE and no ECDHE. Such a server is reached with `tlsStack=jsse` as well.
-`-Dseclume.tls.tls12=false` keeps the own stack to TLS 1.3.
+`-Dseclume.tls.tls12=false` keeps the own stack to TLS 1.3. SQL Server's `tds=7.4` is TLS 1.2 by
+its protocol and refused then; `tds=8.0` is TLS 1.3.
 A TLS 1.2 server without the extended master secret - Oracle 18c and 21c among them - is
 accepted, and the master secret derived as RFC 5246 does: what RFC 7627 closes is the triple
 handshake, which needs resumption or renegotiation, and the own stack does neither.
@@ -328,7 +329,8 @@ check and the working identity carries on; the replaced key leaves native memory
 short grace period.
 
 **Or a key that never enters the process at all.** On Windows, `clientCertThumbprint=...`
-names a certificate in the certificate store, and its key is used through CNG by handle. With
+names a certificate in the certificate store, and its key is used through CNG by handle (from a
+URL only with `windows-store` in `-Dseclume.secret.providers`). With
 a non-exportable key not even the owning account can read it out, and enrolled with the
 Microsoft Platform Crypto Provider it lives in the TPM and never leaves it. On Linux,
 `clientCertPkcs11=/usr/lib/softhsm/libsofthsm2.so` (with `clientCertPkcs11Token` and
@@ -359,7 +361,8 @@ this way, by certificate alone, against real Vault and OpenBao PKI engines.
 
 **Or the workload's SPIFFE identity.** `clientCertSpiffe=true` fetches the X.509-SVID from
 the SPIFFE Workload API at `SPIFFE_ENDPOINT_SOCKET` - or name the socket,
-`clientCertSpiffe=unix:///run/spire/agent.sock` - and presents it. The answer is read into
+`clientCertSpiffe=unix:///run/spire/agent.sock` - and presents it. In a URL it needs `spiffe-x509`
+in `-Dseclume.secret.providers`. The answer is read into
 native memory and parsed there; its PKCS#8 key goes from there into OpenSSL or CNG. SPIRE
 rotates the SVID; past 55% of its lifetime seclume asks again, and a new one is presented from
 the next handshake on, the old key freed a minute later, as with Vault:

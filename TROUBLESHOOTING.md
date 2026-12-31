@@ -72,6 +72,15 @@ to. Add the provider the message names: `-Dseclume.secret.providers=file`
 ([PROVIDERS.md](PROVIDERS.md#providers-that-read-this-machine-named-at-start-up)). A provider
 built in code is not affected.
 
+The same message names `kerberos`, `nts`, `spiffe-x509` or `windows-store` where the URL logs in with
+the process's own identity instead of a secret. Add that word to the list.
+
+**`the server names the Kerberos service ..., which is not one of the host this connection was
+made to`**
+The host in the URL and the one in the server's principal differ: an alias, an address, or a
+cluster's common name. Connect by the name in the principal, or list the service at start-up:
+`-Dseclume.kerberos.services=mariadb/db1.example.com`.
+
 **`password=` (or `secret=`, `value=`) is refused.**
 A secret is never a setting: it would be a `String` on the heap for the life of the
 application. Name where it lives instead - `secret-uri=file:/run/secrets/db` with the Spring

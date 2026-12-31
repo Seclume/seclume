@@ -150,6 +150,8 @@ final class LdapSettings {
                 throw new IllegalArgumentException("unknown option '" + key
                         + "' for authentication=kerberos");
             }
+            SecretProviders.requireAllowed("kerberos", "authentication=kerberos binds with this "
+                    + "process's Kerberos ticket");
             String spn = serverSpn;
             String svc = serviceName;
             Supplier<Gssapi.Context> gss = () -> spn != null
