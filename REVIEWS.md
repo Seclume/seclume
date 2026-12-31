@@ -1754,8 +1754,9 @@ See the follow-up below for the status of the separate pull requests.
 
 Three reviews by others, each with its own question - the logins as a server or somebody in the middle sees them, what is
 reachable before a login, and how the settings work together - and one of the whole tree that came with failing tests. In
-this repository they named 39 places. Each was reproduced or read to its end before it was changed. All are in one pull
-request with the parts the drivers' largest classes were split into.
+this repository they named 39 places, findings 1 to 20 here. A fifth, of `eedc37b`, looked at memory, concurrency and the
+benchmarks: 21 to 24. Each was reproduced or read to its end before it was changed. The fixes are in #490 unless another
+pull request is named; it also has the parts the largest classes were split into, with #485 and #486.
 
 **Severity** is what it takes and what it gives: *high* is a credential for somebody on the network path.
 
@@ -1781,11 +1782,26 @@ request with the parts the drivers' largest classes were split into.
 | 18 | `ReadWriteSplit` | With `synchronous_commit=off` the position asked for could be the one before the write, and the replica's older rows were returned; a rest of the time below a millisecond meant no limit on MySQL. | medium (data) |
 | 19 | R2DBC | A commit that was done could be reported as failed. `rowsUpdated` of a statement that returns rows was wrong, and a result could be taken twice. | medium (data) |
 | 20 | Pool | A connection adopted during the shutdown could be left open, and a statement kept over the end of a borrow could close one of the next borrower. | medium |
+| 21 | Core | `SecretScope.open()` counted wrongly under concurrent use, down to negative numbers (#488). | low |
+| 22 | Pool | Its own report: a borrow without leak detection was out for the clock's age, a wait named every borrow there had been as the connections in use, and settings changed after the start took effect in part. | low |
+| 23 | Benchmarks | The pool benchmark could measure logins, and a run without a result passed as "no regression". | low |
+| 24 | Documentation | Promises about the heap that went further than the code (#488). | low |
 
 **Left as it is.** MySQL's connection id and server version come from the greeting, which is in the clear by the protocol.
 Somebody in the middle can change them. The id names the connection a cancel request ends, on a server that asks for the login
 again, and proxies hand out numbers of their own, so a comparison after TLS would refuse those that are right. What is left is
 a cancel that does not arrive.
+
+**Found while the fixes were tested** (#490), all of them in the fixes themselves:
+
+- PostgreSQL noted every connection as one without TLS, since it looked before TLS had begun. Finding 14 would have failed
+  the policy of an application that does everything right.
+- `secret.provider=integrated` refused to start with SQL Server and Oracle, which finding 6 had just opened to it.
+- `Retry` left auto-commit off when the time was up before the first attempt.
+- The test for the statements of finding 20 passed without the fix. The mutation run showed it, and 19 more places in new or
+  moved lines where no test noticed a fault. Each has a test now that fails with the fault put in.
+- `DhGroupTest` timed the exponent, first by the clock and then by the thread's CPU time; a slow runner took 13 s for the
+  right one. It works the public value out again instead.
 
 **How it was checked.** Findings 1 to 3 against real servers through a proxy that did what the finding says: the released
 driver followed, this one refuses. The login suites and all others ran against PostgreSQL, MySQL, SQL Server and Oracle.
@@ -1830,6 +1846,11 @@ then replaced the key. During the mismatch, Micrometer and OpenTelemetry kept th
 old expiry and reported renewal failure. Both reported the new expiry and cleared
 the failure once the matching key arrived.
 
+**Closed on 31 December 2026 (#490).** The ordinary-buffer control in
+`WorkingValuesInSecretMemoryTest`, which failed on Linux ARM64 in #456 and again in #483: the
+buffer was there for 0.2 ms at a time, and whether a search met it was up to the scheduler. It
+stays now until it has been looked at.
+
 ### Open
 
 - Kafka record binding still depends on the consumer's key deserializer configuration.
@@ -1838,8 +1859,6 @@ the failure once the matching key arrived.
   `name=value` option remains ambiguous. MongoDB extensions outside TLS and SSL still
   pass through to the underlying driver.
 - Run a real JVM checkpoint and restore with a CRaC-enabled runtime.
-- The ordinary-buffer control in `WorkingValuesInSecretMemoryTest` failed on Linux
-  ARM64 in #456. It passed in the local Linux x64 container. The cause is still open.
 - AWS endpoint tests used no live service.
 
 ### Earlier backlog
