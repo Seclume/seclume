@@ -631,10 +631,6 @@ public final class PgSession implements AutoCloseable {
         session.setResultLimit(settings.resultLimit());
         session.settings = settings;
         session.trust = space.seclume.internal.TrustChoice.current();
-        if (channel.tlsDescription() == null) {
-            space.seclume.inventory.CryptoInventory.unencrypted(
-                    settings.host() + ":" + settings.port(), "postgresql");
-        }
         // Null: nothing in the URL asks for this yet, so what decides is the
         // system property. See space.seclume.Flight for why that is where it
         // stands rather than in the settings record.
@@ -657,6 +653,10 @@ public final class PgSession implements AutoCloseable {
                 space.seclume.jfr.Observed.endLogin(login, "postgresql",
                         settings.host() + ":" + settings.port(),
                         session.authenticationMethod(), loggedIn);
+            }
+            if (channel.tlsDescription() == null) {
+                space.seclume.inventory.CryptoInventory.unencrypted(
+                        settings.host() + ":" + settings.port(), "postgresql");
             }
             return session;
         } catch (SQLException | RuntimeException e) {

@@ -38,6 +38,7 @@ import space.seclume.internal.jdbc.HostList;
 import space.seclume.internal.jdbc.ResultLimit;
 import space.seclume.internal.jdbc.TlsMode;
 import space.seclume.internal.jdbc.TlsStack;
+import space.seclume.inventory.CryptoInventory;
 import space.seclume.secret.CallbackSecretProvider;
 import space.seclume.secret.SecretProvider;
 
@@ -220,9 +221,12 @@ class CleartextPasswordTest {
         try (ServerSocket listener = listener()) {
             CompletableFuture<Void> served = serveTrusted(listener);
             TrustChoice.Choice pin = TrustChoice.of("jdbc:x://h/db?tlsPin=" + serverPin, null);
+            String peer = "127.0.0.1:" + listener.getLocalPort();
+            long before = clearLogins(peer);
             try (PgSession session = TrustChoice.using(pin,
                     () -> PgSession.open(settings(listener.getLocalPort(), TlsMode.VERIFY_FULL)))) {
                 assertEquals(Boolean.TRUE, session.serverAuthenticated(), "the pinned key was checked");
+                assertEquals(before, clearLogins(peer), "the encrypted login was also recorded in the clear");
             }
             served.get(30, TimeUnit.SECONDS);
         }
@@ -302,6 +306,14 @@ class CleartextPasswordTest {
             MemorySegment.copy(bytes, 0, target, ValueLayout.JAVA_BYTE, 0, bytes.length);
             return bytes.length;
         });
+    }
+
+    private static long clearLogins(String peer) {
+        return CryptoInventory.snapshot().stream()
+                .filter(asset -> peer.equals(asset.facts().get("peer")))
+                .filter(asset -> "postgresql".equals(asset.facts().get("protocol")))
+                .filter(asset -> "false".equals(asset.facts().get("encrypted")))
+                .mapToLong(CryptoInventory.Asset::uses).sum();
     }
 
     private static PgSession.Settings settings(int port, TlsMode tls) {
