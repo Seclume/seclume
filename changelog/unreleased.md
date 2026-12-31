@@ -1106,3 +1106,5 @@ Everything merged since the last release, in full - each pull request adds its e
 - **The Oracle job no longer fails now and then with ORA-12516.** The listener refused logins after about 110 within
   a minute, although each had been closed again: it hears of the logoffs late, and the image allows 200 processes. The
   job now gives the instance 1,000.
+- **The three examples build with the current release.** Their `pom.xml` still said 0.14.0 beside a README that said
+  0.18.0, and CI overrides the version, so nothing noticed. `test_example_versions.py` holds the two together.
