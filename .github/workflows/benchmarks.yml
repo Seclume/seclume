@@ -125,11 +125,12 @@ jobs:
       # against seclume-bench/baseline.properties. A ratio, because both halves
       # ran on this runner minutes apart - the runner's own speed cancels out,
       # which an absolute time from last night's runner would not. Fails the
-      # job on a ratio 15 % worse than the baseline or on a lost lead.
+      # job on a ratio 15 % worse than the baseline or on a lost lead - and, with
+      # --complete, on a pair of the baseline that this run did not measure.
       - name: Compare with the baseline
         run: >
           java -cp seclume-bench/target/seclume-bench.jar
-          space.seclume.bench.BenchRegression
+          space.seclume.bench.BenchRegression --complete
           seclume-bench/baseline.properties seclume-bench/target/jmh.json
 
   # R2DBC on PostgreSQL: a statement on one connection, a borrow from a pool

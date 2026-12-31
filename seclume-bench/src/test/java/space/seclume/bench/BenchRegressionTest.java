@@ -160,6 +160,56 @@ class BenchRegressionTest {
         assertTrue(annotations.get(0).startsWith("::error title=LOST LEAD"), annotations.get(0));
     }
 
+    /** An empty result file, or one without a pair, compared nothing: that is no pass. */
+    @Test
+    void nothingComparedIsNotNoRegression() {
+        for (String json : List.of("[]", "[" + result("selectRow", "seclume", 45) + "]",
+                "[" + result("selectRow", "vendor", 45) + "]")) {
+            BenchRegression.Report report = BenchRegression.compare(BASELINE,
+                    BenchRegression.ratios(BenchRecord.parse(json)));
+            assertEquals(BenchRegression.NOTHING_COMPARED, report.status(), json);
+            assertFalse(report.lines().contains("no regression"), report.lines().toString());
+            assertTrue(BenchRegression.annotations(report).get(0)
+                    .startsWith("::error title=Nothing compared::"), json);
+            assertTrue(BenchRegression.summary(report).contains("**Nothing was compared.**"), json);
+        }
+    }
+
+    /** What the nightly job asks for: every pair of the baseline, or it fails and names it. */
+    @Test
+    void aPairThatIsAskedForAndNotMeasuredFails() {
+        Map<String, Double> measured = run(90, 100, 80, 100);
+        assertEquals(0, BenchRegression.compare(BASELINE, measured).status(), "a run by hand");
+        BenchRegression.Report report = BenchRegression.compare(BASELINE, measured, true);
+        assertEquals(1, report.status(), String.join("\n", report.lines()));
+        assertEquals(List.of("::error title=MISSING InsertBenchmark.batch [rows=500]::the baseline "
+                + "has this pair and the run did not measure it"), BenchRegression.annotations(report));
+        String summary = BenchRegression.summary(report);
+        assertTrue(summary.contains("**Incomplete: a pair of the baseline was not measured.**"),
+                summary);
+        assertFalse(summary.contains("```"), summary);          // no line to accept it with
+
+        String pairs = BASELINE.replace("InsertBenchmark.batch [rows=500]=0.62\n", "");
+        assertEquals(0, BenchRegression.compare(pairs, measured, true).status(), "complete");
+    }
+
+    /** A score that is not there is not a 0, and microseconds over milliseconds is no ratio. */
+    @Test
+    void aMissingScoreOrAnotherUnitMakesNoPair() {
+        String vendor = result("selectRow", "vendor", 50);
+        for (String seclume : List.of(
+                result("selectRow", "seclume", 45).replace("\"score\" : 45.0", "\"score\" : \"NaN\""),
+                result("selectRow", "seclume", 45).replace("\"score\" : 45.0,", ""),
+                result("selectRow", "seclume", 45).replace("us/op", "ms/op"))) {
+            assertEquals(Map.of(), BenchRegression.ratios(
+                    BenchRecord.parse("[" + seclume + "," + vendor + "]")), seclume);
+        }
+        String noUnit = "[" + result("selectRow", "seclume", 45) + "," + vendor + "]";
+        assertEquals(Map.of(), BenchRegression.ratios(BenchRecord.parse(
+                noUnit.replace("\"scoreUnit\" : \"us/op\",", ""))), "no unit on either side");
+        assertEquals(1, BenchRegression.ratios(BenchRecord.parse(noUnit)).size());
+    }
+
     private static String pool(String method, String combination, double score) {
         return """
                 {
