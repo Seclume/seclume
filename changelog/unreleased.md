@@ -1077,6 +1077,11 @@ Everything merged since the last release, in full - each pull request adds its e
 - The framework table shows a class with zero tests as unverified. When several test reports
   describe the same cell, their counts are combined so that every failure remains visible.
 
+- **The checksum list is complete for a release again.** 329 files of the release and API check builds had no
+  entry in `.mvn/checksums`, since Dependabot changes the versions and not the list. No entry changed.
+- **`DhGroupTest` measures CPU time, not the clock.** Four test classes side by side made 1.4 s of work take more
+  than the 10 s it is allowed.
+
 - The CI tools' axios is pinned to 1.22.0 (GHSA-26pv-57r2-4g6r, a request sent past a slash-only base URL). It comes
   with Azure's storage emulator, which only seclume's own tests start; nothing of it ships.
 - **Mutation testing takes over fewer earlier results.** Where the tests can load classes by a name made at run

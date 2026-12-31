@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.security.SecureRandom;
@@ -37,7 +39,9 @@ class DhGroupTest {
 
     // The bound that matters is publicValue's, asserted below; finding a
     // 4096-bit prime takes a random while, and under a full build's load more
-    // than 20 s (seen 27.11.2026).
+    // than 20 s (seen 27.11.2026). That bound is CPU time of this thread, not
+    // the clock: the four classes beside it made 1.4 s of work take over 10 s
+    // (seen 31.12.2026). An exponent as long as the prime is 17 s of CPU.
     @Test
     @Timeout(120)
     void theExponentIs256Bits() throws Exception {
@@ -50,9 +54,12 @@ class DhGroupTest {
             exponent.setAccessible(true);
             assertEquals(32, ((SecretScope) exponent.get(dh)).length());
             MemorySegment own = MemorySegment.ofArray(new byte[512]);
-            long began = System.nanoTime();
+            ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+            long began = threads.getCurrentThreadCpuTime();
+            assertTrue(began >= 0, "this JVM does not measure a thread's CPU time");
             dh.publicValue(own, 0);
-            assertTrue(System.nanoTime() - began < 10_000_000_000L);
+            long spent = threads.getCurrentThreadCpuTime() - began;
+            assertTrue(spent < 10_000_000_000L, () -> spent / 1_000_000 + " ms of CPU");
         }
     }
 }
