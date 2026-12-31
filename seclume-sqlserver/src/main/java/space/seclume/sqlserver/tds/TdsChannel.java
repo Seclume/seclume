@@ -82,6 +82,27 @@ public final class TdsChannel implements AutoCloseable {
     }
 
     /**
+     * Refuses to go on to TLS while bytes from before it are unread.
+     *
+     * <p>A read takes what the socket has, up to a buffer full, and what is
+     * behind the message asked for waits in {@link #packets}. The handshake
+     * does not come through here, so bytes sent in the clear behind the
+     * PRELOGIN answer were still there after it - and were then read as the
+     * server's answer to LOGIN7, as if TLS had carried them. Anybody on the
+     * path could write that answer: a routing to a host of theirs, and the
+     * password went there. A server has nothing to say between its PRELOGIN
+     * answer and the ClientHello.
+     */
+    void nothingBeforeTls() throws IOException {
+        int unread = packetLimit - packetPosition;
+        if (unread > 0) {
+            throw new IOException("the server sent " + unread + " bytes in the clear behind its "
+                    + "PRELOGIN answer, before TLS - refused, as anybody on the path could have "
+                    + "written them; nothing was sent");
+        }
+    }
+
+    /**
      * Switches to TLS.
      *
      * <p>From here on the TDS packets sit inside TLS records; before, it was

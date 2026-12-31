@@ -259,6 +259,10 @@ Everything merged since the last release, in full - each pull request adds its e
   seen as the connections in use. Without leak detection the message of a timeout and `report()` gave a borrowed
   connection the clock's own age, days for one out for a moment; they say "not timed" now. With it, the time spent
   waiting for the connection no longer counts as time it was held, in the leak report and the return event.
+- **SQL Server: bytes sent in the clear before TLS are refused.** What stood behind the server's PRELOGIN answer was kept
+  and read as the answer to the login. Somebody on the network path could send the login, and with it the password, to
+  a server of theirs that had a certificate the client accepts. TDS 8.0 (`encrypt=strict`), `tlsPin` and a
+  `tlsRootCert` of your own CA were not open to it.
 - **`getTimestamp` with a calendar is right after the JVM's default zone changed in the middle of a result.** The value
   was made in the zone before and taken apart in the one after, and was hours off.
 - **SQL Server takes a decimal with 38 places after the point.** `1E-38` and every other number of that scale was refused

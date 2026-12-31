@@ -1177,6 +1177,7 @@ public final class TdsSession implements AutoCloseable {
                     "the server refuses encryption - seclume does not log in unencrypted",
                     "08001");
         }
+        channel.nothingBeforeTls();
         if (settings.tlsStack() == space.seclume.internal.jdbc.TlsStack.JSSE) {
             TdsTls tls = TdsTls.create(channel.raw(), settings.host(), settings.port(),
                     settings.trustServerCertificate());
