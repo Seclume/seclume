@@ -10,6 +10,7 @@ import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -91,6 +92,19 @@ class RetryLoopTest {
 
     private static Retry quick() {
         return Retry.standard().backingOff(Duration.ZERO, 1.0, Duration.ZERO);
+    }
+
+    @Test
+    void anExpiredRequestLeavesTheCallersConnectionAlone() {
+        Recording db = new Recording();
+        SQLTimeoutException timeout = assertThrows(SQLTimeoutException.class,
+                () -> RequestDeadline.call(Duration.ZERO, () -> quick().run(db.connection(), c -> {
+                    db.update();
+                    return null;
+                })));
+        assertEquals("57014", timeout.getSQLState());
+        assertTrue(db.autoCommit);
+        assertEquals(List.of(), db.calls);
     }
 
     @Test

@@ -200,6 +200,7 @@ public final class Retry {
      * @throws SQLException the last failure, if every attempt failed
      */
     public <T> T run(Connection connection, Work<T> work) throws SQLException {
+        refusePastDeadline(null);
         boolean previousAutoCommit = connection.getAutoCommit();
         if (previousAutoCommit) {
             connection.setAutoCommit(false);
@@ -342,8 +343,8 @@ public final class Retry {
 
     /** What the loop knows about the transaction it leaves behind. */
     private static final class Attempts {
-        /** Whether the last transaction was committed or rolled back. */
-        boolean ended;
+        /** True until work starts, then only after a successful commit or rollback. */
+        boolean ended = true;
         /** The failure on its way to the caller, or null. */
         Throwable failure;
     }
