@@ -240,6 +240,8 @@ class StatementCacheTest {
         assertFalse(cache.holds(a));
         assertFalse(cache.holds(b));
         assertEquals(1, connection.prepared.get(0).closes.get());
+        assertFalse(cache.couldNotClose(a), "it closed, and is no failure of the driver's");
+        assertTrue(cache.couldNotClose(b), "the driver would not, and no borrower left it open");
 
         // Nothing is handed out again after the connection went.
         PreparedStatement fresh = cache.take(connection.connection, "a");

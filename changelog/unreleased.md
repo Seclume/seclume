@@ -247,6 +247,10 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Fixes
 
+- **`getTimestamp` with a calendar is right after the JVM's default zone changed in the middle of a result.** The value
+  was made in the zone before and taken apart in the one after, and was hours off.
+- **SQL Server takes a decimal with 38 places after the point.** `1E-38` and every other number of that scale was refused
+  as too long: the zero ahead of the point counted as a digit.
 - **Oracle: the question for a lost commit's outcome uses bind variables.** The two ids in it were checked and then put
   into the text of the block, so nothing could be injected; now that no longer has to be shown.
 - **Oracle: a transaction only the server knows of is ended by `commit()` and `rollback()`.** Whether a query had
@@ -975,6 +979,18 @@ Everything merged since the last release, in full - each pull request adds its e
 
 ## Performance
 
+- **Opening and closing a TLS connection stops the JVM's threads less often.** Closing a shared arena makes every
+  thread of the process halt for a moment. What one method fills, reads and wipes is in memory of its own thread
+  now, and OpenSSL's length fields, which hold nothing secret, are left to the garbage collector. Secrets are
+  wiped as before.
+- **`getDate` and `getTime` take the zone's offset from a table**, as `getTimestamp` did: about an eighth faster,
+  with less than half the garbage for each row. A change of the JVM's default zone in the middle of a result no longer
+  shows in that result, which was so for `getTimestamp` already. A value asked for with a calendar is not affected.
+- **A transaction of a few statements makes about a third less garbage.** Whether a text changes the session was
+  worked out anew for each as soon as there were two of them. 32 are remembered now, by the whole text.
+- **PostgreSQL sends the parts of a large batch while the next one is written.**
+- **Oracle reads LOB lengths only for results with a LOB column**, and closing a connection without open
+  statements builds no list of them.
 - R2DBC determines whether a script contains multiple statements without copying the rest
   of the script after each semicolon. Allocation now grows linearly for this check.
 

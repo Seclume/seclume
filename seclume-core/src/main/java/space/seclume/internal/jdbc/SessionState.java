@@ -1,6 +1,8 @@
 package space.seclume.internal.jdbc;
 
+import java.lang.ref.WeakReference;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.regex.Pattern;
 
 /**
@@ -47,13 +49,18 @@ public final class SessionState {
     private volatile boolean irreversible;
     private volatile boolean impersonated;
     /**
-     * The last text judged to set nothing - weakly, so that it lives no
-     * longer than whoever passed it. A prepared statement passes the same
+     * The last texts judged to set nothing - weakly, so that they live no
+     * longer than whoever passed them. A prepared statement passes the same
      * String every time it runs, and judging it again each time was a
      * quarter of the client's time for a one-row lookup: most statements have
      * an underscore in a name, and then the expression runs over all of it.
+     *
+     * <p>More than one, each at the place its hash names: a transaction of a few
+     * statements took turns at a single place, and none was ever found there. The whole
+     * text is compared, so another one with the same hash is judged and not let through.
      */
-    private volatile java.lang.ref.WeakReference<String> harmless;
+    private final AtomicReferenceArray<WeakReference<String>> harmless =
+            new AtomicReferenceArray<>(32);
 
     private static final int CHANGES = 1;
     private static final int IRREVERSIBLE_TOO = 2;
@@ -67,13 +74,15 @@ public final class SessionState {
         if (sql == null || (changed && irreversible && impersonated)) { // mutation-equivalent: the early return only saves work: a statement noted again changes nothing
             return;
         }
-        java.lang.ref.WeakReference<String> last = harmless;
+        int hash = sql.hashCode();
+        int place = (hash ^ hash >>> 16) & (harmless.length() - 1); // mutation-equivalent: any place serves, the whole text is compared there
+        WeakReference<String> last = harmless.get(place);
         if (last != null && sql.equals(last.get())) {
             return;                              // this text, judged before: nothing
         }
         int verdict = verdict(sql);
         if (verdict == 0) {
-            harmless = new java.lang.ref.WeakReference<>(sql);
+            harmless.set(place, new WeakReference<>(sql)); // mutation-equivalent: not remembered, the text is judged again to the same verdict
             return;
         }
         changed = true;

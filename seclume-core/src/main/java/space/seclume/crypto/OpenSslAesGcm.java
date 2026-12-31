@@ -32,8 +32,13 @@ final class OpenSslAesGcm implements AesGcmCipher {
     private static final int GET_TAG = 0x10;
     private static final int SET_TAG = 0x11;
 
-    /** Where OpenSSL reports how much it wrote - once per context, not per record. */
-    private final Arena arena = Arena.ofShared();
+    /**
+     * Where OpenSSL reports how much it wrote - once per context, not per record. Nothing
+     * secret: lengths and a record's type. So it is left to the garbage collector: closing a
+     * shared arena makes every thread of the process stop for a moment, and a connection has
+     * several such keys.
+     */
+    private final Arena arena = Arena.ofAuto();
     private final MemorySegment encryptWritten = arena.allocate(JAVA_INT);
     private final MemorySegment decryptWritten = arena.allocate(JAVA_INT);
     private final MemorySegment lastByte = arena.allocate(1);
@@ -158,9 +163,6 @@ final class OpenSslAesGcm implements AesGcmCipher {
             MemorySegment old = decrypting;
             decrypting = MemorySegment.NULL;
             free(old);
-        }
-        if (arena.scope().isAlive()) {
-            arena.close();
         }
     }
 

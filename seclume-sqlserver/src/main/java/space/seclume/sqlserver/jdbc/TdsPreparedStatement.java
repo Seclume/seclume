@@ -452,10 +452,7 @@ final class TdsPreparedStatement extends TdsStatement implements TdsSetters,
                 }
             }
         }
-        parameters.clear();
-        for (int p = 0; p < first.length; p++) {
-            parameters.set(p + 1, first[p]);
-        }
+        // The first row is still bound: what was asked about it above changed no value.
         parameters.preferVarchar(encrypted ? null
                 : VarcharParameters.of(connection, sql, parameters));
         // A batch in auto-commit mode commits as it goes, so a lost answer

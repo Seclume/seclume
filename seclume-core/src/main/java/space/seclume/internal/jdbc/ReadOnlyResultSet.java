@@ -741,10 +741,10 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             if (fields != null && dateKeepsTimeOfDay(column)) {
                 // The milliseconds of the whole value, as java.util.Date
                 // counts them: toString still prints the day only.
-                return new Date(java.sql.Timestamp.valueOf(fields).getTime());
+                return new Date(stampOf(fields).getTime());
             }
             if (fields != null) {
-                return Date.valueOf(fields.toLocalDate());
+                return stamps().of(fields.toLocalDate());
             }
         }
         String text = getString(columnIndex);
@@ -755,13 +755,13 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         if (decoded == null && temporal().read(text) && temporal.hasDate()) {
             // Its fields, the era included: "0044-03-15 BC" cut to ten characters
             // was a day in the year 44.
-            return Date.valueOf(temporal.date());
+            return stamps().of(temporal.date());
         }
         int infinity = PostgresTime.infinity(text);
         if (infinity != 0) {
             return new Date(infinity > 0 ? PostgresTime.INFINITY : PostgresTime.MINUS_INFINITY); // mutation-equivalent: (> to >=) 0 is no infinity, and asked before
         }
-        return decoded != null ? Date.valueOf(decoded.toLocalDate())
+        return decoded != null ? stamps().of(decoded.toLocalDate())
                 : Date.valueOf(text.length() > 10 ? text.substring(0, 10) : text); // mutation-equivalent: (> to >=) the first 10 characters of a text 10 long are the text
     }
 
@@ -814,7 +814,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         if (!lastWasNull) {
             java.time.LocalDateTime fields = localDateTimeAt(column);
             if (fields != null) {
-                return Time.valueOf(fields.toLocalTime());
+                return stamps().of(fields.toLocalTime());
             }
         }
         String text = getString(columnIndex);
@@ -829,7 +829,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
             decoded = inThisZone(temporal.zoned());
         }
         if (decoded != null) {
-            return Time.valueOf(decoded.toLocalTime());
+            return stamps().of(decoded.toLocalTime());
         }
         String value = text.trim().replace('T', ' ');
         int space = value.indexOf(' ');
@@ -981,12 +981,27 @@ public abstract class ReadOnlyResultSet implements ResultSet {
 
     private LocalStamps stamps;
 
-    /** {@code Timestamp.valueOf(fields)}; the JVM's zone is the one at this result's first. */
-    protected final Timestamp stampOf(java.time.LocalDateTime fields) {
+    /** For the JVM's zone, which is the one at this result's first value. */
+    private LocalStamps stamps() {
         if (stamps == null) {
             stamps = LocalStamps.here();
         }
-        return stamps.of(fields);
+        return stamps;
+    }
+
+    /**
+     * A value for a calendar is made in the JVM's zone and taken apart in it again: in the one
+     * of now, both times. With the zone changed since the first value it was the day before.
+     */
+    private void inTheZoneOfNow(Calendar calendar) {
+        if (calendar != null) {
+            stamps = null;
+        }
+    }
+
+    /** {@code Timestamp.valueOf(fields)}; the JVM's zone is the one at this result's first. */
+    protected final Timestamp stampOf(java.time.LocalDateTime fields) {
+        return stamps().of(fields);
     }
 
     private static java.time.LocalDateTime localDateTimeIn(String text) {
@@ -1582,6 +1597,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
      */
     @Override
     public final Date getDate(int columnIndex, Calendar calendar) throws SQLException {
+        inTheZoneOfNow(calendar);
         Date value = getDate(columnIndex);
         if (value == null || JdbcDates.isDefault(calendar)) {
             return value;
@@ -1600,6 +1616,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
 
     @Override
     public final Time getTime(int columnIndex, Calendar calendar) throws SQLException {
+        inTheZoneOfNow(calendar);
         Time value = getTime(columnIndex);
         if (value == null || JdbcDates.isDefault(calendar)) {
             return value;
@@ -1639,6 +1656,7 @@ public abstract class ReadOnlyResultSet implements ResultSet {
         }
         // A calendar names the zone itself, and it wins over a connection's
         // (wallClockZone), as with Connector/J: the fields, read in its zone.
+        inTheZoneOfNow(calendar);
         Timestamp value = fieldsTimestamp(columnIndex);
         if (value == null || JdbcDates.isDefault(calendar)
                 || JdbcDates.infinite(value.getTime())) {

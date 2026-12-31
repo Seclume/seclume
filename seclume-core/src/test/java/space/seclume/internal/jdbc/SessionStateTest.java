@@ -1,5 +1,6 @@
 package space.seclume.internal.jdbc;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -144,6 +145,50 @@ class SessionStateTest {
         state.note(irreversible);
         assertTrue(state.changed());
         assertTrue(state.irreversible());
+    }
+
+    /** Two texts of one hash share a place; what sets something is judged all the same. */
+    @Test
+    void aTextWithTheHashOfAHarmlessOneIsJudged() {
+        java.util.Map<Integer, String> harmless = new java.util.HashMap<>();
+        for (int i = 0; i < 300_000; i++) {
+            String text = "select 1 -- " + i * 7_919L;
+            harmless.put(text.hashCode(), text);
+        }
+        int met = 0;
+        for (int i = 0; i < 300_000; i++) {
+            String setting = "set role admin -- " + i * 104_729L;
+            String twin = harmless.get(setting.hashCode());
+            if (twin == null) {
+                continue;
+            }
+            met++;
+            SessionState state = new SessionState();
+            state.note(twin);
+            state.note(twin);
+            assertFalse(state.changed(), twin);
+            state.note(setting);
+            assertTrue(state.changed(), setting);
+            state.clear();
+            state.note(twin);
+            assertFalse(state.changed(), twin);
+        }
+        assertTrue(met > 0, "no two texts of one hash among them");
+    }
+
+    /** More texts than there are places, taking turns, with one among them that sets something. */
+    @Test
+    void manyTextsTakingTurnsAreEachJudgedAsAlone() {
+        SessionState state = new SessionState();
+        for (int round = 0; round < 5; round++) {
+            for (int i = 0; i < 100; i++) {
+                String text = i == 57 ? "set search_path to tenant_" + round
+                        : "select column_" + i + " from order_items";
+                state.note(text);
+                assertEquals(SessionState.sets(text), state.changed(), text);
+                state.clear();
+            }
+        }
     }
 
     /** A batch whose second statement sets something, judged before as a whole: still noted. */

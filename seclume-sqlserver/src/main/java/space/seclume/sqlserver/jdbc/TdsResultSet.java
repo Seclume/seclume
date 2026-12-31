@@ -131,7 +131,7 @@ public final class TdsResultSet extends ReadOnlyResultSet implements space.seclu
     /** A Timestamp from the fields where they are the text's value, else from the text. */
     private java.sql.Timestamp timestampAt(int column) throws SQLException {
         java.time.LocalDateTime fields = localDateTimeAt(column);
-        return fields != null ? java.sql.Timestamp.valueOf(fields) : java.sql.Timestamp.valueOf(stringAt(column));
+        return fields != null ? stampOf(fields) : java.sql.Timestamp.valueOf(stringAt(column));
     }
 
     /** A decimal from its bytes, without the text in between where it fits a long. */

@@ -19,7 +19,7 @@ import java.util.TimeZone;
  * 15th of March 44 BC is one in the year 44, and was stored as that. And they count as the
  * old calendar classes do, Julian before the reform of 1582, where an {@code Instant} does
  * not: whoever takes the fields from the one and the offset from the other is days off.
- * From 1583 on the two agree, and the JDK's way is the one taken.
+ * From 1583 on the two agree, and the JDK's answer is the one given - see {@link LocalStamps}.
  */
 public final class JdbcDates {
 
@@ -36,13 +36,13 @@ public final class JdbcDates {
 
     /** The day a date says, before Christ as well: 44 BC is the year -43. */
     public static LocalDate day(Date date) {
-        return modern(date.getTime()) ? date.toLocalDate()
+        return modern(date.getTime()) ? LocalStamps.here().day(date)
                 : old(date.getTime(), 0, TimeZone.getDefault()).toLocalDate();
     }
 
     /** The fields a timestamp says, before Christ as well. */
     public static LocalDateTime fields(Timestamp at) {
-        return modern(at.getTime()) ? at.toLocalDateTime()
+        return modern(at.getTime()) ? LocalStamps.here().fields(at)
                 : old(at.getTime(), at.getNanos(), TimeZone.getDefault());
     }
 

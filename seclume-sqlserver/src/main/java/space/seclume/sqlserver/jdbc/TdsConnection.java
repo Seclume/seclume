@@ -83,6 +83,9 @@ public final class TdsConnection implements Connection, space.seclume.internal.j
 
     @Override
     public java.util.List<space.seclume.OpenStatements.Opened> openStatements() {
+        if (open.isEmpty()) {
+            return java.util.List.of();        // the usual return to a pool
+        }
         java.util.List<space.seclume.OpenStatements.Opened> opened = new java.util.ArrayList<>();
         for (TdsStatement statement : new java.util.ArrayList<>(open)) {
             String sql = statement.lastSql();

@@ -576,6 +576,16 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
         }
     }
 
+    /** A NUMBER from its bytes, without the text in between. */
+    @Override
+    protected java.math.BigDecimal decimalAt(int column) throws SQLException {
+        if (block.column(column).type() != OracleColumn.TYPE_NUMBER) {
+            return super.decimalAt(column);
+        }
+        return OracleNumber.toBigDecimal(block.data().segment(), block.offset(column),
+                block.length(column));
+    }
+
     @Override
     protected double doubleAt(int column) throws SQLException {
         OracleColumn description = block.column(column);
@@ -687,7 +697,7 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
             // BigDecimal for every NUMBER, as ojdbc hands it out: code that
             // casts getObject - Spring's queryForList, a row mapper - was
             // written against that and does not expect a Long for NUMBER(10).
-            return new java.math.BigDecimal(stringAt(column));
+            return decimalAt(column);
         }
         if (description.type() == OracleColumn.TYPE_TIMESTAMP_ZONE) {
             return zonedAt(column).toOffsetDateTime();
@@ -696,7 +706,11 @@ public final class OraResultSet extends ReadOnlyResultSet implements space.seclu
             return stampOf(localAt(column));
         }
         if (OracleDate.isDate(description.type())) {
-            return java.sql.Timestamp.valueOf(stringAt(column));
+            // From the fields, as getTimestamp has it; a year the text writes other
+            // than in four digits is left to the text.
+            java.time.LocalDateTime fields = localDateTimeAt(column);
+            return fields != null && fields.getYear() > 0 && fields.getYear() <= 9999 ? stampOf(fields)
+                    : java.sql.Timestamp.valueOf(stringAt(column));
         }
         // A raw is bytes, and getColumnClassName promises [B. Returning the
         // hex string instead made the metadata a lie and handed callers

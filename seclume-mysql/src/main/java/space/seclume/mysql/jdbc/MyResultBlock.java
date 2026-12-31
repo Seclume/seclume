@@ -205,6 +205,14 @@ final class MyResultBlock implements ValueCells, AutoCloseable {
 
     @Override
     public long unsignedAt(int at, int length) {
+        // An int, a bigint and a double in one or two checked accesses instead of one per byte.
+        // Not with getLongLe, which looks at the capacity and not at where the rows end.
+        if (length == 4) {
+            return data.getIntLe(at) & 0xffff_ffffL;
+        }
+        if (length == 8) {
+            return data.getIntLe(at) & 0xffff_ffffL | (long) data.getIntLe(at + 4) << 32;
+        }
         long value = 0;
         for (int i = 0; i < length; i++) {
             value |= (data.getByte(at + i) & 0xffL) << (8 * i);
@@ -221,16 +229,30 @@ final class MyResultBlock implements ValueCells, AutoCloseable {
         if (length == 0) {
             return "";
         }
-        if (at < 0 || length < 0 || (long) at + length > data.position()) {
-            throw WireBuffer.malformed("a value of " + length + " bytes at " + at
-                    + ", past the rows' " + data.position());
-        }
+        requireWithinRows(at, length);
         if (scratch.length < length) {
             scratch = new byte[Math.max(length, scratch.length * 2)]; // seclume-allow: user payload on its way to a String, not a secret
         }
         java.lang.foreign.MemorySegment.copy(data.segment(),
                 java.lang.foreign.ValueLayout.JAVA_BYTE, at, scratch, 0, length);
         return new String(scratch, 0, length, java.nio.charset.StandardCharsets.UTF_8); // seclume-allow: user payload requested as text, not a secret
+    }
+
+    /** The bytes at {@code at}, copied in one go: one at a time, each of them was a checked access. */
+    byte[] bytesAt(int at, int length) {
+        requireWithinRows(at, length);
+        byte[] out = new byte[length]; // seclume-allow: user payload requested as bytes, not a secret
+        java.lang.foreign.MemorySegment.copy(data.segment(),
+                java.lang.foreign.ValueLayout.JAVA_BYTE, at, out, 0, length);
+        return out;
+    }
+
+    /** The segment is larger than the rows in it, so its own check is not enough. */
+    private void requireWithinRows(int at, int length) {
+        if (at < 0 || length < 0 || (long) at + length > data.position()) {
+            throw WireBuffer.malformed("a value of " + length + " bytes at " + at
+                    + ", past the rows' " + data.position());
+        }
     }
 
     @Override

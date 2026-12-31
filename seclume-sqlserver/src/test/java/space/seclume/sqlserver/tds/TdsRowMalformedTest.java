@@ -99,7 +99,10 @@ class TdsRowMalformedTest {
             IOException refused = assertThrows(IOException.class, () ->
                     assertTimeoutPreemptively(DEADLINE, () ->
                             new TokenStream().readComplete(in, 0, tokens.length, row -> { })));
-            assertTrue(refused.getMessage() != null && !refused.getMessage().isBlank());
+            // By the length itself. Minus one passed for a NULL, and what refused it was the
+            // next token, which began in the middle of the value.
+            assertTrue(String.valueOf(refused.getMessage()).contains("does not fit into a row"),
+                    refused.getMessage());
         }
     }
 

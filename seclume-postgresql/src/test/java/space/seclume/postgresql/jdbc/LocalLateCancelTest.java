@@ -171,7 +171,43 @@ class LocalLateCancelTest {
         }
     }
 
-    /** What the server says as it closes the connection is the reason, and is told. */
+    /** The same for a statement that is running: the client is reading as the word comes. */
+    @Test
+    void theServersLastWordEndsARunningStatement() throws Exception {
+        try (Connection victim = DriverManager.getConnection(url);
+             Connection other = DriverManager.getConnection(url);
+             Statement ask = victim.createStatement(); Statement look = other.createStatement()) {
+            int pid;
+            try (ResultSet rows = ask.executeQuery("select pg_backend_pid()")) {
+                assertTrue(rows.next());
+                pid = rows.getInt(1);
+            }
+            var running = new java.util.concurrent.FutureTask<>(() -> assertThrows(
+                    SQLException.class, () -> ask.execute("select pg_sleep(30)")));
+            Thread.ofPlatform().daemon().start(running);
+            boolean seen = false;
+            for (int i = 0; i < 500 && !seen; i++) {
+                Thread.sleep(10);
+                try (ResultSet rows = look.executeQuery("select 1 from pg_stat_activity where pid = "
+                        + pid + " and state = 'active'")) {
+                    seen = rows.next();
+                }
+            }
+            assertTrue(seen, "the statement never ran");
+            look.execute("select pg_terminate_backend(" + pid + ")");
+            SQLException ended = running.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals("57P01", ended.getSQLState(), ended.getMessage());
+            assertFalse(ended.getMessage().contains("broke"), ended.getMessage());
+            assertTrue(victim.isClosed() || !victim.isValid(1));
+        }
+    }
+
+    /**
+     * What the server says as it closes the connection is the reason, and is told. Windows
+     * throws the word away when the next statement is sent behind the close: the server's end
+     * answers with a reset, and what was received and not yet read goes with it. There the
+     * connection's end is all there is to tell.
+     */
     @Test
     void theServersLastWordIsTheReason() throws Exception {
         try (Connection victim = DriverManager.getConnection(url);
@@ -184,8 +220,11 @@ class LocalLateCancelTest {
             }
             kill.execute("select pg_terminate_backend(" + pid + ")");
             SQLException ended = assertThrows(SQLException.class, () -> ask.execute("select 1"));
-            assertEquals("57P01", ended.getSQLState(), ended.getMessage());
-            assertFalse(ended.getMessage().contains("broke"), ended.getMessage());
+            boolean windows = System.getProperty("os.name").startsWith("Windows");
+            if (!windows || !"08006".equals(ended.getSQLState())) {
+                assertEquals("57P01", ended.getSQLState(), ended.getMessage());
+                assertFalse(ended.getMessage().contains("broke"), ended.getMessage());
+            }
             assertTrue(victim.isClosed() || !victim.isValid(1));
         }
     }

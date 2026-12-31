@@ -331,9 +331,13 @@ final class PooledConnection implements Connection,
             closeHandedOut();
             return;
         }
+        if (left.isEmpty()) {
+            return;
+        }
         java.util.List<space.seclume.OpenStatements.Opened> leaked = new java.util.ArrayList<>();
         for (space.seclume.OpenStatements.Opened one : left) {
-            if (statements == null || !statements.holds(one.statement())) {
+            if (statements == null || !statements.holds(one.statement())
+                    && !statements.couldNotClose(one.statement())) {
                 leaked.add(one);
             }
         }
@@ -456,13 +460,19 @@ final class PooledConnection implements Connection,
         }
         // SQL text cannot reveal side effects hidden in functions or procedures.
         // Always reset a used session before another borrower can receive it.
+        space.seclume.SessionReset session = is(USED) ? sessionReset() : null;
+        if (session != null && statements != null) {
+            // Before the driver lists what is open: they go with the reset in any case, and the
+            // list names each statement by its fingerprint, worked out anew at every return.
+            statements.closeAll();
+        }
         if (is(USED)) {
             closeLeftStatements();
         }
-        space.seclume.SessionReset session = is(USED) ? sessionReset() : null;
         if (session != null) {
             if (statements != null) {
-                statements.closeAll();
+                // Again, so that nothing outlives the reset, whatever closing the others did.
+                statements.closeAll(); // mutation-equivalent: a returned connection's statement is not given back to the cache
             }
             if (session instanceof space.seclume.Pipelined block && block.isPipelining()) {
                 // The mode lives in the driver, and no reset on the server ends it: the next

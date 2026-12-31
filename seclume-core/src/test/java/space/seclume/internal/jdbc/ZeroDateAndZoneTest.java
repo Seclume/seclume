@@ -40,6 +40,8 @@ class ZeroDateAndZoneTest {
         private final ZeroDate zero;
         private final ZoneId zone;
         private boolean on;
+        /** The value as a driver has it that decodes the bytes itself, or null. */
+        private LocalDateTime fields;
 
         OneCell(String text, ZeroDate zero, ZoneId zone) {
             super(null);
@@ -56,6 +58,11 @@ class ZeroDateAndZoneTest {
         @Override
         protected ZoneId wallClockZone(int column) {
             return zone;
+        }
+
+        @Override
+        protected LocalDateTime localDateTimeAt(int column) {
+            return fields;
         }
 
         @Override
@@ -247,6 +254,26 @@ class ZeroDateAndZoneTest {
             assertEquals(at, cell.getObject(1, java.time.OffsetDateTime.class).toInstant());
         } finally {
             java.util.TimeZone.setDefault(before);
+        }
+    }
+
+    /** Fields a driver decoded itself, too: with the JVM's zone changed since the first value. */
+    @Test
+    void aCalendarsTimeIsMadeInTheZoneOfNow() throws SQLException {
+        TimeZone before = TimeZone.getDefault();
+        Calendar utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        try (OneCell cell = row("2026-07-01 10:00:00", null, null)) {
+            cell.fields = LocalDateTime.of(2026, 7, 1, 10, 0);
+            TimeZone.setDefault(TimeZone.getTimeZone("Europe/Vienna"));
+            assertEquals(Time.valueOf("10:00:00"), cell.getTime(1));
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"));
+            assertEquals(LocalTime.of(10, 0).toSecondOfDay() * 1_000L,
+                    cell.getTime(1, utc).getTime());
+            TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"));
+            assertEquals(Instant.parse("2026-07-01T10:00:00Z"),
+                    cell.getTimestamp(1, utc).toInstant());
+        } finally {
+            TimeZone.setDefault(before);
         }
     }
 

@@ -1,6 +1,7 @@
 package space.seclume.oracle.net;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import java.sql.Timestamp;
@@ -48,6 +49,41 @@ class BindFastPathTest {
             OracleNumber.encodeScaled(fast, value.unscaledValue().longValue(), value.scale());
             OracleNumber.encodeText(text, value.toPlainString());
             assertEquals(hex(text), hex(fast), value.toPlainString());
+        }
+    }
+
+    /** Which way a number goes is the driver's business: what is sent is the number, its length ahead. */
+    @Test
+    void aBoundDecimalIsTheNumberWhateverItsLength() throws Exception {
+        SplittableRandom random = new SplittableRandom(19);
+        for (int digits = 17; digits <= 21; digits++) {
+            for (int scale = -3; scale <= 38; scale++) {
+                for (String text : new String[] {"9".repeat(digits), "1" + "0".repeat(digits - 1),
+                        "1" + "23456789012345678901".substring(0, digits - 1)}) {
+                    bound(new BigDecimal(text).scaleByPowerOfTen(-scale));
+                }
+            }
+        }
+        for (String text : new String[] {"9223372036854775807", "9223372036854775808",
+                "9223372036854775806", "7000000000000012345"}) {
+            for (int scale = -2; scale <= 38; scale++) {
+                bound(new BigDecimal(text).scaleByPowerOfTen(-scale));
+            }
+        }
+        for (int i = 0; i < 5_000; i++) {
+            bound(BigDecimal.valueOf(random.nextLong(), random.nextInt(-3, 39)));
+        }
+    }
+
+    private static void bound(BigDecimal value) throws Exception {
+        for (BigDecimal number : new BigDecimal[] {value, value.negate()}) {
+            TtcBinds binds = new TtcBinds();
+            binds.set(1, number);
+            try (WireBuffer sent = new WireBuffer(64); WireBuffer text = new WireBuffer(64)) {
+                binds.putValues(sent);
+                OracleNumber.encodeText(text, number.toPlainString());
+                assertTrue(hex(sent).endsWith(hex(text)), number + ": " + hex(sent));
+            }
         }
     }
 

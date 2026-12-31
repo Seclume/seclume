@@ -233,6 +233,87 @@ class ReturnRestoresTheSessionTest {
     }
 
     /**
+     * The reset takes the cached statements with it. They are closed before the driver is asked
+     * what is open: it names each by its fingerprint, and that was worked out for all of them at
+     * every return. One the borrower forgot is found all the same.
+     */
+    @Test
+    void beforeAResetOnlyWhatTheBorrowerLeftOpenIsListed() throws SQLException {
+        Recording source = new Recording();
+        source.tracksOpenStatements = true;
+        source.fakeStatements = true;
+        try (SeclumePool pool = new SeclumePool(source, settings(8))) {
+            Connection borrowed = pool.getConnection();
+            Recording.Physical physical = source.physical.getFirst();
+            physical.stub.sessionReset = new Counting();
+            prepare(borrowed);
+            borrowed.close();
+            assertEquals(List.of(0), source.listed);
+            assertEquals(1, physical.statements.getFirst().closes.get());
+
+            Connection careless = pool.getConnection();
+            prepare(careless);
+            PreparedStatement forgotten = careless.prepareStatement("select 2");
+            careless.close();
+            assertEquals(List.of(0, 1), source.listed);
+            assertTrue(forgotten.isClosed());
+            assertEquals(1, pool.statementLeaks());
+        }
+    }
+
+    /** The borrower closed it, and the cache could not: the driver's failure, and no leak. */
+    @Test
+    void aCachedStatementThatWillNotCloseIsNotTheBorrowersLeak() throws SQLException {
+        Recording source = new Recording();
+        source.tracksOpenStatements = true;
+        source.fakeStatements = true;
+        try (SeclumePool pool = new SeclumePool(source, settings(8))) {
+            Connection borrowed = pool.getConnection();
+            Recording.Physical physical = source.physical.getFirst();
+            physical.stub.sessionReset = new Counting();
+            prepare(borrowed);
+            physical.statements.getFirst().failing.add("close");
+            borrowed.close();
+            assertEquals(List.of(1), source.listed);
+            assertEquals(0, pool.statementLeaks());
+
+            Connection careless = pool.getConnection();
+            try (PreparedStatement left = careless.prepareStatement("select 2")) {
+                assertNotNull(left);
+                careless.close();                   // before the statement it leaves open
+                assertEquals(1, pool.statementLeaks(),
+                        "one that was left open is found all the same");
+            }
+        }
+    }
+
+    /**
+     * A driver that cannot list what is open: the pool closes what it handed out, and closing a
+     * prepared statement gives it to the cache. The reset takes that one as well.
+     */
+    @Test
+    void aForgottenStatementDoesNotSurviveTheResetInTheCache() throws SQLException {
+        Recording source = new Recording();
+        source.tracksOpenStatements = true;
+        source.failListing = true;
+        source.fakeStatements = true;
+        try (SeclumePool pool = new SeclumePool(source, settings(8))) {
+            Connection careless = pool.getConnection();
+            Recording.Physical physical = source.physical.getFirst();
+            physical.stub.sessionReset = new Counting();
+            PreparedStatement forgotten = careless.prepareStatement("select 1");
+            careless.close();
+            assertTrue(forgotten.isClosed());
+            assertEquals(1, physical.statements.getFirst().closes.get());
+
+            Connection next = pool.getConnection();
+            prepare(next);
+            assertEquals(2, physical.statements.size(), "prepared anew");
+            next.close();
+        }
+    }
+
+    /**
      * A session reset drops the server's prepared plans - a cached handle to
      * one would fail the next borrower. Without a reset the cache stays.
      */
@@ -464,6 +545,8 @@ class ReturnRestoresTheSessionTest {
         boolean tracksOpenStatements;
         boolean failListing;
         boolean fakeStatements;
+        /** How many statements were open each time the pool asked for the list. */
+        final List<Integer> listed = new CopyOnWriteArrayList<>();
 
         static final class Physical {
             final StubDataSource.StubConnection stub;
@@ -499,6 +582,7 @@ class ReturnRestoresTheSessionTest {
                         throw new IllegalStateException("statement inventory unavailable");
                     }
                     try {
+                        listed.add(one.open().size());
                         return one.open();
                     } catch (SQLException e) {
                         throw new IllegalStateException(e);

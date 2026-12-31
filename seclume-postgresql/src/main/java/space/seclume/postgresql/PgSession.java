@@ -278,6 +278,8 @@ public final class PgSession implements AutoCloseable {
     private static final int PIPELINE_ROWS = 256;
     /** And how many bytes, whichever comes first. */
     private static final int PIPELINE_BYTES = 64 * 1024;
+    /** What the server reads at a time: so much of a group goes out ahead of the rest. */
+    private static final int SEND_AHEAD_BYTES = 8 * 1024;
 
     /** Whether writes are being held back - see the pipeline block below. */
     private boolean pipelining;
@@ -3026,29 +3028,41 @@ public final class PgSession implements AutoCloseable {
             while (at < count && refused == null) {
                 int start = at;
                 int sent = 0;
+                int ahead = 0;
+                boolean written = false;
                 sensitive = java.util.List.of();
-                while (at < count && sent < PIPELINE_ROWS
-                        && channel.pending() < PIPELINE_BYTES) {
-                    refused = bind(binder, at, parameters);
-                    if (refused != null) {
-                        break;
-                    }
-                    if (at == 0) {
-                        startExtended();
-                        if (known != null) {
-                            // Behind what waited: a set_config has a column of its own, and
-                            // the keys were read with that one.
-                            fields = known;
+                try {
+                    while (at < count && sent < PIPELINE_ROWS
+                            && ahead + channel.pending() < PIPELINE_BYTES) {
+                        refused = bind(binder, at, parameters);
+                        if (refused != null) {
+                            break;
                         }
-                        if (!writePendingParse(statement) && rows != null && known == null) {
-                            // On the server already, from a run that failed before it was
-                            // described: its keys were read as another statement's columns.
-                            writeDescribe(statement);
+                        if (at == 0) {
+                            startExtended();
+                            if (known != null) {
+                                // Behind what waited: a set_config has a column of its own,
+                                // and the keys were read with that one.
+                                fields = known;
+                            }
+                            if (!writePendingParse(statement) && rows != null && known == null) {
+                                // On the server already, from a run that failed before it was
+                                // described: its keys were read as another statement's columns.
+                                writeDescribe(statement);
+                            }
+                        }
+                        writeBindAndExecute(statement, parameters);
+                        at++;
+                        sent++;
+                        if (at < count && sent < PIPELINE_ROWS
+                                && ahead + channel.pending() < PIPELINE_BYTES) {
+                            // More of the group comes; its last part takes the Sync along.
+                            ahead += sendAhead();
                         }
                     }
-                    writeBindAndExecute(statement, parameters);
-                    at++;
-                    sent++;
+                    written = true;
+                } finally {
+                    endUnfinished(written, ahead);
                 }
                 if (sent == 0) {
                     break;                        // refused, and nothing of the group is written
@@ -3119,20 +3133,32 @@ public final class PgSession implements AutoCloseable {
             while (at < count && refused == null) {
                 int start = at;
                 int sent = 0;
+                int ahead = 0;
+                boolean written = false;
                 sensitive = java.util.List.of();
-                while (at < count && sent < PIPELINE_ROWS
-                        && (sent == 0 || channel.pending() < PIPELINE_BYTES)) {
-                    refused = bind(binder, at, parameters[at]);
-                    if (refused != null) {
-                        break;
+                try {
+                    while (at < count && sent < PIPELINE_ROWS
+                            && (sent == 0 || ahead + channel.pending() < PIPELINE_BYTES)) {
+                        refused = bind(binder, at, parameters[at]);
+                        if (refused != null) {
+                            break;
+                        }
+                        if (at == 0) {
+                            startExtended();
+                        }
+                        writePendingParse(statements[at]);
+                        writeBindAndExecute(statements[at], parameters[at]);
+                        at++;
+                        sent++;
+                        if (at < count && sent < PIPELINE_ROWS
+                                && ahead + channel.pending() < PIPELINE_BYTES) {
+                            // More of the group comes; its last part takes the Sync along.
+                            ahead += sendAhead();
+                        }
                     }
-                    if (at == 0) {
-                        startExtended();
-                    }
-                    writePendingParse(statements[at]);
-                    writeBindAndExecute(statements[at], parameters[at]);
-                    at++;
-                    sent++;
+                    written = true;
+                } finally {
+                    endUnfinished(written, ahead);
                 }
                 if (sent == 0) {
                     break;                        // refused, and nothing of the group is written
@@ -3206,6 +3232,33 @@ public final class PgSession implements AutoCloseable {
             if (!whole) {
                 channel.close();
             }
+        }
+    }
+
+    /**
+     * Sends the rows of a group written so far once they are worth a packet: the server runs
+     * them while the next ones are encoded. It waited for the whole group before, and this
+     * side then waited for the server. The group stays one: a single Sync behind its last row,
+     * and its bounds count what was sent ahead.
+     *
+     * @return how many bytes went out
+     */
+    private int sendAhead() throws IOException {
+        int written = channel.pending();
+        if (written < SEND_AHEAD_BYTES) {
+            return 0;
+        }
+        channel.sendAhead();
+        return written;
+    }
+
+    /**
+     * A group that broke off on this side, rows of it sent and no Sync behind them. Their
+     * answers would be read as the next statement's: the connection ends instead.
+     */
+    private void endUnfinished(boolean written, int ahead) {
+        if (!written && ahead > 0) {
+            channel.close();
         }
     }
 

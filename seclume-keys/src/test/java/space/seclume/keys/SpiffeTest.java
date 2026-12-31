@@ -531,8 +531,9 @@ class SpiffeTest {
                 () -> current.get().answer(ORDERS));
              SpiffeKeyManager manager = (SpiffeKeyManager) SeclumeKeys.spiffeKeyManager(
                      "socket=unix://" + agent.socket())) {
-            // the look's connection closed, the stream's open
-            waitFor(() -> agent.calls() >= 2 && agent.openStreams() == 1,
+            // The stream's first answer is here, and the look's connection closed. Two calls and
+            // one open were also the look's, still closing, ahead of the stream.
+            waitFor(() -> manager.pushes() == 1 && agent.openStreams() == 1,
                     "the stream was not opened");
             java.math.BigInteger before = manager.getCertificateChain("seclume")[0]
                     .getSerialNumber();

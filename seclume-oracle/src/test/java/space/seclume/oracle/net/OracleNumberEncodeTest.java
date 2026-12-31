@@ -61,6 +61,27 @@ class OracleNumberEncodeTest {
     }
 
     /**
+     * A negative number of twenty digits to base 100 has no room for the byte that closes
+     * a shorter one: {@code dump()} of Oracle 23 for each of these.
+     */
+    @ParameterizedTest(name = "{1} -> {0}")
+    @CsvSource({
+        "43;89;67;45;23;11;89;67;45;23;11;89;67;45;23;11;89;67;45;23;90, "
+                + "-1234567890123456789012345678901234567811",
+        "44;89;67;45;23;11;89;67;45;23;11;89;67;45;23;11;89;67;45;23;102, "
+                + "-12345678901234567890123456789012345678",
+        "212;13;35;57;79;91;13;35;57;79;91;13;35;57;79;91;13;35;57;79;12, "
+                + "1234567890123456789012345678901234567811",
+    })
+    void aNegativeNumberOfFullLengthIsNotClosed(String expected, String value) {
+        try (WireBuffer out = new WireBuffer(32)) {
+            OracleNumber.encodeText(out, value);
+            assertEquals(expected, dump(out));
+            assertEquals(value, OracleNumber.toText(out.segment(), 1, out.getByte(0) & 0xff));
+        }
+    }
+
+    /**
      * What is written has to read back as the same number - the two directions
      * are independent implementations of the same rules.
      */
