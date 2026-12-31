@@ -1766,7 +1766,7 @@ request with the parts the drivers' largest classes were split into.
 | 5 | Drivers, trust | Cancel requests of PostgreSQL and MySQL did not know the connection's pin or CA. `tlsPin` with `tls=prefer` compared nothing with a server that offers no TLS. | medium |
 | 6 | Starter, data sources | A secret provider set beside `authentication=kerberos` replaced it without a word; one set for a token login sent the token as a password. | medium |
 | 7 | JDBC URLs | One option in two spellings, in the URL and in the Properties: which won depended on the spelling. | medium |
-| 8 | MySQL | The full password exchange for a plugin that has none. | medium |
+| 8 | PostgreSQL, MySQL | Login messages were taken in any order and more than once; the full password exchange for a plugin that has none. | medium |
 | 9 | Oracle | Native Network Encryption was offered inside TLS too, where its key exchange adds a decoder and no protection. | low |
 | 10 | SQL Server, MySQL | A length field before the login decided how much was allocated, up to 16 MiB. | low |
 | 11 | SPIFFE, NATS | Data ahead of the answer's headers; data between the greeting and TLS, refused so far by the library beneath only. | low |

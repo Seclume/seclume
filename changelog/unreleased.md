@@ -283,7 +283,8 @@ Everything merged since the last release, in full - each pull request adds its e
 - **A connection adopted while the pool shuts down is refused or closed.** It could be left over: open, and nobody's.
 - **A statement kept over the end of a borrow closes nothing of the next one.** Its handle no longer reaches the statement
   cache once the connection is back.
-- **Login messages are taken once and in their order.** MySQL: a full password exchange only where the plugin has one. Before the login a server can make the driver
+- **Login messages are taken once and in their order.** PostgreSQL: until the login is done only what belongs to it, and one
+  method. MySQL: a full password exchange only where the plugin has one. Before the login a server can make the driver
   hold 64 KiB (SQL Server's first answer), 4 MiB (its login answer) or 1 MiB (MySQL), not what a length field says.
 - **A cancel request checks the server as the connection did**, with its pin or CA. PostgreSQL and MySQL open a second
   connection for it, and that one knew only the defaults.

@@ -204,7 +204,9 @@ final class PgLogin {
         try (SecretScope secret = SecretScope.fromProvider(settings.secret());
              ScramSha256 scram = new ScramSha256()) {
             boolean scramStarted = false;
+            boolean scramAnswered = false;       // client-final is out: only then can the server prove itself
             boolean scramServerProved = false;
+            boolean oauthRefused = false;
             boolean oauthStarted = false;
             boolean asked = false;
             // Set once the password itself went out: what the server says after
@@ -232,11 +234,25 @@ final class PgLogin {
                                 "the server sent ReadyForQuery before AuthenticationOk - "
                                 + "refused as a server that skipped the login", "28000");
                     }
-                    // ParameterStatus and friends may already arrive here.
-                    session.handleAsynchronous(tag);
+                    if (tag != PgProtocol.NOTICE_RESPONSE && tag != NEGOTIATE_PROTOCOL_VERSION) {
+                        // Parameters, the cancel key and notifications come behind
+                        // AuthenticationOk. Taken here they were kept, from a server that had
+                        // not logged anybody in. No pooler sends them early: libpq refuses
+                        // every message but the login's own at this point.
+                        throw session.protocolError("the server sent a message of type 0x"
+                                + Integer.toHexString(tag & 0xff) + " before AuthenticationOk");
+                    }
+                    channel.endMessage();
                     continue;
                 }
                 int code = in.getInt();
+                if (asked && firstRequest(code)) {
+                    // One login, one method: a server that had one answer and asks for another
+                    // collects them.
+                    throw session.protocolError("the server asked for a login twice "
+                            + "(authentication request " + code + " after "
+                            + authenticationMethod + ")");
+                }
                 boolean kerberos = code == PgProtocol.AUTH_GSS || code == PgProtocol.AUTH_GSS_CONTINUE;
                 if (code != PgProtocol.AUTH_OK && !kerberos
                         && NoSecretProvider.isNone(settings.secret())) {
@@ -330,6 +346,10 @@ final class PgLogin {
                             // The token was refused; the server says why in
                             // JSON (RFC 7628) and waits for the one-byte
                             // acknowledgement before it sends the error.
+                            if (oauthRefused) {
+                                throw session.protocolError("the server refused the token twice");
+                            }
+                            oauthRefused = true;
                             channel.endMessage();
                             WireBuffer out = channel.begin(PgProtocol.PASSWORD);
                             out.putByte((byte) 0x01);
@@ -341,12 +361,23 @@ final class PgLogin {
                             throw session.protocolError("the server continued a SASL exchange "
                                     + "that never started");
                         }
+                        if (scramAnswered) {
+                            throw session.protocolError("the server continued a SASL exchange "
+                                    + "that was already answered");
+                        }
                         continueScram(scram, secret.secret());
+                        scramAnswered = true;
                     }
                     case PgProtocol.AUTH_SASL_FINAL -> {
                         if (!scramStarted) {
                             throw session.protocolError("the server finished a SASL exchange that "
                                     + "was not SCRAM");
+                        }
+                        if (!scramAnswered || scramServerProved) {
+                            throw session.protocolError(scramServerProved
+                                    ? "the server finished the SASL exchange twice"
+                                    : "the server finished the SASL exchange before its "
+                                            + "challenge");
                         }
                         int length = channel.messageRemaining();
                         scram.verifyServerFinal(in.segment(), in.position(), length);
@@ -411,6 +442,16 @@ final class PgLogin {
                 gss.close();
             }
         }
+    }
+
+    /** NegotiateProtocolVersion, which may come ahead of the login; there is nothing to it for 3.0. */
+    private static final byte NEGOTIATE_PROTOCOL_VERSION = 'v';
+
+    /** Whether this request begins a login, rather than going on with one. */
+    private static boolean firstRequest(int code) {
+        return code == PgProtocol.AUTH_CLEARTEXT || code == PgProtocol.AUTH_MD5
+                || code == PgProtocol.AUTH_SASL || code == PgProtocol.AUTH_GSS
+                || code == PgProtocol.AUTH_SSPI || code == PgProtocol.AUTH_KERBEROS_V5;
     }
 
     /** One GSSAPI step: the server's token in, ours out - when there is one to send. */
