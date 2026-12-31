@@ -69,6 +69,16 @@ class BenchRecordTest {
     }
 
     @Test
+    void malformedOrOverflowingFiguresAreNotMeasurements() {
+        for (String invalid : new String[] {"1e+", "1.2.3", "1e999"}) {
+            String json = JMH_JSON.replace("0.245", invalid).replace("0.012", invalid);
+            BenchRecord.Measured row = BenchRecord.parse(json).getFirst();
+            assertTrue(Double.isNaN(row.score()), invalid);
+            assertTrue(Double.isNaN(row.error()), invalid);
+        }
+    }
+
+    @Test
     void theScoreAndItsErrorReachThePage() {
         String page = page();
         assertTrue(page.contains("0.245"), "the score JMH reported is missing:\n" + page);
