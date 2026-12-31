@@ -278,7 +278,7 @@ final class PoolEntry {
     }
 
     /** Both moments of the credential this connection was opened with. */
-    void credential(SeclumePool.CredentialTimes times) {
+    void credential(CredentialClock.CredentialTimes times) {
         this.credentialDeadline = times.deadline();
         this.credentialExpires = times.expires();
     }

@@ -19,14 +19,14 @@ class HousekeepingTickTest {
 
     @Test
     void theTickIsAQuarterOfTheShortestIntervalAndNeverLongerThanTheValidationTimeout() {
-        assertEquals(5_000, SeclumePool.housekeepingTick(5_000, 0, 0), "the default, as before");
-        assertEquals(7_500, SeclumePool.housekeepingTick(60_000, seconds(30), 0),
+        assertEquals(5_000, Housekeeping.housekeepingTick(5_000, 0, 0), "the default, as before");
+        assertEquals(7_500, Housekeeping.housekeepingTick(60_000, seconds(30), 0),
                 "a 30 s keepalive under a 60 s validation timeout");
-        assertEquals(2_500, SeclumePool.housekeepingTick(60_000, seconds(30), seconds(10)),
+        assertEquals(2_500, Housekeeping.housekeepingTick(60_000, seconds(30), seconds(10)),
                 "the idle timeout is shorter");
-        assertEquals(5_000, SeclumePool.housekeepingTick(5_000, seconds(600), seconds(600)),
+        assertEquals(5_000, Housekeeping.housekeepingTick(5_000, seconds(600), seconds(600)),
                 "long intervals change nothing");
-        assertEquals(250, SeclumePool.housekeepingTick(60_000, 1_000_000L, 0), "never below 250 ms");
-        assertEquals(250, SeclumePool.housekeepingTick(0, 0, 0));
+        assertEquals(250, Housekeeping.housekeepingTick(60_000, 1_000_000L, 0), "never below 250 ms");
+        assertEquals(250, Housekeeping.housekeepingTick(0, 0, 0));
     }
 }

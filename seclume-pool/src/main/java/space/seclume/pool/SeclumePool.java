@@ -6,7 +6,6 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -16,7 +15,6 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
-import java.util.function.Supplier;
 import java.util.logging.Logger;
 
 import javax.sql.DataSource;
@@ -81,7 +79,6 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     /** The longest safety-net park. Both package-private for the test that lengthens them. */
     static volatile long PARK_MAX_NANOS = 64_000_000L;
 
-
     /** How much room the free slots get per connection, to spread the hashes. */
     private static final int SLOTS_PER_CONNECTION = 4;
 
@@ -103,6 +100,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
 
     private final DataSource source;
     private final PoolSettings settings;
+    private final CredentialClock credentials;
+    private final PoolAdvice advice;
 
     /**
      * The free connections - as slots in one array, not as a queue.
@@ -130,9 +129,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      * <p>Scanning from the front keeps the low slots warm, so the ones at the
      * back run into the idle timeout and the pool can shrink.
      */
-    private final java.util.concurrent.atomic.AtomicReferenceArray<PoolEntry> free;
+    final java.util.concurrent.atomic.AtomicReferenceArray<PoolEntry> free;
     /** The number of usable slots minus one - the mask that replaces the modulo. */
-    private final int slotMask;
+    final int slotMask;
 
     /**
      * How far apart two slots sit, in array elements.
@@ -148,15 +147,14 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     private static final int STRIDE = 16;
 
     /** Turns a slot number into its index in the strided array. */
-    private int indexOf(int slot) {
+    int indexOf(int slot) {
         return (slot & slotMask) * STRIDE;
     }
 
-
     /** Every live entry - free or borrowed; for housekeeping and shutdown. */
-    private final CopyOnWriteArrayList<PoolEntry> entries = new CopyOnWriteArrayList<>();
+    final CopyOnWriteArrayList<PoolEntry> entries = new CopyOnWriteArrayList<>();
     /** This many connections may exist; every <b>connection</b> holds one. */
-    private final Semaphore permits;
+    final Semaphore permits;
     /** So many logins at once - see {@link LoginGate}. */
     private final LoginGate logins;
     /** The lanes - see {@link PoolLane}; null without any, and then they cost nothing. */
@@ -211,9 +209,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     public long resetsRefused() {
         return resetsRefused.sum();
     }
-    private final LongAdder leaksReported = new LongAdder();
+    final LongAdder leaksReported = new LongAdder();
     /** Replacements opened before the connection they replace was retired. */
-    private final LongAdder prewarmed = new LongAdder();
+    final LongAdder prewarmed = new LongAdder();
     /** How often the secret was rotated - see {@link #rotateSecret}. */
     private final java.util.concurrent.atomic.AtomicLong rotation = new java.util.concurrent.atomic.AtomicLong();
     /** Rotations that closed the idle connections at once - see newEntry. */
@@ -221,13 +219,15 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             new java.util.concurrent.atomic.AtomicLong();
 
     private final Thread housekeeper;
-    private volatile boolean closed;
+    volatile boolean closed;
     /** Taken only to decide which close() closes. */
     private final Object closing = new Object();
 
     public SeclumePool(DataSource source, PoolSettings settings) {
         this.source = source;
         this.settings = settings;
+        this.credentials = new CredentialClock(settings);
+        this.advice = new PoolAdvice(settings);
         this.keepaliveNanos = settings.getKeepaliveTime().toNanos();
         this.capacity = settings.getMaximumPoolSize();
         this.permits = new Semaphore(capacity);
@@ -251,7 +251,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
             thread.setDaemon(true);
             return thread;
         };
-        return factory.newThread(this::housekeeping);
+        return factory.newThread(new Housekeeping(this));
     }
 
     /** A checkpoint must see a permit for any background login already under way. */
@@ -587,55 +587,6 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     }
 
     /**
-     * What to say when nobody got a connection in time.
-     *
-     * <p>"request timed out after 30000ms" is true and useless. The question
-     * at that moment is always the same - <b>who is holding them</b> - and the
-     * pool is the only one who knows. So the message names the state and the
-     * three connections that have been out the longest, with the stack trace
-     * of their borrow if leak detection is on; and if it is off, it says that
-     * too, because that is the setting to change before the next incident.
-     */
-    private String timedOut() {
-        long now = System.nanoTime();
-        StringBuilder text = new StringBuilder(512); // seclume-allow: a message for a human, no payload in it
-        text.append(settings.getName()).append(" - no connection available within ")
-                .append(settings.getConnectionTimeout()).append(" (")
-                .append(activeCount()).append(" of ").append(settings.getMaximumPoolSize())
-                .append(" in use, ").append(idleCount()).append(" free, ")
-                .append(waitingCount()).append(" waiting)");
-        List<PoolEntry> holders = new ArrayList<>();
-        for (PoolEntry entry : List.copyOf(entries)) {
-            if (entry.state() == PoolEntry.State.IN_USE) {
-                holders.add(entry);
-            }
-        }
-        holders.sort((a, b) -> Long.compare(b.borrowedNanos(now), a.borrowedNanos(now)));
-        boolean watched = !settings.getLeakDetectionThreshold().isZero();
-        for (int i = 0; i < Math.min(3, holders.size()); i++) {
-            PoolEntry entry = holders.get(i);
-            text.append(System.lineSeparator()).append("  out for ")
-                    .append(entry.borrowedNanos(now) / 1_000_000L)
-                    .append(" ms");
-            Throwable where = entry.borrowTrace();
-            if (where != null) {
-                StackTraceElement[] stack = where.getStackTrace();
-                for (int line = 0; line < Math.min(6, stack.length); line++) {
-                    text.append(System.lineSeparator()).append("      at ")
-                            .append(stack[line]);
-                }
-            }
-        }
-        if (!holders.isEmpty() && !watched) {
-            text.append(System.lineSeparator())
-                    .append("  (no stack traces: leak detection is off - set ")
-                    .append("leak-detection-threshold to see where the connections ")
-                    .append("were borrowed)");
-        }
-        return text.toString();
-    }
-
-    /**
      * Nothing was free: open one, or wait for somebody to give one back.
      *
      * <p>The waiting is a park with a deadline, woken by whoever returns a
@@ -676,7 +627,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                     timeouts.increment();
                     SQLException refused = logins.refusal();
                     if (refused != null) {
-                        throw new SQLTransientConnectionException(timedOut()
+                        throw new SQLTransientConnectionException(PoolReport.timedOut(this)
                                 + " - the server refused a new one: " + refused.getMessage(),
                                 "08003", refused);
                     }
@@ -684,7 +635,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
                             ? settings.getName() + " - no connection available within the "
                                     + "request's deadline (" + activeCount() + " of "
                                     + settings.getMaximumPoolSize() + " in use)"
-                            : timedOut(), "08003");
+                            : PoolReport.timedOut(this), "08003");
                 }
                 if (Thread.interrupted()) {
                     Thread.currentThread().interrupt();
@@ -756,7 +707,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      *
      * @return {@code false} when not now, with neither kept
      */
-    private boolean reserveLoginForStock(long began) {
+    boolean reserveLoginForStock(long began) {
         if (!reserveIdleLogin()) {
             return false;
         }
@@ -768,7 +719,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     }
 
     /** Opens one for stock, in the turn of {@link #reserveLoginForStock}; the caller has the permit. */
-    private PoolEntry openForStock(long began) throws SQLException {
+    PoolEntry openForStock(long began) throws SQLException {
         try {
             PoolEntry entry = newEntry();
             logins.succeeded(began, System.nanoTime());
@@ -1003,7 +954,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      * There is always room: a permit exists for every slot, and whoever parks
      * holds one.
      */
-    private void park(PoolEntry entry) {
+    void park(PoolEntry entry) {
         entry.setQuietly(PoolEntry.State.IDLE);
         int size = slotMask + 1;
         int start = startSlot();
@@ -1024,7 +975,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         retire(entry);
     }
 
-    private boolean isAlive(PoolEntry entry) {
+    boolean isAlive(PoolEntry entry) {
         // An owed reset answer is read first: a check sent ahead of it would
         // be answered out of turn by a driver that does not settle by itself.
         if (!settle(entry)) {
@@ -1055,64 +1006,14 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
     }
 
-    /** How many times statements were found left open on a returned connection. */
-    private final java.util.concurrent.atomic.LongAdder statementLeaks =
-            new java.util.concurrent.atomic.LongAdder();
-
-    /**
-     * A borrower left statements open: logged the first ten times, then every
-     * thousandth - a leak in a hot path would otherwise be all the log says.
-     */
+    /** A borrower left statements open. */
     void statementsLeaked(java.util.List<space.seclume.OpenStatements.Opened> leaked) {
-        statementLeaks.increment();
-        long seen = statementLeaks.sum();
-        if (seen > 10 && seen % 1000 != 0) {
-            return;
-        }
-        StringBuilder text = new StringBuilder(settings.getName()).append(": ")
-                .append(leaked.size()).append(" statement(s) left open by the borrower, "
-                        + "closed on return (").append(seen).append(" time(s) so far)");
-        boolean traced = false;
-        for (space.seclume.OpenStatements.Opened one : leaked) {
-            text.append("\n  ").append(one.fingerprint() == null ? "(nothing run)"
-                    : one.fingerprint());
-            if (one.createdAt() != null) {
-                traced = true;
-                StackTraceElement[] trace = one.createdAt();
-                // The frames of the library itself first - the driver making
-                // the statement, the pool handing it through - then the caller.
-                int first = 0;
-                while (first < trace.length && library(trace[first].getClassName())) {
-                    first++;
-                }
-                for (int i = first; i < Math.min(trace.length, first + 6); i++) {
-                    text.append("\n      at ").append(trace[i]);
-                }
-            }
-        }
-        if (!traced) {
-            text.append("\n  (no stack traces: set leak-detection-threshold to see where "
-                    + "they were made)");
-        }
-        CAPACITY_LOG.log(System.Logger.Level.WARNING, text.toString());
-    }
-
-    /** Whether a frame belongs to the driver or the pool rather than to their caller. */
-    private static boolean library(String className) {
-        return className.equals("java.lang.Throwable")
-                || className.startsWith("space.seclume.postgresql.")
-                || className.startsWith("space.seclume.mysql.")
-                || className.startsWith("space.seclume.sqlserver.")
-                || className.startsWith("space.seclume.oracle.")
-                || className.startsWith("space.seclume.internal.")
-                || className.startsWith("space.seclume.pool.PooledConnection")
-                || className.startsWith("space.seclume.pool.CachedPreparedStatement")
-                || className.startsWith("jdk.proxy") || className.startsWith("java.lang.reflect.");
+        advice.statementsLeaked(leaked);
     }
 
     /** How many times statements were left open - for the tests and the metrics. */
     long statementLeaks() {
-        return statementLeaks.sum();
+        return advice.statementLeaks();
     }
 
     /**
@@ -1120,7 +1021,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      * configured {@code keepaliveTime}, or less when the server closes idle
      * sessions sooner than that; 0 for never.
      */
-    private volatile long keepaliveNanos;
+    volatile long keepaliveNanos;
 
     /**
      * Keeps idle connections alive below the server's idle limit.
@@ -1167,28 +1068,6 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     private static final System.Logger CAPACITY_LOG =
             System.getLogger(SeclumePool.class.getName());
 
-    /**
-     * Says so in the log when this pool alone could fill what the server has
-     * left - "too many clients already" is otherwise found in production, the
-     * first time the deployment scales out.
-     */
-    private void warnAboutCapacity(Connection connection) {
-        space.seclume.ServerCapacity.Capacity capacity;
-        try {
-            if (!connection.isWrapperFor(space.seclume.ServerCapacity.class)) {
-                return;
-            }
-            capacity = connection.unwrap(space.seclume.ServerCapacity.class).capacity();
-        } catch (SQLException | RuntimeException notOffered) {
-            return;
-        }
-        String warning = capacityWarning(settings.getName(), settings.getMaximumPoolSize(),
-                capacity);
-        if (warning != null) {
-            CAPACITY_LOG.log(System.Logger.Level.WARNING, warning);
-        }
-    }
-
     /** With leak detection on, statements record where they were made. */
     private static void traceStatements(Connection connection) {
         try {
@@ -1198,27 +1077,6 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         } catch (SQLException | RuntimeException notOffered) {
             // a driver that cannot is simply not asked
         }
-    }
-
-    /** The warning for a pool of {@code maximum} against {@code capacity}, or null. */
-    static String capacityWarning(String name, int maximum,
-                                  space.seclume.ServerCapacity.Capacity capacity) {
-        if (!capacity.known()) {
-            return null;
-        }
-        // This pool's own first connection is already counted in use.
-        int free = capacity.free() + 1;
-        int instances = Math.max(0, free / Math.max(1, maximum));
-        if (maximum <= free && instances >= 2) {
-            return null;
-        }
-        return name + ": up to " + maximum + " connections, and the server allows "
-                + capacity.allowed() + " with " + capacity.inUse() + " in use - room for "
-                + free + (maximum > free ? ": this pool alone can exhaust the server"
-                : ", which is " + instances + " instance(s) of this pool")
-                + ". Every further instance of the application needs " + maximum
-                + " more; scaling out is where \"too many clients\" comes from. "
-                + "A smaller maximumPoolSize, or a connection proxy in front, keeps it away.";
     }
 
     private PoolEntry newEntry() throws SQLException {
@@ -1237,7 +1095,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         try {
             if (!capacityChecked) {
                 capacityChecked = true;
-                warnAboutCapacity(connection);
+                advice.warnAboutCapacity(connection);
                 adoptIdleLimit(connection);
                 if (connection.isClosed()) {
                     // A probe ran out of time and its deadline closed the
@@ -1331,105 +1189,8 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         return credentialTimes().deadline();
     }
 
-    /**
-     * When to act on a connection opened now, and when its credential
-     * actually ends - both as {@code System.nanoTime()} values,
-     * {@link Long#MAX_VALUE} for never.
-     *
-     * <p>Two moments, because they are used for two different things. The
-     * deadline sits a margin (and a random spread) before the end and drives
-     * the planned replacement: prewarm opens the successor, the sweep and the
-     * return-mark retire the old one. The end is the hard line: a connection
-     * whose credential has actually expired is never parked again or handed
-     * out, whatever housekeeping has or has not got round to.
-     */
-    record CredentialTimes(long deadline, long expires) {
-        static final CredentialTimes NEVER = new CredentialTimes(Long.MAX_VALUE, Long.MAX_VALUE);
-    }
-
-    CredentialTimes credentialTimes() {
-        Supplier<Instant> expiry = settings.getCredentialExpiry();
-        if (expiry == null) {
-            return CredentialTimes.NEVER;
-        }
-        long now = System.nanoTime();
-        Instant validUntil;
-        try {
-            validUntil = expiry.get();
-        } catch (RuntimeException e) {
-            // A source that cannot say when its credential ends is NOT one
-            // whose credential never ends: that answer used to keep a
-            // connection on a dynamic credential forever when maxLifetime was
-            // switched off. With a maxLifetime the connection is bounded by
-            // it already, and a secret manager's blip must not empty the pool
-            // - so only without one is the connection given a short life, one
-            // margin, after which its replacement's login asks again.
-            warnExpiryUnknown(e);
-            if (!settings.getMaxLifetime().isZero()) {
-                return CredentialTimes.NEVER;
-            }
-            long shortLife = now + unknownExpiryNanos();
-            return new CredentialTimes(shortLife, shortLife);
-        }
-        if (validUntil == null) {
-            return CredentialTimes.NEVER;
-        }
-        Instant clock = Instant.now();
-        long expires = nanoTimeOf(now, clock, validUntil, Duration.ZERO);
-        long leftNanos;
-        try {
-            leftNanos = Duration.between(clock, validUntil)
-                    .minus(settings.getCredentialMargin()).toNanos();
-        } catch (ArithmeticException beyondLong) {
-            // More than 292 years away, either way: in the past it has lapsed,
-            // in the future it does not matter.
-            return validUntil.isBefore(clock) ? new CredentialTimes(now, now)
-                    : CredentialTimes.NEVER;
-        }
-        // And a random step further back, so a cohort opened in one burst does
-        // not reach its deadline in one housekeeping round - see
-        // PoolSettings.credentialSpread. Only ever earlier than the margin.
-        long spread = settings.getCredentialSpread().toNanos();
-        long jitter = spread <= 0 ? 0
-                : java.util.concurrent.ThreadLocalRandom.current().nextLong(spread);
-        long wait = Math.max(0, leftNanos - jitter);
-        if (wait >= Long.MAX_VALUE / 4) {
-            // decades; also keeps the sum below from overflowing
-            return new CredentialTimes(Long.MAX_VALUE, expires);
-        }
-        return new CredentialTimes(now + wait, expires);
-    }
-
-    /** {@code until} on the {@code System.nanoTime()} scale, clamped; MAX_VALUE for decades away. */
-    private static long nanoTimeOf(long now, Instant clock, Instant until, Duration before) {
-        long left;
-        try {
-            left = Duration.between(clock, until).minus(before).toNanos();
-        } catch (ArithmeticException beyondLong) {
-            return until.isBefore(clock) ? now : Long.MAX_VALUE;
-        }
-        left = Math.max(0, left);
-        return left >= Long.MAX_VALUE / 4 ? Long.MAX_VALUE : now + left;
-    }
-
-    /** How long a connection lives when its credential's expiry could not be read. */
-    private long unknownExpiryNanos() {
-        long margin = settings.getCredentialMargin().toNanos();
-        return Math.max(Duration.ofSeconds(1).toNanos(), margin);
-    }
-
-    private final java.util.concurrent.atomic.AtomicBoolean expiryWarned =
-            new java.util.concurrent.atomic.AtomicBoolean();
-
-    private void warnExpiryUnknown(RuntimeException e) {
-        if (expiryWarned.compareAndSet(false, true)) {
-            CAPACITY_LOG.log(System.Logger.Level.WARNING, settings.getName()
-                    + ": the credential's expiry could not be read (" + e.getClass().getName()
-                    + "); connections are bounded by "
-                    + (settings.getMaxLifetime().isZero()
-                            ? settings.getCredentialMargin() + " until it can be read again"
-                            : "maxLifetime (" + settings.getMaxLifetime() + ")"));
-        }
+    CredentialClock.CredentialTimes credentialTimes() {
+        return credentials.times();
     }
 
     /**
@@ -1492,7 +1253,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
 
     private void replace(PoolEntry entry) throws SQLException {
         Connection fresh = loginAgain();
-        CredentialTimes times;
+        CredentialClock.CredentialTimes times;
         try {
             times = credentialTimes();
         } catch (RuntimeException | Error e) {
@@ -1575,7 +1336,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
     }
 
-    private boolean isPastLifetime(PoolEntry entry, long now) {
+    boolean isPastLifetime(PoolEntry entry, long now) {
         return entry.isPastLifetime(settings.getMaxLifetime(), now);
     }
 
@@ -1612,9 +1373,9 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     }
 
     /** Connections taken in by {@link #adopt}. */
-    private final LongAdder adopted = new LongAdder();
+    final LongAdder adopted = new LongAdder();
     /** Connections given up by {@link #detach}. */
-    private final LongAdder detached = new LongAdder();
+    final LongAdder detached = new LongAdder();
 
     /**
      * Gives up the connection behind a borrowed handle, <b>without closing
@@ -1758,7 +1519,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         if (closed) {
             throw new SQLException("this pool is closed", "08003");
         }
-        if (credentialEnds()) {
+        if (credentials.ends()) {
             return null;
         }
         parting = true;
@@ -1815,7 +1576,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     }
 
     private boolean takeIdle(Connection connection, Duration age) {
-        if (closed || suspended || age.isNegative() || credentialEnds()
+        if (closed || suspended || age.isNegative() || credentials.ends()
                 || !settings.getMaxLifetime().isZero()
                         && age.compareTo(settings.getMaxLifetime()) >= 0) {
             return false;
@@ -1868,24 +1629,6 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         return true;
     }
 
-    /**
-     * Whether a login of this pool stops being good at some moment, or might.
-     * Asked of the source each time: {@link #credentialTimes} answers never
-     * for a source that cannot say while a maxLifetime bounds the connection,
-     * which is right for a pool's own and not for one that goes elsewhere.
-     */
-    private boolean credentialEnds() {
-        Supplier<Instant> expiry = settings.getCredentialExpiry();
-        if (expiry == null) {
-            return false;
-        }
-        try {
-            return expiry.get() != null;
-        } catch (RuntimeException cannotSay) {
-            return true;
-        }
-    }
-
     /** Set by partIdle, cleared by resume: nothing is opened ahead meanwhile. */
     private volatile boolean parting;
 
@@ -1893,7 +1636,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     private volatile long rotatedAt;
 
     /** Closes a connection for good and removes it from the inventory. */
-    private void retire(PoolEntry entry) {
+    void retire(PoolEntry entry) {
         changing.incrementAndGet();
         try {
             removeAndClose(entry);
@@ -1933,277 +1676,12 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
         }
     }
 
-    private final java.util.concurrent.atomic.AtomicBoolean toldNoReset =
-            new java.util.concurrent.atomic.AtomicBoolean();
-
-    /**
-     * A used connection went back over a driver with no session reset of its
-     * own, and no {@code resetSql} is set. Said once: what the borrower left
-     * in the session goes to the next one - a transaction begun in SQL with
-     * autoCommit on (rolled back only when the pool turned autoCommit off),
-     * a role, a setting, a temporary table. seclume's own drivers reset; a
-     * foreign driver needs the SQL.
-     */
+    /** A used connection went back over a driver with no session reset, and no {@code resetSql} is set. */
     void noSessionReset() {
-        if (toldNoReset.compareAndSet(false, true)) {
-            Logger.getLogger(SeclumePool.class.getName()).warning(settings.getName()
-                    + " - the driver behind this pool has no session reset of its own and no "
-                    + "resetSql is set: what a borrower leaves in the session - a transaction "
-                    + "begun in SQL while autoCommit is on, a role, a setting, a temporary "
-                    + "table - goes to the next borrower. Set resetSql to the database's reset, "
-                    + "for example ROLLBACK; DISCARD ALL on PostgreSQL");
-        }
+        advice.noSessionReset();
     }
 
     // ---- housekeeping ----------------------------------------------------
-
-    /**
-     * The housekeeping thread: replace old connections, close surplus idle
-     * ones, keep resting ones alive, report forgotten ones.
-     *
-     * <p>A single daemon thread that sleeps most of the time. It touches only
-     * entries it can move from {@code IDLE} to {@code RESERVED} - it never
-     * pulls a borrowed connection out from under its user.
-     */
-    private void housekeeping() {
-        while (!closed) {
-            try {
-                Thread.sleep(housekeepingTick(settings.getValidationTimeout().toMillis(),
-                        keepaliveNanos, settings.getIdleTimeout().toNanos()));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-            if (closed) {
-                return;
-            }
-            try {
-                prewarm();
-                sweepIdle();
-                markLapsedForReturn();
-                replenish();
-                reportLeaks();
-            } catch (RuntimeException | Error e) {
-                // Housekeeping must never die; the next round carries on. Every
-                // Error too: an AssertionError or a LinkageError out of a driver
-                // ended this thread, and the pool never swept or refilled again.
-                Logger.getLogger(SeclumePool.class.getName())
-                        .warning(settings.getName() + " - housekeeping failed: " + e);
-            }
-        }
-    }
-
-    /**
-     * How long housekeeping sleeps between rounds: at most the validation
-     * timeout, as always, and at most a quarter of the keepalive and of the
-     * idle timeout - paced by the validation timeout alone, a keepalive of 30 s
-     * under a validation timeout of 60 s went out a minute late, after the
-     * server had dropped the session. Never below 250 ms.
-     */
-    static long housekeepingTick(long validationMillis, long keepaliveNanos, long idleTimeoutNanos) {
-        long tick = validationMillis;
-        if (keepaliveNanos > 0) {
-            tick = Math.min(tick, keepaliveNanos / 4_000_000L);
-        }
-        if (idleTimeoutNanos > 0) {
-            tick = Math.min(tick, idleTimeoutNanos / 4_000_000L);
-        }
-        return Math.max(250, tick);
-    }
-
-    /**
-     * Opens the replacements <b>before</b> the sweep takes the old ones away.
-     *
-     * <p>The order is the feature. {@code sweepIdle} retires and
-     * {@code replenish} refills, in that order and in the same round - so for
-     * the moment in between, a pool whose whole cohort has just lapsed is a
-     * pool with nothing in it, and every caller arriving in that moment pays a
-     * full handshake. With a dynamic credential that also means an HTTP round
-     * trip to Vault before the connection can even be opened.
-     *
-     * <p>So this runs first and opens one replacement per idle connection
-     * whose credential has lapsed. The sweep then retires the old ones into a
-     * pool that already holds their replacements.
-     *
-     * <p><b>Only into spare capacity.</b> A pool sitting at
-     * {@code maximumPoolSize} has nowhere to put a replacement, and taking a
-     * permit that is not free would be growing past the maximum an operator
-     * set. There it degrades to what it did before - retire, then refill - and
-     * that is said here rather than left to be discovered.
-     *
-     * <p>The entries are only looked at, not taken: a borrow in the meantime
-     * removes one and this round simply opens one fewer.
-     */
-    private void prewarm() {
-        if (suspended || settings.getCredentialExpiry() == null) {
-            return;
-        }
-        long now = System.nanoTime();
-        int lapsing = 0;
-        // Every entry, not only the ones sitting in the pool. A borrowed
-        // connection whose credential has lapsed is going to be retired the
-        // moment it comes back - see markLapsedForReturn - and its
-        // replacement is worth opening now for exactly the same reason as an
-        // idle one's.
-        for (PoolEntry entry : List.copyOf(entries)) {
-            if (entry.credentialLapsed(now) && !entry.isRetiringOnReturn()) {
-                lapsing++;
-            }
-        }
-        for (int i = 0; i < lapsing && !closed; i++) {
-            long began = System.nanoTime();
-            if (!reserveLoginForStock(began)) {
-                return;        // at the maximum, or not its turn: the sweep does it the old way
-            }
-            try {
-                park(openForStock(began));
-                prewarmed.increment();
-            } catch (SQLException | RuntimeException | Error cannot) {
-                // Stock keeping, not an order. Whoever actually needs a
-                // connection gets the failure in getConnection().
-                permits.release();
-                return;
-            }
-        }
-    }
-
-    private void sweepIdle() {
-        long now = System.nanoTime();
-        int spare = idleCount() - settings.getMinimumIdle();
-        for (int logical = 0; logical <= slotMask; logical++) {
-            int i = indexOf(logical);
-            PoolEntry entry = free.get(i);
-            if (entry == null || !free.compareAndSet(i, entry, null)) {
-                continue;      // borrowed in the meantime
-            }
-            entry.set(PoolEntry.State.RESERVED);
-            boolean tooOld = isPastLifetime(entry, now);
-            boolean idleTooLong = spare > 0 && !settings.getIdleTimeout().isZero()
-                    && entry.idleNanos(now) > settings.getIdleTimeout().toNanos();
-            // The credential, not the connection, is what ran out here - and
-            // an idle connection whose password has lapsed is worse than no
-            // connection, because it looks usable right up to the moment it
-            // is handed to somebody.
-            if (tooOld || idleTooLong || entry.credentialLapsed(now) || entry.isRetiringUnlent()) {
-                retire(entry);
-                spare--;
-                continue;
-            }
-            long keepalive = keepaliveNanos;
-            if (keepalive > 0 && entry.quietNanos(now) > keepalive) {
-                // Measured from the last keepalive, not the return: otherwise
-                // every round after the first would ask again.
-                boolean alive;
-                try {
-                    alive = isAlive(entry);
-                } catch (Throwable failure) {
-                    retire(entry);                   // see lendable
-                    throw failure;
-                }
-                if (!alive) {
-                    retire(entry);
-                    continue;
-                }
-                entry.markKeptAlive();
-            }
-            park(entry);
-        }
-    }
-
-    /**
-     * Borrowed connections whose credential has lapsed: retired on the way
-     * back, rather than never.
-     *
-     * <p>{@code sweepIdle} can only retire a connection it finds sitting in
-     * the pool, and <b>a pool under load has none sitting</b>: a returned
-     * connection is claimed again long before housekeeping comes round. So
-     * the situation where an expired credential matters most - a busy
-     * application - was the one where nothing retired it, and the connection
-     * went out again until the server refused it.
-     *
-     * <p>Measured rather than reasoned. The rotation benchmark ran six
-     * threads on six connections across an expiry and reported four
-     * retirements and then nothing for thirty seconds; the two connections it
-     * never caught idle would have run on a dead credential indefinitely.
-     *
-     * <p>Marked rather than closed, because a borrowed connection has
-     * somebody's statement on it. {@code release} already honours the mark -
-     * it is the same one a secret rotation uses - so this adds no check to
-     * the return path and no round trip anywhere.
-     */
-    private void markLapsedForReturn() {
-        if (settings.getCredentialExpiry() == null) {
-            return;
-        }
-        long now = System.nanoTime();
-        for (PoolEntry entry : List.copyOf(entries)) {
-            if (entry.credentialLapsed(now)) {
-                entry.retireOnReturn();
-            }
-        }
-    }
-
-    /**
-     * Refills up to {@code minimumIdle}.
-     *
-     * <p>Without this step {@code minimumIdle} would be a lie: connections
-     * would appear when load arrives and be closed as planned on reaching
-     * {@code maxLifetime} - and would be rebuilt only on the next access. After a quiet night the pool would be back at
-     * zero, and the first request in the morning would pay the full handshake.
-     *
-     * <p>If opening fails, it is neither reported nor retried: this is stock
-     * keeping, not an order. Whoever really needs a connection gets the error
-     * where it belongs - in {@code getConnection()}.
-     */
-    private void replenish() {
-        if (suspended) {
-            return;             // see suspend: nothing is opened until resume
-        }
-        int missing = settings.getMinimumIdle() - idleCount();
-        for (int i = 0; i < missing && !closed; i++) {
-            long began = System.nanoTime();
-            if (!reserveLoginForStock(began)) {
-                return;        // every connection is out, or not its turn: the next round
-            }
-            try {
-                PoolEntry entry = openForStock(began);
-                park(entry);
-                // The permit stays with the connection - it counts what is
-                // alive, not what is borrowed. Giving it back here would let
-                // the pool grow past its maximum.
-            } catch (SQLException | RuntimeException | Error e) {
-                // RuntimeException too: with the secret manager down, every
-                // round of this used to keep one permit per missing connection,
-                // and once it was back the pool had none left to open with.
-                permits.release();
-                return;
-            }
-        }
-    }
-
-    /**
-     * Reports connections that have been borrowed for too long - with the
-     * stack trace of the borrow. Without it nobody knows which piece of code is
-     * keeping them, and the report would be an annoyance rather than a hint.
-     */
-    private void reportLeaks() {
-        if (settings.getLeakDetectionThreshold().isZero()) {
-            return;
-        }
-        long now = System.nanoTime();
-        long threshold = settings.getLeakDetectionThreshold().toNanos();
-        for (PoolEntry entry : entries) {
-            if (entry.state() == PoolEntry.State.IN_USE
-                    && entry.borrowedNanos(now) > threshold
-                    && entry.borrowTrace() != null) {
-                leaksReported.increment();
-                Logger.getLogger(SeclumePool.class.getName()).log(java.util.logging.Level.WARNING,
-                        settings.getName() + " - a connection has been in use for "
-                        + (entry.borrowedNanos(now) / 1_000_000) + " ms and was probably "
-                        + "not closed", entry.borrowTrace());
-            }
-        }
-    }
 
     // ---- Zustand ---------------------------------------------------------
 
@@ -2291,46 +1769,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
      * be the same mistake as a password on the heap.
      */
     public String report() {
-        long now = System.nanoTime();
-        StringBuilder text = new StringBuilder(); // seclume-allow: a report for a human, no payload in it
-        text.append(settings.getName()).append(": ").append(totalCount()).append(" connections, ")
-                .append(activeCount()).append(" out, ").append(idleCount()).append(" free, ")
-                .append(waitingCount()).append(" waiting; maximum ")
-                .append(settings.getMaximumPoolSize());
-        long handedOn = detached.sum();
-        long takenIn = adopted.sum();
-        if (handedOn + takenIn > 0) {
-            // Only when it happened at all: a pool nobody hands anything on
-            // through should not report the seam in every line it writes.
-            text.append("; handed on ").append(handedOn).append(", taken in ").append(takenIn);
-        }
-        text.append('\n');
-        int number = 0;
-        for (PoolEntry entry : List.copyOf(entries)) {
-            boolean out = entry.state() == PoolEntry.State.IN_USE;
-            text.append("  #").append(++number).append(' ').append(entry.state())
-                    .append(", opened ").append(millis(entry.ageNanos(now))).append(" ms ago");
-            if (out) {
-                text.append(", out for ").append(millis(entry.borrowedNanos(now))).append(" ms");
-            } else {
-                text.append(", idle for ").append(millis(entry.idleNanos(now))).append(" ms");
-            }
-            text.append('\n');
-            Throwable where = entry.borrowTrace();
-            if (out && where != null) {
-                for (StackTraceElement line : where.getStackTrace()) {
-                    text.append("      at ").append(line).append('\n');
-                }
-            } else if (out) {
-                text.append("      (no stack: leak detection is off - set "
-                        + "leak-detection-threshold to get one)\n");
-            }
-        }
-        return text.toString();
-    }
-
-    private static long millis(long nanos) {
-        return nanos / 1_000_000L;
+        return PoolReport.report(this);
     }
 
     /**
@@ -2586,7 +2025,7 @@ public final class SeclumePool implements DataSource, AutoCloseable, space.seclu
     }
 
     /** Set by suspend, cleared by resume: housekeeping opens nothing meanwhile. */
-    private volatile boolean suspended;
+    volatile boolean suspended;
 
     /**
      * Gives up every connection without closing the pool - for a checkpoint
