@@ -48,13 +48,13 @@ class DisabledPluginsTest {
     @Test
     void withNothingDisabledTheProposedPluginIsUsed() throws Exception {
         MySession.Settings plain = settings(null, Set.of());
-        assertEquals("mysql_native_password", MySession.firstPlugin(plain,
+        assertEquals("mysql_native_password", MyLogin.firstPlugin(plain,
                 "mysql_native_password"));
         MySession.Settings both = settings(null,
                 Set.of("mysql_native_password", "caching_sha2_password"));
         assertThrows(SQLInvalidAuthorizationSpecException.class,
-                () -> MySession.firstPlugin(both, "mysql_native_password"));
-        assertEquals("client_ed25519", MySession.firstPlugin(both, "client_ed25519"));
+                () -> MyLogin.firstPlugin(both, "mysql_native_password"));
+        assertEquals("client_ed25519", MyLogin.firstPlugin(both, "client_ed25519"));
     }
 
     private static MySession.Settings settings(FakeMySqlServer server, Set<String> disabled) {

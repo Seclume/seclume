@@ -18,13 +18,13 @@ class HandshakeValueTest {
     void aZeroByteInUserOrDatabaseIsRefused() {
         for (String value : new String[] {"app\0mysql_clear_password", "\0", "shop\0"}) {
             SQLException refused = assertThrows(SQLException.class,
-                    () -> MySession.handshakeValue("user", value));
+                    () -> MyLogin.handshakeValue("user", value));
             assertEquals("08001", refused.getSQLState());
         }
     }
 
     @Test
     void ordinaryValuesPass() throws SQLException {
-        assertEquals("app_user", MySession.handshakeValue("user", "app_user"));
+        assertEquals("app_user", MyLogin.handshakeValue("user", "app_user"));
     }
 }
