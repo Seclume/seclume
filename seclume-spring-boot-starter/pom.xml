@@ -20,7 +20,7 @@
     <spring-framework.version>7.1.1</spring-framework.version>
     <tomcat.version>11.0.30</tomcat.version>
     <spring-cloud-aws.version>4.2.2</spring-cloud-aws.version>
-    <aws-sdk.version>2.61.7</aws-sdk.version>
+    <aws-sdk.version>2.61.9</aws-sdk.version>
     <spring-ldap.version>4.2.1</spring-ldap.version>
     <sshd-core.version>2.21.0</sshd-core.version>
     <spring-integration.version>7.2.1</spring-integration.version>
