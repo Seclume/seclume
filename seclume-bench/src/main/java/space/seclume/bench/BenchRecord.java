@@ -271,9 +271,9 @@ public final class BenchRecord {
                     figure(SCORE, block),
                     figure(ERROR, block),
                     first(UNIT, block, UNKNOWN),
-                    (int) number(FORKS, block),
-                    (int) number(WARMUP, block),
-                    (int) number(ITERATIONS, block),
+                    count(FORKS, block),
+                    count(WARMUP, block),
+                    count(ITERATIONS, block),
                     params(block),
                     raw(block)));
         }
@@ -323,9 +323,17 @@ public final class BenchRecord {
         return found.find() ? found.group(1) : fallback;
     }
 
-    private static double number(Pattern pattern, String block) {
+    private static int count(Pattern pattern, String block) {
         Matcher found = pattern.matcher(block);
-        return found.find() ? Double.parseDouble(found.group(1)) : 0;
+        if (!found.find()) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(found.group(1));
+        } catch (NumberFormatException outOfRange) {
+            // An unrepresentable count is unknown, just like an absent field.
+            return 0;
+        }
     }
 
     /** A mode or a unit the file does not name. */
