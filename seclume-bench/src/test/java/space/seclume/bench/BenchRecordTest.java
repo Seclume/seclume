@@ -1,5 +1,6 @@
 package space.seclume.bench;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -66,6 +67,16 @@ class BenchRecordTest {
     private static String page() {
         return BenchRecord.render(BenchRecord.parse(JMH_JSON), environment(),
                 "java -jar seclume-bench.jar QueryBenchmark -rf json");
+    }
+
+    @Test
+    void overflowingCountsDoNotDiscardTheOtherMeasurements() {
+        String json = JMH_JSON.replace("\"forks\" : 2", "\"forks\" : 2147483648");
+        BenchRecord.Measured row = BenchRecord.parse(json).getFirst();
+        assertEquals(0, row.forks());
+        assertEquals(3, row.warmupIterations());
+        assertEquals(5, row.measurementIterations());
+        assertEquals(0.245, row.score());
     }
 
     @Test

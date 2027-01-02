@@ -34,12 +34,9 @@ class ForgottenStatementsTest {
             });
             try (SeclumePool pool = new SeclumePool(source, settings)) {
                 for (int i = 0; i < 100; i++) {
-                    Connection connection = pool.getConnection();
-                    assertNotNull(connection.prepareStatement("select " + i % 5));   // and forgotten
-                    try (PreparedStatement closed = connection.prepareStatement("select 'kept'")) {
-                        closed.getMaxRows();
+                    try (Connection connection = pool.getConnection()) {
+                        returnWithOpenStatement(pool, connection, "select " + i % 5);
                     }
-                    connection.close();
                 }
                 StatementCache cache = pool.entries.getFirst().statements(2);
                 assertTrue(cache.size() > 0, "it keeps what was closed properly");
@@ -48,11 +45,28 @@ class ForgottenStatementsTest {
                 // What it kept is still good for the next one: its defaults were not forgotten.
                 try (Connection connection = pool.getConnection()) {
                     int before = source.handedOut().get(0).prepared.size();
-                    connection.prepareStatement("select 'kept'").close();
-                    connection.prepareStatement("select 'kept'").close();
+                    for (int attempt = 0; attempt < 2; attempt++) {
+                        try (PreparedStatement reused = connection.prepareStatement("select 'kept'")) {
+                            assertNotNull(reused);
+                        }
+                    }
                     assertEquals(before, source.handedOut().get(0).prepared.size());
                 }
             }
+        }
+    }
+
+    private static void returnWithOpenStatement(SeclumePool pool, Connection connection, String sql)
+            throws SQLException {
+        try (PreparedStatement forgotten = connection.prepareStatement(sql)) {
+            try (PreparedStatement closed = connection.prepareStatement("select 'kept'")) {
+                closed.getMaxRows();
+            }
+            // Check the cache before the test's own cleanup can discard the forgotten statement.
+            connection.close();
+            assertTrue(forgotten.isClosed());
+            StatementCache cache = pool.entries.getFirst().statements(2);
+            assertEquals(cache.size(), cache.known(), "return must forget uncached statements");
         }
     }
 }
